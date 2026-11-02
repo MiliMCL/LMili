@@ -393,32 +393,41 @@ public final class ChunkTickDispatcher {
 
         // P1 接入：UnifiedRuntime 在位时，slices 作为 RuntimeTask 走 work-stealing
         // worker 池（region 亲和 + 最小队列选择 + 窃取），替代固定队列贪心分发。
-        // 未装配（use-unified-runtime=false）时回退旧贪心路径。
-        final UnifiedRuntime unified = RegionTickPoolConfig.useUnifiedRuntime
+        // 未装配（use-unified-runtime=false）或已进入关闭序列时回退旧贪心路径。
+        UnifiedRuntime unified = RegionTickPoolConfig.useUnifiedRuntime
                 ? UnifiedRuntimeHolder.get() : null;
+        if (unified != null && !unified.isRunning()) {
+            // 修复：关闭竞争下 submit 会被立即 cancel（slice 永不 arrive），
+            // 造成该 region 每 tick 空等 4s —— 直接回退旧路径
+            unified = null;
+        }
+        // 捕获 region data（unified worker 线程同样需要 RegionDataThreadLocal 回退）。
+        // 在进入 try 之前完成 fallback 判定：fallbackSingleSlice 内部已 endTick，
+        // 若在 try 内 return，外层 finally 的 endTick 会二次触发（ERROR 日志噪音）。
+        final RegionizedWorldData regionData;
+        if (unified != null) {
+            regionData = captureRegionData(context);
+            if (regionData == null) {
+                LOGGER.warn("[RegionTickPool] No region data for unified platform dispatch in region #{} — falling back to single-slice",
+                        regionId);
+                return fallbackSingleSlice(context, chunkArray, generationId);
+            }
+        } else {
+            regionData = null;
+        }
         RegionSliceTask[] unifiedTasks = unified != null ? new RegionSliceTask[slices.length] : null;
 
         boolean completed = true;
         try {
             if (unified != null) {
-                // 捕获 region data（unified worker 线程同样需要 RegionDataThreadLocal）
-                final RegionizedWorldData regionData = captureRegionData(context);
-                if (regionData == null) {
-                    LOGGER.warn("[RegionTickPool] No region data for unified platform dispatch in region #{} — falling back to single-slice",
-                            regionId);
-                    return fallbackSingleSlice(context, chunkArray, generationId);
-                }
                 for (int i = 0; i < slices.length; i++) {
                     final RegionTickSlice slice = slices[i];
-                    final CompletableFuture<Void> future = new CompletableFuture<>();
                     RegionSliceTask task = new RegionSliceTask(
                             regionId, generationId, deadline,
                             RuntimeTask.TaskPriority.NORMAL,
                             () -> executeSliceOnCurrentThread(regionData, slice,
                                     slice.sliceIndex, slice.size(),
                                     regionId, context, generationId));
-                    // 终态回调驱动外部 future —— 超时取消路径与指标统计依赖它
-                    task.onTerminal(() -> future.complete(null));
                     unifiedTasks[i] = task;
                     unified.submit(task);
                 }

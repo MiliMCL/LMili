@@ -96,8 +96,10 @@ public final class SchedulerWorker implements Runnable {
                 // 4. 执行任务
                 executeTask(task);
 
-            } catch (Exception e) {
-                LOGGER.error("[Worker-{}] Unexpected error in worker loop", workerId, e);
+            } catch (Throwable t) {
+                // 修复：此前 catch Exception —— OOM/StackOverflow 等 Error 会杀死 worker
+                // 线程且池不补充（与项目"调度线程 catch(Throwable) 加固"约定一致）
+                LOGGER.error("[Worker-{}] Unexpected error in worker loop", workerId, t);
                 LockSupport.parkNanos(1_000_000);
             }
         }
