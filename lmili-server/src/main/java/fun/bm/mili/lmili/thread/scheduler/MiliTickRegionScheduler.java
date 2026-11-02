@@ -562,6 +562,19 @@ public final class MiliTickRegionScheduler {
                     reschedule = handle.runTick();
                     // 性能优化：使用 nowMillis 计算 elapsed，避免第二次 currentTimeMillis 调用
                     tickElapsedMillis = System.currentTimeMillis() - nowMillis;
+                    // Mili start - fix: feed the real global-tick signal to the TPS sampler.
+                    // Folia has no Bukkit global scheduler, so TPSTracker could never sample
+                    // real ticks and every control-plane consumer read a constant 20.0.
+                    // Only the global tick (handle.region == null) is counted, otherwise the
+                    // parallel region ticks would inflate the measured rate.
+                    if (handle.region == null) {
+                        try {
+                            fun.bm.mili.utils.performance.RealTpsSampler.onGlobalTick(0L);
+                        } catch (Throwable ignored) {
+                            // 采样失败绝不影响 tick 主路径
+                        }
+                    }
+                    // Mili end
                 } catch (IllegalStateException ise) {
                     // R3-FIX: 优雅处理 region-not-acquirable 异常
                     //

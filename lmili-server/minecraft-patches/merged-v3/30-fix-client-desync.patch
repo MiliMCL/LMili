@@ -29,7 +29,7 @@ diff --git a/io/papermc/paper/threadedregions/TickRegions.java b/io/papermc/pape
 index 0000000000000000000000000000000000000000..0000000000000000000000000000000000000000 100644
 --- a/io/papermc/paper/threadedregions/TickRegions.java
 +++ b/io/papermc/paper/threadedregions/TickRegions.java
-@@ -266,8 +266,17 @@ public final class TickRegions {
+@@ -266,9 +266,18 @@ public final class TickRegions {
                  if (!TickThread.isTickThreadFor(player)) {
                      continue;
                  }

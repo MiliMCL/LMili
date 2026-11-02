@@ -74,6 +74,16 @@ public class ConfigManager {
         }
         CommandRegister.register(); // register command after config loaded to enable some command didn't depend on config files
         initialized = true;
+        // Mili start - coordinator: register all built-in components once config is ready.
+        // Components are only registered here; they are started by RegionTickBootstrap
+        // once the shared scheduler exists (dependency-ordered startup).
+        try {
+            fun.bm.mili.lmili.coordinator.MiliCoordinatorBootstrap.install();
+        } catch (Throwable t) {
+            com.mojang.logging.LogUtils.getLogger().warn(
+                    "[ConfigManager] Coordinator install failed (degraded)", t);
+        }
+        // Mili end
     }
 
     public static void registerRunnableBeforeFinalLoad(Runnable runnable) {

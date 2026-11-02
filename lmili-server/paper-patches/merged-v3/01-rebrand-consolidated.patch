@@ -185,7 +185,7 @@ diff --git a/src/main/java/com/destroystokyo/paper/network/PaperServerListPingEv
 diff --git a/src/main/java/io/papermc/paper/ServerBuildInfoImpl.java b/src/main/java/io/papermc/paper/ServerBuildInfoImpl.java
 --- a/src/main/java/io/papermc/paper/ServerBuildInfoImpl.java
 +++ b/src/main/java/io/papermc/paper/ServerBuildInfoImpl.java
-@@ -31,6 +31,7 @@
+@@ -31,5 +31,6 @@
      private static final String ATTRIBUTE_GIT_COMMIT = "Git-Commit";
  
      private static final String BRAND_PAPER_NAME = "Paper";
@@ -193,7 +193,7 @@ diff --git a/src/main/java/io/papermc/paper/ServerBuildInfoImpl.java b/src/main/
  
      private static final String BUILD_DEV = "DEV";
  
-@@ -43,9 +44,9 @@
+@@ -42,9 +43,9 @@
          this(
              getManifestAttribute(manifest, ATTRIBUTE_BRAND_ID)
                  .map(Key::key)
@@ -205,7 +205,7 @@ diff --git a/src/main/java/io/papermc/paper/ServerBuildInfoImpl.java b/src/main/
              SharedConstants.getCurrentVersion().id(),
              SharedConstants.getCurrentVersion().name(),
              getManifestAttribute(manifest, ATTRIBUTE_BUILD_NUMBER)
-@@ -62,7 +63,7 @@
+@@ -61,7 +62,7 @@
  
      @Override
      public boolean isBrandCompatible(final @NotNull Key brandId) {
@@ -214,7 +214,7 @@ diff --git a/src/main/java/io/papermc/paper/ServerBuildInfoImpl.java b/src/main/
      }
  
      @Override
-@@ -32,7 +32,8 @@
+@@ -31,6 +31,7 @@
      private static final String ATTRIBUTE_GIT_COMMIT = "Git-Commit";
  
      private static final String BRAND_PAPER_NAME = "Paper";
@@ -224,7 +224,7 @@ diff --git a/src/main/java/io/papermc/paper/ServerBuildInfoImpl.java b/src/main/
  
      private static final String BUILD_DEV = "DEV";
  
-@@ -45,9 +46,9 @@
+@@ -43,9 +44,9 @@
          this(
              getManifestAttribute(manifest, ATTRIBUTE_BRAND_ID)
                  .map(Key::key)
@@ -236,7 +236,7 @@ diff --git a/src/main/java/io/papermc/paper/ServerBuildInfoImpl.java b/src/main/
              SharedConstants.getCurrentVersion().id(),
              SharedConstants.getCurrentVersion().name(),
              getManifestAttribute(manifest, ATTRIBUTE_BUILD_NUMBER)
-@@ -64,7 +65,7 @@
+@@ -62,7 +63,7 @@
  
      @Override
      public boolean isBrandCompatible(final @NotNull Key brandId) {
@@ -317,7 +317,7 @@ diff --git a/src/main/java/org/bukkit/craftbukkit/entity/CraftLivingEntity.java 
 @@ -1152,7 +1152,7 @@
      }
  
-private void updateWaypoint() {
+ private void updateWaypoint() {
 -        fun.bm.mili.lmili.utils.FoliaServerWaypointManager manager = ((ServerLevel) getHandle().level()).getWaypointManager(); // Luminol - Restore waypoints
 +        ServerWaypointManager manager = ((ServerLevel) getHandle().level()).getWaypointManager();
         manager.untrackWaypoint(getHandle());
@@ -340,7 +340,7 @@ diff --git a/src/main/java/org/bukkit/craftbukkit/util/CraftMagicNumbers.java b/
 diff --git a/src/main/java/org/spigotmc/AsyncCatcher.java b/src/main/java/org/spigotmc/AsyncCatcher.java
 --- a/src/main/java/org/spigotmc/AsyncCatcher.java
 +++ b/src/main/java/org/spigotmc/AsyncCatcher.java
-@@ -5,7 +5,7 @@
+@@ -5,8 +5,7 @@
  public class AsyncCatcher {
  
      public static void catchOp(String reason) {

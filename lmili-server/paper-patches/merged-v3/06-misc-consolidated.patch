@@ -10,7 +10,7 @@ Consolidated from 1 original patches:
 diff --git a/src/main/java/io/papermc/paper/util/MCUtil.java b/src/main/java/io/papermc/paper/util/MCUtil.java
 --- a/src/main/java/io/papermc/paper/util/MCUtil.java
 +++ b/src/main/java/io/papermc/paper/util/MCUtil.java
-@@ -183,6 +183,12 @@
+@@ -183,7 +183,12 @@
          return CraftLocation.toBukkit(pos, world);
      }
  

@@ -36,7 +36,7 @@ diff --git a/net/minecraft/server/level/ServerPlayer.java b/net/minecraft/server
 index 0000000000000000000000000000000000000000..0000000000000000000000000000000000000000 100644
 --- a/net/minecraft/server/level/ServerPlayer.java
 +++ b/net/minecraft/server/level/ServerPlayer.java
-@@ -892,6 +892,12 @@ public class ServerPlayer extends net.minecraft.world.entity.player.Player {
+@@ -892,5 +892,11 @@ public class ServerPlayer extends net.minecraft.world.entity.player.Player {
      @Override
      public void tick() {
 +        // Mili fix #327: Skip ticking player if disconnected.
@@ -48,7 +48,7 @@ index 0000000000000000000000000000000000000000..00000000000000000000000000000000
          // Lmili start - Status bars
          this.statusBarList.tick();
          // Lmili end - Status bars
-@@ -1015,6 +1021,13 @@ public class ServerPlayer extends net.minecraft.world.entity.player.Player {
+@@ -1014,4 +1020,10 @@ public class ServerPlayer extends net.minecraft.world.entity.player.Player {
      public void doTick() {
 +        // Mili fix #327: Skip ticking player if disconnected.
 +        // Same guard as in tick(): once the network thread has called disconnect(),

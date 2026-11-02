@@ -35,7 +35,7 @@ diff --git a/src/main/java/io/papermc/paper/threadedregions/scheduler/FoliaGloba
  
      public void tick() {
          final List<GlobalScheduledTask> run;
-@@ -66,7 +68,7 @@
+@@ -66,6 +68,6 @@
              throw new IllegalPluginAccessException("Plugin attempted to register task while disabled");
          }
  
@@ -44,7 +44,7 @@ diff --git a/src/main/java/io/papermc/paper/threadedregions/scheduler/FoliaGloba
  
          this.scheduleInternal(ret, delayTicks);
  
-@@ -93,7 +95,7 @@
+@@ -92,6 +94,6 @@
              throw new IllegalPluginAccessException("Plugin attempted to register task while disabled");
          }
  
@@ -53,7 +53,7 @@ diff --git a/src/main/java/io/papermc/paper/threadedregions/scheduler/FoliaGloba
  
          this.scheduleInternal(ret, initialDelayTicks);
  
-@@ -135,7 +137,33 @@
+@@ -133,7 +135,33 @@
          }
      }
  
@@ -88,7 +88,7 @@ diff --git a/src/main/java/io/papermc/paper/threadedregions/scheduler/FoliaGloba
  
          private static final int STATE_IDLE                = 0;
          private static final int STATE_EXECUTING           = 1;
-@@ -173,13 +201,15 @@
+@@ -171,13 +199,15 @@
          private final long repeatDelay; // in ticks
          private Consumer<ScheduledTask> run;
          private volatile int state;
@@ -105,7 +105,7 @@ diff --git a/src/main/java/io/papermc/paper/threadedregions/scheduler/FoliaGloba
          }
  
          private final int getStateVolatile() {
-@@ -292,5 +322,11 @@
+@@ -290,6 +320,11 @@
                  }
              }
          }
@@ -157,7 +157,7 @@ diff --git a/src/main/java/org/bukkit/craftbukkit/CraftServer.java b/src/main/ja
      }
  
      public boolean getCommandBlockOverride(String command) {
-@@ -1049,7 +1049,7 @@
+@@ -1049,6 +1049,6 @@
          this.reloadData();
          org.spigotmc.SpigotConfig.registerCommands(); // Spigot
          io.papermc.paper.command.PaperCommands.registerCommands(this.console); // Paper
@@ -166,7 +166,7 @@ diff --git a/src/main/java/org/bukkit/craftbukkit/CraftServer.java b/src/main/ja
          this.overrideAllCommandBlockCommands = this.commandsConfiguration.getStringList("command-block-overrides").contains("*");
          this.ignoreVanillaPermissions = this.commandsConfiguration.getBoolean("ignore-vanilla-permissions");
  
-@@ -1078,7 +1078,7 @@
+@@ -1077,8 +1077,7 @@
          this.loadPlugins();
          this.enablePlugins(PluginLoadOrder.STARTUP);
          this.enablePlugins(PluginLoadOrder.POSTWORLD);
@@ -180,7 +180,7 @@ diff --git a/src/main/java/org/bukkit/craftbukkit/CraftServer.java b/src/main/ja
 diff --git a/src/main/java/org/bukkit/craftbukkit/CraftWorld.java b/src/main/java/org/bukkit/craftbukkit/CraftWorld.java
 --- a/src/main/java/org/bukkit/craftbukkit/CraftWorld.java
 +++ b/src/main/java/org/bukkit/craftbukkit/CraftWorld.java
-@@ -2082,4 +2082,11 @@
+@@ -2082,5 +2082,11 @@
          return POINTERS_SUPPLIER.view(this);
      }
      // Paper end
@@ -197,7 +197,7 @@ diff --git a/src/main/java/org/bukkit/craftbukkit/CraftWorld.java b/src/main/jav
 diff --git a/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java b/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java
 --- a/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java
 +++ b/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java
-@@ -2198,6 +2198,15 @@
+@@ -2198,5 +2198,14 @@
              handle.newLevel = data.getIntOr("newLevel", 0);
              handle.expToDrop = data.getIntOr("expToDrop", 0);
              handle.keepLevel = data.getBooleanOr("keepLevel", false);
@@ -213,7 +213,7 @@ diff --git a/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java b/src/
          });
      }
  
-@@ -2224,6 +2233,16 @@
+@@ -2223,6 +2232,16 @@
          data.putLong("lastPlayed", System.currentTimeMillis());
          data.putString("lastKnownName", handle.getGameProfile().name());
  
@@ -230,7 +230,7 @@ diff --git a/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java b/src/
          // Paper start - persist for use in offline save data
          ValueOutput paper = output.child("Paper");
          paper.putLong("LastLogin", handle.loginTime);
-@@ -3439,4 +3458,11 @@
+@@ -3438,5 +3457,11 @@
          this.getHandle().fixedPose = false;
          this.getHandle().updatePlayerPose();
      }

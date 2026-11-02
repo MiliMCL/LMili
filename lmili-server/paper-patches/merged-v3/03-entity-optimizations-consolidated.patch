@@ -16,7 +16,7 @@ Consolidated from 7 original patches:
 diff --git a/src/main/java/io/papermc/paper/plugin/manager/PaperEventManager.java b/src/main/java/io/papermc/paper/plugin/manager/PaperEventManager.java
 --- a/src/main/java/io/papermc/paper/plugin/manager/PaperEventManager.java
 +++ b/src/main/java/io/papermc/paper/plugin/manager/PaperEventManager.java
-@@ -36,15 +36,17 @@
+@@ -36,16 +36,17 @@
  
      // SimplePluginManager
      public void callEvent(@NotNull Event event) {
@@ -60,7 +60,7 @@ diff --git a/src/main/java/org/bukkit/craftbukkit/CraftChunk.java b/src/main/jav
 diff --git a/src/main/java/org/bukkit/craftbukkit/CraftServer.java b/src/main/java/org/bukkit/craftbukkit/CraftServer.java
 --- a/src/main/java/org/bukkit/craftbukkit/CraftServer.java
 +++ b/src/main/java/org/bukkit/craftbukkit/CraftServer.java
-@@ -1259,7 +1259,11 @@
+@@ -1259,8 +1259,11 @@
              .orElse(null);
          RegistryAccess contextRegistryAccess = registryAccess;
          if (worldGenSettings == null) {
@@ -74,7 +74,7 @@ diff --git a/src/main/java/org/bukkit/craftbukkit/CraftServer.java b/src/main/ja
              String flatGenSettings = creator.generatorSettings();
              if (flatGenSettings.isEmpty()) {
 -- 
-@@ -62,6 +62,9 @@
+@@ -63,6 +62,9 @@
  import net.minecraft.resources.Identifier;
  import net.minecraft.resources.ResourceKey;
  import net.minecraft.server.MinecraftServer;
@@ -84,7 +84,7 @@ diff --git a/src/main/java/org/bukkit/craftbukkit/CraftServer.java b/src/main/ja
  import net.minecraft.server.ReloadableServerRegistries;
  import net.minecraft.server.bossevents.CustomBossEvent;
  import net.minecraft.server.commands.ReloadCommand;
-@@ -3107,4 +3110,18 @@
+@@ -3108,4 +3110,18 @@
          }
      }
      // Folia end - region TPS API
@@ -107,9 +107,9 @@ diff --git a/src/main/java/org/bukkit/craftbukkit/CraftServer.java b/src/main/ja
 diff --git a/src/main/java/org/bukkit/craftbukkit/entity/CraftLivingEntity.java b/src/main/java/org/bukkit/craftbukkit/entity/CraftLivingEntity.java
 --- a/src/main/java/org/bukkit/craftbukkit/entity/CraftLivingEntity.java
 +++ b/src/main/java/org/bukkit/craftbukkit/entity/CraftLivingEntity.java
-@@ -1152,7 +1152,7 @@
+@@ -1152,6 +1152,6 @@
      }
-private void updateWaypoint() {
+ private void updateWaypoint() {
 -        fun.bm.mili.lmili.utils.FoliaServerWaypointManager manager = ((ServerLevel) getHandle().level()).getWaypointManager(); // Luminol - Restore waypoints
 +        ServerWaypointManager manager = ((ServerLevel) getHandle().level()).getWaypointManager();
         manager.untrackWaypoint(getHandle());
@@ -128,7 +128,7 @@ diff --git a/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java b/src/
      private final Set<UUID> unlistedEntities = new HashSet<>(); // Paper - Add Listing API for Player
      private static final WeakHashMap<Plugin, WeakReference<Plugin>> pluginWeakReferences = new WeakHashMap<>();
      private int hash = 0;
-@@ -2123,9 +2123,16 @@
+@@ -2123,10 +2123,16 @@
  
      @Override
      public boolean canSee(org.bukkit.entity.Entity entity) {
@@ -147,7 +147,7 @@ diff --git a/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java b/src/
          org.bukkit.entity.Entity entity = this.getServer().getPlayer(uuid);
  
 -- 
-@@ -54,6 +54,8 @@
+@@ -55,6 +54,8 @@
  import io.papermc.paper.math.Angle;
  import io.papermc.paper.math.Position;
  import io.papermc.paper.util.MCUtil;
@@ -156,7 +156,7 @@ diff --git a/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java b/src/
  import it.unimi.dsi.fastutil.shorts.ShortArraySet;
  import it.unimi.dsi.fastutil.shorts.ShortSet;
  import java.io.ByteArrayOutputStream;
-@@ -3488,4 +3490,16 @@
+@@ -3489,5 +3490,16 @@
          return this.getHandle().getNearbyChunkHot();
      }
      // KioCG end
@@ -178,7 +178,7 @@ diff --git a/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java b/src/
 diff --git a/src/main/java/org/bukkit/craftbukkit/entity/CraftVillager.java b/src/main/java/org/bukkit/craftbukkit/entity/CraftVillager.java
 --- a/src/main/java/org/bukkit/craftbukkit/entity/CraftVillager.java
 +++ b/src/main/java/org/bukkit/craftbukkit/entity/CraftVillager.java
-@@ -244,4 +244,11 @@
+@@ -244,5 +244,11 @@
      public void restock() {
          this.getHandle().restock();
      }
@@ -195,7 +195,7 @@ diff --git a/src/main/java/org/bukkit/craftbukkit/entity/CraftVillager.java b/sr
 diff --git a/src/main/java/org/bukkit/craftbukkit/event/CraftEventFactory.java b/src/main/java/org/bukkit/craftbukkit/event/CraftEventFactory.java
 --- a/src/main/java/org/bukkit/craftbukkit/event/CraftEventFactory.java
 +++ b/src/main/java/org/bukkit/craftbukkit/event/CraftEventFactory.java
-@@ -968,7 +968,7 @@
+@@ -968,6 +968,6 @@
      public static EntityDeathEvent callEntityDeathEvent(ServerLevel level, net.minecraft.world.entity.LivingEntity victim, DamageSource damageSource, List<Entity.DefaultDrop> drops, boolean delayedDrops) { // Paper - Restore vanilla drops behavior
          CraftLivingEntity entity = (CraftLivingEntity) victim.getBukkitEntity();
          CraftDamageSource bukkitDamageSource = new CraftDamageSource(damageSource);
@@ -204,7 +204,7 @@ diff --git a/src/main/java/org/bukkit/craftbukkit/event/CraftEventFactory.java b
          populateFields(victim, event); // Paper - make cancellable
          event.callEvent();
  
-@@ -978,6 +978,7 @@
+@@ -977,6 +977,7 @@
  
          playDeathSound(victim, event, damageSource);
          victim.expToDrop = event.getDroppedExp();
@@ -212,7 +212,7 @@ diff --git a/src/main/java/org/bukkit/craftbukkit/event/CraftEventFactory.java b
  
          Runnable dropAll = () -> {
              dropAllItems(drops, item -> victim.spawnAtLocation(level, item));
-@@ -1022,6 +1023,7 @@
+@@ -1021,7 +1022,7 @@
          victim.newLevel = event.getNewLevel();
          victim.newTotalExp = event.getNewTotalExp();
          victim.expToDrop = event.getDroppedExp();
@@ -258,7 +258,7 @@ diff --git a/src/main/java/org/bukkit/craftbukkit/inventory/CraftContainer.java 
 diff --git a/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventory.java b/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventory.java
 --- a/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventory.java
 +++ b/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventory.java
-@@ -85,7 +85,7 @@
+@@ -85,8 +85,7 @@
  
      @Override
      public void setContents(ItemStack[] items) {

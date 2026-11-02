@@ -67,7 +67,7 @@ diff --git a/net/minecraft/world/level/levelgen/RandomState.java b/net/minecraft
          this.noiseIntances = new ConcurrentHashMap<>();
          this.positionalRandoms = new ConcurrentHashMap<>();
          this.surfaceSystem = new SurfaceSystem(this, settings.defaultBlock(), settings.seaLevel(), this.random);
-@@ -64,6 +82,12 @@
+@@ -64,5 +82,11 @@
              private final Map<DensityFunction, DensityFunction> wrapped = new HashMap<>();
  
              private RandomSource newLegacyInstance(final long seedOffset) {
@@ -80,7 +80,7 @@ diff --git a/net/minecraft/world/level/levelgen/RandomState.java b/net/minecraft
                  return new LegacyRandomSource(seed + seedOffset);
              }
  
-@@ -95,7 +119,14 @@
+@@ -94,7 +118,14 @@
                          : RandomState.this.random.fromHashOf(Identifier.withDefaultNamespace("terrain"));
                      return noise.withNewRandom(terrainRandom);
                  } else {

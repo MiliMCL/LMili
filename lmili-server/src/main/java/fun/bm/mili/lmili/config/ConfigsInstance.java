@@ -34,11 +34,27 @@ public class ConfigsInstance {
     private final String pack;          // Used to find all classes
 
     // Storage collections
-    private final Map<IConfigModule, Set<Exception>> allInstanced = new HashMap<>(); // add exception to map to store exceptions
-    private final Map<String, Object> stagedConfigMap = new HashMap<>();
-    private final Map<String, Object> defaultvalueMap = new HashMap<>();
-    private final Map<String, String[]> suggestionsMap = new HashMap<>();
-    private final List<Runnable> pendingBeforeFinalLoad = new ArrayList<>();
+    // Mili start - fix: 配置集合的线程安全
+    //
+    // 此前这些集合是裸 HashMap/ArrayList：配置 reload 在 reload 线程写，
+    // 而 region tick 线程 / 命令线程可能同时读（读配置静态字段、getAllConfigPaths 等），
+    // HashMap 并发读写可能死循环（CPU 100% 挂死）或读到撕裂状态。
+    //
+    // 注意：不能用 ConcurrentHashMap —— stagedConfigMap 与 allInstanced
+    // 都<b>会存 null 值</b>（见 stagedConfigMap.put(key, null) 与
+    // allInstanced.put(module, null)），而 ConcurrentHashMap 不允许 null value。
+    // 因此使用 synchronizedMap（保留 null 语义）+ 集合视图的同步快照读取。
+    private final Map<IConfigModule, Set<Exception>> allInstanced =
+            java.util.Collections.synchronizedMap(new HashMap<>()); // add exception to map to store exceptions
+    private final Map<String, Object> stagedConfigMap =
+            java.util.Collections.synchronizedMap(new HashMap<>());
+    private final Map<String, Object> defaultvalueMap =
+            java.util.Collections.synchronizedMap(new HashMap<>());
+    private final Map<String, String[]> suggestionsMap =
+            java.util.Collections.synchronizedMap(new HashMap<>());
+    private final List<Runnable> pendingBeforeFinalLoad =
+            java.util.Collections.synchronizedList(new ArrayList<>());
+    // Mili end
 
     // Constants and state flags
     public boolean alreadyInit = false;
@@ -108,14 +124,16 @@ public class ConfigsInstance {
         pendingBeforeFinalLoad.clear();
         try {
             preLoadConfig(keepComments);
-            // Run beforeFinalLoad callbacks (on region thread, since reload is sync)
-            for (Runnable r : pendingBeforeFinalLoad) {
+            // Mili start - fix: snapshot iteration — synchronizedList 的迭代器不是线程安全的，
+            // 用不可变快照遍历后再 clear，避免与其它线程的 add 并发修改
+            for (Runnable r : java.util.List.copyOf(pendingBeforeFinalLoad)) {
                 try {
                     r.run();
                 } catch (Exception e) {
                     logger.error("Failed to run beforeFinalLoad callback in {}", name, e);
                 }
             }
+            // Mili end
             pendingBeforeFinalLoad.clear();
             finalizeLoadConfig();
         } catch (Exception e) {
@@ -134,14 +152,15 @@ public class ConfigsInstance {
             pendingBeforeFinalLoad.clear();
             try {
                 preLoadConfig(keepComments);
-                // Run beforeFinalLoad callbacks (on region thread, since reload is sync)
-                for (Runnable r : pendingBeforeFinalLoad) {
+                // Mili start - fix: snapshot iteration（同 reload）
+                for (Runnable r : java.util.List.copyOf(pendingBeforeFinalLoad)) {
                     try {
                         r.run();
                     } catch (Exception e) {
                         logger.error("Failed to run beforeFinalLoad callback in {}", name, e);
                     }
                 }
+                // Mili end
                 pendingBeforeFinalLoad.clear();
                 finalizeLoadConfig();
             } catch (Exception e) {
@@ -161,7 +180,12 @@ public class ConfigsInstance {
      * Run unload tasks for all modules
      */
     public void runUnloadTasks() {
-        for (IConfigModule module : allInstanced.keySet()) {
+        // Mili start - fix: 快照迭代 —— 迭代期间可能有并发 reload 修改集合
+        final java.util.Set<IConfigModule> modules;
+        synchronized (allInstanced) {
+            modules = new java.util.HashSet<>(allInstanced.keySet());
+        }
+        for (IConfigModule module : modules) {
             try {
                 module.onUnloaded(configFileInstance);
             } catch (Exception e) {
@@ -175,7 +199,12 @@ public class ConfigsInstance {
      */
     public void finalizeLoadConfig() {
         try {
-            for (Map.Entry<IConfigModule, Set<Exception>> entry : allInstanced.entrySet()) {
+            // Mili start - fix: 快照迭代 —— 迭代期间可能有并发 reload 修改集合
+            final java.util.List<Map.Entry<IConfigModule, Set<Exception>>> entries;
+            synchronized (allInstanced) {
+                entries = new java.util.ArrayList<>(allInstanced.entrySet());
+            }
+            for (Map.Entry<IConfigModule, Set<Exception>> entry : entries) {
                 try {
                     entry.getKey().onLoaded(configFileInstance, entry.getValue());
                 } catch (Exception e) {
@@ -229,7 +258,12 @@ public class ConfigsInstance {
      */
     private void loadAllModules(boolean keepComments) {
         Map<IConfigModule, Set<Exception>> stagedMap = new HashMap<>();
-        for (IConfigModule instanced : allInstanced.keySet()) {
+        // Mili start - fix: 快照迭代 —— 迭代期间可能有并发 reload 修改集合
+        final java.util.Set<IConfigModule> instancedSnapshot;
+        synchronized (allInstanced) {
+            instancedSnapshot = new java.util.HashSet<>(allInstanced.keySet());
+        }
+        for (IConfigModule instanced : instancedSnapshot) {
             Set<Exception> exceptions = loadForSingle(instanced, keepComments);
             if (exceptions != null) {
                 stagedMap.put(instanced, exceptions);
@@ -248,7 +282,9 @@ public class ConfigsInstance {
         for (EnumConfigCategory category : EnumConfigCategory.values()) {
             String mainKey = category.getBaseKeyName();
             if (mainKey == null) continue;
-            for (String key : defaultvalueMap.keySet()) {
+            // Mili start - fix: snapshot iteration — keySet 视图迭代需外部同步，
+            // 用 toArray 快照（SynchronizedMap.keySet().toArray() 自带同步）
+            for (String key : defaultvalueMap.keySet().toArray(new String[0])) {
                 if (key.startsWith(mainKey)) {
                     String comment = configFileInstance.getComment(key);
                     if (comment != null && !comment.isEmpty()) {
@@ -256,6 +292,7 @@ public class ConfigsInstance {
                     }
                 }
             }
+            // Mili end
         }
     }
 
@@ -948,7 +985,12 @@ public class ConfigsInstance {
      * Get all configuration paths starting with current path
      */
     public List<String> getAllConfigPaths(String currentPath) {
-        return defaultvalueMap.keySet().stream()
+        // Mili start - fix: 快照迭代 —— 迭代期间可能有并发 reload 修改集合
+        final java.util.Set<String> keys;
+        synchronized (defaultvalueMap) {
+            keys = new java.util.HashSet<>(defaultvalueMap.keySet());
+        }
+        return keys.stream()
                 .filter(k -> k.startsWith(currentPath))
                 .toList();
     }
@@ -1055,7 +1097,12 @@ public class ConfigsInstance {
     public void clean() {
         Map<String, Object> validValues = new HashMap<>();
         Map<String, String> validComments = new HashMap<>();
-        for (String key : defaultvalueMap.keySet()) {
+        // Mili start - fix: 快照迭代 —— 迭代期间可能有并发 reload 修改集合
+        final java.util.Set<String> keys;
+        synchronized (defaultvalueMap) {
+            keys = new java.util.HashSet<>(defaultvalueMap.keySet());
+        }
+        for (String key : keys) {
             validValues.put(key, configFileInstance.get(key));
             validComments.put(key, configFileInstance.getComment(key));
         }

@@ -22,7 +22,7 @@ diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/
 index 0000000000000000000000000000000000000000..0000000000000000000000000000000000000000 100644
 --- a/net/minecraft/server/level/ServerLevel.java
 +++ b/net/minecraft/server/level/ServerLevel.java
-@@ -3471,9 +3471,18 @@ public class ServerLevel extends Level implements WorldGenLevel {
+@@ -3471,10 +3471,18 @@ public class ServerLevel extends Level implements WorldGenLevel {
              ServerLevel.this.debugSynchronizers.dropEntity(entity);
              // CraftBukkit start
              entity.valid = false;

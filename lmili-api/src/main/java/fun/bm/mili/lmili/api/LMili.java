@@ -1,5 +1,6 @@
 package fun.bm.mili.lmili.api;
 
+import fun.bm.mili.lmili.api.coordinator.Coordinator;
 import fun.bm.mili.lmili.api.identity.DefaultPluginIdentityManager;
 import fun.bm.mili.lmili.api.identity.PluginLifecycleBus;
 import fun.bm.mili.lmili.api.identity.PluginIdentityManager;
@@ -67,6 +68,9 @@ public final class LMili {
     /** §11 P2-3 Plugin 自定义 metrics 注册表 */
     private static final AtomicReference<fun.bm.mili.lmili.api.observability.MetricsRegistry> METRICS_REG = new AtomicReference<>();
 
+    /** §18 中心协调器（server-side install；plugin 端只读） */
+    private static final AtomicReference<Coordinator> COORDINATOR = new AtomicReference<>();
+
     private LMili() {}
 
     @NotNull
@@ -126,6 +130,7 @@ public final class LMili {
         CAPTURE_REF.set(null);
         I18N_REF.set(null);
         METRICS_REG.set(null);
+        COORDINATOR.set(null);
     }
 
     /**
@@ -257,6 +262,32 @@ public final class LMili {
     @NotNull
     public static fun.bm.mili.lmili.api.event.PluginEventBus eventBus() {
         return EVENT_BUS;
+    }
+
+    // ================== §18 中心协调器 API ==================
+
+    /**
+     * LMili 中心协调器（server-side install；plugin 端只读）。
+     *
+     * <p>协调器把 server 内部组件（调度器、OLinear IO、区块系统、观测面……）
+     * 纳入统一生命周期与统一事件总线。插件可借此：
+     * <ul>
+     *   <li>查询内部组件状态与健康度；</li>
+     *   <li>订阅内部生命周期与运行时事件（强类型）。</li>
+     * </ul>
+     *
+     * <p>未装配时返回 {@code null}；插件须做空值检查后降级。
+     *
+     * @return 中心协调器；未装配返回 {@code null}
+     */
+    @Nullable
+    public static Coordinator coordinator() {
+        return COORDINATOR.get();
+    }
+
+    /** server-side：装配中心协调器（幂等；由 LMili 运行时引导调用）。 */
+    public static void installCoordinator(@NotNull Coordinator coordinator) {
+        COORDINATOR.set(coordinator);
     }
 
     // ================== §11 P2-3 Plugin i18n 适配 API ==================

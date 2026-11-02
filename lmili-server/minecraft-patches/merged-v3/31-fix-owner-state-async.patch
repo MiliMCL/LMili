@@ -25,19 +25,19 @@ This patch fixes the issue by:
 3. Wrapping setOwner() and setOwnerReference() with thread checks that
    schedule updates on the tick thread when called asynchronously
 
-diff --git a/lmili-server/src/minecraft/java/net/minecraft/world/entity/TamableAnimal.java b/lmili-server/src/minecraft/java/net/minecraft/world/entity/TamableAnimal.java
+diff --git a/net/minecraft/world/entity/TamableAnimal.java b/net/minecraft/world/entity/TamableAnimal.java
 index 0000000000000000000000000000000000000000..0000000000000000000000000000000000000000 100644
---- a/lmili-server/src/minecraft/java/net/minecraft/world/entity/TamableAnimal.java
-+++ b/lmili-server/src/minecraft/java/net/minecraft/world/entity/TamableAnimal.java
-@@ -160,22 +160,52 @@
+--- a/net/minecraft/world/entity/TamableAnimal.java
++++ b/net/minecraft/world/entity/TamableAnimal.java
+@@ -160,23 +160,53 @@
          }
      }
-
+ 
      @Override
      public @Nullable EntityReference<LivingEntity> getOwnerReference() {
          return this.entityData.get(DATA_OWNERUUID_ID).orElse(null);
      }
-
+ 
 +    // Folia start - region threading - fix owner state async update
 +    @Override
 +    public @Nullable LivingEntity getOwner() {
@@ -65,7 +65,7 @@ index 0000000000000000000000000000000000000000..00000000000000000000000000000000
 +        }
 +        // Folia end - region threading - fix owner state async update
      }
-
+ 
      public void setOwnerReference(final @Nullable EntityReference<LivingEntity> owner) {
 -        this.entityData.set(DATA_OWNERUUID_ID, Optional.ofNullable(owner));
 +        // Folia start - region threading - fix owner state async update
@@ -78,11 +78,11 @@ index 0000000000000000000000000000000000000000..00000000000000000000000000000000
 +        }
 +        // Folia end - region threading - fix owner state async update
      }
-
+ 
      public void tame(final Player player) {
          this.setTame(true, true);
          this.setOwner(player);
          if (player instanceof ServerPlayer serverPlayer) {
              CriteriaTriggers.TAME_ANIMAL.trigger(serverPlayer, this);
 --
-2.39.2.windows.1
+ 2.39.2.windows.1

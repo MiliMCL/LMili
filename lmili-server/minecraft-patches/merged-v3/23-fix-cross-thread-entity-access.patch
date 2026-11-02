@@ -23,11 +23,11 @@ getBlockState() to avoid loading chunks from another thread. If any position is
 not owned by the current thread, that iteration is skipped, preventing the
 cross-thread access.
 
-diff --git a/lmili-server/src/minecraft/java/net/minecraft/world/level/block/RedStoneWireBlock.java b/lmili-server/src/minecraft/java/net/minecraft/world/level/block/RedStoneWireBlock.java
+diff --git a/net/minecraft/world/level/block/RedStoneWireBlock.java b/net/minecraft/world/level/block/RedStoneWireBlock.java
 index 0000000000000000000000000000000000000000..0000000000000000000000000000000000000000 100644
---- a/lmili-server/src/minecraft/java/net/minecraft/world/level/block/RedStoneWireBlock.java
-+++ b/lmili-server/src/minecraft/java/net/minecraft/world/level/block/RedStoneWireBlock.java
-@@ -217,19 +217,27 @@ public class RedStoneWireBlock extends Block {
+--- a/net/minecraft/world/level/block/RedStoneWireBlock.java
++++ b/net/minecraft/world/level/block/RedStoneWireBlock.java
+@@ -217,22 +217,30 @@ public class RedStoneWireBlock extends Block {
          for (Direction direction : Direction.Plane.HORIZONTAL) {
              BlockState currState; blockPos.setWithOffset(pos, direction); // Folia - block updates in unloaded chunks
              RedstoneSide value = state.getValue(PROPERTY_BY_DIRECTION.get(direction));
@@ -68,4 +68,4 @@ index 0000000000000000000000000000000000000000..00000000000000000000000000000000
          }
      }
 --
-2.39.2.windows.1
+ 2.39.2.windows.1

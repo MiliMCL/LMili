@@ -12,6 +12,12 @@ import java.util.concurrent.atomic.AtomicLongArray;
  * <p>
  * Rust-style optimization: uses AtomicLong running sum to avoid O(n) scan
  * on every TPS calculation, and ring buffer with modulo-free indexing.
+ *
+ * <p><b>数据源变更</b>：Folia 下 {@code Bukkit.getScheduler()} 已禁用
+ * （{@code CraftScheduler.handle()} 直接抛 {@code UnsupportedOperationException}），
+ * 旧的 {@code BukkitRunnable} 采样路径<b>永远无法工作</b>，导致本类恒定返回 20.0，
+ * 令整个控制面读到假 TPS。现改为读取 {@link RealTpsSampler} —— 由 Mili 调度器的
+ * 真实全局 tick 流驱动。
  */
 public final class TPSTracker {
     // Mili start - fix: TICK_HISTORY_SIZE must be power of 2 for mask-based ring buffer indexing (600 & 599 = 592, not 0)
@@ -27,27 +33,25 @@ public final class TPSTracker {
 
     private TPSTracker() {}
 
+    /**
+     * 旧版初始化入口（保留兼容）—— Folia 下<b>不再</b>注册 BukkitRunnable。
+     *
+     * <p>原实现会调用 {@code BukkitRunnable#runTaskTimer}，在 Folia 下必定抛
+     * {@link UnsupportedOperationException}，且由于没人调用它，真实 TPS 长期为假值 20.0。
+     * 现改为依赖 {@link RealTpsSampler}（由 Mili 调度器喂入真实 tick），本方法仅保留
+     * 签名兼容，不再做任何调度动作。
+     */
     public static void init(org.bukkit.plugin.Plugin plugin) {
-        new BukkitRunnable() {
-            @Override
-            public void run() {
-                long count = tickCount.getAndIncrement();
-                int idx = (int) (count & TICK_HISTORY_MASK);
-                long now = System.currentTimeMillis();
-                long old = ticks.getAndSet(idx, now);
-                if (old > 0) {
-                    runningSum.addAndGet(now - old);
-                }
-                // Mili start - fix: skip expensive calculateTPS(100) every tick;
-                // the 100-tick TPS is only 2 seconds of history, getTPS() already calls it on demand
-                currentTPS = Math.min(20.0, 1000.0 / Math.max(1.0, runningSum.get() / (double) Math.min(count, TICK_HISTORY_SIZE)));
-                // Mili end
-            }
-        }.runTaskTimer(plugin, 1L, 1L);
+        // Folia 下不可使用 Bukkit 全局调度器；真实 TPS 由 RealTpsSampler 提供。
+        // 保留此方法仅为兼容既有调用点（LagRemover）。
     }
 
     public static double getTPS() {
-        return currentTPS;
+        // Mili start - fix: read the real tick-driven sampler instead of the never-updated constant
+        final double real = RealTpsSampler.currentTps();
+        currentTPS = real;
+        return real;
+        // Mili end
     }
 
     public static double getTPS(int ticks) {
@@ -58,13 +62,14 @@ public final class TPSTracker {
         long count = tickCount.get();
         // Mili start - fix: use <= to correctly handle boundary when count equals requestedTicks
         if (count <= requestedTicks) {
-            return 20.0;
+            // 没有本地采样历史时回落到真实采样器
+            return RealTpsSampler.currentTps();
         }
         // Mili end
         int target = (int) (((count - 1) - requestedTicks) & TICK_HISTORY_MASK);
         long elapsed = System.currentTimeMillis() - ticks.get(target);
         if (elapsed <= 0) {
-            return 20.0;
+            return RealTpsSampler.currentTps();
         }
         return Math.min(20.0, requestedTicks / (elapsed / 1000.0));
     }

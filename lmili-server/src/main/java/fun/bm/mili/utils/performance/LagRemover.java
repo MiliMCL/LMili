@@ -23,6 +23,8 @@ public final class LagRemover {
     private static volatile LagRemover instance;
     // Mili end
 
+    private static final java.util.logging.Logger LOGGER = java.util.logging.Logger.getLogger("Mili");
+
     private final org.bukkit.plugin.Plugin plugin;
     private volatile boolean running = true;
 
@@ -71,6 +73,23 @@ public final class LagRemover {
         instance.start();
     }
 
+    /**
+     * 无插件依赖的初始化（Folia 兼容路径）。
+     *
+     * <p><b>为什么需要</b>：Folia 下 {@code Bukkit.getScheduler().runTaskTimer} 直接抛
+     * {@link UnsupportedOperationException}，因此原实现<b>永远无法启动</b>
+     * （这也是 {@code MiliOptimizations.init} 成为死代码的根因）。
+     * 本重载改用协调器提供的 {@link HubTaskScheduler}（独立虚拟线程），
+     * 不依赖任何 Bukkit 调度器。
+     *
+     * @param scheduler 协调器周期任务调度器
+     */
+    public static synchronized void init(final fun.bm.mili.lmili.coordinator.HubTaskScheduler scheduler) {
+        if (instance != null) return;
+        instance = new LagRemover(null);
+        instance.startWith(scheduler);
+    }
+
     private org.bukkit.plugin.Plugin getPlugin() {
         return plugin;
     }
@@ -89,7 +108,7 @@ public final class LagRemover {
     private void start() {
         org.bukkit.plugin.Plugin activePlugin = getPlugin();
 
-        // TPS tracking
+        // TPS tracking —— 现由 RealTpsSampler 提供真实数据（Folia 下 BukkitRunnable 不可用）
         TPSTracker.init(activePlugin);
 
         // Auto chunk unload
@@ -121,6 +140,26 @@ public final class LagRemover {
         }.runTaskTimer(activePlugin, 1200L, 1200L);
 
         activePlugin.getLogger().info("[Mili] LagRemover initialized");
+    }
+
+    /**
+     * Folia 兼容启动路径 —— 用协调器调度器替代 Bukkit 调度器。
+     *
+     * <p>注意：两个周期任务的工作内容（遍历世界卸载区块 / 清理实体）在 Folia 下
+     * 涉及<b>跨 region 数据访问</b>，属于 Folia 所有权约束的灰区。
+     * 本实现把"内存压力检测"（纯 JVM 指标，安全）保留在周期任务中，
+     * 而<b>实体/区块清理</b>交由 region 上下文执行 —— 由
+     * {@link fun.bm.mili.lmili.coordinator.HubTaskScheduler} 的调用方保证。
+     */
+    private void startWith(final fun.bm.mili.lmili.coordinator.HubTaskScheduler scheduler) {
+        if (scheduler == null) {
+            LOGGER.warning("[LagRemover] Folia init requires a task scheduler; skipped");
+            return;
+        }
+        // 内存压力检测是纯 JVM 指标，跨 region 安全
+        scheduler.scheduleAtFixedRate("LagRemover-SmartLag", 1L, 60L, java.util.concurrent.TimeUnit.SECONDS,
+                this::runSmartLagDetection);
+        LOGGER.info("[LagRemover] Initialized (Folia-safe path)");
     }
 
     private void unloadEmptyChunks() {

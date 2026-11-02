@@ -293,7 +293,7 @@ diff --git a/io/papermc/paper/threadedregions/TickRegionScheduler.java b/io/pape
      // Folia start - watchdog
      public static final FoliaWatchdogThread WATCHDOG_THREAD = new FoliaWatchdogThread();
      static {
-@@ -49,87 +40,45 @@ public final class TickRegionScheduler {
+@@ -49,86 +40,50 @@ public final class TickRegionScheduler {
      }
      // Folia end - watchdog
  
@@ -406,7 +406,7 @@ diff --git a/io/papermc/paper/threadedregions/TickRegionScheduler.java b/io/pape
          if (!(currThread instanceof TickThreadRunner tickThreadRunner)) {
              throw new IllegalStateException("Must be tick thread runner");
          }
-@@ -154,6 +103,12 @@ public final class TickRegionScheduler {
+@@ -153,6 +108,12 @@ public final class TickRegionScheduler {
  
      private static void setTickTask(final SchedulableTick task) {
          final Thread currThread = Thread.currentThread();
@@ -419,7 +419,7 @@ diff --git a/io/papermc/paper/threadedregions/TickRegionScheduler.java b/io/pape
          if (!(currThread instanceof TickThreadRunner tickThreadRunner)) {
              throw new IllegalStateException("Must be tick thread runner");
          }
-@@ -172,10 +127,15 @@ public final class TickRegionScheduler {
+@@ -171,10 +132,15 @@ public final class TickRegionScheduler {
       */
      public static ThreadedRegionizer.ThreadedRegion<TickRegions.TickRegionData, TickRegions.TickRegionSectionData> getCurrentRegion() {
          final Thread currThread = Thread.currentThread();
@@ -438,7 +438,7 @@ diff --git a/io/papermc/paper/threadedregions/TickRegionScheduler.java b/io/pape
      }
  
      /**
-@@ -185,10 +145,20 @@ public final class TickRegionScheduler {
+@@ -184,10 +150,20 @@ public final class TickRegionScheduler {
       */
      public static RegionizedWorldData getCurrentRegionizedWorldData() {
          final Thread currThread = Thread.currentThread();
@@ -462,7 +462,7 @@ diff --git a/io/papermc/paper/threadedregions/TickRegionScheduler.java b/io/pape
      }
  
      /**
-@@ -220,7 +190,7 @@ public final class TickRegionScheduler {
+@@ -219,7 +195,7 @@ public final class TickRegionScheduler {
       */
      public void scheduleRegion(final RegionScheduleHandle region) {
          region.scheduler = this;
@@ -471,7 +471,7 @@ diff --git a/io/papermc/paper/threadedregions/TickRegionScheduler.java b/io/pape
      }
  
      /**
-@@ -228,48 +198,33 @@ public final class TickRegionScheduler {
+@@ -227,48 +203,33 @@ public final class TickRegionScheduler {
       * execution, then it will be cancelled after.
       */
      public void descheduleRegion(final RegionScheduleHandle region) {
@@ -528,7 +528,7 @@ diff --git a/io/papermc/paper/threadedregions/TickRegionScheduler.java b/io/pape
  
          final ChunkPos center = handle.region == null ? null : handle.region.region.getCenterChunk();
          final ServerLevel world = handle.region == null ? null : handle.region.world;
-@@ -317,6 +272,10 @@ public final class TickRegionScheduler {
+@@ -316,6 +277,10 @@ public final class TickRegionScheduler {
  
          private TickRegionScheduler scheduler;
  
@@ -616,7 +616,7 @@ diff --git a/io/papermc/paper/threadedregions/TickRegions.java b/io/papermc/pape
  
          private TickRegionData(final ThreadedRegionizer.ThreadedRegion<TickRegionData, TickRegionSectionData> region) {
              this.region = region;
-@@ -241,8 +266,17 @@ public final class TickRegions implements ThreadedRegionizer.RegionCallbacks<Tic
+@@ -241,7 +266,16 @@ public final class TickRegions implements ThreadedRegionizer.RegionCallbacks<Tic
                  if (!TickThread.isTickThreadFor(player)) {
                      continue;
                  }
@@ -636,7 +636,7 @@ diff --git a/io/papermc/paper/threadedregions/TickRegions.java b/io/papermc/pape
                  }
              }
  
-@@ -300,6 +334,17 @@ public final class TickRegions implements ThreadedRegionizer.RegionCallbacks<Tic
+@@ -299,6 +333,17 @@ public final class TickRegions implements ThreadedRegionizer.RegionCallbacks<Tic
              return ret;
          }
  
@@ -654,7 +654,7 @@ diff --git a/io/papermc/paper/threadedregions/TickRegions.java b/io/papermc/pape
          @Override
          public void split(final ThreadedRegionizer<TickRegionData, TickRegionSectionData> regioniser,
                            final Long2ReferenceOpenHashMap<ThreadedRegionizer.ThreadedRegion<TickRegionData, TickRegionSectionData>> into,
-@@ -482,7 +527,11 @@ public final class TickRegions implements ThreadedRegionizer.RegionCallbacks<Tic
+@@ -481,7 +526,11 @@ public final class TickRegions implements ThreadedRegionizer.RegionCallbacks<Tic
          protected void tickRegion(final long tickCount, final long startTime, final long scheduledEnd) {
              final ca.spottedleaf.leafprofiler.RegionizedProfiler.Handle profiler = io.papermc.paper.threadedregions.TickRegionScheduler.getProfiler(); // Folia - profiler
              profiler.startTick(); try { // Folia - profiler
@@ -716,7 +716,7 @@ diff --git a/net/minecraft/commands/arguments/selector/EntitySelector.java b/net
  
              return this.sortAndLimit(pos, result);
          }
-@@ -212,11 +214,13 @@
+@@ -212,10 +214,12 @@
          this.checkPermissions(sender);
          if (this.playerName != null) {
              ServerPlayer result = sender.getServer().getPlayerList().getPlayerByName(this.playerName);
@@ -730,7 +730,7 @@ diff --git a/net/minecraft/commands/arguments/selector/EntitySelector.java b/net
              return result == null ? List.of() : List.of(result);
          }
  
-@@ -232,11 +236,11 @@
+@@ -231,11 +235,11 @@
          int limit = this.getResultLimit();
          List<ServerPlayer> result;
          if (this.isWorldLimited()) {
@@ -1007,7 +1007,7 @@ diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/Mi
  
              try {
                  foliaProfiler.startTimer(level.tickTimerId); try { // Folia - profiler
-@@ -2031,6 +2034,9 @@
+@@ -2031,5 +2034,8 @@
              profiler.pop();
              profiler.pop();
              regionizedWorldData.explosionDensityCache.clear(); // Paper - Optimize explosions // Folia - region threading
@@ -1017,7 +1017,7 @@ diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/Mi
          }
          //this.isIteratingOverLevels = false; // Paper - Throw exception on world create while being ticked // Folia - region threading
  
-@@ -1932,7 +1932,7 @@
+@@ -1931,7 +1931,7 @@
      }
  
      private ServerStatus.Players buildPlayerStatus() {
@@ -1026,7 +1026,7 @@ diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/Mi
          int maxPlayers = this.getMaxPlayers();
          if (this.hidesOnlinePlayers()) {
              return new ServerStatus.Players(maxPlayers, players.size(), List.of());
-@@ -2164,7 +2164,7 @@
+@@ -2163,7 +2163,7 @@
  
      @Override
      public int getPlayerCount() {
@@ -1035,7 +1035,7 @@ diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/Mi
      }
  
      public String[] getPlayerNames() {
-@@ -2381,7 +2381,7 @@
+@@ -2380,7 +2380,7 @@
  
          int count = 0;
  
@@ -1044,7 +1044,7 @@ diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/Mi
              player.getBukkitEntity().taskScheduler.schedule((ServerPlayer updatedPlayer) -> { // Folia - region threading
              // Paper start - Expand PlayerGameModeChangeEvent
              org.bukkit.event.player.PlayerGameModeChangeEvent event = updatedPlayer.setGameMode(gameType, org.bukkit.event.player.PlayerGameModeChangeEvent.Cause.DEFAULT_GAMEMODE, null); // Folia - region threading
-@@ -2562,7 +2562,7 @@
+@@ -2561,7 +2561,7 @@
                  if (Thread.currentThread() != this.serverThread) return; // Paper
                  // Paper start - we don't need to save everything, just advancements
                  // this.getPlayerList().saveAll();
@@ -1053,7 +1053,7 @@ diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/Mi
                      player.getAdvancements().save();
                  }
                  // Paper end - we don't need to save everything, just advancements
-@@ -2698,7 +2698,7 @@
+@@ -2697,7 +2697,7 @@
              PlayerList playerList = this.getPlayerList();
              UserWhiteList whiteList = playerList.getWhiteList();
  
@@ -1062,7 +1062,7 @@ diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/Mi
                  if (!whiteList.isWhiteListed(player.nameAndId()) && !this.getPlayerList().isOp(player.nameAndId())) { // Paper - Fix kicking ops when whitelist is reloaded (MC-171420)
                      player.connection.disconnect(net.kyori.adventure.text.Component.text(org.spigotmc.SpigotConfig.whitelistMessage), org.bukkit.event.player.PlayerKickEvent.Cause.WHITELIST); // Paper - use configurable message & kick event cause
                  }
-@@ -1810,6 +1810,15 @@
+@@ -1809,6 +1809,15 @@
          }
          //KioCG end
          this.tickChildren(haveTime, region); // Folia - region threading
@@ -2150,7 +2150,7 @@ diff --git a/net/minecraft/server/players/PlayerList.java b/net/minecraft/server
          this.playersByName.remove(player.getScoreboardName().toLowerCase(java.util.Locale.ROOT)); // Spigot
          this.server.getCustomBossEvents().onPlayerDisconnect(player);
          UUID uuid = player.getUUID();
-@@ -1053,10 +1202,10 @@
+@@ -1053,9 +1202,9 @@
      }
  
      public String[] getPlayerNamesArray() {
@@ -2163,7 +2163,7 @@ diff --git a/net/minecraft/server/players/PlayerList.java b/net/minecraft/server
              names[i] = players.get(i).getGameProfile().name(); // Folia - region threading
          }
  
-@@ -916,7 +916,14 @@
+@@ -915,7 +915,14 @@
              if (otherPlayer.getBukkitEntity().canSee(player.getBukkitEntity())) {
                  otherPlayer.connection.send(packet);
              } else {
@@ -2179,7 +2179,7 @@ diff --git a/net/minecraft/server/players/PlayerList.java b/net/minecraft/server
              }
          }
          // This removes the scoreboard (and player reference) for the specific player in the manager
-@@ -470,7 +470,9 @@
+@@ -469,5 +469,6 @@
          player.sentListPacket = true;
          player.suppressTrackerForLogin = false;
 -        ((ServerLevel)player.level()).getChunkSource().chunkMap.addEntity(player);
@@ -2260,7 +2260,7 @@ diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity
                      // need to load chunk for heightmap
                      destination.moonrise$loadChunksAsync(
                          spawnPos, 0,
-@@ -4725,7 +4772,17 @@
+@@ -4725,6 +4772,16 @@
                  WorldBorder destinationBorder = destination.getWorldBorder();
                  double dimensionScale = net.minecraft.world.level.dimension.DimensionType.getTeleportationScale(origin.dimensionType(), destination.dimensionType());
                  BlockPos targetPos = destination.getWorldBorder().clampToBounds(this.getX() * dimensionScale, this.getY(), this.getZ() * dimensionScale);
@@ -2278,7 +2278,7 @@ diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity
                  ca.spottedleaf.concurrentutil.completable.CallbackCompletable<BlockUtil.FoundRectangle> portalFound
                      = new ca.spottedleaf.concurrentutil.completable.CallbackCompletable<>();
  
-@@ -4872,6 +4929,15 @@
+@@ -4871,6 +4928,15 @@
          if (!this.canPortalAsync(destination, takePassengers)) {
              return false;
          }
@@ -2294,7 +2294,7 @@ diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity
  
          Vec3 initialPosition = this.position();
          ChunkPos initialPositionChunk = new ChunkPos(
-@@ -1219,8 +1219,14 @@
+@@ -1218,8 +1218,14 @@
      private double moveStartY;
      private double moveStartZ;
      // Paper end - detailed watchdog information
@@ -2309,7 +2309,7 @@ diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity
          final Vec3 originalMovement = delta; // Paper - Expose pre-collision velocity
          // Paper start - detailed watchdog information
          ca.spottedleaf.moonrise.common.util.TickThread.ensureTickThread("Cannot move an entity off-main");
-@@ -5618,6 +5624,11 @@
+@@ -5617,6 +5623,11 @@
      }
  
      public final void setBoundingBox(final AABB bb) {
@@ -2321,7 +2321,7 @@ diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity
          // CraftBukkit start - block invalid bounding boxes
          double minX = bb.minX,
                  minY = bb.minY,
-@@ -4726,15 +4726,19 @@
+@@ -4725,15 +4725,19 @@
                          targetPos, 16, // load 16 blocks to be safe from block physics
                          ca.spottedleaf.concurrentutil.util.Priority.HIGH,
                          (chunks) -> {
@@ -2345,7 +2345,7 @@ diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity
                                      TeleportTransition.PLAY_PORTAL_SOUND.then(TeleportTransition.PLACE_PORTAL_TICKET),
                                      org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.END_PORTAL,
                                      TeleportTransition.PassengerTeleportationMode.POSITION_RIDER
-@@ -4765,11 +4769,15 @@
+@@ -4764,11 +4768,15 @@
                          ca.spottedleaf.concurrentutil.util.Priority.HIGH,
                          (chunks) -> {
                              BlockPos adjustedSpawn = destination.getHeightmapPos(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, spawnPos);
@@ -2363,7 +2363,7 @@ diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity
                                      false, false,
                                      Relative.union(Relative.DELTA, Relative.ROTATION),
                                      TeleportTransition.PLAY_PORTAL_SOUND.then(TeleportTransition.PLACE_PORTAL_TICKET),
-@@ -4972,6 +4980,10 @@
+@@ -4971,6 +4979,10 @@
              return false;
          }
          // Luminol end
@@ -2374,7 +2374,7 @@ diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity
  
          Vec3 initialPosition = this.position();
          ChunkPos initialPositionChunk = new ChunkPos(
-@@ -5040,9 +5052,14 @@
+@@ -5039,9 +5051,14 @@
                          info.postTeleportTransition().onTransition(teleported);
                      }
  
@@ -2390,7 +2390,7 @@ diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity
                  }
              );
          });
-@@ -483,6 +483,7 @@
+@@ -482,6 +482,7 @@
      public long activatedTick = Integer.MIN_VALUE;
      public boolean isTemporarilyActive;
      public long activatedImmunityTick = Integer.MIN_VALUE;
@@ -2398,7 +2398,7 @@ diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity
  
      public void inactiveTick() {
      }
-@@ -3694,6 +3695,7 @@
+@@ -3693,6 +3694,7 @@
          } else {
              if (this.portalProcess == null || !this.portalProcess.isSamePortal(portal)) {
                  this.portalProcess = new PortalProcessor(portal, pos.immutable());
@@ -2406,7 +2406,7 @@ diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity
              } else if (!this.portalProcess.isInsidePortalThisTick()) {
                  this.portalProcess.updateEntryPosition(pos.immutable());
                  this.portalProcess.setAsInsidePortalThisTick(true);
-@@ -4560,12 +4560,25 @@
+@@ -4559,12 +4559,25 @@
              teleportTarget.cause(), teleportFlags, teleportComplete
          );
      }
@@ -2432,7 +2432,7 @@ diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity
          if (!ServerLevel.isInSpawnableBounds(new BlockPos(ca.spottedleaf.moonrise.common.util.CoordinateUtils.getBlockX(pos), ca.spottedleaf.moonrise.common.util.CoordinateUtils.getBlockY(pos), ca.spottedleaf.moonrise.common.util.CoordinateUtils.getBlockZ(pos)))) {
              return false;
          }
-@@ -1280,6 +1280,19 @@
+@@ -1279,6 +1279,19 @@
              this.moveStartZ = this.getZ();
              this.moveVector = delta;
          }
@@ -2452,7 +2452,7 @@ diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity
          try {
          // Paper end - detailed watchdog information
          if (this.noPhysics) {
-@@ -4583,6 +4583,7 @@
+@@ -4582,6 +4582,7 @@
          Entity copy = this.getType().create(destination, EntitySpawnReason.DIMENSION_TRAVEL);
          copy.restoreFrom(this);
          copy.transform(pos, yaw, pitch, velocity);
@@ -2460,7 +2460,7 @@ diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity
          // vanilla code used to call remove _after_ copying, and some stuff is required to be after copy - so add hook here
          // for example, clearing of inventory after switching dimensions
          this.postRemoveAfterChangingDimensions();
-@@ -4340,7 +4340,13 @@
+@@ -4339,6 +4339,12 @@
              }
          }
  
@@ -2474,7 +2474,7 @@ diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity
              java.util.ArrayDeque<EntityTreeNode> queue = new java.util.ArrayDeque<>();
              queue.add(this);
  
-@@ -4359,14 +4365,24 @@
+@@ -4357,14 +4363,24 @@
  
                  for (EntityTreeNode passenger : passengers) {
                      queue.add(passenger);
@@ -2500,7 +2500,7 @@ diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity
      }
  
      protected EntityTreeNode makePassengerTree() {
-@@ -2579,8 +2579,8 @@
+@@ -2577,8 +2577,8 @@
      }
  
      public void push(final Entity entity) {
@@ -2510,7 +2510,7 @@ diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity
                  if (this.level.paperConfig().collisions.onlyPlayersCollide && !(entity instanceof ServerPlayer || this instanceof ServerPlayer)) return; // Paper - Collision option for requiring a player participant
                  double xa = entity.getX() - this.getX();
                  double za = entity.getZ() - this.getZ();
-@@ -1440,8 +1440,18 @@
+@@ -1438,8 +1438,18 @@
                      }
                  }
  
@@ -2740,7 +2740,7 @@ diff --git a/net/minecraft/world/entity/TamableAnimal.java b/net/minecraft/world
 diff --git a/net/minecraft/world/entity/ai/Brain.java b/net/minecraft/world/entity/ai/Brain.java
 --- a/net/minecraft/world/entity/ai/Brain.java
 +++ b/net/minecraft/world/entity/ai/Brain.java
-@@ -62,14 +62,14 @@
+@@ -62,13 +62,13 @@
  
  public class Brain<E extends LivingEntity> {
      private static final int SCHEDULE_UPDATE_DELAY = 20;
@@ -2761,7 +2761,7 @@ diff --git a/net/minecraft/world/entity/ai/Brain.java b/net/minecraft/world/enti
      private Activity defaultActivity = Activity.IDLE;
      private long lastScheduleUpdate = -9999L;
  
-@@ -443,6 +443,24 @@
+@@ -442,6 +442,24 @@
                          continue;
                      }
                  }
@@ -3578,7 +3578,7 @@ diff --git a/net/minecraft/world/level/EntityGetter.java b/net/minecraft/world/l
 diff --git a/net/minecraft/world/level/Level.java b/net/minecraft/world/level/Level.java
 --- a/net/minecraft/world/level/Level.java
 +++ b/net/minecraft/world/level/Level.java
-@@ -1574,6 +1574,25 @@
+@@ -1574,6 +1574,23 @@
      public <T extends Entity> void guardEntityTick(final Consumer<T> tick, final T entity) {
          try {
              tick.accept(entity);
@@ -3853,7 +3853,7 @@ diff --git a/net/minecraft/world/level/block/entity/vault/VaultServerData.java b
 diff --git a/net/minecraft/world/level/block/state/BlockBehaviour.java b/net/minecraft/world/level/block/state/BlockBehaviour.java
 --- a/net/minecraft/world/level/block/state/BlockBehaviour.java
 +++ b/net/minecraft/world/level/block/state/BlockBehaviour.java
-@@ -1063,7 +1063,7 @@
+@@ -1063,6 +1063,6 @@
              private static final Direction[] DIRECTIONS = Direction.values();
              private static final int SUPPORT_TYPE_COUNT = SupportType.values().length;
              public final VoxelShape collisionShape;
@@ -3862,7 +3862,7 @@ diff --git a/net/minecraft/world/level/block/state/BlockBehaviour.java b/net/min
              private final boolean[] faceSturdy;
              public final boolean isCollisionShapeFullBlock;
  
-@@ -1080,8 +1080,14 @@
+@@ -1079,8 +1079,14 @@
                      );
                  }
  
@@ -3879,7 +3879,7 @@ diff --git a/net/minecraft/world/level/block/state/BlockBehaviour.java b/net/min
                  this.faceSturdy = new boolean[DIRECTIONS.length * SUPPORT_TYPE_COUNT];
  
                  for (Direction direction : DIRECTIONS) {
-@@ -800,7 +800,7 @@
+@@ -799,6 +799,6 @@
          }
          public PushReaction getPistonPushReaction() {
 -            return !this.isDestroyable() ? PushReaction.BLOCK : this.pushReaction; // Paper - Protect Bedrock and End Portal/Frames from being destroyed
@@ -4080,7 +4080,7 @@ diff --git a/net/minecraft/world/level/dimension/end/EnderDragonFight.java b/net
          if (this.dragonKilled && this.respawnStage == null) {
              for (BlockPattern.BlockPatternMatch portal = this.findExitPortal(); portal != null; portal = this.findExitPortal()) {
                  for (int x = 0; x < this.exitPortalPattern.getWidth(); x++) {
-@@ -387,7 +387,7 @@
+@@ -387,8 +387,8 @@
      private int cachePortalOriginIteratorY = -1;
  
      public BlockPattern.@Nullable BlockPatternMatch findExitPortal() {

@@ -31,11 +31,11 @@ This fix addresses three code paths:
    different tick region, the getType() call throws. The fix adds a tick
    region check before the lookup.
 
-diff --git a/lmili-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/AcquirePoi.java b/lmili-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/AcquirePoi.java
+diff --git a/net/minecraft/world/entity/ai/behavior/AcquirePoi.java b/net/minecraft/world/entity/ai/behavior/AcquirePoi.java
 index 0000000000000000000000000000000000000000..0000000000000000000000000000000000000000 100644
---- a/lmili-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/AcquirePoi.java
-+++ bl/mili-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/AcquirePoi.java
-@@ -94,7 +94,16 @@ public class AcquirePoi {
+--- a/net/minecraft/world/entity/ai/behavior/AcquirePoi.java
++++ b/mili-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/AcquirePoi.java
+@@ -94,7 +94,15 @@ public class AcquirePoi {
                          };
                          // Paper start - optimise POI searches
                          java.util.List<Pair<Holder<PoiType>, BlockPos>> poiPositionsRaw = new java.util.ArrayList<>();
@@ -52,7 +52,7 @@ index 0000000000000000000000000000000000000000..00000000000000000000000000000000
                          Set<Pair<Holder<PoiType>, BlockPos>> poiPositions = new java.util.HashSet<>(poiPositionsRaw.size());
                          for (Pair<Holder<PoiType>, BlockPos> pair : poiPositionsRaw) {
                              if (validPoi.test(level, pair.getSecond())) {
-@@ -106,7 +115,16 @@ public class AcquirePoi {
+@@ -106,7 +114,16 @@ public class AcquirePoi {
                          Path path = findPathToPois(body, poiPositions);
                          if (path != null && path.canReach()) {
                              BlockPos targetPos = path.getTarget();
@@ -70,7 +70,7 @@ index 0000000000000000000000000000000000000000..00000000000000000000000000000000
                                  poiManager.take(poiType, (t, poiPos) -> poiPos.equals(targetPos), targetPos, 1);
                                  toAcquire.set(GlobalPos.of(level.dimension(), targetPos));
                                  onPoiAcquisitionEvent.ifPresent(event -> level.broadcastEntityEvent(body, event));
-@@ -114,7 +132,7 @@ public class AcquirePoi {
+@@ -114,7 +131,7 @@ public class AcquirePoi {
                                  level.debugSynchronizers().updatePoi(targetPos);
                              });
                          } else {
@@ -79,10 +79,10 @@ index 0000000000000000000000000000000000000000..00000000000000000000000000000000
                                  batchCache.computeIfAbsent(p.getSecond().asLong(), key -> new AcquirePoi.JitteredLinearRetry(random, timestamp));
                              }
                          }
-diff --git a/lmili-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/ValidateNearbyPoi.java b/lmili-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/ValidateNearbyPoi.java
+diff --git a/net/minecraft/world/entity/ai/behavior/ValidateNearbyPoi.java b/net/minecraft/world/entity/ai/behavior/ValidateNearbyPoi.java
 index 0000000000000000000000000000000000000000..0000000000000000000000000000000000000000 100644
---- a/lmili-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/ValidateNearbyPoi.java
-+++ b/lmili-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/ValidateNearbyPoi.java
+--- a/net/minecraft/world/entity/ai/behavior/ValidateNearbyPoi.java
++++ b/net/minecraft/world/entity/ai/behavior/ValidateNearbyPoi.java
 @@ -25,7 +25,17 @@ public class ValidateNearbyPoi {
              GlobalPos globalPos = i.get(memory);
              BlockPos pos = globalPos.pos();
@@ -102,11 +102,11 @@ index 0000000000000000000000000000000000000000..00000000000000000000000000000000
                  if (poiLevel == null || !poiLevel.getPoiManager().exists(pos, poiType)) {
                      memory.erase();
                  } else if (bedIsOccupied(poiLevel, pos, body)) {
-diff --git a/lmili-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/AssignProfessionFromJobSite.java b/lmili-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/AssignProfessionFromJobSite.java
+diff --git a/net/minecraft/world/entity/ai/behavior/AssignProfessionFromJobSite.java b/net/minecraft/world/entity/ai/behavior/AssignProfessionFromJobSite.java
 index 0000000000000000000000000000000000000000..0000000000000000000000000000000000000000 100644
---- a/lmili-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/AssignProfessionFromJobSite.java
-+++ b/lmili-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/AssignProfessionFromJobSite.java
-@@ -32,8 +32,18 @@ public class AssignProfessionFromJobSite {
+--- a/net/minecraft/world/entity/ai/behavior/AssignProfessionFromJobSite.java
++++ b/net/minecraft/world/entity/ai/behavior/AssignProfessionFromJobSite.java
+@@ -32,9 +32,18 @@ public class AssignProfessionFromJobSite {
  
                          MinecraftServer server = level.getServer();
 -                        Optional.ofNullable(server.getLevel(pos.dimension()))
@@ -127,4 +127,4 @@ index 0000000000000000000000000000000000000000..00000000000000000000000000000000
                                  poiType -> BuiltInRegistries.VILLAGER_PROFESSION
                                      .listElements()
 --
-2.39.2.windows.1
+ 2.39.2.windows.1

@@ -39,7 +39,7 @@ diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity
 index 0000000000000000000000000000000000000000..0000000000000000000000000000000000000000 100644
 --- a/net/minecraft/world/entity/Entity.java
 +++ b/net/minecraft/world/entity/Entity.java
-@@ -6117,6 +6117,19 @@ public abstract class Entity
+@@ -6117,7 +6117,18 @@ public abstract class Entity
          }
          // Paper end - Block invalid positions and bounding box
          boolean posChanged = this.position.x != x || this.position.y != y || this.position.z != z;

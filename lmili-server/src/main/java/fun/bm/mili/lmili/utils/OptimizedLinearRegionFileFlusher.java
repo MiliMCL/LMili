@@ -322,11 +322,35 @@ public class OptimizedLinearRegionFileFlusher implements Runnable {
         synchronized (this) {
             this.inManagement.remove(fileToRemove);
         }
+        // Mili start - fix: keep the OLinear bridge in sync with the managed file set.
+        // Previously files were only added to the flusher's local set, so the bridge's
+        // file->regionId map stayed permanently empty and its onDispatch() always
+        // fail-opened — the whole priority / deferral feedback loop never engaged.
+        final FlusherObserver obs = this.observer;
+        if (obs != null && fileToRemove != null) {
+            try {
+                obs.onFileRemoved(fileToRemove);
+            } catch (Throwable t) {
+                logger.warn("FlusherObserver.onFileRemoved failed (ignored)", t);
+            }
+        }
+        // Mili end
     }
 
     public void addFile(OptimizedLinearRegionFile fileToAdd) {
         synchronized (this) {
             this.inManagement.add(fileToAdd);
         }
+        // Mili start - fix: register the file with the OLinear bridge as well, so the
+        // bridge can map it to a region and apply IO_PRESSURE deferral priorities.
+        final FlusherObserver obs = this.observer;
+        if (obs != null && fileToAdd != null) {
+            try {
+                obs.onFileAdded(fileToAdd);
+            } catch (Throwable t) {
+                logger.warn("FlusherObserver.onFileAdded failed (ignored)", t);
+            }
+        }
+        // Mili end
     }
 }

@@ -233,7 +233,7 @@ diff --git a/net/minecraft/world/entity/Mob.java b/net/minecraft/world/entity/Mo
 diff --git a/net/minecraft/world/level/NaturalSpawner.java b/net/minecraft/world/level/NaturalSpawner.java
 --- a/net/minecraft/world/level/NaturalSpawner.java
 +++ b/net/minecraft/world/level/NaturalSpawner.java
-@@ -125,7 +125,7 @@
+@@ -125,6 +125,6 @@
          return new NaturalSpawner.SpawnState(spawnableChunkCount, mobCounts, spawnPotential, localMobCapCalculator);
      }
  
@@ -242,7 +242,7 @@ diff --git a/net/minecraft/world/level/NaturalSpawner.java b/net/minecraft/world
          return chunk.getNoiseBiome(QuartPos.fromBlock(pos.getX()), QuartPos.fromBlock(pos.getY()), QuartPos.fromBlock(pos.getZ())).value();
      }
  
-@@ -633,7 +633,7 @@
+@@ -632,7 +632,7 @@
          private @Nullable EntityType<?> lastCheckedType;
          private double lastCharge;
  

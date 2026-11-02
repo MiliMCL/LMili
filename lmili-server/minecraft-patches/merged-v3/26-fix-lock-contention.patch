@@ -101,7 +101,7 @@ index 0000000000000000000000000000000000000000..00000000000000000000000000000000
                  intermediateTaskTime = this.intermediateTaskTime;
                  intermediateTaskTimeCPU = this.intermediateTaskTimeCPU;
                  this.intermediateTaskTime = 0L;
-@@ -602,10 +611,12 @@ public class TickRegionScheduler {
+@@ -602,11 +611,13 @@ public class TickRegionScheduler {
                  this.currentTickData = new TickTime(
                      lastTickStart, scheduledStart, tickStart, cpuStart,
                      TimeUtil.DEADLINE_NOT_SET, TimeUtil.DEADLINE_NOT_SET,
@@ -117,7 +117,7 @@ index 0000000000000000000000000000000000000000..00000000000000000000000000000000
  
              final FoliaWatchdogThread.RunningTick runningTick = new FoliaWatchdogThread.RunningTick(tickStart, this, Thread.currentThread()); // Folia - region threading
              WATCHDOG_THREAD.addTick(runningTick); // Folia - region threading
-@@ -649,12 +660,14 @@ public class TickRegionScheduler {
+@@ -650,13 +661,17 @@ public class TickRegionScheduler {
           * Only safe to call if this tick data matches the current ticking region.
           */
          protected void addTickTime(final TickTime time) {
@@ -138,7 +138,7 @@ index 0000000000000000000000000000000000000000..00000000000000000000000000000000
              }
          }
  
-@@ -663,7 +676,9 @@ public class TickRegionScheduler {
+@@ -665,9 +680,11 @@ public class TickRegionScheduler {
          private TickTime adjustCurrentTickData(final long tickEnd) {
              final TickTime currentTickData = this.currentTickData;
              if (currentTickData == null) {
@@ -151,7 +151,7 @@ index 0000000000000000000000000000000000000000..00000000000000000000000000000000
 +            final long cpuEnd = MEASURE_CPU_TIME && tickingThread != null ? THREAD_MX_BEAN.getThreadCpuTime(tickingThread.threadId()) : 0L;
  
              return new TickTime(
-@@ -677,28 +692,34 @@ public class TickRegionScheduler {
+@@ -681,30 +698,56 @@ public class TickRegionScheduler {
  
          public final TickData.TickReportData getTickReport5s(final long currTime) {
 -            synchronized (this) {
@@ -236,7 +236,7 @@ index 0000000000000000000000000000000000000000..00000000000000000000000000000000
  
      public FoliaWatchdogThread() {
          super("Folia Watchdog Thread");
-@@ -54,11 +56,10 @@ public final class FoliaWatchdogThread extends Thread {
+@@ -54,10 +56,9 @@ public final class FoliaWatchdogThread extends Thread {
  
              final List<RunningTick> ticks;
 -            synchronized (this.ticks) {
@@ -252,7 +252,7 @@ index 0000000000000000000000000000000000000000..00000000000000000000000000000000
  
              final long now = System.nanoTime();
  
-@@ -91,14 +92,12 @@ public final class FoliaWatchdogThread extends Thread {
+@@ -90,14 +91,12 @@ public final class FoliaWatchdogThread extends Thread {
      }
  
      public void addTick(final RunningTick tick) {
@@ -276,7 +276,7 @@ diff --git a/io/papermc/paper/threadedregions/RegionizedTaskQueue.java b/io/pape
 index 0000000000000000000000000000000000000000..0000000000000000000000000000000000000000 100644
 --- a/io/papermc/paper/threadedregions/RegionizedTaskQueue.java
 +++ b/io/papermc/paper/threadedregions/RegionizedTaskQueue.java
-@@ -20,6 +20,7 @@ import java.lang.invoke.VarHandle;
+@@ -20,5 +20,6 @@ import java.lang.invoke.VarHandle;
  import java.util.ArrayDeque;
  import java.util.Iterator;
  import java.util.concurrent.atomic.AtomicLong;
@@ -284,7 +284,7 @@ index 0000000000000000000000000000000000000000..00000000000000000000000000000000
  
  public final class RegionizedTaskQueue {
  
-@@ -320,7 +321,8 @@ public final class RegionizedTaskQueue {
+@@ -319,7 +320,8 @@ public final class RegionizedTaskQueue {
  
          private final RegionTaskQueueData queue;
  
@@ -294,7 +294,7 @@ index 0000000000000000000000000000000000000000..00000000000000000000000000000000
  
          private PrioritisedQueue(final RegionTaskQueueData queue) {
              this.queue = queue;
-@@ -328,12 +330,11 @@ public final class RegionizedTaskQueue {
+@@ -327,32 +329,31 @@ public final class RegionizedTaskQueue {
  
          public int getScheduledTasks() {
 -            synchronized (this) {
@@ -342,7 +342,7 @@ index 0000000000000000000000000000000000000000..00000000000000000000000000000000
                  mergeInto(target, this.queues);
              }
          }
-@@ -430,8 +436,8 @@ public final class RegionizedTaskQueue {
+@@ -449,11 +455,11 @@ public final class RegionizedTaskQueue {
          private Boolean tryPush(final ChunkBasedPriorityTask task) {
              final ArrayDeque<ChunkBasedPriorityTask>[] queues = this.queues;
              synchronized (this) {
@@ -355,7 +355,7 @@ index 0000000000000000000000000000000000000000..00000000000000000000000000000000
                      return Boolean.FALSE;
                  }
                  queues[priority.priority].addLast(task);
-@@ -449,7 +455,7 @@ public final class RegionizedTaskQueue {
+@@ -471,5 +477,5 @@ public final class RegionizedTaskQueue {
              ReferenceCountData referenceCounter = null;
              synchronized (this) {
 -                if (this.isDestroyed) {

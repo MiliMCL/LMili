@@ -260,6 +260,26 @@ public final class RuntimeBootstrap {
                     b.onSyncDispatched();
                 }
             }
+
+            // Mili start - fix: 转发文件增删钩子到桥。
+            // 此前文件只进入 flusher 的本地集合，桥的 file→key 映射始终为空，
+            // 导致 onDispatch 永远 fail-open —— IO_PRESSURE 下的优先级延期机制形同虚设。
+            @Override
+            public void onFileAdded(OptimizedLinearRegionFile file) {
+                final OLinearFlusherBridge b = bridgeOrNull();
+                if (b != null) {
+                    b.onFileAdded(file);
+                }
+            }
+
+            @Override
+            public void onFileRemoved(OptimizedLinearRegionFile file) {
+                final OLinearFlusherBridge b = bridgeOrNull();
+                if (b != null) {
+                    b.onFileRemoved(file);
+                }
+            }
+            // Mili end
         };
     }
 

@@ -58,7 +58,7 @@ index 0000000000000000000000000000000000000000..00000000000000000000000000000000
          RecipeDisplayEntry::craftingRequirements,
          RecipeDisplayEntry::new
      );
-@@ -27,4 +33,50 @@ public record RecipeDisplayEntry(
+@@ -27,8 +33,54 @@ public record RecipeDisplayEntry(
      public RecipeDisplayEntry(RecipeDisplayId id, RecipeDisplay display, OptionalInt group, RecipeBookCategory category, Optional<List<Ingredient>> craftingRequirements) {
          this.id = id;
          this.display = display;
@@ -136,7 +136,7 @@ diff --git a/net/minecraft/network/protocol/game/ClientboundRecipeBookAddPacket.
 index 0000000000000000000000000000000000000000..0000000000000000000000000000000000000000 100644
 --- a/net/minecraft/network/protocol/game/ClientboundRecipeBookAddPacket.java
 +++ b/net/minecraft/network/protocol/game/ClientboundRecipeBookAddPacket.java
-@@ -30,7 +30,12 @@ public record ClientboundRecipeBookAddPacket(List<Entry> entries, boolean replace
+@@ -30,7 +30,11 @@ public record ClientboundRecipeBookAddPacket(List<Entry> entries, boolean replace
          }
      }
  

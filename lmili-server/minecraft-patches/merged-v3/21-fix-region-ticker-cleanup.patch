@@ -19,10 +19,10 @@ scheduler to fully halt. Since the scheduler halt was already initiated
 regions are still in the process of halting when plugins are disabled,
 allowing plugin cleanup code to interact with the world.
 
-diff --git a/lmili-server/src/minecraft/java/io/papermc/paper/threadedregions/RegionShutdownThread.java b/lmili-server/src/minecraft/java/io/papermc/paper/threadedregions/RegionShutdownThread.java
+diff --git a/io/papermc/paper/threadedregions/RegionShutdownThread.java b/io/papermc/paper/threadedregions/RegionShutdownThread.java
 index f2208bcd..7b3c3a29 100644
---- a/lmili-server/src/minecraft/java/io/papermc/paper/threadedregions/RegionShutdownThread.java
-+++ b/lmili-server/src/minecraft/java/io/papermc/paper/threadedregions/RegionShutdownThread.java
+--- a/io/papermc/paper/threadedregions/RegionShutdownThread.java
++++ b/io/papermc/paper/threadedregions/RegionShutdownThread.java
 @@ -151,6 +151,13 @@ public final class RegionShutdownThread extends ca.spottedleaf.moonrise.common.u
  
      @Override
@@ -37,7 +37,7 @@ index f2208bcd..7b3c3a29 100644
          // await scheduler termination
          LOGGER.info("Awaiting scheduler termination for 60s...");
          if (TickRegions.getScheduler().halt(true, TimeUnit.SECONDS.toNanos(60L))) {
-@@ -159,8 +166,6 @@ public final class RegionShutdownThread extends ca.spottedleaf.moonrise.common.u
+@@ -159,10 +166,7 @@ public final class RegionShutdownThread extends ca.spottedleaf.moonrise.common.u
              LOGGER.warn("Scheduler did not terminate within 60s, proceeding with shutdown anyways");
              TickRegions.getScheduler().dumpAliveThreadTraces("Did not shut down in time");
          }
@@ -47,4 +47,4 @@ index f2208bcd..7b3c3a29 100644
          LOGGER.info("Halting chunk systems...");
          for (final ServerLevel world : MinecraftServer.getServer().getAllLevels()) {
 --
-2.39.2.windows.1
+ 2.39.2.windows.1

@@ -25,10 +25,10 @@ Additionally, the fix adds a tick region check in PathNavigationRegion.getBlockS
 to provide a second layer of defense for any code that accesses block states
 directly through the region during pathfinding.
 
-diff --git a/lmili-server/src/minecraft/java/net/minecraft/world/level/PathNavigationRegion.java b/lmili-server/src/minecraft/java/net/minecraft/world/level/PathNavigationRegion.java
+diff --git a/net/minecraft/world/level/PathNavigationRegion.java b/net/minecraft/world/level/PathNavigationRegion.java
 index 0000000000000000000000000000000000000000..0000000000000000000000000000000000000000 100644
---- a/lmili-server/src/minecraft/java/net/minecraft/world/level/PathNavigationRegion.java
-+++ b/lmili-server/src/minecraft/java/net/minecraft/world/level/PathNavigationRegion.java
+--- a/net/minecraft/world/level/PathNavigationRegion.java
++++ b/net/minecraft/world/level/PathNavigationRegion.java
 @@ -97,6 +97,14 @@ public class PathNavigationRegion implements CollisionGetter {
      @Nullable
      @Override
@@ -44,13 +44,13 @@ index 0000000000000000000000000000000000000000..00000000000000000000000000000000
          ChunkAccess chunk = getChunkIfLoaded(pos.getX() >> 4, pos.getZ() >> 4);
          return chunk == null ? null : chunk.getBlockState(pos);
      }
-diff --git a/lmili-server/src/minecraft/java/net/minecraft/world/level/pathfinder/PathfindingContext.java b/lmili-server/src/minecraft/java/net/minecraft/world/level/pathfinder/PathfindingContext.java
+diff --git a/net/minecraft/world/level/pathfinder/PathfindingContext.java b/net/minecraft/world/level/pathfinder/PathfindingContext.java
 index 0000000000000000000000000000000000000000..0000000000000000000000000000000000000000 100644
---- a/lmili-server/src/minecraft/java/net/minecraft/world/level/pathfinder/PathfindingContext.java
-+++ b/lmili-server/src/minecraft/java/net/minecraft/world/level/pathfinder/PathfindingContext.java
-@@ -24,9 +24,18 @@ public class PathfindingContext {
+--- a/net/minecraft/world/level/pathfinder/PathfindingContext.java
++++ b/net/minecraft/world/level/pathfinder/PathfindingContext.java
+@@ -24,10 +24,18 @@ public class PathfindingContext {
      }
-
+ 
      public PathType getPathTypeFromState(final int x, final int y, int z) {
          BlockPos pos = this.mutablePos.set(x, y, z);
 -        return this.cache == null ? WalkNodeEvaluator.getPathTypeFromState(this.level, pos) : this.cache.getOrCompute(this.level, pos);
@@ -65,7 +65,7 @@ index 0000000000000000000000000000000000000000..00000000000000000000000000000000
 +        // Folia end - fix entity AI out of region block access
 +        return this.cache == null ? WalkNodeEvaluator.getPathTypeFromState(this.level, pos) : this.cache.getOrCompute(this.level, pos);
      }
-
+ 
      public BlockState getBlockState(final BlockPos pos) {
 --
-2.39.2.windows.1
+ 2.39.2.windows.1

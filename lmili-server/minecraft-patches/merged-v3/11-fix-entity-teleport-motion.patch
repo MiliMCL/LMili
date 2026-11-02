@@ -27,7 +27,7 @@ diff --git a/io/papermc/paper/threadedregions/TeleportUtils.java b/io/papermc/pa
 index 0000000000000000000000000000000000000000..0000000000000000000000000000000000000000 100644
 --- a/io/papermc/paper/threadedregions/TeleportUtils.java
 +++ b/io/papermc/paper/threadedregions/TeleportUtils.java
-@@ -40,9 +40,14 @@ public final class TeleportUtils
+@@ -40,10 +40,16 @@ public final class TeleportUtils
                              }
                              return;
                          }
@@ -50,7 +50,7 @@ diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity
 index 0000000000000000000000000000000000000000..0000000000000000000000000000000000000000 100644
 --- a/net/minecraft/world/entity/Entity.java
 +++ b/net/minecraft/world/entity/Entity.java
-@@ -4450,7 +4450,12 @@ public abstract class Entity
+@@ -4450,9 +4450,14 @@ public abstract class Entity
          if (pitch != null) {
              this.setXRot(pitch.floatValue());
          }

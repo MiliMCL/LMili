@@ -32,11 +32,11 @@ blocked by the transfer cooldown. The cooldown exists to prevent excessive
 inter-inventory transfers per tick, but sucking in items from the ground is
 a player-expected behavior that should always work.
 
-diff --git a/lmili-server/src/minecraft/java/net/minecraft/world/level/block/entity/HopperBlockEntity.java b/lmili-server/src/minecraft/java/net/minecraft/world/level/block/entity/HopperBlockEntity.java
+diff --git a/net/minecraft/world/level/block/entity/HopperBlockEntity.java b/net/minecraft/world/level/block/entity/HopperBlockEntity.java
 index 0000000000000000000000000000000000000000..0000000000000000000000000000000000000000 100644
---- a/lmili-server/src/minecraft/java/net/minecraft/world/level/block/entity/HopperBlockEntity.java
-+++ b/lmili-server/src/minecraft/java/net/minecraft/world/level/block/entity/HopperBlockEntity.java
-@@ -781,7 +781,16 @@ public class HopperBlockEntity extends RandomizableContainerBlockEntity implemen
+--- a/net/minecraft/world/level/block/entity/HopperBlockEntity.java
++++ b/net/minecraft/world/level/block/entity/HopperBlockEntity.java
+@@ -781,7 +781,15 @@ public class HopperBlockEntity extends RandomizableContainerBlockEntity implemen
              && !itemEntity.getItem().isEmpty()
              && entity.getBoundingBox().move(-pos.getX(), -pos.getY(), -pos.getZ()).intersects(hopper.getSuckAabb())) {
 -            tryMoveItems(level, pos, blockState, hopper, () -> addItem(hopper, itemEntity));
@@ -53,4 +53,4 @@ index 0000000000000000000000000000000000000000..00000000000000000000000000000000
          }
      }
 --
-2.39.2.windows.1
+ 2.39.2.windows.1

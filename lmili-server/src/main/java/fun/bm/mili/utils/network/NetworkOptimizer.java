@@ -62,9 +62,59 @@ public class NetworkOptimizer {
         );
     }
 
+    /**
+     * Folia 兼容初始化 —— 不依赖 Bukkit 调度器，也不依赖 Bukkit 插件。
+     *
+     * <p><b>为什么原实现不可用</b>：
+     * <ol>
+     *   <li>{@code JavaPlugin.getProvidingPlugin(NetworkOptimizer.class)} ——
+     *       在服务端核心里该类不属于任何插件的 classloader，必然抛
+     *       {@link IllegalStateException}；</li>
+     *   <li>{@code Bukkit.getScheduler().runTaskTimer(...)} ——
+     *       Folia 下 {@code CraftScheduler.handle()} 直接抛
+     *       {@link UnsupportedOperationException}。</li>
+     * </ol>
+     *
+     * <p>本重载改用协调器的周期任务调度器（独立虚拟线程）。任务体只做
+     * <b>每玩家包计数与自适应压缩</b>的纯统计工作，不触碰 region 拥有的数据。
+     *
+     * @param scheduler 协调器周期任务调度器
+     */
+    public static void init(final fun.bm.mili.lmili.coordinator.HubTaskScheduler scheduler) {
+        if (!NetworkOptimizerConfig.enabled) return;
+        if (scheduler == null) {
+            Bukkit.getLogger().warning("[Mili Network] Scheduler unavailable; network optimizer not started");
+            return;
+        }
+        Bukkit.getLogger().info("[Mili Network] Network optimizer enabled (Folia-safe path)");
+        scheduler.scheduleAtFixedRate("NetworkOptimizer-Tick", 1L, 1L, java.util.concurrent.TimeUnit.SECONDS,
+                () -> onServerTick(getServerTickSafe()));
+    }
+
     private static long getServerTick() {
         return org.bukkit.Bukkit.getCurrentTick();
     }
+
+    /**
+     * 获取服务器 tick 计数（Folia 安全）。
+     *
+     * <p>{@code Bukkit.getCurrentTick()} 在 Folia 下要求调用方处于 region tick 线程，
+     * 否则 {@code RegionizedServer.getCurrentTick()} 抛 {@link IllegalStateException}。
+     * 协调器的周期任务运行在独立虚拟线程上，因此必须走降级路径。
+     *
+     * @return 当前 tick；不可用时回落到本地单调计数器
+     */
+    private static long getServerTickSafe() {
+        try {
+            return org.bukkit.Bukkit.getCurrentTick();
+        } catch (Throwable t) {
+            // 非 region 线程：使用本地单调计数（仅用于速率统计，不参与游戏逻辑）
+            return LOCAL_TICK_FALLBACK.incrementAndGet();
+        }
+    }
+
+    /** Folia 下非 region 线程的 tick 计数降级值 */
+    private static final AtomicLong LOCAL_TICK_FALLBACK = new AtomicLong(0L);
 
     /**
      * Check if an entity track packet should be throttled.

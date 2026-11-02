@@ -112,11 +112,20 @@ public final class PluginLifecycleBus {
 
     // ---- 内部触发（server-side LMili 内部调用） ----
 
-    /** 内部 API：trigger onRegistered。listener 异常被 §6.2 静默捕获。 */
+    /**
+     * 生命周期总线日志 —— listener 异常必须<b>可见</b>。
+     *
+     * <p>此前四个 fire* 方法都完全静默吞掉异常：插件的回调崩溃时既不影响
+     * 其它订阅者（这是对的），也<b>没有任何日志</b>（这是错的）——
+     * 线上排查时完全看不到线索。现在统一以 WARN 记录。
+     */
+    private static final org.slf4j.Logger LOGGER = org.slf4j.LoggerFactory.getLogger(PluginLifecycleBus.class);
+
+    /** 内部 API：trigger onRegistered。listener 异常被隔离并记入日志。 */
     public void fireRegistered(@NotNull PluginIdentity identity) {
         for (Subscription s : subscriptions) {
             try { s.listener.onRegistered(identity); }
-            catch (Throwable t) { /* §6.2 fail-safe */ }
+            catch (Throwable t) { LOGGER.warn("[PluginLifecycleBus] onRegistered listener failed", t); }
         }
     }
 
@@ -124,7 +133,7 @@ public final class PluginLifecycleBus {
     public void fireUnregistered(@NotNull PluginId id) {
         for (Subscription s : subscriptions) {
             try { s.listener.onUnregistered(id); }
-            catch (Throwable t) { /* §6.2 fail-safe */ }
+            catch (Throwable t) { LOGGER.warn("[PluginLifecycleBus] onUnregistered listener failed", t); }
         }
     }
 
@@ -132,7 +141,7 @@ public final class PluginLifecycleBus {
     public void fireStatusChange(@NotNull PluginIdentity identity, PluginStatus previousStatus) {
         for (Subscription s : subscriptions) {
             try { s.listener.onStatusChange(identity, previousStatus); }
-            catch (Throwable t) { /* §6.2 fail-safe */ }
+            catch (Throwable t) { LOGGER.warn("[PluginLifecycleBus] onStatusChange listener failed", t); }
         }
     }
 
@@ -140,7 +149,7 @@ public final class PluginLifecycleBus {
     public void fireConflict(@NotNull fun.bm.mili.lmili.api.identity.conflict.PluginIdentityConflict c) {
         for (Subscription s : subscriptions) {
             try { s.listener.onConflict(c); }
-            catch (Throwable t) { /* §6.2 fail-safe */ }
+            catch (Throwable t) { LOGGER.warn("[PluginLifecycleBus] onConflict listener failed", t); }
         }
     }
 }

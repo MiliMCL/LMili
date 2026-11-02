@@ -186,7 +186,7 @@ diff --git a/io/papermc/paper/threadedregions/commands/CommandServerHealth.java 
  
      public CommandServerHealth() {
          super("tps");
-@@ -57,32 +81,34 @@ public final class CommandServerHealth extends Command {
+@@ -57,31 +81,33 @@ public final class CommandServerHealth extends Command {
      private static Component formatRegionInfo(final String prefix, final double util, final double mspt, final double tps,
                                                final boolean newline) {
          return Component.text()
@@ -238,7 +238,7 @@ diff --git a/io/papermc/paper/threadedregions/commands/CommandServerHealth.java 
              return true;
          }
  
-@@ -93,8 +119,8 @@ public final class CommandServerHealth extends Command {
+@@ -92,8 +118,8 @@ public final class CommandServerHealth extends Command {
  
          final ServerLevel world = region.regioniser.world;
          final ChunkPos chunkCenter = region.getCenterChunk();
@@ -249,7 +249,7 @@ diff --git a/io/papermc/paper/threadedregions/commands/CommandServerHealth.java 
  
          final double util15s = report15s.utilisation();
          final double tps15s = report15s.tpsData().segmentAll().average();
-@@ -104,25 +130,17 @@ public final class CommandServerHealth extends Command {
+@@ -103,24 +129,16 @@ public final class CommandServerHealth extends Command {
          final double tps1m = report1m.tpsData().segmentAll().average();
          final double mspt1m = report1m.timePerTickData().segmentAll().average() / 1.0E6;
  
@@ -284,7 +284,7 @@ diff --git a/io/papermc/paper/threadedregions/commands/CommandServerHealth.java 
  
          sender.sendMessage(line);
  
-@@ -137,19 +155,21 @@ public final class CommandServerHealth extends Command {
+@@ -135,19 +153,21 @@ public final class CommandServerHealth extends Command {
              try {
                  lowestRegionsCount = Integer.parseInt(args[1]);
              } catch (final NumberFormatException ex) {
@@ -308,7 +308,7 @@ diff --git a/io/papermc/paper/threadedregions/commands/CommandServerHealth.java 
          final double minTps;
          final double medianTps;
          final double maxTps;
-@@ -162,6 +182,19 @@ public final class CommandServerHealth extends Command {
+@@ -160,6 +180,19 @@ public final class CommandServerHealth extends Command {
          final long currTime = System.nanoTime();
          final TickData.TickReportData globalTickReport = RegionizedServer.getGlobalTickData().getTickReport15s(currTime);
  
@@ -328,7 +328,7 @@ diff --git a/io/papermc/paper/threadedregions/commands/CommandServerHealth.java 
          for (final ThreadedRegionizer.ThreadedRegion<TickRegions.TickRegionData, TickRegions.TickRegionSectionData> region : regions) {
              final TickData.TickReportData report = region.getData().getRegionSchedulingHandle().getTickReport15s(currTime);
              tpsByRegion.add(report == null ? 20.0 : report.tpsData().segmentAll().average());
-@@ -169,148 +202,209 @@ public final class CommandServerHealth extends Command {
+@@ -167,148 +200,209 @@ public final class CommandServerHealth extends Command {
              totalUtil += (report == null ? 0.0 : report.utilisation());
          }
  
@@ -625,7 +625,7 @@ diff --git a/io/papermc/paper/threadedregions/commands/CommandServerHealth.java 
          );
  
          return true;
-@@ -331,13 +425,13 @@ public final class CommandServerHealth extends Command {
+@@ -329,13 +423,13 @@ public final class CommandServerHealth extends Command {
              }
              case "region": {
                  if (!(sender instanceof Entity)) {
@@ -641,7 +641,7 @@ diff --git a/io/papermc/paper/threadedregions/commands/CommandServerHealth.java 
                  return true;
              }
          }
-@@ -360,4 +454,44 @@ public final class CommandServerHealth extends Command {
+@@ -358,5 +452,45 @@ public final class CommandServerHealth extends Command {
          }
          return new ArrayList<>();
      }
@@ -688,7 +688,7 @@ diff --git a/io/papermc/paper/threadedregions/commands/CommandServerHealth.java 
 +        return DANGER;
 +    }
 +}
-
+ 
 
 diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/MinecraftServer.java
 --- a/net/minecraft/server/MinecraftServer.java
@@ -840,7 +840,7 @@ diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/
          try {
              // Folia - region threading
              // Paper end - log detailed entity tick information
-@@ -1517,6 +1519,7 @@
+@@ -1517,5 +1519,6 @@
          } finally {
              // Folia - region threading
          }
@@ -848,7 +848,7 @@ diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/
          // Paper end - log detailed entity tick information
      }
  
-@@ -1529,6 +1532,8 @@
+@@ -1528,6 +1531,8 @@
              final int timerId = isActive ? entity.getType().tickTimerId : entity.getType().inactiveTickTimerId;
              final ca.spottedleaf.leafprofiler.RegionizedProfiler.Handle foliaProfiler = io.papermc.paper.threadedregions.TickRegionScheduler.getProfiler();
              foliaProfiler.startTimer(timerId);
@@ -857,7 +857,7 @@ diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/
              try {
                  // Folia end - profiler
              entity.setOldPosAndRot();
-@@ -1565,6 +1570,7 @@
+@@ -1564,6 +1569,7 @@
                  this.tickPassenger(entity, passenger, isActive); // Paper - EAR 2
              }
              } finally { foliaProfiler.stopTimer(timerId); } // Folia - profiler

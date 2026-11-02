@@ -32,9 +32,10 @@ import java.util.function.Consumer;
  *
  * <h2>不变量</h2>
  * <ul>
- *   <li>topic 名 + PluginId 组合唯一（同一 plugin 不能订阅同一 topic 两次）。</li>
+ *   <li>topic 名 + PluginId + 事件类型组合唯一（同一 plugin 重复订阅同一 topic 与类型是
+ *       <b>幂等</b>的，不会重复回调）。</li>
  *   <li>事件类型必须强类型（{@link Class} 参数），避免反序列化歧义。</li>
- *   <li>listener 异常被 §6.2 静默捕获，不影响其他 listener。</li>
+ *   <li>listener 异常被隔离并<b>记入日志</b>（WARN），不影响其他 listener，也不影响发布者。</li>
  *   <li>事件传递是<b>同步</b>（publish 触发所有 listener 后返回）；如需异步，把它扔到 executor。</li>
  * </ul>
  */
@@ -59,10 +60,17 @@ public final class PluginEventBus {
     /** topic → 所有订阅者 */
     private final Map<String, List<Sub>> subscriptions = new ConcurrentHashMap<>();
 
+    /** 插件侧事件总线日志（listener 异常必须可见 —— 静默吞掉会让插件崩溃无法排查） */
+    private static final org.slf4j.Logger LOGGER = org.slf4j.LoggerFactory.getLogger(PluginEventBus.class);
+
     public PluginEventBus() {}
 
     /**
      * 订阅某 topic + 事件类型。
+     *
+     * <p><b>去重语义</b>：同一 {@code (subscriber, topic, type)} 组合只保留<b>一个</b>监听器
+     * —— 重复订阅是<b>幂等</b>的（与本类 javadoc 声明的不变量一致，此前实现并未去重，
+     * 会导致同一回调被触发多次）。
      *
      * @param subscriber 订阅者 PluginId（用于解订追踪）
      * @param topic      主题名（如 {@code "player.coin-changed"}）
@@ -74,8 +82,16 @@ public final class PluginEventBus {
         if (subscriber == null || topic == null || type == null || listener == null) {
             throw new IllegalArgumentException("null argument");
         }
-        subscriptions.computeIfAbsent(topic, k -> new CopyOnWriteArrayList<>())
-                     .add(new Sub(subscriber, topic, type, listener));
+        final List<Sub> subs = this.subscriptions.computeIfAbsent(topic, k -> new CopyOnWriteArrayList<>());
+        synchronized (subs) {
+            for (final Sub existing : subs) {
+                if (existing.subscriber.equals(subscriber) && existing.type.equals(type)) {
+                    // 已订阅同一 topic + 同一类型：保持幂等，不重复注册
+                    return;
+                }
+            }
+            subs.add(new Sub(subscriber, topic, type, listener));
+        }
     }
 
     /**
@@ -111,7 +127,11 @@ public final class PluginEventBus {
     }
 
     /**
-     * 发布事件。同步触发所有匹配 topic + type 的 listener；listener 抛异常被 §6.2 静默。
+     * 发布事件。同步触发所有匹配 topic + type 的 listener；listener 抛异常被隔离并<b>记入日志</b>。
+     *
+     * <p>此前异常被完全静默吞掉 —— 插件的回调崩溃时没有任何线索可查，
+     * 线上排查极为困难。现在异常会以 WARN 级别记录（含 topic / 订阅者 / 异常），
+     * 但仍<b>不影响</b>其它 listener 与发布者。
      *
      * @return 被通知的 listener 数量
      */
@@ -129,7 +149,9 @@ public final class PluginEventBus {
                 ((EventListener) s.listener).onEvent(event);
                 notified++;
             } catch (Throwable t) {
-                // §6.2 fail-safe
+                // 隔离 + 记录：插件回调崩溃必须可见，但不能影响其它订阅者
+                LOGGER.warn("[PluginEventBus] Listener for topic '{}' (subscriber={}) threw",
+                        topic, s.subscriber, t);
             }
         }
         return notified;

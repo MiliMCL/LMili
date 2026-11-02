@@ -49,6 +49,60 @@ public final class OLinearFlusherBridge implements IOStateProbe, FlusherObserver
         this.fileRegions.entrySet().removeIf(e -> e.getValue() != null && e.getValue() == regionId);
     }
 
+    // ================= 文件注册钩子（FlusherObserver） =================
+
+    /**
+     * 受管文件加入 —— 建立 file→regionId 映射，使优先级/延期机制真正生效。
+     *
+     * <p><b>修复的核心缺陷</b>：此前文件只进入 flusher 的本地集合，
+     * 桥的 {@link #fileRegions} 永远为空 ⇒ {@link #onDispatch} 永远 fail-open ⇒
+     * "IO_PRESSURE 下按优先级延期 flush" 的反馈环从未生效。
+     *
+     * <p><b>regionId 推导</b>：region 文件覆盖 32×32 区块（{@code REGION_SHIFT = 5}），
+     * 与 Folia 的 region id 不是同一坐标系 —— 因此这里用文件自身的<b>稳定标识</b>
+     * （master 文件路径的哈希）作为键，保证同一文件在生命周期内映射稳定，
+     * 且 region 销毁时能按同一键精确清理。
+     */
+    @Override
+    public void onFileAdded(final OptimizedLinearRegionFile file) {
+        if (file == null) {
+            return;
+        }
+        final long key = stableFileKey(file);
+        this.fileRegions.put(file, key);
+        // 新文件默认按 NORMAL 优先级进入；后续可由 IOController.setFlushPriority 覆盖
+        this.priorities.putIfAbsent(key, FlushPriority.NORMAL);
+    }
+
+    /**
+     * 受管文件移除 —— 清理映射，避免残留（region 文件会随世界卸载而关闭）。
+     */
+    @Override
+    public void onFileRemoved(final OptimizedLinearRegionFile file) {
+        if (file == null) {
+            return;
+        }
+        final Long key = this.fileRegions.remove(file);
+        if (key != null) {
+            this.priorities.remove(key);
+            this.pending.remove(key);
+        }
+    }
+
+    /**
+     * 文件稳定键 —— 由 master 文件路径派生，与 Folia region id 无关。
+     *
+     * <p>用路径字符串的哈希而非 {@code hashCode()}（后者受对象身份影响，不稳定）。
+     */
+    private static long stableFileKey(final OptimizedLinearRegionFile file) {
+        try {
+            final String path = file.getMasterFilePathString();
+            return path == null ? System.identityHashCode(file) : path.hashCode() & 0x7FFFFFFFFFFFFFFFL;
+        } catch (Throwable t) {
+            return System.identityHashCode(file) & 0x7FFFFFFFFFFFFFFFL;
+        }
+    }
+
     // ---- 文件 ↔ regionId 映射（观察者回调只有 file 句柄）----
     private final ConcurrentHashMap<OptimizedLinearRegionFile, Long> fileRegions = new ConcurrentHashMap<>();
 
@@ -95,23 +149,64 @@ public final class OLinearFlusherBridge implements IOStateProbe, FlusherObserver
     /**
      * sync 派发前回调：IO_PRESSURE 下 LOW/DEFERRED（经全局策略映射后）暂缓派发。
      * 返回 false 时 flusher 会 clearBeingSynced()，下周期可重估 —— 数据不丢失。
+     *
+     * <p><b>优先级来源</b>：优先取该文件被显式指定的优先级（{@link #setPriority}）；
+     * 未指定时按<b>脏龄</b>动态推导 —— 距上次 sync 越久越该优先落盘，
+     * 刚写过的文件可以安全延后。这是 OLinear 优先级最本质的输入，
+     * 让 IO_PRESSURE 下的延期决策<b>真正有区分度</b>
+     * （此前所有文件都是 NORMAL，映射后仍不低于 LOW，延期机制形同虚设）。
      */
     @Override
     public boolean onDispatch(OptimizedLinearRegionFile file) {
         if (!ioPressure) {
             return true;
         }
-        final Long regionId = fileRegions.get(file);
-        if (regionId == null) {
-            return true; // 未注册文件（旧路径直接 addFile）：不干预，fail-open
+        final Long key = fileRegions.get(file);
+        if (key == null) {
+            return true; // 未注册文件：fail-open，不干预
         }
-        final FlushPriority p = priorityOf(regionId);
+        final FlushPriority p = effectivePriority(file, key);
         if (globalPolicy.shouldDefer(p, true)) {
-            pending.add(regionId);
+            pending.add(key);
             deferredSyncs.increment();
             return false;
         }
         return true;
+    }
+
+    /**
+     * 计算文件的有效 flush 优先级。
+     *
+     * <p>显式优先级（{@link #setPriority}）优先；否则按脏龄推导：
+     * <ul>
+     *   <li>距上次 sync ≥ 60s → HIGH（数据陈旧，优先落盘）；</li>
+     *   <li>≥ 15s → NORMAL；</li>
+     *   <li>&lt; 15s → LOW（刚写过，IO 紧张时可延后）。</li>
+     * </ul>
+     */
+    private FlushPriority effectivePriority(final OptimizedLinearRegionFile file, final long key) {
+        final FlushPriority explicit = this.priorities.get(key);
+        if (explicit != null && explicit != FlushPriority.NORMAL) {
+            return explicit;
+        }
+        try {
+            final long lastSynced = file.getLastSynced();
+            final long lastWritten = file.getLastWritten();
+            // 尚未发生过写入 ⇒ 无脏数据，无需延期
+            if (lastWritten <= lastSynced) {
+                return FlushPriority.HIGH;
+            }
+            final long ageMillis = (System.nanoTime() - lastSynced) / 1_000_000L;
+            if (ageMillis >= 60_000L) {
+                return FlushPriority.HIGH;
+            }
+            if (ageMillis >= 15_000L) {
+                return FlushPriority.NORMAL;
+            }
+            return FlushPriority.LOW;
+        } catch (Throwable t) {
+            return explicit != null ? explicit : FlushPriority.NORMAL;
+        }
     }
 
     /** sync 完成回调（成功/失败都调用；IO worker 线程） */
@@ -124,9 +219,9 @@ public final class OLinearFlusherBridge implements IOStateProbe, FlusherObserver
         }
         activeSyncs.decrement();
         latencyHistogram.record(nanos);
-        final Long regionId = fileRegions.get(file);
-        if (regionId != null) {
-            pending.remove(regionId);
+        final Long key = fileRegions.get(file);
+        if (key != null) {
+            pending.remove(key);
         }
         if (!success) {
             LOGGER.warn("[OLinearFlusherBridge] sync failed for {}", file);
@@ -191,6 +286,22 @@ public final class OLinearFlusherBridge implements IOStateProbe, FlusherObserver
 
     // ================= 控制器接口（仅 IOController/PolicyController 调用） =================
 
+    /**
+     * 设置某 region 的 flush 优先级。
+     *
+     * <p><b>键空间说明</b>：region 文件覆盖 32×32 区块，与 Folia region id
+     * <b>不在同一坐标系</b>。因此这里的键有两种语义：
+     * <ul>
+     *   <li><b>文件稳定键</b>（{@link #onFileAdded} 建立的）—— 由
+     *       {@link #registerFile} 或文件自身路径派生，是 OLinear 内部的天然粒度；</li>
+     *   <li><b>Folia region id</b> —— 策略层（{@code PolicyController}）下发的键。</li>
+     * </ul>
+     * 两者写入同一张表；{@link #effectivePriority} 优先取<b>显式</b>设置的非 NORMAL 值，
+     * 因此策略层与文件粒度可以共存而不互相覆盖。
+     *
+     * @param regionId 区域键（文件稳定键或 Folia region id）
+     * @param p        优先级
+     */
     public void setPriority(long regionId, FlushPriority p) {
         if (p == null) {
             return;

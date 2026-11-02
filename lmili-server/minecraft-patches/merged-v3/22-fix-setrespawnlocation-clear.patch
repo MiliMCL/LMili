@@ -23,7 +23,7 @@ diff --git a/net/minecraft/server/level/ServerPlayer.java b/net/minecraft/server
 index 0000000000000000000000000000000000000000..0000000000000000000000000000000000000000 100644
 --- a/net/minecraft/server/level/ServerPlayer.java
 +++ b/net/minecraft/server/level/ServerPlayer.java
-@@ -3193,17 +3193,24 @@ public class ServerPlayer extends net.minecraft.world.entity.player.Player {
+@@ -3193,25 +3193,38 @@ public class ServerPlayer extends net.minecraft.world.entity.player.Player {
          spawnLoc.setYaw(respawnConfig.respawnData().yaw());
          spawnLoc.setPitch(respawnConfig.respawnData().pitch());
      }

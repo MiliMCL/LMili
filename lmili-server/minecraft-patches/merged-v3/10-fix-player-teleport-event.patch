@@ -21,7 +21,7 @@ diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity
 index 0000000000000000000000000000000000000000..0000000000000000000000000000000000000000 100644
 --- a/net/minecraft/world/entity/Entity.java
 +++ b/net/minecraft/world/entity/Entity.java
-@@ -4588,6 +4588,41 @@ public abstract class Entity
+@@ -4588,6 +4588,38 @@ public abstract class Entity
                  destinationLoc
          );
  

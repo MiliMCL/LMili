@@ -35,8 +35,9 @@ import java.util.concurrent.atomic.AtomicReference;
  *
  * <p>关闭顺序（§6.1 规则 3 / §3.13 SHUTDOWN）：
  * {@code SHUTDOWN_ENTER → stopControlCycle → onRuntimeShutdown 广播 → policy.freeze()
- * → io.raiseAllFlushToCritical() → io.drainForShutdown(timeout) → scheduler.shutdown(timeout)
- * → TERMINATED}。
+ * → io.raiseAllFlushToCritical() → io.drainForShutdown(timeout) → TERMINATED。
+ * <p>共享调度器的关闭<b>不在</b>本方法内完成 —— 它的唯一所有者是
+ * {@link MiliTickRegionScheduler}（先停消费者、再停生产者）。
  */
 public final class MiliRuntime {
 
@@ -165,12 +166,12 @@ public final class MiliRuntime {
             // 5. IO 排水（先提升全部 CRITICAL，再等待，再放行 flusher.shutdown）
             io.raiseAllFlushToCritical();
             io.drainForShutdown(drainTimeout);
-            // 6. 调度器关闭（现有顺序不变）
-            try {
-                scheduler.shutdown(drainTimeout);
-            } catch (Throwable t) {
-                LOGGER.error("[MiliRuntime] scheduler shutdown failed", t);
-            }
+            // Mili start - fix: 共享调度器的唯一所有者是 MiliTickRegionScheduler。
+            // 此前本方法会顺带关闭共享调度器 —— 但 MiliRuntime 是"消费者"，
+            // 它先于"生产者"（调度器）停止，越权关闭会导致关闭顺序倒置
+            // （先停消费者、再停生产者 的铁律被破坏）。
+            // 现在由协调器的 scheduler 组件在最后一步关闭它。
+            // Mili end
         } finally {
             lifecycle.set(LifecycleState.TERMINATED);
             LOGGER.info("[MiliRuntime] terminated");
@@ -197,6 +198,10 @@ public final class MiliRuntime {
 
     /**
      * 注册可插拔模块（重复注册抛 {@link RuntimeLifecycleException}；TERMINATED 后拒绝）。
+     *
+     * <p><b>迟注册语义</b>：若 runtime 已处于 STARTED 状态，新增模块会<b>立即</b>收到
+     * {@code onRuntimeStart} 回调 —— 否则模块在 runtime 启动之后注册将永远收不到该回调
+     * （这正是此前 {@code RuntimeModule} 契约看似存在却从不生效的原因之一）。
      */
     public void registerModule(String name, RuntimeModule module) {
         if (module == null) {
@@ -208,6 +213,15 @@ public final class MiliRuntime {
         if (modules.putIfAbsent(name, module) != null) {
             throw new RuntimeLifecycleException("module already registered: " + name);
         }
+        // Mili start - fix: 迟注册模块立即补发 onRuntimeStart，否则其启动逻辑永不执行
+        if (lifecycle.get() == LifecycleState.STARTED) {
+            try {
+                module.onRuntimeStart(this);
+            } catch (Throwable e) {
+                LOGGER.error("[MiliRuntime] module {} onRuntimeStart failed (late registration)", name, e);
+            }
+        }
+        // Mili end
         LOGGER.info("[MiliRuntime] module registered: {}", name);
     }
 

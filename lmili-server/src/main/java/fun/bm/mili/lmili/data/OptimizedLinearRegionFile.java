@@ -475,6 +475,18 @@ public class OptimizedLinearRegionFile extends AbstractRegionFile {
         return (long) LAST_SYNCED_HANDLE.getVolatile(this);
     }
 
+    /**
+     * Master region 文件路径（只读）。
+     *
+     * <p>用于 {@code OLinearFlusherBridge} 派生<b>稳定</b>的文件标识 ——
+     * 区域文件覆盖 32×32 区块，与 Folia 的 region id 不在同一坐标系，
+     * 因此不能直接用 Folia region id 作键。
+     */
+    @NotNull
+    public String getMasterFilePathString() {
+        return this.masterFilePath.toString();
+    }
+
     public boolean shouldSync() {
         return !((boolean) SYNCED_HANDLE.getVolatile(this));
     }

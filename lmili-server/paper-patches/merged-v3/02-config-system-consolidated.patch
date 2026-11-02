@@ -88,7 +88,7 @@ diff --git a/src/main/java/ca/spottedleaf/moonrise/common/util/TickThread.java b
 diff --git a/src/main/java/com/destroystokyo/paper/network/PaperServerListPingEventImpl.java b/src/main/java/com/destroystokyo/paper/network/PaperServerListPingEventImpl.java
 --- a/src/main/java/com/destroystokyo/paper/network/PaperServerListPingEventImpl.java
 +++ b/src/main/java/com/destroystokyo/paper/network/PaperServerListPingEventImpl.java
-@@ -14,7 +14,7 @@
+@@ -14,8 +14,7 @@
  
      PaperServerListPingEventImpl(MinecraftServer server, StatusClient client, int protocolVersion, @Nullable CachedServerIcon icon) {
          super(client, server.motd(), server.getPlayerCount(), server.getMaxPlayers(),
@@ -128,7 +128,7 @@ diff --git a/src/main/java/io/papermc/paper/plugin/provider/type/spigot/SpigotPl
 diff --git a/src/main/java/org/bukkit/craftbukkit/entity/CraftLivingEntity.java b/src/main/java/org/bukkit/craftbukkit/entity/CraftLivingEntity.java
 --- a/src/main/java/org/bukkit/craftbukkit/entity/CraftLivingEntity.java
 +++ b/src/main/java/org/bukkit/craftbukkit/entity/CraftLivingEntity.java
-@@ -1152,7 +1152,7 @@
+@@ -1152,8 +1152,7 @@
      }
  
      private void updateWaypoint() {
@@ -142,7 +142,7 @@ diff --git a/src/main/java/org/bukkit/craftbukkit/entity/CraftLivingEntity.java 
 diff --git a/src/main/java/org/bukkit/craftbukkit/util/CraftMagicNumbers.java b/src/main/java/org/bukkit/craftbukkit/util/CraftMagicNumbers.java
 --- a/src/main/java/org/bukkit/craftbukkit/util/CraftMagicNumbers.java
 +++ b/src/main/java/org/bukkit/craftbukkit/util/CraftMagicNumbers.java
-@@ -393,7 +393,7 @@
+@@ -393,8 +393,7 @@
          }
  
          // Folia start - block plugins not marked as supported
@@ -156,7 +156,7 @@ diff --git a/src/main/java/org/bukkit/craftbukkit/util/CraftMagicNumbers.java b/
 diff --git a/src/main/java/org/spigotmc/AsyncCatcher.java b/src/main/java/org/spigotmc/AsyncCatcher.java
 --- a/src/main/java/org/spigotmc/AsyncCatcher.java
 +++ b/src/main/java/org/spigotmc/AsyncCatcher.java
-@@ -5,7 +5,7 @@
+@@ -5,8 +5,7 @@
  public class AsyncCatcher {
  
      public static void catchOp(String reason) {

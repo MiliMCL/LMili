@@ -80,6 +80,18 @@ public final class RegionTickBootstrap {
             Mili.registerScheduler(new PublicSchedulerAdapter(scheduler));
 
             initialized = true;
+
+            // Mili start - coordinator: 共享调度器已就绪 —— 启动全部协调器组件。
+            // 组件按依赖拓扑序启动（scheduler → runtime → olinear-io / observability），
+            // 此前这些组件由 MiliOptimizations.init() 负责，但那是死代码（无人调用），
+            // 导致整个控制面（TPS 采集、IO 反馈环、策略广播）从未真正生效。
+            try {
+                fun.bm.mili.lmili.coordinator.MiliCoordinatorBootstrap.start();
+            } catch (Throwable t) {
+                LOGGER.warn("[RegionTickPool] Coordinator start failed (degraded)", t);
+            }
+            // Mili end
+
             LOGGER.info("[RegionTickPool] Initialization complete "
                     + "(shared scheduler={}, owner={}, DAG wired)",
                     scheduler.getClass().getSimpleName(),
@@ -113,6 +125,15 @@ public final class RegionTickBootstrap {
             // 不关闭 scheduler —— 它由 MiliTickRegionScheduler.halt() 关闭
             scheduler = null;
             Mili.resetScheduler();
+
+            // Mili start - coordinator: 逆序停止全部组件（被依赖者先停）
+            try {
+                fun.bm.mili.lmili.coordinator.MiliCoordinatorBootstrap.shutdown();
+            } catch (Throwable t) {
+                LOGGER.warn("[RegionTickPool] Coordinator shutdown failed", t);
+            }
+            // Mili end
+
             LOGGER.info("[RegionTickPool] Shutdown complete (scheduler still alive, owned by MiliTickRegionScheduler)");
         } catch (Throwable throwable) {
             LOGGER.error("[RegionTickPool] Shutdown error", throwable);

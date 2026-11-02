@@ -58,9 +58,56 @@ public class StatusSubcommand extends ControlSubcommand {
             reply(sender, "Circuit breakers: " + policy.circuitBreakerStatus(), 255, 255, 255);
             reply(sender, String.format("Policy frozen: %s | Audit entries: %d",
                     policy.isFrozen() ? "YES" : "no", policy.auditCount()), 255, 255, 255);
+            replyCoordinatorStatus(sender);
         } catch (Throwable t) {
             reply(sender, "[Control] status error: " + t, 255, 0, 0);
         }
         return true;
+    }
+
+    /**
+     * 展示中心协调器的组件状态 —— 让运维一眼看出哪些内部组件已启动、哪些失败。
+     *
+     * <p>此前"组件是否真的在跑"没有任何可观测出口：组件生命周期是死代码，
+     * 失败也不会有人知道。现在协调器持有权威状态，这里只读展示。
+     */
+    private void replyCoordinatorStatus(@NotNull CommandSender sender) {
+        try {
+            final fun.bm.mili.lmili.coordinator.MiliCoordinator hub =
+                    fun.bm.mili.lmili.coordinator.MiliCoordinatorHolder.get();
+            if (hub == null) {
+                return;
+            }
+            final fun.bm.mili.lmili.api.coordinator.CoordinatorHealth health = hub.health();
+            if (health.total() == 0) {
+                return;
+            }
+            reply(sender, String.format("Coordinator: %d/%d components OK, %d failed, uptime=%ds",
+                    health.started(), health.total(), health.failed(),
+                    health.uptimeMillis() / 1000L), 255, 255, 255);
+            for (final fun.bm.mili.lmili.api.coordinator.CoordinatorComponent c : hub.components()) {
+                final int r;
+                final int g;
+                final int b;
+                if (c.state() == fun.bm.mili.lmili.api.coordinator.ComponentState.FAILED) {
+                    r = 255;
+                    g = 85;
+                    b = 0;
+                } else if (c.state().isActive()) {
+                    r = 85;
+                    g = 255;
+                    b = 85;
+                } else {
+                    r = 255;
+                    g = 255;
+                    b = 255;
+                }
+                reply(sender, String.format("  - %-16s %-10s %s",
+                        c.id(), c.state(), c.detail() == null ? "" : c.detail()), r, g, b);
+            }
+        } catch (Throwable t) {
+            // 协调器状态展示失败不应影响主面板
+            reply(sender, "[Control] coordinator status unavailable: " + t, 255, 85, 0);
+        }
     }
 }

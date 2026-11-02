@@ -35,6 +35,32 @@ public interface FlusherObserver {
         // 默认空实现：旧观察者无需感知派发事件
     }
 
-    /** sync 完成回调（成功/失败都调用；IO worker 线程） */
+    /**
+     * sync 完成回调（成功/失败都调用；IO worker 线程） */
     void onSyncCompleted(@NotNull OptimizedLinearRegionFile file, long nanos, long bytes, boolean success);
+
+    /**
+     * 受管文件加入回调（flusher 侧线程；默认空实现）。
+     *
+     * <p><b>为什么需要</b>：此前文件只被加入 flusher 的本地集合，
+     * 桥（{@code OLinearFlusherBridge}）的 file→regionId 映射始终为空，
+     * 导致 {@link #onDispatch} 永远走 fail-open 分支 ——
+     * 即"IO_PRESSURE 下按优先级延期 flush"的反馈环<b>从未真正生效</b>。
+     *
+     * <p>默认空实现保证旧观察者零行为变化。
+     */
+    default void onFileAdded(@NotNull OptimizedLinearRegionFile file) {
+        // 默认空实现：旧观察者无需感知文件增删
+    }
+
+    /**
+     * 受管文件移除回调（flusher 侧线程；默认空实现）。
+     *
+     * <p>用于清理桥中的 file→regionId 映射，避免 region 销毁后残留。
+     *
+     * @see #onFileAdded(OptimizedLinearRegionFile)
+     */
+    default void onFileRemoved(@NotNull OptimizedLinearRegionFile file) {
+        // 默认空实现：旧观察者无需感知文件增删
+    }
 }

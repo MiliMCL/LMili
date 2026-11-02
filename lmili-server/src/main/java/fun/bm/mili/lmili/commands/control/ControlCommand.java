@@ -31,6 +31,7 @@ public class ControlCommand extends RootNode {
         this.policyController = MiliRuntimeHolder.get() != null ? MiliRuntimeHolder.get().policy() : null;
         children(
                 new StatusSubcommand(this),
+                new ComponentsSubcommand(this),
                 new SchedulerModeSubcommand(this),
                 new IoWorkersSubcommand(this),
                 new ParallelSubcommand(this),
