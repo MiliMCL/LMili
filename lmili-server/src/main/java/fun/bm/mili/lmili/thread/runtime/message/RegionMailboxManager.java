@@ -19,7 +19,9 @@ import java.util.concurrent.atomic.LongAdder;
  * 该对象）。{@code regionId} 仅用于诊断，取 identityHashCode。</p>
  *
  * <p><b>内存边界</b>：邮箱总数上限 {@value #MAX_MAILBOXES}；超限时 send 返回 false，
- * 调用方退回原丢弃语义。drain 后为空的邮箱立即移除（键为强引用，防止 region 销毁后残留）。</p>
+ * 调用方退回原丢弃语义。邮箱生命周期由 region 卸载钩子管理
+ * （{@code CrossRegionHelper.onRegionUnload} → {@link #unregister}）——
+ * drain 刻意不移除空邮箱（复核 S1：移除与并发 send 竞争会丢消息）。</p>
  */
 public final class RegionMailboxManager {
 
@@ -65,6 +67,13 @@ public final class RegionMailboxManager {
      * <p><b>必须由目标 region 的 owner 线程调用</b>（tick 边界），与
      * {@code RegionMailbox.processAll} 的线程契约一致。</p>
      *
+     * <p><b>设计决策（复核 S1 修正）</b>：此处<b>不移除</b>空邮箱。原先"空即移除"
+     * 的三步（processAll → pendingCount 检查 → remove）非原子，与并发 send 竞争时
+     * 会把刚收到的新消息连同邮箱一起移除（消息丢失 + taskUuid 泄漏）。
+     * 邮箱的生命周期改由 region 卸载钩子（{@code CrossRegionHelper.onRegionUnload}
+     * → {@link #unregister}）管理：存活 region 的空邮箱是合法常驻状态，
+     * 总量由 {@link #MAX_MAILBOXES} 上界约束。</p>
+     *
      * @param targetKey 目标 region 键
      * @return 实际补投的消息数量
      */
@@ -79,10 +88,6 @@ public final class RegionMailboxManager {
         final int processed = mailbox.processAll();
         if (processed > 0) {
             drainedCount.add(processed);
-        }
-        // 空 mailbox 立即移除：键是 RegionizedWorldData 强引用，region 销毁后靠这里防泄漏
-        if (mailbox.pendingCount() == 0) {
-            MAILBOXES.remove(targetKey, mailbox);
         }
         return processed;
     }

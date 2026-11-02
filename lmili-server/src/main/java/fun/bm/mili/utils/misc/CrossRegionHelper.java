@@ -391,6 +391,10 @@ public class CrossRegionHelper {
 
     public static void onRegionUnload(RegionizedWorldData data) {
         if (data != null) {
+            // Mili start - P2 接入：同步清理该 region 的邮箱（复核 S2 —— 此前 unloaded
+            // region 的邮箱残留：强引用 RegionizedWorldData + 邮箱内事件 taskUuid 永不注销）
+            RegionMailboxManager.unregister(data);
+            // Mili end
             ConcurrentLinkedQueue<Event> removed = pendingByRegion.remove(data);
             if (removed != null && !removed.isEmpty()) {
                 // Mili start - unregister task UUIDs for dropped events
