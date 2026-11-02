@@ -365,6 +365,19 @@ public final class MiliCoordinator implements Coordinator {
         return sub;
     }
 
+    /**
+     * {@link Coordinator#subscribe} 的公开实现：插件订阅协调器事件。
+     *
+     * <p>与内部订阅共用同一张表；取消订阅走返回的 {@link CoordinatorSubscription}。
+     */
+    @Override
+    @NotNull
+    public <T> CoordinatorSubscription subscribe(@NotNull final String topic,
+                                                @NotNull final Class<T> eventType,
+                                                @NotNull final Consumer<T> listener) {
+        return subscribeInternal(topic, eventType, listener);
+    }
+
     /** 取消全部订阅（关服时调用） */
     public void clearSubscriptions() {
         this.subscriptions.clear();

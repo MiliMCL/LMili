@@ -42,10 +42,12 @@ public final class HubTaskScheduler implements AutoCloseable {
     private final AtomicBoolean closed = new AtomicBoolean(false);
 
     public HubTaskScheduler(final String name) {
+        // Mili start - fix: OfVirtual 没有 daemon(boolean)（虚拟线程天然 daemon，
+        // 该方法只存在于 OfPlatform）；调用它导致 CI 编译失败。
         final ThreadFactory factory = Thread.ofVirtual()
                 .name(name + "-", 0)
-                .daemon(true)
                 .factory();
+        // Mili end
         this.executor = Executors.newScheduledThreadPool(1, factory);
     }
 
