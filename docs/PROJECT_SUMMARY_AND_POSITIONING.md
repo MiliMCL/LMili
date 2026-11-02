@@ -246,15 +246,15 @@ RegionTickBootstrap.init()
     └── Mili.registerScheduler(adapter)    ← 注册公共 API
 ```
 
-### 4.2 Parallel Simulation Runtime（P0-P4）
+### 4.2 Parallel Simulation Runtime（P0-P4 接入状态）
 
-| 层级 | 组件 | 说明 |
-|------|------|------|
-| **P0** | Tick Generation 生命周期 | CREATED → RUNNING → DEADLINE_EXCEEDED → DRAINING → COMPLETED/CANCELLED |
-| **P1** | Unified Scheduler Runtime | RuntimeTask 统一抽象、Work Stealing、Deadline Scheduler、Dynamic Slice Cost |
-| **P2** | Dependency-aware Tick DAG | Region 所有权、跨 Region 消息、并行冲突检测 |
-| **P3** | Entity Parallel Simulation | 分阶段 Entity Tick、Entity 依赖图、拓扑排序执行 |
-| **P4** | 运行时全指标 | TPS、MSPT、P50/P95/P99、Queue Size、Worker Utilization |
+| 层级 | 组件 | 说明 | 状态 |
+|------|------|------|------|
+| **P0** | Tick Generation 生命周期 | CREATED → RUNNING → DEADLINE_EXCEEDED → DRAINING → COMPLETED/CANCELLED | ✅ 已接入（RegionTickContext） |
+| **P1** | Unified Scheduler Runtime | RuntimeTask 统一抽象、Work Stealing、Deadline Scheduler、Dynamic Slice Cost | ✅ 已接入（UnifiedRuntimeHolder 装配，platform 模式经 RuntimeTask 提交） |
+| **P2** | Dependency-aware Tick DAG | Region 所有权、跨 Region 消息、并行冲突检测 | ⚠️ 部分接入（Ownership 已用；Mailbox/ConflictDetector 组件就绪待接线） |
+| **P3** | Entity Parallel Simulation | 分阶段 Entity Tick、Entity 依赖图、拓扑排序执行 | ❌ 未接入（组件就绪，接入前不做宣称） |
+| **P4** | 运行时全指标 | TPS、MSPT、P50/P95/P99、Queue Size、Worker Utilization | ✅ 已接入（RuntimeMetrics + 长尾诊断 + JMX/控制面出口） |
 
 ### 4.3 线程模型
 
@@ -414,11 +414,12 @@ TOML 格式，纯 Java night-config 解析实现。
 
 ### 10.2 技术特色
 
-1. **Parallel Simulation Runtime**：从 Folia 并行 Tick 优化核心演进为完整的并行模拟运行时
+1. **Parallel Simulation Runtime**：从 Folia 并行 Tick 优化核心演进为完整的并行模拟运行时（P0/P1/P4 已接入主链，P2 部分接入，P3 未接入——见 §4.2 状态表）
 2. **Virtual Thread 后端**：基于 JDK 25 虚拟线程，以同步风格编写异步逻辑
 3. **DAG 依赖调度**：依赖感知的 Tick DAG，最大化并行度
 4. **Work-Stealing 负载均衡**：自动平衡各 region 负载
 5. **可观测性**：运行时全指标（TPS、MSPT、P50/P95/P99、Queue Size、Worker Utilization）
+6. **两种产品身份**：`chunk-parallel-mode` 在"更省线程的 Folia"（serial）与"region 内并行"（parallel）之间切换，行为契约见 `docs/FIDELITY_MATRIX.md`，实测方法见 `docs/BENCHMARK_METHODOLOGY.md`
 
 ### 10.3 目标用户
 

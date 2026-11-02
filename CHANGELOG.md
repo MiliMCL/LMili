@@ -5,6 +5,49 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### 两种产品身份（核心）
+
+- **`chunk-parallel-mode` 模式开关**（`experiment.region_tick_pool`）：`serial` = region 内 tick 语义与 Folia 原版一致（更省线程的 Folia）；`parallel`（默认）= region 内 chunk 切片并行。行为契约见 `docs/FIDELITY_MATRIX.md`。
+
+### P1/P4 统一运行时接入（完成装配）
+
+- `UnifiedRuntime` 正式接入主链：新增 `UnifiedRuntimeHolder` 装配点与 `RegionSliceTask`（`RuntimeTask` 切片实现，状态机 + 终态回调）；platform 模式 slices 经 `UnifiedRuntime.submit()` 走 work-stealing worker 池
+- 自适应切片接入每 region 成本预测：`calculateSlicePlan` / `recordSliceExecution` 形成 EWMA 学习闭环（region 销毁时同步清理预测器）
+- P4 指标链接通：`RuntimeMetrics` 实例化并喂入 region tick 计时；经 `RuntimeMetricsAdapter` 暴露 worker 利用率/窃取统计（JMX `fun.bm.mili:type=SchedulerMetrics`）；`MetricsController.wireRuntimeMetrics` 接入控制面面板
+- 长尾 Tick 诊断（§12）上线：`DiagnosticsHolder` 装配 `LongTailTickDiagnostics`（soft=50ms / hard=250ms），慢 tick 结构化事件可查询
+- 修复 `UnifiedRuntime.shutdown()` 的 SLF4J `{:.1f}` 占位符错误（Python 风格格式串，末尾参数永远打不出）
+
+### Tick barrier 正确性
+
+- 修复 `RegionTickWorker` / `ChunkTickDispatcher` 的 **double-arrive**：`catch(failSlice)` 后 `finally` 再 `arriveSlice` 会使同一 generation 被登记两次，barrier 在 slice 仍在执行时提前放行（下一 tick 与上一轮并发写 chunk）
+- region 内并行丢弃 slice 时登记 barrier 到达（`RegionTickWorker.submit`），消除 4s 超时停顿；worker 关闭/退出时 drain 残留 slice；`submit` 增加关闭守卫
+- 新增可观测计数：`slicesDropped`（溢出丢弃）/ `slicesAbandoned`（关闭放弃）
+
+### 调度器 API
+
+- `scheduleDelayed`（region 区域调度）延迟到期后才提交任务，并返回**可取消句柄**（`DelayedRegionSubmission`，两阶段取消）
+- `PluginSchedulerImpl.schedule(Callable, delay, unit)` 走真实延迟路径（此前 delay 被忽略、立即执行）
+- 周期任务 `active` 计数改为 per-handle 释放（此前实例字段共享，仅第一次 cancel 生效）
+- `VirtualThreadPool` 新增 `schedule(Callable, delay, unit)` 与 `isShutdown()`
+
+### 村民优化
+
+- 修复补货单位错误：配置为毫秒却按游戏刻比较（默认 540000 被当作 7.5 小时）；换算为刻并加下限保护
+- 间隔计时改用单调 `getGameTime()`（新增 PDC 键 `mili_last_restock_tick`），不再受 `/time set`、`advance_time=false`、睡眠跳时影响；跨天判定保留世界时钟
+
+### 配置系统
+
+- 修复 `beforeFinalLoad` 按 `@ConfigInfo` 字段数重复注册（每模块执行 N 次）的问题，改为模块级注册一次；`finalizeLoadConfig` 释放 `pendingBeforeFinalLoad`
+- 修复 `/milibar toggle` 非 UUID 输入的未捕获异常与重复提示
+
+### 文档与工具
+
+- 新增 `docs/FIDELITY_MATRIX.md`（保真契约矩阵）与 `docs/BENCHMARK_METHODOLOGY.md`（基准测试方法论）
+- 新增 `scripts/benchmark.py` 基准驱动（三变体编排 / 日志采样 / CSV+JSON 汇总）
+- README 与实际对齐：补丁数（merged-v3 实为 30）、移除不存在的 `use-new-scheduler` 灰度开关描述、P0–P4 各层接入状态如实标注
+
 ## [26.2-R0.1] - 2026-08-20
 
 ### 第一个正式版本发布 🎉

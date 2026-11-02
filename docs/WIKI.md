@@ -1,5 +1,10 @@
 # Mili Wiki
 
+> **范围声明（重要）**：本文档源自 Mili/LMili 品牌拆分之前，其中第 6 节"红石与原版行为修复"
+> 描述的 Leaves 红石补丁**不属于本仓库**（它们属于同作者的 Mili 生电服核心，仓库独立）。
+> 本仓库（LMili）是"纯粹的 Folia"：不含红石机制修改与 Rust 模块。红石相关承诺请勿引用本文档；
+> LMili 的行为契约见 [FIDELITY_MATRIX.md](FIDELITY_MATRIX.md)。
+>
 > 本文档汇总 Mili 的修复、改动与新增功能，并说明各项功能对应的实现位置与优化点。
 >
 > **适用版本**：`26.2-R0.1`（基于 Paper → Folia 构建）
@@ -36,7 +41,8 @@ Mili 使用 **Hyacinthusweight**（基于 paperweight）补丁系统管理多层
 | `folia-api` / `folia-server` | 上游 Folia，不直接修改 |
 | `mili-api` / `mili-server` | Mili 自己的 API 与核心补丁/源码 |
 
-补丁文件位于 `mili-server/minecraft-patches/features/`，共 **121 个** feature 补丁。
+补丁文件位于 `lmili-server/minecraft-patches/merged-v3/`，共 **30 个**补丁
+（5 个功能域合并补丁 + 24 个定向修复补丁）。
 
 ---
 

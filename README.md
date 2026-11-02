@@ -24,6 +24,15 @@
 
 LMili 是一个基于 **Paper → Folia** fork 链的 Minecraft 服务端核心。项目目标是成为一个**纯粹的 Folia**：不引入生电/红石机制修改与客户端协议魔改，专注于在 Folia 区域多线程调度模型之上提供 **更多 API、稳定性修复与 bug 修复**，以及通用的性能优化。
 
+**它同时提供两种可切换的产品身份**（`experiment.region_tick_pool.chunk-parallel-mode`）：
+
+| 模式 | 身份 | 适合 |
+|------|------|------|
+| `serial` | 更省线程的 Folia（region 内 tick 语义与原版一致） | 红石 / 技术服 / 插件重度依赖时序 |
+| `parallel`（默认） | region 内 chunk 并行 tick 的新服务端 | 高密度主世界的大型生存服 |
+
+行为契约见 [保真契约矩阵](docs/FIDELITY_MATRIX.md)，性能验证方法见 [基准测试方法论](docs/BENCHMARK_METHODOLOGY.md)。
+
 ### 继承链
 
 ```
@@ -64,9 +73,9 @@ Minecraft（原版）
 
 ### Parallel Simulation Runtime — 并行模拟运行时
 
-LMili 最新的架构创新。从 Folia 并行 Tick 优化核心演进为完整的并行模拟运行时，提供严格并发语义、生命周期管理、依赖调度和动态负载均衡。
+从 Folia 并行 Tick 优化核心演进的并行模拟运行时。**P1（UnifiedRuntime）与 P4（RuntimeMetrics / 长尾诊断）已接入主链**，由 `RegionTickBootstrap` 装配、`experiment.region_tick_pool.use-unified-runtime` 控制（默认开启）。
 
-#### P0: Tick Generation 生命周期
+#### P0: Tick Generation 生命周期（已接入）
 
 - **状态机**：CREATED → RUNNING → DEADLINE_EXCEEDED → DRAINING → COMPLETED/CANCELLED
 - **Generation ID 单调递增**：任务必须捕获创建时的 generation
@@ -74,38 +83,41 @@ LMili 最新的架构创新。从 Folia 并行 Tick 优化核心演进为完整�
 - **超时 ≠ 任务停止**：cancel(true) 是 interrupt request 仅此而已
 - **Draining 状态**：已进入 draining 的任务仍可完成，但新任务无法提交
 
-#### P1: Unified Scheduler Runtime
+#### P1: Unified Scheduler Runtime（已接入）
 
-- **统一任务抽象** `RuntimeTask`：所有任务统一接口，包含 taskId、regionId、generationId、deadline、priority、state
-- **Work Stealing with LocalDeque**：LIFO 本地执行 + FIFO 窃取，使用 `AtomicStampedReference` 防止 ABA 问题
+- **统一任务抽象** `RuntimeTask`：`RegionSliceTask` 为切片实现（状态机 + 终态回调），platform 模式经 `UnifiedRuntime.submit()` 走 work-stealing worker 池
+- **Work Stealing with LocalDeque**：LIFO 本地执行 + FIFO 窃取
 - **Deadline Scheduler**：`deadline = previousDeadline + tickIntervalNanos`，防止 Tick 漂移
-- **Dynamic Slice Cost**：加权计算 entity/blockEntity/scheduledTick 数量，EWMA 预测
+- **Dynamic Slice Cost**：每 region 成本预测（EWMA）由实际 slice 执行时间持续校准
 - **Adaptive Slicing**：目标 ~2-4ms estimated work per slice（非固定 chunks/slice）
 - **Worker Utilization 可观测**：忙碌/空闲时间、窃取统计、队列深度追踪
 
-#### P2: Dependency-aware Tick DAG
+#### P2: Dependency-aware Tick DAG（部分接入）
 
-- **Region 所有权系统**：每个对象必须有明确 Owner，非 Owner 线程不得直接修改 Region state
-- **跨 Region 消息**：通过 `CrossRegionMessage` + `RegionMailbox` 实现安全通信
-- **并行冲突检测器**：7 种冲突类型检测（CROSS_REGION_ACCESS、SHARED_OBJECT_ACCESS 等）
-- **运行时全指标**：TPS、MSPT、P50/P95/P99、Queue Size、Worker Utilization、Steal Count、Late Completion Count
+- **Region 所有权系统**：每个对象必须有明确 Owner，非 Owner 线程不得直接修改 Region state（`RegionOwnership` 已被 TickDag 使用）
+- **跨 Region 消息**：`CrossRegionMessage` + `RegionMailbox` 组件已就绪，等待跨区路径接入
+- **并行冲突检测器**：`ParallelConflictDetector` 组件已就绪，等待 DAG 冲突判定接入
 
-#### P3: Entity Parallel Simulation
+#### P3: Entity Parallel Simulation（未接入，规划中）
 
-- **分阶段 Entity Tick**：AI → Movement → Sensors → Collision → Brain → Commit
-- **Entity 依赖图**：表达实体间碰撞、骑乘、攻击等依赖关系
-- **拓扑排序执行**：保证依赖关系前提下最大化并行度
+- **分阶段 Entity Tick**：AI → Movement → Sensors → Collision → Brain → Commit（组件已就绪：`EntitySimulator` / `EntityDependencyGraph` / `EntitySimulationPhase`）
+- 当前实体 tick 仍走 region 维度串行调度；接入前不做任何宣称
+
+#### P4: 运行时全指标（已接入）
+
+- **RuntimeMetrics 全指标链**：TPS、MSPT、P50/P95/P99、Queue Size、Worker Utilization、Steal Count、Late Completion Count
+- **长尾 Tick 诊断**：soft=50ms / hard=250ms 预算，结构化事件（`/lmili debug longtail`）
+- **出口**：控制面面板（`MetricsController.wireRuntimeMetrics`）+ JMX（`fun.bm.mili:type=SchedulerMetrics`，spark 未接管时由 RuntimeMetricsAdapter 提供）
 
 ### RegionTickPool — 独立 tick 调度增强
 
-LMili 经典的架构创新。将 Folia "每区域独占一线章"的模型替换为**共享 worker 池 + 优先级调度**，显著减少大量空闲 region 时的 CPU 占用。
+LMili 经典的架构创新。**完全移除 Folia 原有的 EDF 调度器**，用共享 worker 池 + 工作窃取替代"每区域独占一线程"，并永久启用并行 chunk tick（无需灰度开关）。region 内并行模式由 `chunk-parallel-mode` 切换（serial / parallel，见保真契约矩阵）。
 
 - **Virtual Thread 后端**：基于 JDK 25 虚拟线程，以同步风格编写异步逻辑，`awaitCrossRegion` 跨区挂起不阻塞平台线程
 - **DAG 并行调度**：`DagExecutionEngine` 非阻塞回调驱动，`CompiledDag` 不可变编译后 DAG，`ConflictGraph` 稀疏冲突图替代 O(n²) 矩阵
-- **Work-Stealing 负载均衡**：`WorkStealingCoordinator` 全局工作窃取，自动平衡各 region 负载
+- **Work-Stealing 负载均衡**：`WorkStealingCoordinator` 全局工作窃取 + `UnifiedRuntime` worker 池（platform 模式经 `RuntimeTask` 提交），自动平衡各 region 负载
 - **阻塞操作隔离**：`BlockingTaskIsolation` 专用平台线程池 + 信号量限流，防止 carrier pinning
 - **对象池复用**：`ExecutionContext` + `ObjectPool` ThreadLocal 池，热路径零分配
-- **渐进式迁移**：通过 `RegionTickDispatcherAdapter` 桥接新旧路径，`use-new-scheduler` 灰度开关控制
 
 执行模式根据区域 chunk 数量自动选择：
 - 小 region（chunk 数 < 阈值）：单线程同步执行（无调度开销）
@@ -356,19 +368,20 @@ LMili 使用 **Hyacinthusweight**（基于 paperweight）补丁系统管理多�
 
 | 目录 | 数量 | 说明 |
 |------|------|------|
-| `minecraft-patches/features-original/` | 97 | 原始独立补丁（参考用） |
-| `minecraft-patches/features/` | 5 | 合并后补丁（构建实际使用） |
-| `minecraft-patches/merged-v3/` | 5 | 构建使用的合并补丁 |
+| `minecraft-patches/merged-v3/` | 30 | **构建实际使用的补丁**（5 个功能域合并补丁 + 24 个定向修复补丁） |
+| `minecraft-patches/sources/` / `resources/` | — | 补丁系统辅助目录 |
 
-**5 个合并补丁按功能域分类：**
+**5 个功能域合并补丁：**
 
 | 补丁文件 | 功能域 |
 |---------|--------|
 | `01-rebrand-consolidated.patch` | 品牌重命名（Luminol → Mili） |
 | `02-config-system-consolidated.patch` | 配置系统 |
-| `03-entity-optimizations-consolidated.patch` | 实体优化 |
+| `03-entity-optimizations-consolidated.patch` | 实体优化与调度器替换 |
 | `04-chunk-region-consolidated.patch` | 区块与区域 |
 | `06-misc-consolidated.patch` | 杂项 |
+
+**24 个定向修复补丁**（`07`–`32`，每个针对一类 Folia 区域线程模型缺陷）：传送竞态（玩家重生/末影珍珠/跨维度）、跨线程实体访问防护、区域外寻路/AI 防护、锁竞争、客户端不同步、村民传送异常等。完整清单见 `minecraft-patches/merged-v3/` 目录。
 
 ### 补丁工作流
 
