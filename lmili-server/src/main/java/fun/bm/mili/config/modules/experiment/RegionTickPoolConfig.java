@@ -35,6 +35,14 @@ public class RegionTickPoolConfig implements IConfigModule {
             默认开启。""")
     public static boolean useUnifiedRuntime = true;
 
+    @ConfigInfo(name = "entity-dependency-order", comments = """
+            region 内实体按依赖图（载具→乘客链）拓扑排序后 tick。
+            保证载具先于乘客，消除优先级排序路径下的 tick 顺序抖动。
+            仅做同线程顺序重排，不引入跨线程实体并行（实体 tick 依赖
+            Folia 线程本地 region 数据
+            关闭后回退优先级调度器的原生顺序。""")
+    public static boolean entityDependencyOrder = true;
+
     @HotReloadUnsupported
     @ConfigInfo(name = "worker-count", comments = """
             RegionTickPool 的 worker 线程总数。

@@ -456,6 +456,14 @@ public final class ChunkTickDispatcher {
                 // 标记超时
                 context.checkTimeout();
 
+                // P2 接入：超时意味着 DRAINING 后仍可能有工作在跑，下一 generation
+                // 存在与本轮重叠的风险 —— 记入冲突检测供运维/基准观察
+                fun.bm.mili.lmili.thread.runtime.conflict.ConflictDetectorHolder.get()
+                        .recordConflict(fun.bm.mili.lmili.thread.runtime.conflict.ParallelConflictDetector.ConflictType.LATE_GENERATION,
+                                regionId, generationId,
+                                "platform tick deadline exceeded (completed="
+                                        + context.getCompletedSlices() + "/" + context.getExpectedSlices() + ")");
+
                 // unified 路径：取消仍在队列中排队的 slice（已开始的按契约视为请求）
                 if (unifiedTasks != null) {
                     for (RegionSliceTask task : unifiedTasks) {

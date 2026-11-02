@@ -261,6 +261,11 @@ public final class RegionTickContext {
         // Generation 不匹配 —— late completion
         if (current == null || current.generationId() != generationId) {
             totalLateCompletions.increment();
+            // P2 接入：迟到完成 = 跨 generation 并行冲突的真实信号（被动记录，零行为影响）
+            fun.bm.mili.lmili.thread.runtime.conflict.ConflictDetectorHolder.get()
+                    .recordConflict(fun.bm.mili.lmili.thread.runtime.conflict.ParallelConflictDetector.ConflictType.LATE_GENERATION,
+                            regionId, generationId, "late arrive (current="
+                                    + (current != null ? current.generationId() : -1L) + ")");
             LOGGER.debug("[RegionTickContext] Late completion ignored for region #{}: gen={}, current={}",
                     regionId, generationId, current != null ? current.generationId() : "null");
             return;
@@ -302,6 +307,11 @@ public final class RegionTickContext {
         // Generation 不匹配 —— late failure，忽略
         if (current == null || current.generationId() != generationId) {
             totalLateCompletions.increment();
+            // P2 接入：迟到失败同样记入冲突检测（与 late arrive 同类信号）
+            fun.bm.mili.lmili.thread.runtime.conflict.ConflictDetectorHolder.get()
+                    .recordConflict(fun.bm.mili.lmili.thread.runtime.conflict.ParallelConflictDetector.ConflictType.LATE_GENERATION,
+                            regionId, generationId, "late fail (current="
+                                    + (current != null ? current.generationId() : -1L) + ")");
             LOGGER.debug("[RegionTickContext] Late failure ignored for region #{}: gen={}", regionId, generationId);
             return;
         }

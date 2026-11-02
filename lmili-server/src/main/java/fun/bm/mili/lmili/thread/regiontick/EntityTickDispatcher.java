@@ -209,8 +209,13 @@ public final class EntityTickDispatcher {
         try {
             if (tickingEntities != null) {
                 // 优先级排序路径：用 for 替代 forEachTickingEntity（与 Consumer 同语义但允许 throw 跳出）
-                for (int i = 0; i < tickingEntities.length; i++) {
-                    tickAction.accept(tickingEntities[i]);
+                // P3 接入：依赖图拓扑序（载具先于乘客），仅同线程顺序重排
+                if (RegionTickPoolConfig.entityDependencyOrder && tickingEntities.length > 1) {
+                    tickInDependencyOrder(tickingEntities, tickAction);
+                } else {
+                    for (int i = 0; i < tickingEntities.length; i++) {
+                        tickAction.accept(tickingEntities[i]);
+                    }
                 }
             } else {
                 // 原版路径：forEachTickingEntity
@@ -244,6 +249,54 @@ public final class EntityTickDispatcher {
 
         // 限制慢实体诊断队列大小
         trimSlowEntityLog();
+    }
+
+    /**
+     * P3 接入（安全边界内）：按依赖图拓扑序 tick 实体 —— 载具先于乘客。
+     *
+     * <p><b>边界声明</b>：实体 tick 依赖 Folia 的线程本地 region 数据
+     * （{@code Level.getLocalPlayers()}），因此本方法<b>只做同一 region tick 线程上
+     * 的顺序重排</b>，不做跨线程实体并行。Phase 拆分的跨线程实体模拟
+     * （{@code EntitySimulator}）需要 Folia 侧线程注册与 NMS patch 支持才能安全启用。</p>
+     *
+     * <p>实现注意：{@link fun.bm.mili.lmili.thread.runtime.entity.EntityDependencyGraph#topologicalSort}
+     * 基于 Kahn 算法，处于依赖环中的实体会被静默省略 —— 必须兜底回填（按原顺序），
+     * 否则环上实体会被跳过 tick。</p>
+     */
+    private void tickInDependencyOrder(final Entity[] entities,
+                                       final java.util.function.Consumer<Entity> tickAction) {
+        final fun.bm.mili.lmili.thread.runtime.entity.EntityDependencyGraph graph =
+                new fun.bm.mili.lmili.thread.runtime.entity.EntityDependencyGraph();
+        final java.util.Map<Long, Entity> byId = new java.util.HashMap<>(entities.length * 2);
+        for (Entity entity : entities) {
+            if (entity.isRemoved()) continue;
+            byId.put((long) entity.getId(), entity);
+            final Entity vehicle = entity.getVehicle();
+            if (vehicle != null && !vehicle.isRemoved()) {
+                // 乘客依赖载具：拓扑序保证载具先被 tick
+                graph.addDependency((long) entity.getId(), (long) vehicle.getId());
+            }
+        }
+
+        final java.util.List<Long> ordered = graph.topologicalSort(byId.keySet());
+        boolean[] ticked = new boolean[entities.length];
+        for (Long entityId : ordered) {
+            final Entity entity = byId.get(entityId);
+            if (entity == null) continue;
+            tickAction.accept(entity);
+            for (int i = 0; i < entities.length; i++) {
+                if (entities[i] == entity) {
+                    ticked[i] = true;
+                    break;
+                }
+            }
+        }
+        // Kahn 环兜底：拓扑排序省略的实体（互相骑乘等环）按原顺序补 tick
+        for (int i = 0; i < entities.length; i++) {
+            if (!ticked[i]) {
+                tickAction.accept(entities[i]);
+            }
+        }
     }
 
     /**

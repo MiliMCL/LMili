@@ -1,6 +1,8 @@
 package fun.bm.mili.utils.misc;
 
 import fun.bm.mili.config.modules.experiment.CrossRegionHelperConfig;
+import fun.bm.mili.lmili.thread.runtime.message.CrossRegionMessage;
+import fun.bm.mili.lmili.thread.runtime.message.RegionMailboxManager;
 import fun.bm.mili.utils.region.RegionTaskIdRegistry;
 import io.papermc.paper.threadedregions.RegionizedWorldData;
 import net.minecraft.core.BlockPos;
@@ -33,6 +35,9 @@ public class CrossRegionHelper {
         public final long tickStamp;
         // Mili start - task UUID for cross-region parameter passing traceability
         public final UUID taskUuid;
+        // Mili end
+        // Mili start - P2 接入：邮箱补投计数（防溢出事件在队列/邮箱间无限弹跳）
+        transient int mailboxSpillCount;
         // Mili end
 
         protected Event(RegionizedWorldData src, RegionizedWorldData tgt, long tick) {
@@ -176,10 +181,11 @@ public class CrossRegionHelper {
         int maxPending = CrossRegionHelperConfig.maxPendingEventsPerRegion;
 
         if (queue.size() >= maxPending) {
-            // Mili start - fix: unregister UUID for the evicted event before dropping it
+            // Mili start - P2 接入：被挤出的最旧事件改投 RegionMailbox（下一 tick 补投），
+            // 连续溢出超阈值才真正丢弃 —— 防止事件在队列/邮箱间无限弹跳
             Event evicted = queue.poll();
             if (evicted != null) {
-                RegionTaskIdRegistry.unregister(evicted.taskUuid);
+                spillToMailbox(evicted);
             }
             // Mili end
             regionQueueOverflows.increment();
@@ -192,18 +198,75 @@ public class CrossRegionHelper {
         if (!CrossRegionHelperConfig.enabled || event == null) return;
 
         if (!inboundQueue.offer(event)) {
-            // Mili start - fix: unregister UUID for the dropped event to prevent registry leak
-            RegionTaskIdRegistry.unregister(event.taskUuid);
+            // Mili start - P2 接入：总队列满不再直接丢弃 —— 溢出到 RegionMailbox，
+            // 下一 tick 由目标 region owner 线程补投递；邮箱不可用时才注销 + 丢弃
+            spillToMailbox(event);
             // Mili end
-            eventsDropped.increment();
-            long now = System.currentTimeMillis();
-            if (now - lastDropWarning > 5000) {
-                lastDropWarning = now;
-                com.mojang.logging.LogUtils.getClassLogger()
-                        .warn("[Mili] CrossRegionHelper queue full, dropping events (suppressing for 5s)");
-            }
         }
     }
+
+    // Mili start - P2 接入：RegionMailbox 溢出通道
+    /**
+     * 把事件溢出到目标 region 的邮箱（下一 tick 由 owner 线程补投递）。
+     *
+     * <p>同一事件最多补投 {@code MAX_MAILBOX_RETRY} 次；超过视为持续过载，
+     * 退回原语义（注销 taskUuid + 计丢弃），防止事件在队列/邮箱间无限弹跳。
+     * 邮箱不可用（容量上限）时同样退回原语义。</p>
+     */
+    private static final int MAX_MAILBOX_RETRY = 2;
+
+    private static void spillToMailbox(Event event) {
+        if (event == null) return;
+        event.mailboxSpillCount++;
+        if (event.mailboxSpillCount > MAX_MAILBOX_RETRY
+                || event.targetRegion == null) {
+            RegionTaskIdRegistry.unregister(event.taskUuid);
+            eventsDropped.increment();
+            warnDrop();
+            return;
+        }
+        try {
+            CrossRegionMessage message = new CrossRegionMessage(
+                    System.identityHashCode(event.sourceRegion),
+                    System.identityHashCode(event.targetRegion),
+                    0L,
+                    () -> retryDispatch(event),
+                    CrossRegionMessage.MessagePriority.HIGH);
+            if (!RegionMailboxManager.send(event.targetRegion, message)) {
+                RegionTaskIdRegistry.unregister(event.taskUuid);
+                eventsDropped.increment();
+                warnDrop();
+            }
+        } catch (Throwable t) {
+            // 邮箱路径故障不能反向影响事件源线程
+            RegionTaskIdRegistry.unregister(event.taskUuid);
+            eventsDropped.increment();
+        }
+    }
+
+    /**
+     * 在目标 region owner 线程上补投递溢出事件（RegionMailbox drain 时调用）。
+     * 走正常 dispatchToTarget 路径 —— 若此时目标队列仍有空间则入队，
+     * 否则再次溢出（受 MAX_MAILBOX_RETRY 约束）。
+     */
+    public static void retryDispatch(Event event) {
+        if (event == null) return;
+        if (event.targetRegion == null) {
+            RegionTaskIdRegistry.unregister(event.taskUuid);
+            return;
+        }
+        dispatchToTarget(event);
+    }
+
+    private static void warnDrop() {
+        long now = System.currentTimeMillis();
+        if (now - lastDropWarning > 5000) {
+            lastDropWarning = now;
+            com.mojang.logging.LogUtils.getClassLogger()
+                    .warn("[Mili] CrossRegionHelper overflow beyond mailbox retry, dropping events (suppressing for 5s)");
+        }
+    }
+    // Mili end
 
     public static void submitRedstoneCrossRegion(ServerLevel level, BlockPos pos,
                                                   BlockPos neighbor, Direction dir) {
@@ -277,6 +340,12 @@ public class CrossRegionHelper {
     public static ConcurrentLinkedQueue<Event> onRegionTick(ServerLevel level,
                                                             RegionizedWorldData data) {
         if (!CrossRegionHelperConfig.enabled || data == null) return null;
+        // Mili start - P2 接入：先把邮箱中溢出的跨区事件补投递回正常路径。
+        // 本方法由 patch 在目标 region owner 线程的 tick 边界调用，满足
+        // RegionMailbox.processAll 的 owner 线程契约；补投后立即走 consumePending，
+        // 溢出事件与本 tick 正常事件同批处理（不跨 tick 延迟）。
+        RegionMailboxManager.drain(data);
+        // Mili end
         return consumePending(data);
     }
 
