@@ -35,6 +35,7 @@ public final class VillagerOptimizer implements Listener {
     private final NamespacedKey wakeByCommandKey;
     private final NamespacedKey forceLobotomizedKey;
     private final NamespacedKey lastRestockCheckDayTimeKey;
+    private final NamespacedKey lastRestockTickKey;
     private final NamespacedKey restocksTodayKey;
 
     private VillagerOptimizer(Plugin plugin) {
@@ -43,11 +44,14 @@ public final class VillagerOptimizer implements Listener {
         this.wakeByCommandKey = new NamespacedKey(activePlugin, "mili_wake");
         this.forceLobotomizedKey = new NamespacedKey(activePlugin, "mili_force_lobotomy");
         this.lastRestockCheckDayTimeKey = new NamespacedKey(activePlugin, "mili_last_restock");
+        // 修复：新增单调游戏刻基线。旧键存的是世界时钟，被 /time set、睡眠跳时和
+        // advance_time=false 破坏，不能用作"经过时间"的基准。
+        this.lastRestockTickKey = new NamespacedKey(activePlugin, "mili_last_restock_tick");
         this.restocksTodayKey = new NamespacedKey(activePlugin, "mili_restocks_today");
 
         this.aiController = new VillagerAIController(plugin, lobotomizedKey, wakeByCommandKey, forceLobotomizedKey);
         this.eventHandler = new VillagerEventHandler(aiController);
-        this.restockProcessor = new VillagerRestockProcessor(plugin, lastRestockCheckDayTimeKey, restocksTodayKey);
+        this.restockProcessor = new VillagerRestockProcessor(plugin, lastRestockCheckDayTimeKey, lastRestockTickKey, restocksTodayKey);
     }
 
     public static synchronized void init(Plugin plugin) {

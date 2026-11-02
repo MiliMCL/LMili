@@ -3,6 +3,15 @@ package fun.bm.mili.lmili.thread.regiontick;
 import com.mojang.logging.LogUtils;
 import fun.bm.mili.api.Mili;
 import fun.bm.mili.api.internal.PublicSchedulerAdapter;
+import fun.bm.mili.lmili.observability.JmxRegistrar;
+import fun.bm.mili.lmili.observability.RuntimeMetricsAdapter;
+import fun.bm.mili.lmili.runtime.MiliRuntime;
+import fun.bm.mili.lmili.runtime.MiliRuntimeHolder;
+import fun.bm.mili.lmili.runtime.diagnostics.DiagnosticsHolder;
+import fun.bm.mili.lmili.thread.runtime.UnifiedRuntime;
+import fun.bm.mili.lmili.thread.runtime.UnifiedRuntimeHolder;
+import fun.bm.mili.lmili.thread.runtime.diagnostics.LongTailTickDiagnostics;
+import fun.bm.mili.lmili.thread.runtime.metrics.RuntimeMetrics;
 import fun.bm.mili.lmili.thread.scheduler.MiliSchedulerHolder;
 import fun.bm.mili.lmili.thread.scheduler.api.MiliScheduler;
 import org.slf4j.Logger;
@@ -62,6 +71,11 @@ public final class RegionTickBootstrap {
                 dispatcher.attachScheduler(shared);
             }
 
+            // P1/P4 接入：装配 UnifiedRuntime + 长尾诊断 + RuntimeMetrics 链。
+            // 此前这三个组件全部"已实现、未装配"（全仓无 new UnifiedRuntime /
+            // 无 new RuntimeMetrics / DiagnosticsHolder.install 无调用点）。
+            installUnifiedRuntime();
+
             // 注册公共 API —— 让 Mili.scheduler() 可用
             Mili.registerScheduler(new PublicSchedulerAdapter(scheduler));
 
@@ -94,6 +108,8 @@ public final class RegionTickBootstrap {
             if (dispatcher != null) {
                 dispatcher.shutdown();
             }
+            // P1/P4：dispatcher 停止提交后，再关闭 UnifiedRuntime 的 worker 池
+            UnifiedRuntimeHolder.shutdown();
             // 不关闭 scheduler —— 它由 MiliTickRegionScheduler.halt() 关闭
             scheduler = null;
             Mili.resetScheduler();
@@ -104,4 +120,59 @@ public final class RegionTickBootstrap {
     }
 
     public static boolean isInitialized() { return initialized; }
+
+    /**
+     * 装配 P1 统一运行时与 P4 指标链（幂等；失败仅降级，不阻断启动）。
+     *
+     * <p>装配内容：</p>
+     * <ol>
+     *   <li>{@link UnifiedRuntimeHolder#install(int)} —— work-stealing worker 池、
+     *       每 region 切片成本预测器、DeadlineScheduler；</li>
+     *   <li>{@link DiagnosticsHolder#install} —— 长尾 Tick 诊断（§12），
+     *       soft = 50ms（单 tick 目标帧时间），hard = 250ms；</li>
+     *   <li>RuntimeMetrics → MiliRuntime 控制面面板
+     *       （{@code MetricsController.wireRuntimeMetrics}，控制面未装配时跳过）；</li>
+     *   <li>{@link RuntimeMetricsAdapter} → JMX（spark 接管后由其覆盖注册）。</li>
+     * </ol>
+     */
+    private static void installUnifiedRuntime() {
+        try {
+            if (!fun.bm.mili.config.modules.experiment.RegionTickPoolConfig.useUnifiedRuntime) {
+                LOGGER.info("[RegionTickPool] UnifiedRuntime disabled by config (legacy greedy path)");
+                return;
+            }
+
+            final UnifiedRuntime unified = UnifiedRuntimeHolder.install(
+                    fun.bm.mili.config.modules.experiment.RegionTickPoolConfig.getWorkerCount());
+
+            if (DiagnosticsHolder.get() == null) {
+                DiagnosticsHolder.install(new LongTailTickDiagnostics(
+                        50_000_000L /* soft: 50ms */, 250_000_000L /* hard: 250ms */));
+            }
+
+            final RuntimeMetrics metrics = UnifiedRuntimeHolder.metrics();
+            if (metrics != null) {
+                // 控制面可能尚未装配（装配顺序：config → flusher → scheduler），
+                // 两侧都做幂等接线：此处接一次，RuntimeBootstrap.onFlusherCreated 再补一次
+                final MiliRuntime rt = MiliRuntimeHolder.get();
+                if (rt != null) {
+                    rt.metrics().wireRuntimeMetrics(metrics);
+                }
+                JmxRegistrar.register(new RuntimeMetricsAdapter(metrics, () -> {
+                    final UnifiedRuntime u = UnifiedRuntimeHolder.get();
+                    if (u == null) {
+                        return new RuntimeMetricsAdapter.WorkerSnapshot(0, 0, 0, 0L, 0L, 0.0);
+                    }
+                    return new RuntimeMetricsAdapter.WorkerSnapshot(
+                            u.getWorkerCount(), u.getActiveWorkerCount(), u.getIdleWorkerCount(),
+                            u.getTotalSteals(), u.getTotalStealFailures(), u.getAverageUtilization());
+                }));
+            }
+            LOGGER.info("[RegionTickPool] UnifiedRuntime wired (workers={}, slicing/stealing/long-tail/metrics live)",
+                    unified.getWorkerCount());
+        } catch (Throwable t) {
+            // §6.2 fail-safe：P1/P4 装配失败不阻断数据面，回退旧路径
+            LOGGER.warn("[RegionTickPool] UnifiedRuntime install failed (degraded to legacy path)", t);
+        }
+    }
 }

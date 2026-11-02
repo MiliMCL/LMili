@@ -61,6 +61,7 @@ public class ToggleCommand extends LiteralNode {
             context.getSender().sendMessage(Component.text(
                     I18nManager.get("bar.toggle.already_disabled", this.barType.getName()))
                     .color(TextColor.color(255, 0, 0)));
+            return true;
         }
 
         if (bar.isPlayerVisible(player)) {
@@ -94,7 +95,12 @@ public class ToggleCommand extends LiteralNode {
             String name = context.getArgument(PlayerArg.class);
             Player player = Bukkit.getServer().getPlayer(name);
             if (player == null) {
-                player = Bukkit.getServer().getPlayer(UUID.fromString(name));
+                // 修复：非 UUID 字符串此前会抛出未捕获的 IllegalArgumentException
+                try {
+                    player = Bukkit.getServer().getPlayer(UUID.fromString(name));
+                } catch (IllegalArgumentException ignored) {
+                    // 输入不是合法 UUID，按未找到玩家处理
+                }
                 if (player == null) {
                     context.getSender().sendMessage(Component.text(
                             I18nManager.get("bar.error.player_not_found", name))

@@ -1,9 +1,16 @@
 package fun.bm.mili.lmili.thread.regiontick;
 
 import com.mojang.logging.LogUtils;
+import fun.bm.mili.config.modules.experiment.RegionTickPoolConfig;
+import fun.bm.mili.lmili.enums.EnumChunkParallelMode;
 import fun.bm.mili.lmili.thread.runtime.AdaptiveSlicer;
+import fun.bm.mili.lmili.thread.runtime.RegionSliceTask;
+import fun.bm.mili.lmili.thread.runtime.RuntimeTask;
 import fun.bm.mili.lmili.thread.runtime.SliceCostCalculator;
+import fun.bm.mili.lmili.thread.runtime.UnifiedRuntime;
+import fun.bm.mili.lmili.thread.runtime.UnifiedRuntimeHolder;
 import fun.bm.mili.lmili.thread.runtime.generation.TickGeneration;
+import fun.bm.mili.lmili.thread.runtime.metrics.RuntimeMetrics;
 import io.papermc.paper.threadedregions.RegionizedWorldData;
 import io.papermc.paper.threadedregions.TickRegions;
 import net.minecraft.server.level.ServerLevel;
@@ -16,11 +23,14 @@ import java.util.concurrent.atomic.AtomicInteger;
 /**
  * Chunk Tick 分派器 —— 管理 region 内部的并行 chunk tick。
  *
- * <p>根据区域 chunk 数量决定执行策略：
+ * <p>根据配置与区域 chunk 数量决定执行策略：
  * <ul>
- *   <li>chunk 数低于 parallelismThreshold：单线程同步执行（无调度开销）</li>
- *   <li>virtual 模式：多 virtual thread 并行执行 slices</li>
- *   <li>platform 模式：分发给 worker 队列执行</li>
+ *   <li>chunk-parallel-mode = serial：无论 chunk 数多少，region 内全部 chunk 严格串行
+ *       （与 Folia 原版 tick 语义一致 —— 红石/时序敏感服使用）</li>
+ *   <li>chunk-parallel-mode = parallel（默认）且 chunk 数低于 parallelismThreshold：
+ *       单线程同步执行（无调度开销）</li>
+ *   <li>parallel 且 virtual 模式：多 virtual thread 并行执行 slices</li>
+ *   <li>parallel 且 platform 模式：分发给 worker 队列执行</li>
  * </ul>
  *
  * <h3>Generation 保证</h3>
@@ -114,13 +124,22 @@ public final class ChunkTickDispatcher {
         if (chunkCount == 0) return;
 
         long startNanos = System.nanoTime();
+        // 修复：region 内并行模式可切换（experiment.region_tick_pool.chunk-parallel-mode）。
+        // serial 模式给红石/时序敏感服一个与 Folia 原版语义一致的选项，同时保留
+        // 共享 worker 池与虚拟线程的调度收益 —— 这是"两个身份"的支点。
+        // 每次 dispatch 都读配置，热重载即时生效。
+        final boolean serialMode =
+                RegionTickPoolConfig.chunkParallelMode == EnumChunkParallelMode.SERIAL;
+        final String modeLabel = serialMode ? "serial"
+                : poolManager.isVirtualThreadMode() ? "virtual" : "platform";
+        boolean tickTimedOut = false;
         try {
-            if (chunkCount < parallelismThreshold) {
-                dispatchSingleSlice(context, chunks.toLongArray());
+            if (serialMode || chunkCount < parallelismThreshold) {
+                tickTimedOut = !dispatchSingleSlice(context, chunks.toLongArray());
             } else if (poolManager.isVirtualThreadMode()) {
-                dispatchParallelVirtual(context, chunks.toLongArray());
+                tickTimedOut = !dispatchParallelVirtual(context, chunks.toLongArray());
             } else {
-                dispatchParallelPlatform(context, chunks.toLongArray());
+                tickTimedOut = !dispatchParallelPlatform(context, chunks.toLongArray());
             }
         } catch (Throwable throwable) {
             diagnostics.recordError();
@@ -132,12 +151,26 @@ public final class ChunkTickDispatcher {
             long elapsed = System.nanoTime() - startNanos;
             diagnostics.recordTick(elapsed);
 
+            // P4 接入：把本次 region tick 喂给 RuntimeMetrics 全指标链
+            //（P50/P95/P99、TPS 窗口）。此前 RuntimeMetrics 从未被构造，整条链是断的。
+            final RuntimeMetrics runtimeMetrics = UnifiedRuntimeHolder.metrics();
+            if (runtimeMetrics != null) {
+                runtimeMetrics.recordTick(elapsed, tickTimedOut);
+            }
+
             // 慢 tick 告警
             long elapsedMs = elapsed / 1_000_000;
             if (elapsedMs > SLOW_TICK_THRESHOLD_MS) {
                 LOGGER.warn("[RegionTickPool] SLOW tick in region #{}: {}ms (chunks={}, mode={})",
-                        context.regionId, elapsedMs, chunkCount,
-                        poolManager.isVirtualThreadMode() ? "virtual" : "platform");
+                        context.regionId, elapsedMs, chunkCount, modeLabel);
+
+                // P4 接入：长尾 Tick 结构化事件（§12，soft/hard 预算在装配期设定）。
+                // 此前 DiagnosticsHolder 永远为 null，record() 全部静默丢弃。
+                fun.bm.mili.lmili.runtime.diagnostics.DiagnosticsHolder.record(
+                        diagnostics.getTotalTicksDispatched(), context.regionId,
+                        Thread.currentThread(), "chunk-tick:" + modeLabel, elapsed,
+                        fun.bm.mili.lmili.thread.runtime.diagnostics.LongTailTickDiagnostics.BlockingReason.UNKNOWN,
+                        0L, 0, 0L, 0, false, 0);
             }
 
             // 诊断日志（按配置间隔输出，0 为禁用）
@@ -161,16 +194,17 @@ public final class ChunkTickDispatcher {
      * barrier 上等待 DAG 完成回调驱动 {@code arriveSlice}。这正是计划 §2.2 要求的
      * "submit DAG → continue → Completion Barrier" 语义。</p>
      */
-    private void dispatchSingleSlice(@NotNull final RegionTickContext context, final long[] chunkArray) {
+    private boolean dispatchSingleSlice(@NotNull final RegionTickContext context, final long[] chunkArray) {
         long deadline = System.nanoTime() + TICK_INTERVAL_NANOS;
         TickGeneration gen = context.tryBeginTick(1, deadline);
         if (gen == null) {
             LOGGER.debug("[RegionTickPool] Region #{} single-slice tick skipped — already ticking",
                     context.regionId);
-            return;
+            return true;
         }
 
         long generationId = gen.generationId();
+        boolean completed = true;
         try {
             RegionTickExecutor executor = RegionTickExecutor.getRegisteredExecutor();
             if (executor != null) {
@@ -187,7 +221,8 @@ public final class ChunkTickDispatcher {
             }
             // P0-2：在统一的 slice barrier 上等待 DAG 完成（替代旧的内部 join()）。
             // tick 线程被 CountDownLatch.await 阻塞，但不再因 executor 实现细节而被卡死。
-            if (!context.awaitTickCompletion()) {
+            completed = context.awaitTickCompletion();
+            if (!completed) {
                 totalTimeouts.incrementAndGet();
                 LOGGER.warn("[RegionTickPool] Single-slice tick timed out for region #{} "
                                 + "(completed={}/{})",
@@ -197,9 +232,11 @@ public final class ChunkTickDispatcher {
         } catch (Throwable throwable) {
             LOGGER.error("[RegionTickPool] Single-slice tick failed for region #{}", context.regionId, throwable);
             context.failSlice(generationId, throwable);
+            completed = false;
         } finally {
             context.endTick();
         }
+        return completed;
     }
 
     /**
@@ -218,7 +255,7 @@ public final class ChunkTickDispatcher {
      * <p>根据 {@link AdaptiveSlicer} 动态计算 slice 大小，
      * 目标约 2-4ms estimated work/slice。
      */
-    private void dispatchParallelVirtual(@NotNull final RegionTickContext context, final long[] chunkArray) {
+    private boolean dispatchParallelVirtual(@NotNull final RegionTickContext context, final long[] chunkArray) {
         final long regionId = context.regionId;
         int total = chunkArray.length;
 
@@ -231,7 +268,7 @@ public final class ChunkTickDispatcher {
         TickGeneration gen = context.tryBeginTick(sliceCount, deadline);
         if (gen == null) {
             LOGGER.debug("[RegionTickPool] Region #{} virtual tick skipped — already ticking", regionId);
-            return;
+            return true;
         }
 
         final long generationId = gen.generationId();
@@ -241,8 +278,8 @@ public final class ChunkTickDispatcher {
         if (regionData == null) {
             LOGGER.warn("[RegionTickPool] No region data for virtual dispatch in region #{} — falling back to single-slice",
                     regionId);
-            fallbackSingleSlice(context, chunkArray, generationId);
-            return;
+            boolean fallbackCompleted = fallbackSingleSlice(context, chunkArray, generationId);
+            return fallbackCompleted;
         }
 
         // 创建 CompletableFuture 数组追踪所有 slice
@@ -250,6 +287,7 @@ public final class ChunkTickDispatcher {
 
         // 在 try 块之前获取 asyncCatcher，确保 finally 中释放
         asyncCatcherManager.acquire();
+        boolean completed = true;
         try {
             // 提交所有 slice 任务
             for (int i = 0; i < sliceCount; i++) {
@@ -260,38 +298,12 @@ public final class ChunkTickDispatcher {
                 final int sliceIndex = i;
                 final int chunksInSlice = to - from;
 
-                sliceFutures[i] = CompletableFuture.runAsync(() -> {
-                    // 在虚拟线程中设置 region data 回退
-                    RegionDataThreadLocal.setCurrent(regionData);
-                    long sliceStartNanos = System.nanoTime();
-                    CompletionStage<Void> sliceStage = null;
-                    try {
-                        RegionTickExecutor executor = RegionTickExecutor.getRegisteredExecutor();
-                        if (executor != null) {
-                            // P0-2：非阻塞提交；返回 CompletionStage 表示 DAG 完成（成功/失败/取消）。
-                            sliceStage = executor.executeSliceStage(null, slice, context);
-                        }
-                    } catch (Throwable throwable) {
-                        LOGGER.error("[RegionTickPool] Virtual slice #{} failed for region #{}",
-                                sliceIndex, regionId, throwable);
-                        context.failSlice(generationId, throwable);
-                    } finally {
-                        RegionDataThreadLocal.clear();
-                        // P1: 记录 slice 执行时间用于 Adaptive Slicing
-                        long sliceElapsedNanos = System.nanoTime() - sliceStartNanos;
-                        recordSliceExecution(regionId, chunksInSlice, sliceElapsedNanos);
-                        // P0-2：arriveSlice 不再在 slice 虚拟线程同步调用 —— 改为由 DAG
-                        // 完成回调（wireSliceCompletion）在 worker 线程上驱动。这避免了
-                        // "tick thread 被 executor.join() 阻塞" 的旧反模式，并保证
-                        // arriveSlice 在 DAG 真正完成时才发生（generation 隔离）。
-                        if (sliceStage != null) {
-                            wireSliceCompletion(context, generationId, sliceStage);
-                        } else {
-                            // 没有执行器可用 → 同步登记到达（与未注册 executor 兼容）
-                            context.arriveSlice(generationId);
-                        }
-                    }
-                }, poolManager.getExecutor());
+                // P1 接入：slice 执行体收敛到 executeSliceOnCurrentThread，
+                // virtual（CompletableFuture）与 unified（RuntimeTask）两条路径共用
+                sliceFutures[i] = CompletableFuture.runAsync(() ->
+                        executeSliceOnCurrentThread(regionData, slice, sliceIndex, chunksInSlice,
+                                regionId, context, generationId),
+                        poolManager.getExecutor());
             }
 
             // 创建组合 future 追踪所有 slice 完成
@@ -299,7 +311,7 @@ public final class ChunkTickDispatcher {
             pendingChunkFutures.put(regionId, allSlices);
 
             // 等待所有 slice 完成（带超时）
-            boolean completed = context.awaitTickCompletion();
+            completed = context.awaitTickCompletion();
 
             if (!completed) {
                 totalTimeouts.incrementAndGet();
@@ -319,12 +331,14 @@ public final class ChunkTickDispatcher {
         } catch (Throwable throwable) {
             LOGGER.error("[RegionTickPool] Virtual dispatch failed for region #{}", regionId, throwable);
             totalErrors.incrementAndGet();
+            completed = false;
         } finally {
             // 清理资源
             pendingChunkFutures.remove(regionId);
             asyncCatcherManager.release();
             context.endTick();
         }
+        return completed;
     }
 
     /**
@@ -341,7 +355,7 @@ public final class ChunkTickDispatcher {
      * <p>根据 {@link AdaptiveSlicer} 动态计算 slice 大小，
      * 目标约 2-4ms estimated work/slice。
      */
-    private void dispatchParallelPlatform(@NotNull final RegionTickContext context, final long[] chunkArray) {
+    private boolean dispatchParallelPlatform(@NotNull final RegionTickContext context, final long[] chunkArray) {
         RegionTickWorker[] workers = poolManager.getWorkers();
         if (workers == null || workers.length == 0) {
             LOGGER.warn("[RegionTickPool] No workers available for platform dispatch in region #{} — falling back to single-slice",
@@ -349,9 +363,9 @@ public final class ChunkTickDispatcher {
             long deadline = System.nanoTime() + TICK_INTERVAL_NANOS;
             TickGeneration gen = context.tryBeginTick(1, deadline);
             if (gen != null) {
-                fallbackSingleSlice(context, chunkArray, gen.generationId());
+                return fallbackSingleSlice(context, chunkArray, gen.generationId());
             }
-            return;
+            return true;
         }
 
         final long regionId = context.regionId;
@@ -369,7 +383,7 @@ public final class ChunkTickDispatcher {
         if (gen == null) {
             LOGGER.debug("[RegionTickPool] Region #{} platform tick skipped — already ticking",
                     context.regionId);
-            return;
+            return true;
         }
 
         final long generationId = gen.generationId();
@@ -377,21 +391,53 @@ public final class ChunkTickDispatcher {
         // 使用正确的 generationId 重新创建 slices
         slices = RegionTickSlice.fromChunkArray(context, chunkArray, actualSliceSize, generationId);
 
+        // P1 接入：UnifiedRuntime 在位时，slices 作为 RuntimeTask 走 work-stealing
+        // worker 池（region 亲和 + 最小队列选择 + 窃取），替代固定队列贪心分发。
+        // 未装配（use-unified-runtime=false）时回退旧贪心路径。
+        final UnifiedRuntime unified = RegionTickPoolConfig.useUnifiedRuntime
+                ? UnifiedRuntimeHolder.get() : null;
+        RegionSliceTask[] unifiedTasks = unified != null ? new RegionSliceTask[slices.length] : null;
+
+        boolean completed = true;
         try {
-            // 贪心负载均衡分发给 workers
-            int actualWorkers = Math.min(sliceCount, workers.length);
-            int[] load = new int[actualWorkers];
-            for (RegionTickSlice slice : slices) {
-                int minIdx = 0;
-                for (int i = 1; i < actualWorkers; i++) {
-                    if (load[i] < load[minIdx]) minIdx = i;
+            if (unified != null) {
+                // 捕获 region data（unified worker 线程同样需要 RegionDataThreadLocal）
+                final RegionizedWorldData regionData = captureRegionData(context);
+                if (regionData == null) {
+                    LOGGER.warn("[RegionTickPool] No region data for unified platform dispatch in region #{} — falling back to single-slice",
+                            regionId);
+                    return fallbackSingleSlice(context, chunkArray, generationId);
                 }
-                workers[minIdx].submit(slice);
-                load[minIdx]++;
+                for (int i = 0; i < slices.length; i++) {
+                    final RegionTickSlice slice = slices[i];
+                    final CompletableFuture<Void> future = new CompletableFuture<>();
+                    RegionSliceTask task = new RegionSliceTask(
+                            regionId, generationId, deadline,
+                            RuntimeTask.TaskPriority.NORMAL,
+                            () -> executeSliceOnCurrentThread(regionData, slice,
+                                    slice.sliceIndex, slice.size(),
+                                    regionId, context, generationId));
+                    // 终态回调驱动外部 future —— 超时取消路径与指标统计依赖它
+                    task.onTerminal(() -> future.complete(null));
+                    unifiedTasks[i] = task;
+                    unified.submit(task);
+                }
+            } else {
+                // 贪心负载均衡分发给 workers
+                int actualWorkers = Math.min(sliceCount, workers.length);
+                int[] load = new int[actualWorkers];
+                for (RegionTickSlice slice : slices) {
+                    int minIdx = 0;
+                    for (int i = 1; i < actualWorkers; i++) {
+                        if (load[i] < load[minIdx]) minIdx = i;
+                    }
+                    workers[minIdx].submit(slice);
+                    load[minIdx]++;
+                }
             }
 
             // 等待所有 slice 完成
-            boolean completed = context.awaitTickCompletion();
+            completed = context.awaitTickCompletion();
 
             if (!completed) {
                 totalTimeouts.incrementAndGet();
@@ -400,14 +446,25 @@ public final class ChunkTickDispatcher {
 
                 // 标记超时
                 context.checkTimeout();
+
+                // unified 路径：取消仍在队列中排队的 slice（已开始的按契约视为请求）
+                if (unifiedTasks != null) {
+                    for (RegionSliceTask task : unifiedTasks) {
+                        if (task != null && task.state() != RuntimeTask.TaskState.COMPLETED) {
+                            task.cancel();
+                        }
+                    }
+                }
             }
 
         } catch (Throwable throwable) {
             LOGGER.error("[RegionTickPool] Platform dispatch failed for region #{}", regionId, throwable);
             totalErrors.incrementAndGet();
+            completed = false;
         } finally {
             context.endTick();
         }
+        return completed;
     }
 
     /**
@@ -449,7 +506,8 @@ public final class ChunkTickDispatcher {
      *
      * <p>P0-2 重构：与 {@link #dispatchSingleSlice} 一致，使用非阻塞提交 + barrier 等待。</p>
      */
-    private void fallbackSingleSlice(@NotNull final RegionTickContext context, final long[] chunkArray, final long generationId) {
+    private boolean fallbackSingleSlice(@NotNull final RegionTickContext context, final long[] chunkArray, final long generationId) {
+        boolean completed = true;
         try {
             RegionTickExecutor executor = RegionTickExecutor.getRegisteredExecutor();
             if (executor != null) {
@@ -457,15 +515,69 @@ public final class ChunkTickDispatcher {
                 CompletionStage<Void> stage = executor.executeSliceStage(null, slice, context);
                 wireSliceCompletion(context, generationId, stage);
             }
-            if (!context.awaitTickCompletion()) {
+            completed = context.awaitTickCompletion();
+            if (!completed) {
                 totalTimeouts.incrementAndGet();
                 context.checkTimeout();
             }
         } catch (Throwable throwable) {
             LOGGER.error("[RegionTickPool] Fallback single-slice tick failed for region #{}", context.regionId, throwable);
             context.failSlice(generationId, throwable);
+            completed = false;
         } finally {
             context.endTick();
+        }
+        return completed;
+    }
+
+    /**
+     * 在当前线程执行一个 slice —— virtual（CompletableFuture）与 unified（RuntimeTask）
+     * 两条路径共用的执行体（P1 接入时从 virtual 的内联 lambda 收敛而来）。
+     *
+     * <p>职责：设置 RegionDataThreadLocal → 提交 DAG → 由完成回调驱动 slice barrier；
+     * failSlice 与 arriveSlice 互斥登记（generation 计数恰好一次）。</p>
+     */
+    private void executeSliceOnCurrentThread(final RegionizedWorldData regionData,
+                                             final RegionTickSlice slice,
+                                             final int sliceIndex,
+                                             final int chunksInSlice,
+                                             final long regionId,
+                                             @NotNull final RegionTickContext context,
+                                             final long generationId) {
+        // 在 worker/虚拟线程中设置 region data 回退
+        RegionDataThreadLocal.setCurrent(regionData);
+        long sliceStartNanos = System.nanoTime();
+        CompletionStage<Void> sliceStage = null;
+        // 修复：failSlice 已 markTaskCompleted + countDown，finally 再 arriveSlice
+        // 会让本 generation 被登记两次 → completedTasks 提前达到 expectedTasks，
+        // barrier 在本轮仍有 slice 执行时就放行，下一 tick 与上一轮并发写 chunk。
+        boolean arrived = false;
+        try {
+            RegionTickExecutor executor = RegionTickExecutor.getRegisteredExecutor();
+            if (executor != null) {
+                // P0-2：非阻塞提交；返回 CompletionStage 表示 DAG 完成（成功/失败/取消）。
+                sliceStage = executor.executeSliceStage(null, slice, context);
+            }
+        } catch (Throwable throwable) {
+            LOGGER.error("[RegionTickPool] slice #{} failed for region #{}",
+                    sliceIndex, regionId, throwable);
+            context.failSlice(generationId, throwable);
+            arrived = true;
+        } finally {
+            RegionDataThreadLocal.clear();
+            // P1: 记录 slice 执行时间用于 Adaptive Slicing
+            long sliceElapsedNanos = System.nanoTime() - sliceStartNanos;
+            recordSliceExecution(regionId, chunksInSlice, sliceElapsedNanos);
+            // P0-2：arriveSlice 由 DAG 完成回调（wireSliceCompletion）驱动，
+            // 保证在 DAG 真正完成时才发生（generation 隔离）。
+            if (arrived) {
+                // 已在 catch 中通过 failSlice 结算，禁止重复登记
+            } else if (sliceStage != null) {
+                wireSliceCompletion(context, generationId, sliceStage);
+            } else {
+                // 没有执行器可用 → 同步登记到达（与未注册 executor 兼容）
+                context.arriveSlice(generationId);
+            }
         }
     }
 
@@ -514,6 +626,16 @@ public final class ChunkTickDispatcher {
      * @return 推荐的每个 slice 的 chunk 数量
      */
     public int calculateDynamicSliceSize(long regionId, int totalChunks) {
+        // P1 接入：UnifiedRuntime 在位时，用"每 region 成本预测（EWMA）+ 自适应切片"
+        // 统一计算 —— 预测器由 recordSliceExecution 持续喂数据，随负载自我校准。
+        // 未装配时回退本地 RegionAdaptiveSlicer 启发式。
+        UnifiedRuntime unified = UnifiedRuntimeHolder.get();
+        if (unified != null) {
+            AdaptiveSlicer.SlicePlan plan = unified.calculateSlicePlan(regionId, totalChunks);
+            if (plan != null && plan.chunksPerSlice > 0) {
+                return plan.chunksPerSlice;
+            }
+        }
         AdaptiveSlicer.RegionAdaptiveSlicer slicer = getRegionSlicer(regionId);
         return slicer.getChunksPerSlice();
     }
@@ -528,5 +650,11 @@ public final class ChunkTickDispatcher {
     public void recordSliceExecution(long regionId, int chunksInSlice, long executionNanos) {
         AdaptiveSlicer.RegionAdaptiveSlicer slicer = getRegionSlicer(regionId);
         slicer.recordSliceExecution(chunksInSlice, executionNanos / 1_000_000.0);
+        // P1 接入：同步喂给 UnifiedRuntime 的 per-region 成本预测器 ——
+        // 这是自适应切片学习的数据源；不接入则 calculateSlicePlan 永远拿到冷启动预测
+        UnifiedRuntime unified = UnifiedRuntimeHolder.get();
+        if (unified != null) {
+            unified.recordSliceExecution(regionId, chunksInSlice, executionNanos);
+        }
     }
 }

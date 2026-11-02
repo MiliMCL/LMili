@@ -39,7 +39,8 @@ public final class EntityTickDispatcher {
     private final ConcurrentHashMap<Long, Long> lastCleanupMs = new ConcurrentHashMap<>();
 
     // Mili: 每 region 的 region tick 计数器（用于 EntityPriorityScheduler 的重算间隔判断）
-    private final ConcurrentHashMap<Long, Long> regionTickCounters = new ConcurrentHashMap<>();
+    // AtomicLong 避免 merge(Long::sum) 每 tick 每 region 一次 Long 装箱
+    private final ConcurrentHashMap<Long, java.util.concurrent.atomic.AtomicLong> regionTickCounters = new ConcurrentHashMap<>();
 
     // Mili: 每 region 的实体优先级调度器（按玩家距离分桶），懒初始化
     private final ConcurrentHashMap<Long, EntityPriorityScheduler> regionPriorities = new ConcurrentHashMap<>();
@@ -130,7 +131,9 @@ public final class EntityTickDispatcher {
         }
 
         // ─── 获取当前 tick 的 ticking entities（按优先级排序，或原版顺序） ─────
-        final long tickCounter = regionTickCounters.merge(regionId, 1L, Long::sum);
+        final long tickCounter = regionTickCounters
+            .computeIfAbsent(regionId, k -> new java.util.concurrent.atomic.AtomicLong())
+            .incrementAndGet();
         final Entity[] tickingEntities;
         final int skippedByPriority;
         if (priorityScheduler != null) {
@@ -149,7 +152,7 @@ public final class EntityTickDispatcher {
             || EntityTickPerformanceConfig.entityTickShardSize > 0;
         final long budgetNanos = (long) (EntityTickPerformanceConfig.entityTickBudgetMs * 1_000_000.0);
         final int shardSize = EntityTickPerformanceConfig.entityTickShardSize;
-        final long startNanos = budgetEnabled ? System.nanoTime() : 0L;
+        final long startNanos = (budgetEnabled || metrics != null) ? System.nanoTime() : 0L;
         final int[] tickedCounter = {0};
 
         // 用于循环 ticking entities 的辅助 consumer

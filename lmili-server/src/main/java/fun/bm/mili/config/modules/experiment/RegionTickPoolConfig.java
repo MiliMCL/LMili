@@ -4,6 +4,7 @@ import fun.bm.mili.lmili.config.IConfigModule;
 import fun.bm.mili.lmili.config.flags.ConfigClassInfo;
 import fun.bm.mili.lmili.config.flags.ConfigInfo;
 import fun.bm.mili.lmili.config.flags.HotReloadUnsupported;
+import fun.bm.mili.lmili.enums.EnumChunkParallelMode;
 import fun.bm.mili.lmili.enums.EnumConfigCategory;
 
 /**
@@ -13,6 +14,26 @@ import fun.bm.mili.lmili.enums.EnumConfigCategory;
  */
 @ConfigClassInfo(category = EnumConfigCategory.EXPERIMENT, name = "region_tick_pool")
 public class RegionTickPoolConfig implements IConfigModule {
+
+    @ConfigInfo(name = "chunk-parallel-mode", comments = """
+            region 内 chunk tick 的并行模式 —— 两种服务器定位的切换点。
+            parallel（默认）：region 内 chunk 切片并行，吞吐优先。
+                注意：region 内不同 chunk 的 tick 时序与 Folia 原版不再严格一致，
+                依赖跨 chunk 时序的玩法（典型：跨 chunk 红石信号同步）可能出现偏差，
+                红石/技术服请改用 serial。
+            serial：region 内所有 chunk 严格串行，tick 语义与 Folia 原版一致，
+                同时保留共享 worker 池 / 工作窃取 / 虚拟线程的调度收益。""")
+    public static EnumChunkParallelMode chunkParallelMode = EnumChunkParallelMode.PARALLEL;
+
+    @HotReloadUnsupported
+    @ConfigInfo(name = "use-unified-runtime", comments = """
+            是否装配 P1 统一运行时（UnifiedRuntime）。
+            装配后提供：每 region 切片成本预测（自适应切片学习）、platform 模式的
+            work-stealing 执行、worker 利用率指标、长尾 Tick 诊断（§12）与
+            RuntimeMetrics 全指标链（§15）。
+            关闭后回退到旧贪心分发路径，且 P4 指标链保持断开（仅用于排查问题）。
+            默认开启。""")
+    public static boolean useUnifiedRuntime = true;
 
     @HotReloadUnsupported
     @ConfigInfo(name = "worker-count", comments = """

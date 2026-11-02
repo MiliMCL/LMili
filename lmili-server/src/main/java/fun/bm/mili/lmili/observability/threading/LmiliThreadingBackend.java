@@ -160,7 +160,7 @@ public final class LmiliThreadingBackend implements ThreadingBackend {
         public void shutdown() { pool.shutdown(); }
 
         @Override
-        public boolean isShutdown() { return pool.toString().contains("shutdown"); }
+        public boolean isShutdown() { return pool.isShutdown(); }
 
         @Override
         public boolean awaitTermination(long timeout, @NotNull TimeUnit unit) throws InterruptedException {
@@ -258,27 +258,39 @@ public final class LmiliThreadingBackend implements ThreadingBackend {
         @Override
         public @NotNull <V> ScheduledFuture<V> schedule(@NotNull Callable<V> task, long delay, @NotNull TimeUnit unit) {
             active.incrementAndGet();
-            Future<V> raw = pool.submit(task);
-            // pool.submit returns Future<V>; we wrap into a simple ScheduledFuture-shaped future
-            ScheduledFuture<V> f = new PromotedScheduledFuture<>(raw, delay, unit);
+            // 修复：走真正的 scheduler 延迟路径（此前 pool.submit 立即执行，delay 被忽略），
+            // 并经 wrapCallable 保留 LmiliRunnable 溯源与 enterLmiliPath 语义
+            ScheduledFuture<V> f = pool.schedule(wrapCallable(task), delay, unit);
             return new TrackedScheduledFuture<>(f, active);
         }
 
         @Override
         public @NotNull PluginCancellable scheduleWithFixedDelay(@NotNull Runnable task, long period, @NotNull TimeUnit unit) {
-            VirtualThreadPool.Cancellable c = pool.scheduleWithFixedDelay(wrap(task), period, unit);
-            return new PluginCancellable() {
-                @Override public void cancel() { c.cancel(); }
-                @Override public boolean isCancelled() { return c.isCancelled(); }
-            };
+            // 修复：周期任务只递增一次 active；运行路径不得逐次递减（否则计数变负），
+            // 改为在取消时递减一次
+            active.incrementAndGet();
+            VirtualThreadPool.Cancellable c = pool.scheduleWithFixedDelay(wrapPeriodic(task), period, unit);
+            return cancellableWithActiveRelease(c);
         }
 
         @Override
         public @NotNull PluginCancellable scheduleAtFixedRate(@NotNull Runnable task, long period, @NotNull TimeUnit unit) {
-            VirtualThreadPool.Cancellable c = pool.scheduleAtFixedRate(wrap(task), period, unit);
+            active.incrementAndGet();
+            VirtualThreadPool.Cancellable c = pool.scheduleAtFixedRate(wrapPeriodic(task), period, unit);
+            return cancellableWithActiveRelease(c);
+        }
+
+        private @NotNull PluginCancellable cancellableWithActiveRelease(VirtualThreadPool.Cancellable delegate) {
+            // 修复：释放标记必须是 per-handle 的。此前复用 PluginSchedulerImpl 的实例字段，
+            // 第一个周期任务 cancel 后标记已置位，其余周期任务的 cancel 不再递减 active
+            // → activeTaskCount() 永久虚高。
+            final java.util.concurrent.atomic.AtomicBoolean released = new java.util.concurrent.atomic.AtomicBoolean(false);
             return new PluginCancellable() {
-                @Override public void cancel() { c.cancel(); }
-                @Override public boolean isCancelled() { return c.isCancelled(); }
+                @Override public void cancel() {
+                    delegate.cancel();
+                    if (released.compareAndSet(false, true)) active.decrementAndGet();
+                }
+                @Override public boolean isCancelled() { return delegate.isCancelled(); }
             };
         }
 
@@ -290,6 +302,25 @@ public final class LmiliThreadingBackend implements ThreadingBackend {
 
         @Override
         public int activeTaskCount() { return active.get(); }
+
+        /** 周期任务包装：保留 LMili 溯源语义，但不在每次运行后递减 active（由取消路径统一递减） */
+        private Runnable wrapPeriodic(Runnable task) {
+            final Runnable stamped;
+            if (task instanceof LmiliRunnable) {
+                stamped = task;
+            } else if (spec.pluginId() != null) {
+                PluginId owner = (PluginId) spec.pluginId();
+                stamped = LmiliRunnable.wrap(owner, task);
+            } else {
+                stamped = task;
+            }
+            return () -> {
+                BukkitSchedulerHook.enterLmiliPath();
+                try { stamped.run(); }
+                catch (Throwable t) { LOGGER.error("[Threading-sched/{}] uncaught", spec.namePrefix(), t); }
+                finally { BukkitSchedulerHook.exitLmiliPath(); }
+            };
+        }
 
         private Runnable wrap(Runnable task) {
             final Runnable stamped;
@@ -335,12 +366,13 @@ public final class LmiliThreadingBackend implements ThreadingBackend {
         @Override public boolean isCancelled() { return delegate.isCancelled(); }
         @Override public boolean isDone() { return delegate.isDone(); }
         @Override public T get() throws java.util.concurrent.ExecutionException, InterruptedException {
-            try { return delegate.get(); }
-            finally { if (decremented.compareAndSet(false, true)) active.decrementAndGet(); }
+            // 注意：任务运行路径（wrap/wrapCallable 的 finally）已负责递减 active，
+            // get() 不再重复递减，否则计数会变负
+            return delegate.get();
         }
         @Override public T get(long t, TimeUnit u) throws java.util.concurrent.ExecutionException, InterruptedException, java.util.concurrent.TimeoutException {
-            try { return delegate.get(t, u); }
-            finally { if (decremented.compareAndSet(false, true)) active.decrementAndGet(); }
+            // 同 get()：运行路径已负责递减，这里不重复递减
+            return delegate.get(t, u);
         }
     }
 
@@ -564,9 +596,21 @@ public final class LmiliThreadingBackend implements ThreadingBackend {
             RegionTask internal = adapt(task);
             PluginId owner = currentOwnerOrNull();
             if (owner != null) {
-                TaskHandle h = PluginSchedulerBridge.submit(owner, internal);
-                REGION_DELAY_POOL.schedule(h::cancel, delay, unit);
-                return h;
+                // 修复：此前是先立即提交任务、延迟到期后才 cancel（语义完全反转）——
+                // 现在改为延迟到期后才提交任务，并返回可取消句柄（此前返回 new Object()，
+                // cancel(Object) 恒为 false，排定后的延迟任务根本无法撤销）。
+                final DelayedRegionSubmission submission = new DelayedRegionSubmission();
+                submission.timer = REGION_DELAY_POOL.schedule(() -> {
+                    if (submission.cancelled.get()) return;
+                    try {
+                        TaskHandle submitted = PluginSchedulerBridge.submit(owner, internal);
+                        // 提交与取消的竞争：若取消在提交完成前发生，立即撤销刚提交的任务
+                        if (!submission.attach(submitted)) submitted.cancel();
+                    } catch (RuntimeException e) {
+                        LOGGER.warn("[Threading] delayed region submit rejected for {}", owner.value(), e);
+                    }
+                }, delay, unit);
+                return submission;
             }
             return s.scheduleDelayed(internal, delay, unit);
         }
@@ -574,6 +618,7 @@ public final class LmiliThreadingBackend implements ThreadingBackend {
         @Override
         public boolean cancel(@NotNull Object handle) {
             if (handle instanceof TaskHandle th) return th.cancel();
+            if (handle instanceof DelayedRegionSubmission ds) return ds.cancel();
             return false;
         }
 
@@ -594,6 +639,40 @@ public final class LmiliThreadingBackend implements ThreadingBackend {
         private static PluginId currentOwnerOrNull() {
             try { return LMili.currentOwner(); }
             catch (Throwable ignored) { return null; }
+        }
+
+        /**
+         * 延迟提交句柄 —— 让 {@code scheduleDelayed} 的返回值重新具备取消语义。
+         *
+         * <p>取消分两个阶段：任务尚未提交时置位 {@link #cancelled} 阻止提交；
+         * 已提交后把取消转交给内部 {@link TaskHandle}。两阶段之间的竞争由
+         * {@link #attach(TaskHandle)} 的返回值兜住，不会漏掉取消。
+         */
+        static final class DelayedRegionSubmission {
+            private volatile java.util.concurrent.ScheduledFuture<?> timer;
+            private volatile TaskHandle handle;
+            private final java.util.concurrent.atomic.AtomicBoolean cancelled =
+                    new java.util.concurrent.atomic.AtomicBoolean(false);
+
+            /**
+             * 挂接真实任务句柄。
+             *
+             * @return false 表示挂接期间已被取消，调用方必须立刻撤销该任务
+             */
+            boolean attach(final TaskHandle submitted) {
+                this.handle = submitted;
+                return !this.cancelled.get();
+            }
+
+            boolean cancel() {
+                this.cancelled.set(true);
+                final java.util.concurrent.ScheduledFuture<?> t = this.timer;
+                final TaskHandle h = this.handle;
+                final boolean timerCancelled = t != null && t.cancel(false);
+                final boolean handleCancelled = h != null && h.cancel();
+                // h == null：任务还没提交，cancelled 标记已足以阻止它，视为取消成功
+                return timerCancelled || handleCancelled || h == null;
+            }
         }
     }
 }

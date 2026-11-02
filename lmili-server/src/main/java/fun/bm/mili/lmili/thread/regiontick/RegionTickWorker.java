@@ -45,40 +45,94 @@ public final class RegionTickWorker implements Runnable {
     private final java.util.concurrent.atomic.LongAdder slicesExecuted = new java.util.concurrent.atomic.LongAdder();
     private final java.util.concurrent.atomic.LongAdder chunksTicked = new java.util.concurrent.atomic.LongAdder();
     // Mili end
+    // 修复：丢弃的 slice 此前完全不可观测（只在极端分支打一条 warn），补计数器暴露真实丢弃率
+    private final java.util.concurrent.atomic.LongAdder slicesDropped = new java.util.concurrent.atomic.LongAdder();
+    // 关闭时被放弃（已入队但不再执行）的 slice 单独计数，避免把"关服波峰"混进溢出丢弃率
+    private final java.util.concurrent.atomic.LongAdder slicesAbandoned = new java.util.concurrent.atomic.LongAdder();
 
     public RegionTickWorker(final String name) { this.name = name; }
 
     public void submit(@NotNull final RegionTickSlice slice) {
+        // 修复：关闭后不再接收任务。此前 shutdown() 只翻转 running，迟到的 submit 仍能入队，
+        // 而 worker 已退出 → 该 slice 既不被执行也不登记到达，barrier 依旧拖到超时。
+        if (!this.running.get()) {
+            slice.state = RegionTickSlice.SliceState.CANCELLED;
+            this.slicesDropped.increment();
+            if (slice.context != null) {
+                slice.context.arriveSlice(slice.getGenerationId());
+            }
+            return;
+        }
         if (slice.context != null) this.currentContext.set(slice.context);
-        // 修复：使用 offer 并检查返回值，队列满时丢弃最旧任务而不是无界增长
+        if (this.taskQueue.offer(slice)) return;
+        // 队列已满，丢弃最旧任务并尝试重新提交。
+        // 修复：被丢弃的 slice 必须对其所属 region 的 barrier 登记到达，
+        // 否则该 slice 永远不会被计入，awaitTickCompletion 将挂起到超时。
+        final RegionTickSlice dropped = this.taskQueue.poll();
+        if (dropped != null) {
+            dropped.state = RegionTickSlice.SliceState.CANCELLED;
+            this.slicesDropped.increment();
+            if (dropped.context != null) {
+                dropped.context.arriveSlice(dropped.getGenerationId());
+            }
+        }
         if (!this.taskQueue.offer(slice)) {
-            // 队列已满，丢弃最旧任务并尝试重新提交
-            this.taskQueue.poll();
-            if (!this.taskQueue.offer(slice)) {
-                // 极端情况：仍然失败，直接执行
-                com.mojang.logging.LogUtils.getClassLogger().warn(
-                        "[RegionTickWorker] {} queue full, dropping slice for region #{}",
-                        this.name, slice.context != null ? slice.context.regionId : -1);
+            // 极端情况：仍然失败 —— 同样必须登记到达，避免 barrier 挂起
+            slice.state = RegionTickSlice.SliceState.CANCELLED;
+            this.slicesDropped.increment();
+            if (slice.context != null) {
+                slice.context.arriveSlice(slice.getGenerationId());
+            }
+            com.mojang.logging.LogUtils.getClassLogger().warn(
+                    "[RegionTickWorker] {} queue full, dropping slice for region #{}",
+                    this.name, slice.context != null ? slice.context.regionId : -1);
+        }
+    }
+
+    public void shutdown() {
+        this.running.set(false);
+        // 修复：关闭时把残留 slice 全部登记到达。否则这些 slice 永远不会被执行，
+        // 其所属 generation 的 expectedTasks 无法满足，awaitTickCompletion 会拖到
+        // AWAIT_TIMEOUT_MS 超时（每次 4s），并在 region 未卸载时反复发生。
+        drainAndCancelRemaining();
+    }
+
+    /**
+     * 排空队列并把每个残留 slice 登记到达（取消语义）。
+     *
+     * <p>worker 退出后队列不应再有消费者，滞留 slice 必须显式结算，否则会挂住
+     * 对应 generation 的 barrier。重复调用安全（第二次队列为空）。
+     */
+    private void drainAndCancelRemaining() {
+        RegionTickSlice remaining;
+        while ((remaining = this.taskQueue.poll()) != null) {
+            remaining.state = RegionTickSlice.SliceState.CANCELLED;
+            this.slicesAbandoned.increment();
+            if (remaining.context != null) {
+                remaining.context.arriveSlice(remaining.getGenerationId());
             }
         }
     }
 
-    public void shutdown() { this.running.set(false); }
-
     @Override
     public void run() {
-        while (this.running.get()) {
-            try {
-                RegionTickSlice slice = this.taskQueue.poll(100, TimeUnit.MILLISECONDS);
-                if (slice == null) continue;
-                executeSlice(slice);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                break;
-            } catch (Throwable throwable) {
-                com.mojang.logging.LogUtils.getClassLogger().error(
-                        "[RegionTickWorker] {} failed", this.name, throwable);
+        try {
+            while (this.running.get()) {
+                try {
+                    RegionTickSlice slice = this.taskQueue.poll(100, TimeUnit.MILLISECONDS);
+                    if (slice == null) continue;
+                    executeSlice(slice);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                } catch (Throwable throwable) {
+                    com.mojang.logging.LogUtils.getClassLogger().error(
+                            "[RegionTickWorker] {} failed", this.name, throwable);
+                }
             }
+        } finally {
+            // 正常退出 / 中断退出都必须结算残留 slice，避免 barrier 永久等待
+            drainAndCancelRemaining();
         }
     }
 
@@ -110,6 +164,10 @@ public final class RegionTickWorker implements Runnable {
         }
 
         CompletionStage<Void> sliceStage = null;
+        // 修复：failSlice 内部已经 markTaskCompleted + countDown，finally 若再 arriveSlice
+        // 会让同一 generation 被登记两次，completedTasks 提前达到 expectedTasks，
+        // barrier 在本 tick 仍有 slice 在跑时就放行（下一 tick 与前一轮并发写 chunk）。
+        boolean arrived = false;
         try {
             // 更新 slice 状态
             slice.state = RegionTickSlice.SliceState.RUNNING;
@@ -128,10 +186,13 @@ public final class RegionTickWorker implements Runnable {
                     "[RegionTickWorker] slice {} failed for region #{}", slice.sliceIndex, context.regionId, throwable);
             context.failSlice(generationId, throwable);
             slice.state = RegionTickSlice.SliceState.CANCELLED;
+            arrived = true;
         } finally {
             // P0-2：arriveSlice 不再由 worker 线程同步调用 —— 改为 DAG 完成回调驱动。
             // 但如果 executor 抛出同步异常 / stage 为 null，则仍需同步登记到达以避免 slice 永久挂起。
-            if (sliceStage != null) {
+            if (arrived) {
+                // 已在 catch 中通过 failSlice 结算，禁止重复登记
+            } else if (sliceStage != null) {
                 wireSliceCompletion(context, generationId, sliceStage);
             } else {
                 context.arriveSlice(generationId);
@@ -157,6 +218,9 @@ public final class RegionTickWorker implements Runnable {
 
     public @Nullable RegionTickContext getCurrentContext() { return this.currentContext.get(); }
     public long getSlicesExecuted() { return this.slicesExecuted.sum(); }
+    public long getSlicesDropped() { return this.slicesDropped.sum(); }
+    /** 关闭时被放弃执行的 slice 数量（已入队但 worker 已停止） */
+    public long getSlicesAbandoned() { return this.slicesAbandoned.sum(); }
     public long getChunksTicked() { return this.chunksTicked.sum(); }
     public int getPendingTasks() { return this.taskQueue.size(); }
     public String getWorkerName() { return this.name; }

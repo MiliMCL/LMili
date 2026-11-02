@@ -143,6 +143,25 @@ public final class VirtualThreadPool {
     }
 
     /**
+     * 提交一个延迟执行并返回值的 Callable 任务。
+     *
+     * @param task  要执行的 Callable 任务
+     * @param delay 延迟时间
+     * @param unit  时间单位
+     * @return ScheduledFuture 用于获取结果或取消
+     */
+    public <T> ScheduledFuture<T> schedule(Callable<T> task, long delay, TimeUnit unit) {
+        delayedTaskCount.increment();
+        return scheduler.schedule(() -> {
+            try {
+                return task.call();
+            } finally {
+                delayedTaskCount.decrement();
+            }
+        }, delay, unit);
+    }
+
+    /**
      * 提交一个固定延迟的周期任务——上一个任务执行完成后，等待 period 再执行下一次。
      *
      * <p>这是推荐的周期任务提交方式，因为不会重叠执行。
@@ -278,6 +297,13 @@ public final class VirtualThreadPool {
      */
     public long getPeriodicTaskCount() {
         return periodicTaskCount.sum();
+    }
+
+    /**
+     * 线程池是否已关闭。
+     */
+    public boolean isShutdown() {
+        return virtualExecutor.isShutdown();
     }
 
     /**

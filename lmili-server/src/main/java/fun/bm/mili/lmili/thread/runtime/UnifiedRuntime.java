@@ -211,6 +211,27 @@ public final class UnifiedRuntime {
         return workers;
     }
 
+    /** Worker 总数（RuntimeMetricsAdapter.WorkerSnapshot.total 注入用）。 */
+    public int getWorkerCount() {
+        return workerCount;
+    }
+
+    /** 未 parked（正在执行或可立即接活）的 worker 数。 */
+    public int getActiveWorkerCount() {
+        int active = 0;
+        for (AtomicBoolean parked : parkedWorkers) {
+            if (parked != null && !parked.get()) {
+                active++;
+            }
+        }
+        return active;
+    }
+
+    /** 当前 parked（空闲）的 worker 数。 */
+    public int getIdleWorkerCount() {
+        return workerCount - getActiveWorkerCount();
+    }
+
     public void markWorkerParked(int workerId) {
         if (workerId >= 0 && workerId < workerCount) {
             parkedWorkers[workerId].set(true);
@@ -342,11 +363,13 @@ public final class UnifiedRuntime {
             }
         }
 
-        LOGGER.info("[UnifiedRuntime] Shutdown complete (ticks={}, tasks={}, steals={}, avgUtil={:.1f}%)",
+        // 修复：SLF4J 使用 {} 占位符
+        // 4 个参数但只有 3 个 {} 生效，末尾利用率永远打不出来。改为预格式化。
+        LOGGER.info("[UnifiedRuntime] Shutdown complete (ticks={}, tasks={}, steals={}, avgUtil={}%)",
                 deadlineScheduler.getTickCount(),
                 totalTasksCompleted.get(),
                 getTotalSteals(),
-                getAverageUtilization() * 100);
+                String.format("%.1f", getAverageUtilization() * 100));
     }
 
     public boolean isRunning() {

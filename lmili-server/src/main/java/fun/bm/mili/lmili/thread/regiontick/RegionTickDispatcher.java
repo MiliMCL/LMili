@@ -132,6 +132,18 @@ public final class RegionTickDispatcher {
                 self.entityDispatcher.onRegionDestroyed(regionId);
             }
         });
+        // P1 接入：region 销毁时清理 UnifiedRuntime 的 per-region 成本预测器（C3 泄漏修复）。
+        // 该组件在 RegionTickBootstrap 装配（§11 装配表），未装配时静默跳过。
+        lifecycle.registerHook(new fun.bm.mili.lmili.thread.runtime.lifecycle.RegionLifecycleManager.Hook() {
+            @Override public String name() { return "unified-runtime"; }
+            @Override public void onRegionDestroyed(long regionId) {
+                fun.bm.mili.lmili.thread.runtime.UnifiedRuntime unified =
+                        fun.bm.mili.lmili.thread.runtime.UnifiedRuntimeHolder.get();
+                if (unified != null) {
+                    unified.onRegionDestroyed(regionId);
+                }
+            }
+        });
         // C3：静态单例可达组件的清理
         lifecycle.registerHook(new fun.bm.mili.lmili.thread.runtime.lifecycle.RegionLifecycleManager.Hook() {
             @Override public String name() { return "tick-monitor-hook"; }

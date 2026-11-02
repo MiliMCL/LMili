@@ -174,14 +174,20 @@ public class ConfigsInstance {
      * Finalize configuration loading by calling onLoaded for all modules
      */
     public void finalizeLoadConfig() {
-        for (Map.Entry<IConfigModule, Set<Exception>> entry : allInstanced.entrySet()) {
-            try {
-                entry.getKey().onLoaded(configFileInstance, entry.getValue());
-            } catch (Exception e) {
-                logger.error("Failed to call onLoaded for module in {}", name, e);
+        try {
+            for (Map.Entry<IConfigModule, Set<Exception>> entry : allInstanced.entrySet()) {
+                try {
+                    entry.getKey().onLoaded(configFileInstance, entry.getValue());
+                } catch (Exception e) {
+                    logger.error("Failed to call onLoaded for module in {}", name, e);
+                }
             }
+            setupLatch();
+        } finally {
+            // 修复：启动路径不经过 reload()，本地 pendingBeforeFinalLoad 会一直持有
+            // 全部模块引用直到首次重载；这里在钩子执行完后统一释放。
+            pendingBeforeFinalLoad.clear();
         }
-        setupLatch();
     }
 
     // Configuration loading methods
@@ -289,6 +295,14 @@ public class ConfigsInstance {
                 exception.add(e);
             }
         }
+
+        // handle tasks need processed before config finalized
+        // 修复：注册动作此前放在 processConfigField 内（每字段一次），一个模块有 N 个
+        // @ConfigInfo 字段就会把同一个 beforeFinalLoad 注册 N 次 —— 一旦某模块实现该钩子，
+        // 启动/重载时会被执行 N 次。改为模块级注册一次。
+        ConfigManager.registerRunnableBeforeFinalLoad(singleConfigModule::beforeFinalLoad);
+        pendingBeforeFinalLoad.add(singleConfigModule::beforeFinalLoad);
+
         return exception.isEmpty() ? null : exception;
     }
 
@@ -368,11 +382,6 @@ public class ConfigsInstance {
             // Handle existing configurations
             handleExistingConfig(field, fullConfigKeyName, configInfo, doNotReload, keepComments);
         }
-
-        // handle tasks need processed before config finalized
-        // Register both with ConfigManager (for initial load) and locally (for reload)
-        ConfigManager.registerRunnableBeforeFinalLoad(singleConfigModule::beforeFinalLoad);
-        pendingBeforeFinalLoad.add(singleConfigModule::beforeFinalLoad);
     }
 
     /**
