@@ -344,6 +344,35 @@ public final class LmiliThreadingBackend implements ThreadingBackend {
                 }
             };
         }
+
+        /**
+         * CI 修复：schedule(Callable, delay, unit) 引用的 wrapCallable 此前只存在于
+         * {@link PluginExecutorImpl}（私有实例方法，跨类不可见）—— 本类需要自己的副本。
+         * 语义与 wrap 一致：LmiliRunnable 溯源 + enterLmiliPath 语义 + 运行后递减 active。
+         */
+        private <V> Callable<V> wrapCallable(Callable<V> task) {
+            final Callable<V> stamped;
+            if (task instanceof LmiliRunnable.LmiliCallable) {
+                stamped = task;
+            } else if (spec.pluginId() != null) {
+                final PluginId owner = (PluginId) spec.pluginId();
+                stamped = LmiliRunnable.wrap(owner, task);
+            } else {
+                stamped = task;
+            }
+            return () -> {
+                BukkitSchedulerHook.enterLmiliPath();
+                try {
+                    return stamped.call();
+                } catch (Throwable t) {
+                    LOGGER.error("[Threading-sched/{}] uncaught", spec.namePrefix(), t);
+                    throw t;
+                } finally {
+                    BukkitSchedulerHook.exitLmiliPath();
+                    active.decrementAndGet();
+                }
+            };
+        }
     }
 
     public static final class TrackedScheduledFuture<T> implements ScheduledFuture<T> {

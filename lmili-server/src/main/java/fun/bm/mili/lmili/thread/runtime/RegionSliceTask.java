@@ -65,8 +65,9 @@ public final class RegionSliceTask implements RuntimeTask {
     @Override public TaskState state() { return state.get(); }
 
     @Override
-    public void execute() {
-        // 已被取消或已在执行 → 不执行；终态回调由取消方负责
+    public void execute() throws Exception {
+        // CI 修复：覆写时此前收窄了 throws 子句（合法），导致方法体内
+        // `throw (Exception) t` 成为未报告的受检异常。恢复与接口一致的 throws。
         if (!state.compareAndSet(TaskState.CREATED, TaskState.RUNNING)
                 && !state.compareAndSet(TaskState.SCHEDULED, TaskState.RUNNING)) {
             return;
