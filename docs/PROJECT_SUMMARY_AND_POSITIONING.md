@@ -252,8 +252,8 @@ RegionTickBootstrap.init()
 |------|------|------|------|
 | **P0** | Tick Generation 生命周期 | CREATED → RUNNING → DEADLINE_EXCEEDED → DRAINING → COMPLETED/CANCELLED | ✅ 已接入（RegionTickContext） |
 | **P1** | Unified Scheduler Runtime | RuntimeTask 统一抽象、Work Stealing、Deadline Scheduler、Dynamic Slice Cost | ✅ 已接入（UnifiedRuntimeHolder 装配，platform 模式经 RuntimeTask 提交） |
-| **P2** | Dependency-aware Tick DAG | Region 所有权、跨 Region 消息、并行冲突检测 | ⚠️ 部分接入（Ownership 已用；Mailbox/ConflictDetector 组件就绪待接线） |
-| **P3** | Entity Parallel Simulation | 分阶段 Entity Tick、Entity 依赖图、拓扑排序执行 | ❌ 未接入（组件就绪，接入前不做宣称） |
+| **P2** | Dependency-aware Tick DAG | Region 所有权、跨 Region 消息、并行冲突检测 | ✅ 已接入（Mailbox 溢出通道 + ConflictDetector 真实信号喂入） |
+| **P3** | Entity Parallel Simulation | 分阶段 Entity Tick、Entity 依赖图、拓扑排序执行 | ⚠️ 部分接入（依赖图拓扑序已用于实体 tick；Phase 跨线程并行需 Folia 线程注册 + NMS patch） |
 | **P4** | 运行时全指标 | TPS、MSPT、P50/P95/P99、Queue Size、Worker Utilization | ✅ 已接入（RuntimeMetrics + 长尾诊断 + JMX/控制面出口） |
 
 ### 4.3 线程模型

@@ -19,6 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 长尾 Tick 诊断（§12）上线：`DiagnosticsHolder` 装配 `LongTailTickDiagnostics`（soft=50ms / hard=250ms），慢 tick 结构化事件可查询
 - 修复 `UnifiedRuntime.shutdown()` 的 SLF4J `{:.1f}` 占位符错误（Python 风格格式串，末尾参数永远打不出）
 
+### P2/P3 接入（跨区邮箱 / 冲突检测 / 实体依赖图）
+
+- **跨区邮箱**：新增 `RegionMailboxManager`，`RegionMailbox`/`CrossRegionMessage` 接入真实路径 —— `CrossRegionHelper` 的两个溢出点（总队列满、目标 region 队列满）改投邮箱而非直接丢弃，目标 region owner 线程在 tick 边界补投递；同一事件最多补投 2 次（防无限弹跳），邮箱容量上限 1024
+- **冲突检测**：新增 `ConflictDetectorHolder`，喂入真实信号 —— 迟到完成/失败（`RegionTickContext` LATE_GENERATION）、platform tick 超时（`ChunkTickDispatcher`）；被动记录，零行为影响
+- **实体依赖图**：region 内实体按载具→乘客链拓扑排序后 tick（`entity-dependency-order`，默认开，仅同线程顺序重排）；Kahn 环（互相骑乘）兜底回填，不丢实体
+- **Phase 引擎补齐**：`EntitySimulator.dependenciesSatisfied` 从恒真占位改为真实依赖门控（完成阶段记录 + 前置阶段校验）；跨线程 Phase 并行需 Folia 线程注册 + NMS patch，诚实标注边界
+
 ### Tick barrier 正确性
 
 - 修复 `RegionTickWorker` / `ChunkTickDispatcher` 的 **double-arrive**：`catch(failSlice)` 后 `finally` 再 `arriveSlice` 会使同一 generation 被登记两次，barrier 在 slice 仍在执行时提前放行（下一 tick 与上一轮并发写 chunk）

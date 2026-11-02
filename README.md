@@ -92,16 +92,16 @@ Minecraft（原版）
 - **Adaptive Slicing**：目标 ~2-4ms estimated work per slice（非固定 chunks/slice）
 - **Worker Utilization 可观测**：忙碌/空闲时间、窃取统计、队列深度追踪
 
-#### P2: Dependency-aware Tick DAG（部分接入）
+#### P2: Dependency-aware Tick DAG（已接入）
 
 - **Region 所有权系统**：每个对象必须有明确 Owner，非 Owner 线程不得直接修改 Region state（`RegionOwnership` 已被 TickDag 使用）
-- **跨 Region 消息**：`CrossRegionMessage` + `RegionMailbox` 组件已就绪，等待跨区路径接入
-- **并行冲突检测器**：`ParallelConflictDetector` 组件已就绪，等待 DAG 冲突判定接入
+- **跨 Region 消息**：`RegionMailbox` 经 `RegionMailboxManager` 接入真实路径 —— `CrossRegionHelper` 的两个溢出点（总队列满 / 目标 region 队列满）改投邮箱而非丢弃，目标 region owner 线程在 tick 边界（`onRegionTick`）补投递；连续溢出超阈值才真正丢弃
+- **并行冲突检测器**：`ConflictDetectorHolder` 装配并喂入真实信号 —— 迟到完成/失败（`RegionTickContext`）、tick 超时（`ChunkTickDispatcher`），报告供 `/lmili debug` 与基准测试消费
 
-#### P3: Entity Parallel Simulation（未接入，规划中）
+#### P3: Entity Parallel Simulation（部分接入，安全边界内）
 
-- **分阶段 Entity Tick**：AI → Movement → Sensors → Collision → Brain → Commit（组件已就绪：`EntitySimulator` / `EntityDependencyGraph` / `EntitySimulationPhase`）
-- 当前实体 tick 仍走 region 维度串行调度；接入前不做任何宣称
+- **依赖图拓扑序**（已接入）：region 内实体按载具→乘客链拓扑排序后 tick（`entity-dependency-order`，同线程顺序重排；Kahn 环兜底回填）
+- **Phase 引擎**：`EntitySimulator` 的 `dependenciesSatisfied` 占位实现已补齐为真实依赖门控；**跨线程 Phase 并行需要 Folia 线程注册与 NMS patch 支持**（实体 tick 依赖线程本地 region 数据），接入前不做宣称
 
 #### P4: 运行时全指标（已接入）
 
