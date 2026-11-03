@@ -1,4 +1,4 @@
-package fun.bm.mili.lmili.utils.performance;
+package fun.bm.mili.utils.performance;
 
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicLongArray;

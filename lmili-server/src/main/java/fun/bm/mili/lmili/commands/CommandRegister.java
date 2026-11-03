@@ -1,5 +1,6 @@
 package fun.bm.mili.lmili.commands;
 
+import fun.bm.mili.lmili.command.TPSStabilityCommand;
 import fun.bm.mili.lmili.commands.bar.BarCommand;
 import fun.bm.mili.lmili.commands.control.ControlCommand;
 
