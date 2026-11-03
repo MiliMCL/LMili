@@ -326,7 +326,10 @@ tasks.jar {
 }
 
 tasks.test {
-    include("**/**TestSuite.class")
+    // 修复：原 include("**/**TestSuite.class") 与仓库中全部测试类名（*Test）不匹配，
+    // 导致 lmili-server 侧测试（MiliCoordinatorTest / PluginI18nTest 等）在 CI 永不执行
+    // （server 端测试覆盖率为 0）。同时保留 *TestSuite 命名以兼容聚合套件用法。
+    include("**/*Test.class", "**/*TestSuite.class")
     workingDir = temporaryDir
     useJUnitPlatform {
         forkEvery = 1

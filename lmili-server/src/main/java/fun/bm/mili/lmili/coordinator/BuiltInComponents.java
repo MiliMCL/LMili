@@ -1,14 +1,24 @@
 package fun.bm.mili.lmili.coordinator;
 
 import com.mojang.logging.LogUtils;
+import fun.bm.mili.api.PluginThreadMonitor;
+import fun.bm.mili.api.SchedulerSecurityManager;
+import fun.bm.mili.api.UnifiedSchedulerAPI;
 import fun.bm.mili.config.modules.function.RegionFormatConfig;
 import fun.bm.mili.lmili.enums.EnumRegionFormat;
+import fun.bm.mili.lmili.observability.JmxRegistrar;
+import fun.bm.mili.lmili.observability.LongTailEventBridge;
+import fun.bm.mili.lmili.observability.RuntimeMetricsAdapter;
+import fun.bm.mili.lmili.observability.SparkSamplerBridge;
 import fun.bm.mili.lmili.runtime.MiliRuntime;
 import fun.bm.mili.lmili.runtime.MiliRuntimeHolder;
 import fun.bm.mili.lmili.runtime.RuntimeBootstrap;
+import fun.bm.mili.lmili.runtime.diagnostics.DiagnosticsHolder;
 import fun.bm.mili.lmili.runtime.io.FlushPriority;
 import fun.bm.mili.lmili.runtime.io.IOState;
 import fun.bm.mili.lmili.runtime.io.IOStateProbe;
+import fun.bm.mili.lmili.thread.runtime.UnifiedRuntimeHolder;
+import fun.bm.mili.lmili.thread.runtime.diagnostics.LongTailTickDiagnostics;
 import fun.bm.mili.lmili.thread.scheduler.MiliSchedulerHolder;
 import fun.bm.mili.lmili.thread.scheduler.api.MiliScheduler;
 import org.slf4j.Logger;
@@ -55,6 +65,25 @@ final class BuiltInComponents {
     static final String CAP_TASKS = "tasks";
 
     private BuiltInComponents() {
+    }
+
+    /**
+     * 能力缺口诊断（fail-open）—— 启动时用 {@link CoordinatorContext#hasCapability}
+     * 校验依赖能力，缺失仅记录告警，不阻断启动。
+     *
+     * <p>与 {@link MiliComponent#requires()} 的 fail-fast 校验互补：requires 保证
+     * 关键能力在场（缺失即 FAILED），本方法覆盖"软依赖"场景 —— 缺失时组件照常
+     * 启动，只是相关功能降级，由日志暴露装配问题。
+     */
+    private static void warnMissingCapabilities(final CoordinatorContext ctx,
+                                                final String componentId,
+                                                final String... capabilities) {
+        for (final String capability : capabilities) {
+            if (!ctx.hasCapability(capability)) {
+                LOGGER.warn("[Coordinator] component '{}' missing capability '{}' (degraded, fail-open)",
+                        componentId, capability);
+            }
+        }
     }
 
     /** 注册全部内置组件（幂等由调用方保证） */
@@ -135,6 +164,7 @@ final class BuiltInComponents {
 
             @Override
             public void onStart(final CoordinatorContext ctx) throws Exception {
+                warnMissingCapabilities(ctx, "scheduler", CAP_TASKS);
                 final MiliScheduler scheduler = MiliSchedulerHolder.get();
                 if (scheduler == null) {
                     // 调度器尚未创建（极早期启动路径）—— 不失败，让依赖它的组件
@@ -180,6 +210,7 @@ final class BuiltInComponents {
 
             @Override
             public void onStart(final CoordinatorContext ctx) throws Exception {
+                warnMissingCapabilities(ctx, "runtime", CAP_SCHEDULER);
                 // 解耦：此前 MiliRuntime 只在 OLinear region 格式下才被创建
                 // （RegionFormatConfig.onLoaded → RuntimeBootstrap.onFlusherCreated），
                 // 导致 MCA 用户完全没有控制面。此处无条件创建。
@@ -259,6 +290,7 @@ final class BuiltInComponents {
 
             @Override
             public void onStart(final CoordinatorContext ctx) throws Exception {
+                warnMissingCapabilities(ctx, "olinear-io", CAP_RUNTIME);
                 final MiliRuntime runtime = ctx.requireCapability(CAP_RUNTIME);
                 // IO 探针能力：无论当前 region 格式是什么都可用。
                 // MCA 格式下 bridge 没有 flusher，sample() 返回中性值 —— 这是正确的
@@ -324,6 +356,7 @@ final class BuiltInComponents {
 
             @Override
             public void onStart(final CoordinatorContext ctx) throws Exception {
+                warnMissingCapabilities(ctx, "performance", CAP_TASKS);
                 final HubTaskScheduler tasks = ctx.requireCapability(CAP_TASKS);
                 // Folia 兼容初始化：不依赖 Bukkit 调度器
                 try {
@@ -380,6 +413,7 @@ final class BuiltInComponents {
 
             @Override
             public void onStart(final CoordinatorContext ctx) throws Exception {
+                warnMissingCapabilities(ctx, "network", CAP_TASKS);
                 final HubTaskScheduler tasks = ctx.requireCapability(CAP_TASKS);
                 try {
                     fun.bm.mili.utils.network.NetworkOptimizer.init(tasks);
@@ -421,8 +455,49 @@ final class BuiltInComponents {
 
             @Override
             public void onStart(final CoordinatorContext ctx) throws Exception {
+                warnMissingCapabilities(ctx, "observability", CAP_RUNTIME);
                 // 装配 JMX / capture / threading backend（此前只在 OLinear 路径被触发）
                 RuntimeBootstrap.installObservability();
+
+                // 缺口接入 1：UnifiedSchedulerAPI.initialize 此前零调用 ——
+                // securityManager / threadMonitor 恒 null，调度权限门禁失效。
+                // 宽松默认：审计模式（只记录违规不拦截），不改变现有插件行为。
+                try {
+                    final SchedulerSecurityManager securityManager = new SchedulerSecurityManager(false);
+                    UnifiedSchedulerAPI.initialize(securityManager, new PluginThreadMonitor(securityManager));
+                    LOGGER.info("[Coordinator] UnifiedSchedulerAPI initialized (audit mode, default-permissive)");
+                } catch (Throwable t) {
+                    LOGGER.warn("[Coordinator] UnifiedSchedulerAPI initialize failed (permission gate stays passive)", t);
+                }
+
+                // 缺口接入 2：LongTailEventBridge 此前从未实例化 ——
+                // 插件 API LMili.longTailEvents() 恒 null。诊断未装配时跳过
+                // （bridge 对 null source 不会挂到 LMili，装了也拿不到数据）。
+                try {
+                    final LongTailTickDiagnostics diagnostics = DiagnosticsHolder.get();
+                    if (diagnostics != null) {
+                        new LongTailEventBridge(diagnostics);
+                        LOGGER.info("[Coordinator] LongTailEventBridge installed (plugin API longTailEvents live)");
+                    } else {
+                        LOGGER.info("[Coordinator] LongTailEventBridge skipped: long-tail diagnostics not installed");
+                    }
+                } catch (Throwable t) {
+                    LOGGER.warn("[Coordinator] LongTailEventBridge install failed", t);
+                }
+
+                // 缺口接入 3：SparkSamplerBridge.publish 此前零调用。UnifiedRuntime
+                // 路径（RegionTickBootstrap）已注册带 worker 计数的更丰富 MXBean，
+                // 仅在 JMX 尚未注册时兜底发布，避免用降级 adapter 覆盖它。
+                try {
+                    if (JmxRegistrar.registeredName() == null) {
+                        final boolean published = SparkSamplerBridge.publish(
+                                new RuntimeMetricsAdapter(UnifiedRuntimeHolder.metrics()));
+                        LOGGER.info("[Coordinator] SparkSamplerBridge fallback publish ok={}", published);
+                    }
+                } catch (Throwable t) {
+                    LOGGER.warn("[Coordinator] SparkSamplerBridge publish failed", t);
+                }
+
                 ctx.provide(CAP_OBSERVABILITY, Boolean.TRUE);
                 LOGGER.info("[Coordinator] observability component ready");
             }

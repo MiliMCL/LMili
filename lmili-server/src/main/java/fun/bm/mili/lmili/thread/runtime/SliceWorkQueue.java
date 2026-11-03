@@ -5,7 +5,18 @@ import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.concurrent.atomic.AtomicStampedReference;
 
 /**
- * Work Stealing Deque —— 支持 LIFO 本地执行和 FIFO 窃取的无锁双端队列。
+ * 切片工作队列 —— 支持 LIFO 本地执行和 FIFO 窃取的无锁双端队列。
+ *
+ * <p><b>调度架构定位（重要 —— 消除「两套 work-stealing」的历史歧义）</b>：
+ * 本类是 {@link UnifiedRuntime}（region 内并行 chunk slice 执行器）的<b>私有</b>
+ * per-worker 本地队列，<b>不是</b>第二个 work-stealing 调度器。全 Mili 唯一权威的
+ * work-stealing 调度机制是
+ * {@code fun.bm.mili.lmili.thread.scheduler.execute.WorkStealingCoordinator}
+ * （region 队列 + ExecutionToken 三因素所有权校验），所有跨 region 任务调度都由它完成。</p>
+ *
+ * <p><b>重命名历史</b>：本类原名 {@code WorkStealingDeque}，与权威
+ * {@code WorkStealingCoordinator} 并列时造成「两套 work-stealing」误判，现更名为
+ * {@code SliceWorkQueue} 以明确其"切片执行私有队列"定位。</p>
  *
  * <h3>设计</h3>
  * <ul>
@@ -22,7 +33,7 @@ import java.util.concurrent.atomic.AtomicStampedReference;
  * <h3>ABA 问题解决</h3>
  * <p>使用 {@link AtomicStampedReference} 防止 ABA 问题。
  */
-public final class WorkStealingDeque<T> {
+public final class SliceWorkQueue<T> {
 
     /** 初始容量 */
     private static final int INITIAL_CAPACITY = 64;
@@ -54,11 +65,11 @@ public final class WorkStealingDeque<T> {
     /** 扩容次数 */
     private final AtomicInteger resizeCount = new AtomicInteger(0);
 
-    public WorkStealingDeque(int ownerId) {
+    public SliceWorkQueue(int ownerId) {
         this(ownerId, INITIAL_CAPACITY);
     }
 
-    public WorkStealingDeque(int ownerId, int initialCapacity) {
+    public SliceWorkQueue(int ownerId, int initialCapacity) {
         this.ownerId = ownerId;
         this.array = new AtomicReferenceArray<>(initialCapacity);
     }

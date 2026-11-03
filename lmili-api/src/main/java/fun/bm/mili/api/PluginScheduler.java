@@ -13,6 +13,15 @@ import java.util.function.Supplier;
 /**
  * 插件调度器 —— 绑定到单个插件的任务调度接口。
  *
+ * <p><b>与 {@code fun.bm.mili.lmili.api.threading.PluginScheduler} 的区别（消歧说明，
+ * 二者同名但语义不同）</b>：本接口面向<b>region / 位置感知</b>任务
+ * （{@code runAt(location) / forEntity(entity) / runSync}），由
+ * {@link UnifiedSchedulerAPI#forPlugin(PluginId)} 获取；而
+ * {@code fun.bm.mili.lmili.api.threading.PluginScheduler} 面向<b>延迟 / 周期</b>任务
+ * （{@code schedule / scheduleAtFixedRate}），由 {@code Threading.scheduler(spec)} 获取。
+ * 两者最终都汇入 LMili 的共享调度设施（服务端 {@code SchedulingArchitecture}），
+ * 不存在第二套调度器。</p>
+ *
  * <p>每个插件通过 {@link UnifiedSchedulerAPI#forPlugin(PluginId)} 获取
  * 属于自己的调度器实例。该调度器：
  * <ul>

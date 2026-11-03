@@ -164,6 +164,9 @@ public final class MiliCoordinator implements Coordinator {
                 this.publishLifecycle(runtime, ComponentState.FAILED, "stop failed: " + t);
             }
         }
+        // 缺口接入：clearSubscriptions() 此前零调用 —— 关服后残留的内部订阅
+        // 会让监听器无法被 GC，且 stop 之后不应再向已停止的组件派发事件。
+        this.clearSubscriptions();
         this.startedAtNanos.set(0L);
         LOGGER.info("[Coordinator] Stopped");
     }

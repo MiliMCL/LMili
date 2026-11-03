@@ -1,18 +1,35 @@
 package fun.bm.mili.lmili.thread.runtime;
 
 import com.mojang.logging.LogUtils;
-import fun.bm.mili.lmili.thread.scheduler.api.RegionTask;
 import org.slf4j.Logger;
 
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.LockSupport;
 
 /**
- * 调度器 Worker 线程 —— 从本地 WorkStealingDeque 获取任务并执行。
+ * 切片执行 Worker —— 从本地 {@link SliceWorkQueue} 获取任务并执行。
+ *
+ * <p><b>调度架构定位（重要 —— 消除「调度器有两套」的历史歧义）</b>：
+ * 本类是 {@link UnifiedRuntime}（region 内并行 chunk slice 执行器）的私有 worker，
+ * <b>不是</b>调度器，也<b>不参与</b>任务调度决策。全 Mili 唯一权威的任务调度机制是
+ * {@link fun.bm.mili.lmili.thread.scheduler.api.MiliScheduler}（唯一实现
+ * {@code MiliSchedulerImpl}，唯一持有者
+ * {@link fun.bm.mili.lmili.thread.scheduler.MiliSchedulerHolder}，其 worker 是
+ * {@code fun.bm.mili.lmili.thread.scheduler.execute.SchedulerWorker}）。</p>
+ *
+ * <p>本类之所以存在独立 worker 池，是因为 region 内并行 chunk slice 必须与
+ * region tick 执行线程分离：若 slice 走共享 MiliScheduler 的 region 队列，
+ * 会被排队到当前正在执行 region tick 的同一个 ExecutionToken 持有者后面，
+ * 造成「region tick 等 slice、slice 等 token」的死锁。因此它是一个受隔离的
+ * 执行面，而调度决策仍全部由权威 MiliScheduler 完成。</p>
+ *
+ * <p><b>重命名历史</b>：本类原名 {@code SchedulerWorker}（与权威
+ * {@code thread/scheduler/execute/SchedulerWorker} 完全同名、同签名），是历史
+ * 「调度器有两套」误判的首要来源，现更名为 {@code UnifiedRuntimeWorker}。</p>
  *
  * <p>P1 增强：
  * <ul>
- *   <li>使用 {@link WorkStealingDeque} 作为本地队列</li>
+ *   <li>使用 {@link SliceWorkQueue} 作为本地队列</li>
  *   <li>使用 {@link WorkerUtilization} 追踪利用率指标</li>
  *   <li>LIFO 本地执行 + FIFO 窃取</li>
  * </ul>
@@ -23,12 +40,12 @@ import java.util.concurrent.locks.LockSupport;
  *   <li>其他 Worker 从本地队列 steal 任务</li>
  * </ul>
  */
-public final class SchedulerWorker implements Runnable {
+public final class UnifiedRuntimeWorker implements Runnable {
 
     private static final Logger LOGGER = LogUtils.getLogger();
 
     private final int workerId;
-    private final WorkStealingDeque<RuntimeTask> localQueue;
+    private final SliceWorkQueue<RuntimeTask> localQueue;
     private final WorkerUtilization utilization;
     private final UnifiedRuntime runtime;
 
@@ -42,10 +59,10 @@ public final class SchedulerWorker implements Runnable {
     /** 最后一次窃取来源 */
     private int lastStealFromWorkerId = -1;
 
-    public SchedulerWorker(int workerId, UnifiedRuntime runtime) {
+    public UnifiedRuntimeWorker(int workerId, UnifiedRuntime runtime) {
         this.workerId = workerId;
         this.runtime = runtime;
-        this.localQueue = new WorkStealingDeque<>(workerId);
+        this.localQueue = new SliceWorkQueue<>(workerId);
         this.utilization = new WorkerUtilization(workerId);
     }
 
@@ -69,7 +86,7 @@ public final class SchedulerWorker implements Runnable {
 
     public boolean isRunning() { return running.get(); }
     public int workerId() { return workerId; }
-    public WorkStealingDeque<RuntimeTask> localQueue() { return localQueue; }
+    public SliceWorkQueue<RuntimeTask> localQueue() { return localQueue; }
     public WorkerUtilization utilization() { return utilization; }
     public Thread getWorkerThread() { return workerThread; }
 
@@ -127,7 +144,7 @@ public final class SchedulerWorker implements Runnable {
      * 尝试从其他 Worker 窃取任务。
      */
     private RuntimeTask tryStealFromOtherWorkers() {
-        SchedulerWorker[] workers = runtime.getWorkers();
+        UnifiedRuntimeWorker[] workers = runtime.getWorkers();
         if (workers == null || workers.length <= 1) return null;
 
         // 随机选择窃取目标（避免所有 Worker 同时窃取同一目标）
@@ -135,7 +152,7 @@ public final class SchedulerWorker implements Runnable {
 
         for (int i = 0; i < workers.length; i++) {
             int targetIndex = (startIndex + i) % workers.length;
-            SchedulerWorker target = workers[targetIndex];
+            UnifiedRuntimeWorker target = workers[targetIndex];
 
             // 跳过自己和未运行的 Worker
             if (target == this || !target.isRunning()) continue;
@@ -196,13 +213,13 @@ public final class SchedulerWorker implements Runnable {
     /**
      * 提交任务到指定 Worker 的队列。
      */
-    public static void submitToWorker(RuntimeTask task, SchedulerWorker worker) {
+    public static void submitToWorker(RuntimeTask task, UnifiedRuntimeWorker worker) {
         worker.submitLocal(task);
     }
 
     @Override
     public String toString() {
-        return "SchedulerWorker-" + workerId +
+        return "UnifiedRuntimeWorker-" + workerId +
                 "{util=" + String.format("%.1f%%", utilization.getUtilization() * 100) +
                 ", tasks=" + utilization.getTasksExecuted() +
                 ", queueDepth=" + localQueue.size() + "}";

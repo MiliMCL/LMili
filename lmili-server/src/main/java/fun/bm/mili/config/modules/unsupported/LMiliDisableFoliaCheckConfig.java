@@ -1,12 +1,24 @@
 package fun.bm.mili.config.modules.unsupported;
 
+import fun.bm.mili.config.TomlConfigData;
+import fun.bm.mili.lmili.config.IConfigModule;
+import fun.bm.mili.lmili.config.flags.ConfigClassInfo;
+import fun.bm.mili.lmili.config.flags.ConfigInfo;
+import fun.bm.mili.lmili.enums.EnumConfigCategory;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+
+import java.util.Set;
 
 /**
  * LMili 禁用 Folia 兼容性检查配置。
  *
  * <p><b>设计目标</b>：提供配置选项来控制是否禁用 Folia 兼容性检查。
  * 在纯 Paper/Bukkit 环境中，可以安全地禁用此检查。
+ *
+ * <p>Mili 接入：本类实现 {@link IConfigModule} 并标注 {@link ConfigClassInfo}，
+ * 其字段由 {@code ConfigsInstance} 反射读写 TOML；原有的 {@link #load(java.util.Map)}
+ * / {@link #getConfig()} 映射旁路保持不变。
  *
  * <h3>配置项</h3>
  * <ul>
@@ -17,30 +29,47 @@ import org.jetbrains.annotations.NotNull;
  *
  * @since 2.0.0
  */
-public final class LMiliDisableFoliaCheckConfig {
+@ConfigClassInfo(category = EnumConfigCategory.UNSUPPORTED, name = "disable-folia-check")
+public final class LMiliDisableFoliaCheckConfig implements IConfigModule {
 
     /**
      * 是否在 Paper 环境中禁用 Folia 兼容性检查。
      *
      * <p>在纯 Paper 环境中，Folia 检查是不必要的，可以安全禁用。
      */
+    @ConfigInfo(name = "disable-for-paper", comments = "是否在 Paper 环境中禁用 Folia 兼容性检查")
     public static volatile boolean disableForPaper = true;
 
     /**
      * 是否在 Bukkit 环境中禁用 Folia 兼容性检查。
      */
+    @ConfigInfo(name = "disable-for-bukkit", comments = "是否在 Bukkit 环境中禁用 Folia 兼容性检查")
     public static volatile boolean disableForBukkit = true;
 
     /**
      * 当检查被禁用时是否记录日志。
      */
+    @ConfigInfo(name = "log-when-disabled", comments = "当检查被禁用时是否记录日志")
     public static volatile boolean logWhenDisabled = false;
 
     /**
      * 配置路径。     */
     public static final String CONFIG_PATH = "unsupported.disable-folia-check";
 
-    private LMiliDisableFoliaCheckConfig() {}
+    // Mili start - fix: ConfigsInstance 反射实例化模块要求 public 无参构造，
+    // 原私有构造会导致 instanceAllModule() 抛 NoSuchMethodException
+    public LMiliDisableFoliaCheckConfig() {}
+    // Mili end
+
+    @Override
+    public void onLoaded(TomlConfigData configInstance, @Nullable Set<Exception> e) {
+        // Mili start - fix: 从 TOML 显式回写静态字段，与 load(Map) 旁路使用同一组键
+        final String p = CONFIG_PATH + ".";
+        disableForPaper = get(p + "disable-for-paper", disableForPaper, configInstance);
+        disableForBukkit = get(p + "disable-for-bukkit", disableForBukkit, configInstance);
+        logWhenDisabled = get(p + "log-when-disabled", logWhenDisabled, configInstance);
+        // Mili end
+    }
 
     /**
      * 检查是否应该禁用 Folia 兼容性检查。

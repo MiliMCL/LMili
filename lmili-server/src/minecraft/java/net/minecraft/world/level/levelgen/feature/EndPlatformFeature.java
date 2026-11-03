@@ -79,6 +79,21 @@ public class EndPlatformFeature extends Feature<NoneFeatureConfiguration> {
             if (portalEvent.isCancelled()) return;
         }
 
+        // Lmili start - fire EndPlatformCreateEvent (缺口接入：事件已定义但从未触发)
+        // 与下方被 Folia 禁用的 CraftBukkit PortalCreateEvent 语义一致（SPIGOT-7746：
+        // world generation 路径 entity == null 且异步，不触发事件）；取消则跳过整个平台放置。
+        // 触发点收敛在 createEndPlatform 内 —— 覆盖实体传送门（portalToAsync tpComplete）
+        // 与折跃门（TheEndGatewayBlockEntity）全部平台生成路径。
+        if (entity != null) {
+            final fun.bm.mili.lmili.api.portal.EndPlatformCreateEvent endPlatformCreateEvent =
+                    new fun.bm.mili.lmili.api.portal.EndPlatformCreateEvent();
+            newLevel.getLevel().getCraftServer().getPluginManager().callEvent(endPlatformCreateEvent);
+            if (endPlatformCreateEvent.isCancelled()) {
+                return;
+            }
+        }
+        // Lmili end
+
         if (flag21 || !fun.bm.mili.config.modules.function.TripwireBehaviorConfig.enabled) {
             if (dropResources) {
                 blockList.placeBlocks(state -> newLevel.destroyBlock(state.getPosition(), true, null));

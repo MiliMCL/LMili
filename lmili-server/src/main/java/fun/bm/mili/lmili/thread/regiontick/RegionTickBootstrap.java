@@ -81,6 +81,22 @@ public final class RegionTickBootstrap {
 
             initialized = true;
 
+            // Mili start - fix: 接入 MiliOptimizations 死代码入口（配置门控子系统）。
+            // 历史缺陷：MiliOptimizations.init(Plugin) 需要 Plugin 实例，而 Mili 是服务端
+            // 核心（无 plugin.yml）→ 全仓零调用者 → VillagerOptimizer / MiliChunkSystem /
+            // ChunkRegionBridge / EntityTickPerformanceConfig 注入永远不执行。
+            // 修复：调用无参重载 init()（借用宿主插件 + 仅接线配置门控子系统；
+            // LagRemover/NetworkOptimizer 刻意不在此初始化 —— 由下方协调器组件经
+            // Folia 兼容的 HubTaskScheduler 路径接管，见 BuiltInComponents）。
+            // 放在 initialized=true 之后：MiliOptimizations 内部的
+            // RegionTickBootstrap.init() 兜底调用会立即短路，无递归。
+            try {
+                fun.bm.mili.MiliOptimizations.init();
+            } catch (Throwable t) {
+                LOGGER.warn("[RegionTickPool] MiliOptimizations init failed (gated subsystems degraded)", t);
+            }
+            // Mili end - fix: 接入 MiliOptimizations 死代码入口
+
             // Mili start - coordinator: 共享调度器已就绪 —— 启动全部协调器组件。
             // 组件按依赖拓扑序启动（scheduler → runtime → olinear-io / observability），
             // 此前这些组件由 MiliOptimizations.init() 负责，但那是死代码（无人调用），

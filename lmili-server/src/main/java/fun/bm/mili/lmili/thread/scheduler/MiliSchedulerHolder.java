@@ -11,6 +11,11 @@ import java.util.concurrent.TimeUnit;
 /**
  * 全局共享 {@link MiliScheduler} 单例持有者 —— 修复双 runtime 并存问题。
  *
+ * <p><b>调度架构定位（权威）</b>：本类持有的是<b>全 Mili 唯一权威的任务调度器</b>。
+ * 任何需要「提交任务 / 调度执行」的子系统都必须经 {@link #get()} / {@link #getOrCreate}
+ * 获取同一实例，禁止自建第二套调度入口。全局架构总览与运行时诊断见
+ * {@link SchedulingArchitecture}（{@code SchedulingArchitecture.describe()}）。</p>
+ *
  * <p><b>背景</b>：历史上 Mili 创建了两个独立的 {@link MiliScheduler} 实例：
  * <ol>
  *   <li>{@link MiliTickRegionScheduler} 内部创建 {@code tick-region-scheduler}（Folia 区域 tick 入口）</li>

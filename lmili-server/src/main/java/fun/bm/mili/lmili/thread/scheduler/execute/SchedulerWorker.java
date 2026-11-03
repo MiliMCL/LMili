@@ -11,6 +11,14 @@ import java.util.concurrent.locks.LockSupport;
 /**
  * 调度器 Worker 线程 —— 从 WorkStealingCoordinator 获取任务并执行。
  *
+ * <p><b>调度架构定位（权威）</b>：本类是<b>全 Mili 唯一权威任务调度器</b>
+ * {@code MiliScheduler}（唯一实现 {@code MiliSchedulerImpl}，唯一持有者
+ * {@code MiliSchedulerHolder}）的 worker 池，也是唯一参与调度决策的执行面
+ * （region tick 入口、DAG 节点路由、插件任务、跨 region 转发）。
+ * 注意：{@code thread/runtime/UnifiedRuntimeWorker}（原与此类同名，已重命名）
+ * 是 region 内并行 chunk slice 的<b>受隔离执行器</b>，不是第二个调度器。
+ * 全局架构见 {@code fun.bm.mili.lmili.thread.scheduler.SchedulingArchitecture}。</p>
+ *
  * <h3>R2-01/R2-03 修复</h3>
  * <ul>
  *   <li>通过 {@link WorkStealingCoordinator.PollResult} 获取 ExecutionToken</li>

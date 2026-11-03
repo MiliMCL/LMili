@@ -57,8 +57,12 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
  * {@link #readChunkDataRaw} reject further I/O after that point.
  */
 public class OptimizedLinearRegionFile extends AbstractRegionFile {
+    // Mili start - fix: 死常量保守处置 —— 自动压缩未实现，保留常量供后续启用
+    @Deprecated
     private static final double SWAP_FILE_AUTO_COMPACT_PERCENT = 3.0 / 5.0; // 60 %
+    @Deprecated
     private static final long SWAP_FILE_AUTO_COMPACT_SIZE = 1024 * 1024; // 1 MiB
+    // Mili end
 
     private static final long SWAP_FILE_SUPER_BLOCK = 0x1145141919810L;
     private static final int SWAP_FILE_HASH_SEED = 0x0721; // ～(∠・ω< )⌒★
@@ -1296,7 +1300,10 @@ public class OptimizedLinearRegionFile extends AbstractRegionFile {
         }
 
         final int length = data.getInt(); // original (uncompressed) length(int)
+        // Mili start - fix: 补充说明现状 —— 该 timestamp 在写入路径（writeChunkDataRaw）记录当前时间，
+        // 读取后当前未参与任何逻辑（不用于校验、淘汰或过期判断），仅为磁盘格式布局兼容保留
         final long timestamp = data.getLong(); // TODO use this timestamp(long) for something?
+        // Mili end
         final int dataXXHash32 = data.getInt(); // XXHash32 for validation(int)
 
         final IOException xxHash32CheckFailedEx = this.checkXXHash32(dataXXHash32, data);

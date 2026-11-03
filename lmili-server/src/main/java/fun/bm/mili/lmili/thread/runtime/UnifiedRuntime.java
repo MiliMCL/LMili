@@ -12,13 +12,37 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * 统一运行时 —— 整合 DeadlineScheduler、WorkStealingDeque 和 AdaptiveSlicer。
+ * 切片执行运行时 —— region 内并行 chunk slice 的受隔离执行器。
  *
- * <p>P1 核心调度器，包含：
+ * <p><b>调度架构定位（重要 —— 消除「调度器有两套」的历史歧义）</b>：
+ * 本类<b>不是</b>第二个调度器。全 Mili 唯一权威的任务调度机制是
+ * {@link fun.bm.mili.lmili.thread.scheduler.api.MiliScheduler}（唯一实现
+ * {@code MiliSchedulerImpl}，唯一持有者
+ * {@link fun.bm.mili.lmili.thread.scheduler.MiliSchedulerHolder}）。本类的职责是：</p>
+ * <ol>
+ *   <li><b>切片策略与度量</b>：{@link AdaptiveSlicer}（动态 slice 大小）、
+ *       {@link SliceCostCalculator}（per-region 成本预测 EWMA）、
+ *       {@link DeadlineScheduler}（无漂移 tick deadline 计算）—— 这些是纯策略，
+ *       被 {@code ChunkTickDispatcher} 消费；</li>
+ *   <li><b>受隔离的 slice 执行面</b>：region 内并行 chunk slice 必须与 region tick
+ *       执行线程分离 —— 若 slice 走共享 MiliScheduler 的 region 队列，会被排队到
+ *       当前正在执行 region tick 的同一个 ExecutionToken 持有者后面，造成
+ *       「region tick 等 slice、slice 等 token」死锁。因此 {@link UnifiedRuntimeWorker}[]
+ *       是独立 worker 池（线程名 {@code MiliRuntime-Worker-N}），只执行已切片的
+ *       chunk 工作，不做任何调度决策。</li>
+ * </ol>
+ *
+ * <p><b>为什么默认配置下 worker 池可能空转</b>：默认
+ * {@code RegionTickPoolConfig.useVirtualThreads=true} 时，chunk slice 走虚拟线程路径
+ * （{@code dispatchParallelVirtual}），本 worker 池仅在
+ * {@code useVirtualThreads=false && useUnifiedRuntime=true} 的 platform 组合下承载任务。
+ * 池空转不等于「第二套调度器在跑」—— 它只是待命的执行面。</p>
+ *
+ * <p>P1 组件：
  * <ul>
- *   <li>{@link DeadlineScheduler} —— 无漂移 Tick 调度</li>
- *   <li>{@link SchedulerWorker}[] —— 工作窃取 Worker 池</li>
- *   <li>{@link WorkStealingDeque} —— Worker 本地队列</li>
+ *   <li>{@link DeadlineScheduler} —— 无漂移 Tick deadline 计算</li>
+ *   <li>{@link UnifiedRuntimeWorker}[] —— 切片执行 Worker 池</li>
+ *   <li>{@link SliceWorkQueue} —— Worker 本地队列</li>
  *   <li>{@link WorkerUtilization}[] —— Worker 利用率追踪</li>
  *   <li>{@link AdaptiveSlicer} —— 动态 slice 大小调整</li>
  *   <li>{@link SliceCostCalculator} —— 区域成本预测</li>
@@ -37,6 +61,8 @@ import java.util.concurrent.atomic.AtomicLong;
  *   <li>提交 {@link #submit(RuntimeTask)}</li>
  *   <li>关闭 {@link #shutdown()}</li>
  * </ol>
+ *
+ * @see fun.bm.mili.lmili.thread.scheduler.SchedulingArchitecture 全局调度架构总览
  */
 public final class UnifiedRuntime {
 
@@ -51,7 +77,7 @@ public final class UnifiedRuntime {
     private final SliceCostCalculator costCalculator;
 
     /** Worker 池 */
-    private final SchedulerWorker[] workers;
+    private final UnifiedRuntimeWorker[] workers;
     private final Thread[] workerThreads;
 
     /** Region 成本预测器 */
@@ -86,12 +112,12 @@ public final class UnifiedRuntime {
         this.costCalculator = new SliceCostCalculator();
 
         // 创建 Worker 池
-        this.workers = new SchedulerWorker[this.workerCount];
+        this.workers = new UnifiedRuntimeWorker[this.workerCount];
         this.workerThreads = new Thread[this.workerCount];
         this.parkedWorkers = new AtomicBoolean[this.workerCount];
 
         for (int i = 0; i < this.workerCount; i++) {
-            this.workers[i] = new SchedulerWorker(i, this);
+            this.workers[i] = new UnifiedRuntimeWorker(i, this);
             this.parkedWorkers[i] = new AtomicBoolean(false);
         }
 
@@ -118,7 +144,7 @@ public final class UnifiedRuntime {
         }
 
         // 选择最空闲的 Worker（简单负载均衡）
-        SchedulerWorker target = selectWorker(task);
+        UnifiedRuntimeWorker target = selectWorker(task);
         target.submitLocal(task);
         totalTasksSubmitted.incrementAndGet();
     }
@@ -128,7 +154,7 @@ public final class UnifiedRuntime {
      *
      * <p>策略：选择队列深度最小的 Worker。
      */
-    private SchedulerWorker selectWorker(RuntimeTask task) {
+    private UnifiedRuntimeWorker selectWorker(RuntimeTask task) {
         // 如果有 regionId，尝试保持同一 region 的任务在同一 Worker（缓存局部性）
         if (task.regionId() >= 0) {
             int preferredWorker = (int) (task.regionId() % workerCount);
@@ -138,7 +164,7 @@ public final class UnifiedRuntime {
         }
 
         // 选择队列深度最小的 Worker
-        SchedulerWorker best = workers[0];
+        UnifiedRuntimeWorker best = workers[0];
         int bestDepth = best.localQueue().size();
 
         for (int i = 1; i < workers.length; i++) {
@@ -207,7 +233,7 @@ public final class UnifiedRuntime {
 
     // ---- Worker 状态管理 ----
 
-    public SchedulerWorker[] getWorkers() {
+    public UnifiedRuntimeWorker[] getWorkers() {
         return workers;
     }
 
@@ -245,7 +271,7 @@ public final class UnifiedRuntime {
     }
 
     public boolean hasPendingTasks() {
-        for (SchedulerWorker worker : workers) {
+        for (UnifiedRuntimeWorker worker : workers) {
             if (!worker.localQueue().isEmpty()) {
                 return true;
             }
@@ -284,7 +310,7 @@ public final class UnifiedRuntime {
      */
     public List<WorkerUtilization.Snapshot> getWorkerUtilizations() {
         List<WorkerUtilization.Snapshot> result = new ArrayList<>(workerCount);
-        for (SchedulerWorker worker : workers) {
+        for (UnifiedRuntimeWorker worker : workers) {
             result.add(worker.utilization().snapshot());
         }
         return result;
@@ -295,7 +321,7 @@ public final class UnifiedRuntime {
      */
     public double getAverageUtilization() {
         double sum = 0;
-        for (SchedulerWorker worker : workers) {
+        for (UnifiedRuntimeWorker worker : workers) {
             sum += worker.utilization().getUtilization();
         }
         return workerCount > 0 ? sum / workerCount : 0;
@@ -306,7 +332,7 @@ public final class UnifiedRuntime {
      */
     public long getTotalSteals() {
         long sum = 0;
-        for (SchedulerWorker worker : workers) {
+        for (UnifiedRuntimeWorker worker : workers) {
             sum += worker.utilization().getStealSuccessCount();
         }
         return sum;
@@ -317,7 +343,7 @@ public final class UnifiedRuntime {
      */
     public long getTotalStealFailures() {
         long sum = 0;
-        for (SchedulerWorker worker : workers) {
+        for (UnifiedRuntimeWorker worker : workers) {
             sum += worker.utilization().getStealFailureCount();
         }
         return sum;
@@ -350,12 +376,12 @@ public final class UnifiedRuntime {
         LOGGER.info("[UnifiedRuntime] Shutting down...");
 
         // 停止所有 Worker
-        for (SchedulerWorker worker : workers) {
+        for (UnifiedRuntimeWorker worker : workers) {
             worker.stop();
         }
 
         // 等待 Worker 线程退出
-        for (SchedulerWorker worker : workers) {
+        for (UnifiedRuntimeWorker worker : workers) {
             try {
                 workerThreads[worker.workerId()].join(1000);
             } catch (InterruptedException e) {

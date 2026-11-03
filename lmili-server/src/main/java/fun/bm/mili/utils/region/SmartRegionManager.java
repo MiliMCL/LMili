@@ -96,7 +96,10 @@ public final class SmartRegionManager {
     // Mili start - fix: track last cleanup time for stale profile eviction
     private static final AtomicLong lastProfileCleanupNanos = new AtomicLong(System.nanoTime());
     private static final long PROFILE_CLEANUP_INTERVAL_NS = 120_000_000_000L; // 2 minutes
+    // Mili start - fix: 死常量保守处置 —— 陈旧 profile 淘汰逻辑未实现，保留常量供后续启用
+    @Deprecated
     private static final long PROFILE_STALE_THRESHOLD_NS = 300_000_000_000L;  // 5 minutes
+    // Mili end
     // Mili end
 
     private static void analyzeRegions() {

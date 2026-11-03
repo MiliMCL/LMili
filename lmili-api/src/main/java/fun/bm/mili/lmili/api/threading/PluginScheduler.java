@@ -9,6 +9,13 @@ import java.util.concurrent.TimeUnit;
 /**
  * plugin 隔离的调度执行器 —— 延迟 + 周期任务。
  *
+ * <p><b>与 {@code fun.bm.mili.api.PluginScheduler} 的区别（消歧说明，二者同名但语义不同）</b>：
+ * 本接口面向<b>延迟 / 周期</b>任务（对应 {@code BukkitScheduler.runTaskLater/runTaskTimer}），
+ * 由 {@code Threading.scheduler(spec)} 获取；而 {@code fun.bm.mili.api.PluginScheduler}
+ * 面向<b>region / 位置感知</b>任务（{@code runAt(location) / forEntity}），
+ * 由 {@code UnifiedSchedulerAPI.forPlugin(id)} 获取。两者最终都汇入 LMili 的
+ * 共享调度设施（见服务端 {@code SchedulingArchitecture}），不存在第二套调度器。</p>
+ *
  * <p>底层是 LMili 的 {@code VirtualThreadPool}：scheduler 是单线程，
  * 周期/延迟任务在那里排队，实际执行在虚拟线程上。
  *

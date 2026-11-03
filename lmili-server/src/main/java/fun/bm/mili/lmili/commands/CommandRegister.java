@@ -20,5 +20,27 @@ public class CommandRegister {
             // 命令树注册失败不允许阻断服务器启动（§6.2 规则 10）
             com.mojang.logging.LogUtils.getLogger().warn("[CommandRegister] Failed to register /lmili control tree", t);
         }
+        // TPS 稳定器命令（Bukkit CommandExecutor 风格）—— 此前全仓零引用，
+        // 导致 runtime/tps 整链（TPSStabilizer / TickMonitorHook / DynamicEntityLimiter）
+        // 不可达。该命令没有 leaves RootNode 的 register() 机制，这里通过
+        // CommandMap 注册，并在注册时激活监控链（initialize 内部检查
+        // TPSStabilityConfig.enabled，禁用时仅记录日志不启动）。
+        try {
+            org.bukkit.command.Command tpsStabilityCommand = new org.bukkit.command.Command(
+                    "tpsstability", "查看和控制 TPS 稳定器状态",
+                    "/tpsstability <status|enable|disable|reset>", java.util.List.of()) {
+                @Override
+                public boolean execute(org.bukkit.command.CommandSender sender, String label, String[] args) {
+                    return new TPSStabilityCommand().onCommand(sender, this, label, args);
+                }
+            };
+            // 与其它 mili.admin.* 命令一致：默认仅 OP 可用
+            tpsStabilityCommand.setPermission("mili.admin.tpsstability");
+            org.bukkit.Bukkit.getCommandMap().register("lmili", tpsStabilityCommand);
+            fun.bm.mili.lmili.runtime.tps.TickMonitorHook.getInstance().initialize();
+        } catch (Throwable t) {
+            // 命令注册失败不允许阻断服务器启动（§6.2 规则 10）
+            com.mojang.logging.LogUtils.getLogger().warn("[CommandRegister] Failed to register /tpsstability", t);
+        }
     }
 }

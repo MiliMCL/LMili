@@ -84,6 +84,19 @@ public final class RegionTickDispatcher {
         this.dagNodeScheduler = this.sameRegionScheduler;
         this.dagExecutor = new ModernDagTickExecutor(this.dagNodeScheduler);
 
+        // Mili start - fix: P0-3 接线修复 —— RegionTickExecutor 注册表断链。
+        // 历史缺陷：Registry 的唯一写入点在 registerDagSystem()（注册 DAG system 时附带），
+        // 而该方法全仓零调用者 → Registry.executor 恒为 null →
+        // ChunkTickDispatcher 的 dispatchSingleSlice / executeSliceOnCurrentThread
+        // 在 getRegisteredExecutor()==null 时只 arriveSlice 不执行任何 chunk tick，
+        // 而 ServerLevel.tick() 在 dispatcher 就绪时提前 return（跳过上游 serial 路径）
+        // → **chunk 从未被 tick**（世界静止级 P0）。
+        // 修复：dispatcher 持有的 dagExecutor 在构造时即注册；ModernDagTickExecutor
+        // 在无注册 system 时回退 LMiliTickExecutor（真实 chunk tick）。
+        // registerDagSystem 内的注册保持幂等（重复注册同一实例无害）。
+        RegionTickExecutor.register(this.dagExecutor);
+        // Mili end - fix: P0-3 接线修复
+
         // P1-1：把 per-region 清理统一收口到 RegionLifecycleManager（§6）
         registerLifecycleHooks();
 

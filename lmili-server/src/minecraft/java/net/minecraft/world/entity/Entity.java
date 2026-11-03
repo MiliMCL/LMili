@@ -5043,6 +5043,12 @@ public abstract class Entity
                         tpComplete.accept(teleported);
                     }
                     // Kaiiju end
+                    // Lmili start - Add missing teleportation events (PostEntityPortalEvent)
+                    // 缺口接入：PostEntityPortalEvent 此前只有定义（lmili-api）没有触发点
+                    // （全仓 0 引用）。在 portal 流程完成回调处触发，与入口处的
+                    // PreEntityPortalEvent（portalToAsync 开头）配对，插件可做传送后处理。
+                    new fun.bm.mili.lmili.api.entity.PostEntityPortalEvent(teleported.getBukkitEntity()).callEvent();
+                    // Lmili end
                 }
             );
         });

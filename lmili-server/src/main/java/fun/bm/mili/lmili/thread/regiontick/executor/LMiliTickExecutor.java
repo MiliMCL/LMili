@@ -192,22 +192,37 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
 
     /**
      * 执行实际的 chunk tick 逻辑。
+     *
+     * <p><b>语义修复（P0-3 接入配套）</b>：旧实现为
+     * {@code for (i = 0; i < tickSpeed; i++) level.tickChunk(chunk, 1)} —— 把
+     * {@code tickSpeed} 当作<b>重复次数</b>（默认 3 → 每 tick 随机刻 3 倍），
+     * 与上游 serial 路径语义不一致。现对齐
+     * {@code ServerLevel.mili$tickChunksSerial} 的原生语义：
+     * <b>单次</b>调用 {@code tickChunk(chunk, tickRate)}，随机刻速度取
+     * {@code tickRateManager.tickrate()}；仅在无法获取 tick rate 时回退到
+     * {@code tickSpeed} 字段（其 setter API 保留，含义改为「回退用随机刻速度」）。</p>
      */
     private void executeChunkTick(@NotNull RegionTickWorker worker,
                                   @NotNull LevelChunk chunk,
                                   @NotNull ServerLevel level,
                                   @NotNull RegionTickContext context) {
-        // 根据 tickSpeed 调整 tick 次数
-        if (tickSpeed > 0) {
-            // 调用 Paper/兼容的 chunk tick 方法
-            // 注意：这里使用 Paper API 而不是 Folia API
-            for (int i = 0; i < tickSpeed; i++) {
-                if (chunk.getLevel().isLoaded(chunk.getPos().getWorldPosition())) {
-                    // 执行 game normal tick（随机 tick、block tick 等）
-                    level.tickChunk(chunk, 1);
-                }
-            }
+        // 检查 chunk 是否仍然有效
+        if (!chunk.getLevel().isLoaded(chunk.getPos().getWorldPosition())) {
+            return;
         }
+
+        // 与上游 serial 路径一致：单次 tickChunk，随机刻速度 = tickRateManager.tickrate()
+        final int tickRate;
+        try {
+            tickRate = Math.max(1, (int) level.tickRateManager().tickrate());
+        } catch (Throwable ignored) {
+            // 无法获取 tick rate（极端情况）—— 回退到字段值（默认 3，与原版 randomTickSpeed 一致）
+            tickRate = Math.max(1, this.tickSpeed);
+        }
+
+        // 直接执行 —— 外层 tickChunk 已有 SyncTaskExecutor 包装，这里不得再包一层
+        // （否则 SyncTaskExecutor 的嵌套检测 allowNestedSync=false 会直接拒绝任务）
+        level.tickChunk(chunk, tickRate);
     }
 
     /**

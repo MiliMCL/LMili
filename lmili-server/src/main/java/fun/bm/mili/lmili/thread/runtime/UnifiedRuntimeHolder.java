@@ -9,7 +9,7 @@ import org.slf4j.Logger;
  *
  * <p><b>填补的缺口</b>：{@link UnifiedRuntime} 此前从未被任何代码构造
  * （全仓 0 处 {@code new UnifiedRuntime}），P1 层（DeadlineScheduler /
- * WorkStealingDeque / WorkerUtilization / RuntimeTask）整体处于"已实现、未接线"状态。
+ * SliceWorkQueue / WorkerUtilization / RuntimeTask）整体处于"已实现、未接线"状态。
  * 本 holder 与 {@code MiliSchedulerHolder} 同构：装配方（RegionTickBootstrap）
  * 调用 {@link #install(int)}，关闭走 {@code RegionTickBootstrap.shutdown()}。</p>
  *
