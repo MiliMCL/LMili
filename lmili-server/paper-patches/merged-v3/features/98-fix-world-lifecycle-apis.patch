@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xucy0609 <xucy0609@gmail.com>
+Date: Sat, 28 Nov 2026 17:37:17 +0800
+Subject: [PATCH] =?utf-8?q?lmili:=20=E4=BF=AE=E5=A4=8D=E8=A2=AB=E7=A6=81?=
+ =?utf-8?q?=E7=94=A8=E7=9A=84=E4=B8=96=E7=95=8C=E7=94=9F=E5=91=BD=E5=91=A8?=
+ =?utf-8?q?=E6=9C=9F=20API?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+- CraftServer.createWorld/unloadWorld 不再无条件抛 UOE：tick 线程内联，其余线程经 RegionizedServer 全局 tick 队列串行（WorldLifecycleCompat）
+- CraftWorld.getTickableTileEntityCount 按 ticking chunk 统计方块实体
+
+diff --git a/src/main/java/org/bukkit/craftbukkit/CraftServer.java b/src/main/java/org/bukkit/craftbukkit/CraftServer.java
+index 7a1caeb26c27a55c3c34e09b29f1da0f3e84b873..01a985c3ba80e20b8f9aafc734c6901c79b8cc32 100644
+--- a/src/main/java/org/bukkit/craftbukkit/CraftServer.java
++++ b/src/main/java/org/bukkit/craftbukkit/CraftServer.java
+@@ -1201,7 +1201,13 @@ public final class CraftServer implements Server {
+ 
+     @Override
+     public World createWorld(WorldCreator creator) {
+-        if (true) throw new UnsupportedOperationException(); // Folia - not implemented properly yet
++        // Mili start - fix: Folia 在此处无条件禁用 createWorld。改为「tick 线程内联 / 其余线程经全局 tick 队列串行」,
++        // 既不并发修改世界集合,也不改变 Paper 的同步返回语义。详见 WorldLifecycleCompat。
++        return fun.bm.mili.lmili.utils.WorldLifecycleCompat.sync(() -> this.createWorldInternal(creator));
++        // Mili end
++    }
++
++    private World createWorldInternal(WorldCreator creator) {
+         Preconditions.checkState(this.console.getAllLevels().iterator().hasNext(), "Cannot create additional worlds on STARTUP");
+         //Preconditions.checkState(!this.console.isIteratingOverLevels, "Cannot create a world while worlds are being ticked"); // Paper - Cat - Temp disable. We'll see how this goes.
+         Preconditions.checkArgument(creator != null, "WorldCreator cannot be null");
+@@ -1359,7 +1365,12 @@ public final class CraftServer implements Server {
+ 
+     @Override
+     public boolean unloadWorld(World world, boolean save) {
+-        if (true) throw new UnsupportedOperationException(); // Folia - not implemented properly yet
++        // Mili start - fix: Folia 在此处无条件禁用 unloadWorld。串行化语义同 createWorld。
++        return fun.bm.mili.lmili.utils.WorldLifecycleCompat.sync(() -> this.unloadWorldInternal(world, save));
++        // Mili end
++    }
++
++    private boolean unloadWorldInternal(World world, boolean save) {
+         //Preconditions.checkState(!this.console.isIteratingOverLevels, "Cannot unload a world while worlds are being ticked"); // Paper - Cat - Temp disable. We'll see how this goes.
+         if (world == null) {
+             return false;
+diff --git a/src/main/java/org/bukkit/craftbukkit/CraftWorld.java b/src/main/java/org/bukkit/craftbukkit/CraftWorld.java
+index 89d545a6d6396423a53d4c655fb7bae7a98b84fc..3e088b51d069aeb8c3542dca1379552a2f5a4039 100644
+--- a/src/main/java/org/bukkit/craftbukkit/CraftWorld.java
++++ b/src/main/java/org/bukkit/craftbukkit/CraftWorld.java
+@@ -237,7 +237,19 @@ public class CraftWorld extends CraftRegionAccessor implements World {
+ 
+     @Override
+     public int getTickableTileEntityCount() {
+-        throw new UnsupportedOperationException(); // Folia - region threading - TODO fix this?
++        // Mili start - fix: Folia 因区域模型无法直接统计「可 tick 方块实体」而禁用该方法。
++        // 采用与同类方法 getTileEntityCount 相同的口径,只统计可见 holder 的 ticking chunk:
++        // 非 ticking chunk 的方块实体本就不参与 tick,因此该结果即「可 tick」集合。
++        int size = 0;
++        for (ChunkHolder playerchunk : ca.spottedleaf.moonrise.common.PlatformHooks.get().getVisibleChunkHolders(this.world)) {
++            net.minecraft.world.level.chunk.LevelChunk chunk = playerchunk.getTickingChunk();
++            if (chunk == null) {
++                continue;
++            }
++            size += chunk.blockEntities.size();
++        }
++        return size;
++        // Mili end
+     }
+ 
+     @Override

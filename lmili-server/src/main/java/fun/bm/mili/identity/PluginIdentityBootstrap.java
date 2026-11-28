@@ -13,6 +13,8 @@ import fun.bm.mili.lmili.api.identity.PluginStatus;
 import fun.bm.mili.lmili.api.identity.PluginType;
 import fun.bm.mili.lmili.api.identity.SchedulerDomain;
 import fun.bm.mili.lmili.api.identity.conflict.PluginIdentityConflict;
+import fun.bm.mili.lmili.api.threading.Threading;
+import fun.bm.mili.lmili.api.threading.ThreadingBackend;
 import fun.bm.mili.lmili.thread.scheduler.PluginSchedulerBridge;
 import fun.bm.mili.lmili.utils.NullPlugin;
 import org.bukkit.Bukkit;
@@ -235,6 +237,19 @@ public final class PluginIdentityBootstrap implements Listener {
 
             // 2. cancel pending scheduler tasks + clear scheduler tracking
             PluginSchedulerBridge.unloadPlugin(current.id());
+
+            // Mili start - fix: 插件禁用时同步释放其通过 Threading API 创建的
+            // executor/scheduler 池，防止池缓存随反复加载/禁用无限增长。
+            try {
+                final ThreadingBackend threading = Threading.backend();
+                if (threading != null) {
+                    threading.evictPluginResources(current.id());
+                }
+            } catch (final Throwable t) {
+                MiliLogger.LOGGER.warn("{}failed to evict threading resources for {}",
+                        LOG_PREFIX, current.id().value(), t);
+            }
+            // Mili end
 
             // 3. registry → UNLOADED then unregister
             mgr.setStatus(current.id(), PluginStatus.UNLOADED);

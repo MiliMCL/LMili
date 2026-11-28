@@ -177,20 +177,17 @@ public final class LMiliRegionScheduler implements RegionScheduler {
             PluginId pluginId = getPluginId(plugin);
             Location loc = new Location(world, chunkX * 16, 0, chunkZ * 16);
 
-            // 简化实现：仅执行一次（完整实现需要定时器支持）
-            UnifiedSchedulerAPI.forPlugin(pluginId).runAt(loc, ctx -> {
-                try {
-                    LMiliScheduledTask scheduledTask = new LMiliScheduledTask(plugin, ScheduledTask.ExecutionState.FINISHED, this);
-                    task.accept(scheduledTask);
-                    totalExecutedTasks.incrementAndGet();
-                } catch (Exception e) {
-                    totalFailedTasks.incrementAndGet();
-                    LOGGER.error("[LMiliRegionScheduler] Fixed rate task failed for plugin {}",
-                            plugin.getName(), e);
-                }
-            });
-
-            return new LMiliScheduledTask(plugin, ScheduledTask.ExecutionState.FINISHED, this);
+            // Mili start - fix: 原实现注释自认“简化实现：仅执行一次（完整实现需要定时器支持）”，
+            // 区域周期任务退化为单次触发。改为真实周期：自重排（串行），经 PluginSchedulerBridge
+            // 入队并可取消；区域语义由每轮执行时的 owner-stamped 上下文保证。
+            final long initialMs = Math.max(0L, initialDelayTicks) * 50L;
+            final long periodMs = Math.max(1L, periodTicks) * 50L;
+            return LMiliRepeatingSchedule.repeating(plugin, pluginId, initialMs, periodMs,
+                    task,
+                    () -> totalExecutedTasks.incrementAndGet(),
+                    () -> totalFailedTasks.incrementAndGet(),
+                    () -> totalCancelledTasks.incrementAndGet());
+            // Mili end
         } catch (Exception e) {
             totalFailedTasks.incrementAndGet();
             LOGGER.error("[LMiliRegionScheduler] Failed to schedule fixed rate task for plugin {}",

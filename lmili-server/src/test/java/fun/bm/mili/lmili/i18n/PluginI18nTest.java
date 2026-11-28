@@ -82,7 +82,7 @@ class PluginI18nTest {
         PluginI18n.registerTranslations(PLUGIN_ID, "zh_cn",
                 props("welcome.user=欢迎 {0}"));
 
-        assertEquals("欢迎 Bob", PluginI18n.get(PLUGIN_ID, "zh_cn", "welcome.user", "Bob"));
+        assertEquals("欢迎 Bob", PluginI18n.getInLocale(PLUGIN_ID, "zh_cn", "welcome.user", "Bob"));
     }
 
     @Test

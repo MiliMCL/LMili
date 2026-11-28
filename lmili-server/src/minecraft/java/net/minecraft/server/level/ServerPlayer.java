@@ -2007,11 +2007,13 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
 
     @Override
     public @Nullable ServerPlayer teleport(TeleportTransition transition) { // Paper - make non-final
-        // Folia start - region threading
-        if (true) {
+        // Mili start - fix: 移除 Folia 的无条件禁用，改为属主线程守卫。
+        // 跨线程/跨 region 的同步传送由 CraftEntity#teleport0 -> TeleportCompat
+        // 改走 teleportAsync 并有界等待（见 TeleportCompat 注释）。
+        if (!ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(this)) {
             throw new UnsupportedOperationException("Must use teleportAsync while in region threading");
         }
-        // Folia end - region threading
+        // Mili end
         if (this.isSleeping()) return null; // CraftBukkit - SPIGOT-3154
         if (this.isRemoved()) {
             return null;

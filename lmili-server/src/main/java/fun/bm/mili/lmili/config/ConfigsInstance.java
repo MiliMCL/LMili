@@ -52,6 +52,19 @@ public class ConfigsInstance {
             java.util.Collections.synchronizedMap(new HashMap<>());
     private final Map<String, String[]> suggestionsMap =
             java.util.Collections.synchronizedMap(new HashMap<>());
+    /**
+     * Mili start - fix: 配置键 -> 中文说明（来自 {@code @ConfigInfo(comments)}），
+     * 供生成“全量配置模板”使用（降低上手难度：新用户不必猜有哪些键、怎么填）。
+     */
+    private final Map<String, String> commentMap =
+            java.util.Collections.synchronizedMap(new HashMap<>());
+    /** Mili start - fix: 本次加载中被自动修正的非法配置项诊断（限长保留，供面板/日志查看） */
+    private final List<String> validationIssues =
+            java.util.Collections.synchronizedList(new ArrayList<>());
+    private static final int MAX_VALIDATION_ISSUES = 50;
+    private final java.util.concurrent.atomic.AtomicLong validationResets =
+            new java.util.concurrent.atomic.AtomicLong();
+    // Mili end
     private final List<Runnable> pendingBeforeFinalLoad =
             java.util.Collections.synchronizedList(new ArrayList<>());
     // Mili end
@@ -251,6 +264,13 @@ public class ConfigsInstance {
         }
 
         saveConfigs();
+
+        // Mili start - fix: 配置自检（约束校验汇总 + 首次启动导出全量模板）
+        logValidationSummary();
+        if (!alreadyInit) {
+            writeExampleConfigIfMissing();
+        }
+        // Mili end
     }
 
     /**
@@ -411,6 +431,12 @@ public class ConfigsInstance {
         if (!alreadyInit && !removed) {
             defaultvalueMap.put(fullConfigKeyName, currentValue);
         }
+        // Mili start - fix: 收集该键的说明文字，用于生成全量模板
+        final String fieldComment = configInfo.comments();
+        if (fieldComment != null && !fieldComment.isBlank()) {
+            commentMap.put(fullConfigKeyName, fieldComment);
+        }
+        // Mili end
 
         // Handle missing or removed configurations
         if (!configFileInstance.contains(fullConfigKeyName) || removed) {
@@ -548,6 +574,31 @@ public class ConfigsInstance {
         if (!doNotReload) {
             field.set(null, actuallyValue);
         }
+
+        // Mili start - fix: 取值约束校验（range/choices）——非法值自动改回默认值，
+        // 并留下可读诊断，避免“配置写错但无人察觉”。
+        if (actuallyValue != null && !isValidConfigValue(configInfo, actuallyValue)) {
+            final Object defaultValue = defaultvalueMap.get(fullConfigKeyName);
+            final String issue = "配置项 " + fullConfigKeyName + " 的取值 '" + actuallyValue
+                    + "' 不合法（" + describeConstraint(configInfo) + "），已自动改回默认值 "
+                    + defaultValue;
+            logger.warn("[MiliConfig] {}", issue);
+            validationResets.incrementAndGet();
+            recordValidationIssue(issue);
+            if (!doNotReload && defaultValue != null) {
+                try {
+                    field.set(null, defaultValue);
+                } catch (final IllegalAccessException ignored) {
+                    // 静态字段已由 setAccessible(true) 开放；失败则保留运行时值，仅配置文件被修正
+                }
+                actuallyValue = defaultValue;
+            }
+            if (defaultValue != null) {
+                configFileInstance.set(fullConfigKeyName, defaultValue);
+            }
+            stagedConfigMap.put(fullConfigKeyName, null);
+        }
+        // Mili end
 
         // Handle comments
         if (!keepComments) {
@@ -819,6 +870,112 @@ public class ConfigsInstance {
     public void saveConfigs() {
         configFileInstance.save();
     }
+
+    // Mili start - fix: 取值约束校验（range/choices）+ 诊断 + 全量模板导出。
+    // 目标：把"配置写错"从"运行期神秘行为/堆栈"变成"一行可读提示 + 自动修正"。
+
+    /** 判断当前值是否满足 {@code @ConfigInfo} 声明的取值约束。 */
+    private boolean isValidConfigValue(@NotNull ConfigInfo configInfo, @NotNull Object value) {
+        final double[] range = configInfo.range();
+        if (range.length == 2 && value instanceof Number number) {
+            final double d = number.doubleValue();
+            return d >= range[0] && d <= range[1];
+        }
+        final String[] choices = configInfo.choices();
+        if (choices.length > 0 && value instanceof String s) {
+            for (final String choice : choices) {
+                if (choice.equalsIgnoreCase(s)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        return true;
+    }
+
+    /** 生成人类可读的约束描述，用于诊断信息。 */
+    private String describeConstraint(@NotNull ConfigInfo configInfo) {
+        final double[] range = configInfo.range();
+        if (range.length == 2) {
+            return "允许范围 " + trim(range[0]) + " ~ " + trim(range[1]);
+        }
+        final String[] choices = configInfo.choices();
+        if (choices.length > 0) {
+            return "允许取值 " + String.join(" / ", choices);
+        }
+        return "取值受限制";
+    }
+
+    private static String trim(final double v) {
+        return (v == Math.rint(v)) ? Long.toString((long) v) : Double.toString(v);
+    }
+
+    private void recordValidationIssue(@NotNull String issue) {
+        if (validationIssues.size() < MAX_VALIDATION_ISSUES) {
+            validationIssues.add(issue);
+        } else if (validationIssues.size() == MAX_VALIDATION_ISSUES) {
+            validationIssues.add("（其余问题已省略，最多记录 " + MAX_VALIDATION_ISSUES + " 条）");
+        }
+    }
+
+    /**
+     * Mili start - fix: 输出本次加载的配置自检汇总。没有发现问题时保持安静（不打扰正常启动日志）。
+     */
+    private void logValidationSummary() {
+        final long resets = validationResets.get();
+        if (resets > 0) {
+            logger.warn("[MiliConfig] {} 个配置项因超出允许范围被自动改回默认值；"
+                    + "请检查上方提示并修正配置文件（{}）", resets, baseConfigFile.getName());
+        }
+    }
+
+    /** 本次加载中被自动修正的问题清单（供诊断/面板使用）。 */
+    @NotNull
+    public List<String> getValidationIssues() {
+        synchronized (validationIssues) {
+            return new ArrayList<>(validationIssues);
+        }
+    }
+
+    /** 被自动修正的配置项数量（供诊断/面板使用）。 */
+    public long getValidationResetCount() {
+        return validationResets.get();
+    }
+
+    /**
+     * Mili start - fix: 首次启动导出一份<b>全量</b>配置模板 {@code <name>_global_config.example.toml}。
+     *
+     * <p>默认配置文件只会写入"当前缺失"的键；老用户的文件缺少新模块的键时无从发现。
+     * 模板按分类列出全部键、默认值与中文说明，用户照着改即可，不必先读源码——
+     * 这是"降低配置难度"最直接的一环。模板只在文件不存在时生成，不会覆盖任何用户内容。</p>
+     */
+    private void writeExampleConfigIfMissing() {
+        final File exampleFile = new File(baseConfigFolder, name + "_global_config.example.toml");
+        if (exampleFile.exists()) {
+            return;
+        }
+        try (TomlConfigData example = new TomlConfigData(exampleFile)) {
+            example.load();
+            synchronized (defaultvalueMap) {
+                for (final Map.Entry<String, Object> entry : defaultvalueMap.entrySet()) {
+                    if (entry.getValue() == null) {
+                        continue;
+                    }
+                    example.add(entry.getKey(), entry.getValue());
+                    final String comment = commentMap.get(entry.getKey());
+                    if (comment != null && !comment.isBlank()) {
+                        example.setComment(entry.getKey(), comment);
+                    }
+                }
+            }
+            example.save();
+            logger.info("[MiliConfig] 已生成配置模板 {}（含全部默认值与说明，仅供参考，可整体复制后修改）",
+                    exampleFile.getName());
+        } catch (Exception e) {
+            logger.warn("[MiliConfig] 生成配置模板失败：{}", e.toString());
+        }
+    }
+    // Mili end
 
     /**
      * Reset configuration by keys array

@@ -57,6 +57,14 @@ public final class ChunkTickDispatcher {
     // Tick 间隔：50ms (20 TPS)
     private static final long TICK_INTERVAL_NANOS = TimeUnit.MILLISECONDS.toNanos(50);
 
+    /**
+     * Mili start - fix(P1): 超时后等待 straggler slice 终止的上限（<< 一个 tick 周期）。
+     * cancel(true) 只是中断请求；若不等它真正结束就允许下一 generation 开始，
+     * 旧 slice 会与新 generation 并发写同一批 chunk（跨代数据竞争）。
+     */
+    private static final long STRAGGLER_FENCE_NS = TimeUnit.MILLISECONDS.toNanos(150);
+    // Mili end
+
     private final WorkerPoolManager poolManager;
     private final int parallelismThreshold;
     private final int sliceSize;
@@ -326,6 +334,10 @@ public final class ChunkTickDispatcher {
                 for (CompletableFuture<Void> future : sliceFutures) {
                     future.cancel(true);
                 }
+                // Mili start - fix(P1): 有界等待其真正终止；等不到则按与 platform 路径相同的
+                // 口径记录 LATE_GENERATION 冲突（此前 virtual 路径不记，监控无法归因）。
+                fenceStragglerSlices(regionId, generationId, sliceFutures);
+                // Mili end
             }
 
         } catch (Throwable throwable) {
@@ -340,6 +352,48 @@ public final class ChunkTickDispatcher {
         }
         return completed;
     }
+
+    // Mili start - fix(P1): straggler fence —— 有界等待被中断的 slice 真正终止。
+    // cancel(true) 只是中断请求；这里最多再等 STRAGGLER_FENCE_NS（远小于一个 tick 周期），
+    // 仍不终止则按 LATE_GENERATION 记录冲突，保证监控口径与 platform 路径一致。
+    private void fenceStragglerSlices(final long regionId,
+                                      final long generationId,
+                                      final CompletableFuture<Void>[] sliceFutures) {
+        if (sliceFutures == null || sliceFutures.length == 0) {
+            return;
+        }
+        final long deadline = System.nanoTime() + STRAGGLER_FENCE_NS;
+        for (final CompletableFuture<Void> future : sliceFutures) {
+            if (future == null || future.isDone()) {
+                continue;
+            }
+            final long left = deadline - System.nanoTime();
+            if (left <= 0L) {
+                break;
+            }
+            try {
+                future.get(left, TimeUnit.NANOSECONDS);
+            } catch (final Throwable ignored) {
+                // 被取消/异常终止都属预期；这里只关心"是否真的停了"
+            }
+        }
+        for (int i = 0; i < sliceFutures.length; i++) {
+            final CompletableFuture<Void> future = sliceFutures[i];
+            if (future == null || future.isDone()) {
+                continue;
+            }
+            fun.bm.mili.lmili.thread.runtime.conflict.ConflictDetectorHolder.get()
+                    .recordConflict(
+                            fun.bm.mili.lmili.thread.runtime.conflict.ParallelConflictDetector.ConflictType.LATE_GENERATION,
+                            regionId, generationId,
+                            "virtual tick deadline exceeded, slice #" + i + " still running after fence");
+            LOGGER.warn("[RegionTickPool] Virtual tick straggler in region #{} gen={} slice#{} "
+                    + "did not stop within {}ms fence", regionId, generationId, i,
+                    TimeUnit.NANOSECONDS.toMillis(STRAGGLER_FENCE_NS));
+            return; // 每轮 tick 记一条即可，避免刷屏
+        }
+    }
+    // Mili end
 
     /**
      * Platform Thread 并行模式 —— 将 slices 分配给 worker 队列。

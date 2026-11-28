@@ -5135,11 +5135,13 @@ public abstract class Entity
     // Folia end - fix passenger desync
 
     public @Nullable Entity teleport(TeleportTransition transition) { // Paper - remove param final
-        // Folia start - region threading
-        if (true) {
+        // Mili start - fix: 移除 Folia 的无条件禁用。仍然拒绝真正的跨线程访问
+        // （调用方必须已处于实体属主 tick 线程）；跨线程场景由
+        // CraftEntity#teleport0 -> TeleportCompat 改走 teleportAsync 通道。
+        if (!ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(this)) {
             throw new UnsupportedOperationException("Must use teleportAsync while in region threading");
         }
-        // Folia end - region threading
+        // Mili end
         // Paper start - Fix item duplication and teleport issues
         if ((!this.isAlive() || !this.valid) && (transition.newLevel() != this.level)) {
             LOGGER.warn("Illegal Entity Teleport {} to {}:{}", this, transition.newLevel(), transition.position(), new Throwable());

@@ -51,6 +51,21 @@ class MiliCoordinatorTest {
             this(id, deps, Set.of(), order, false);
         }
 
+        // Mili start - fix: 补齐测试类遗漏的便捷构造器，使既有用例可编译。
+        // 原文件只提供了 (id,deps,order) 与全参构造，但用例中实际调用了
+        // (id,deps,order,failOnStart) 与 (id,deps,requires,order) 两种重载，
+        // 导致 :lmili-server:compileTestJava 失败（该失败与业务代码无关）。
+        TestComponent(final String id, final Set<String> deps, final List<String> order,
+                      final boolean failOnStart) {
+            this(id, deps, Set.of(), order, failOnStart);
+        }
+
+        TestComponent(final String id, final Set<String> deps, final Set<String> requires,
+                      final List<String> order) {
+            this(id, deps, requires, order, false);
+        }
+        // Mili end - fix
+
         @Override
         public String id() {
             return this.id;

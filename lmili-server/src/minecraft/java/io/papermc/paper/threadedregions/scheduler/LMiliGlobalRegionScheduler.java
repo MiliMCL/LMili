@@ -159,20 +159,17 @@ public final class LMiliGlobalRegionScheduler implements GlobalRegionScheduler {
         try {
             PluginId pluginId = getPluginId(plugin);
 
-            // 简化实现：仅执行一次
-            UnifiedSchedulerAPI.forPlugin(pluginId).runAsync(() -> {
-                try {
-                    LMiliScheduledTask scheduledTask = new LMiliScheduledTask(plugin, ScheduledTask.ExecutionState.FINISHED, this);
-                    task.accept(scheduledTask);
-                    totalExecutedTasks.incrementAndGet();
-                } catch (Exception e) {
-                    totalFailedTasks.incrementAndGet();
-                    LOGGER.error("[LMiliGlobalRegionScheduler] Fixed rate task failed for plugin {}",
-                            plugin.getName(), e);
-                }
-            });
-
-            return new LMiliScheduledTask(plugin, ScheduledTask.ExecutionState.FINISHED, this);
+            // Mili start - fix: 原实现注释自认“简化实现：仅执行一次”，周期任务退化为单次触发，
+            // CraftEngine 等把 runAtFixedRate 作为核心定时手段的插件会静默失效。改为真实周期：
+            // 自重排（串行，避免单轮耗时超过周期时叠加），经 PluginSchedulerBridge 入队并可取消。
+            final long initialMs = Math.max(0L, initialDelayTicks) * 50L;
+            final long periodMs = Math.max(1L, periodTicks) * 50L;
+            return LMiliRepeatingSchedule.repeating(plugin, pluginId, initialMs, periodMs,
+                    task,
+                    () -> totalExecutedTasks.incrementAndGet(),
+                    () -> totalFailedTasks.incrementAndGet(),
+                    () -> totalCancelledTasks.incrementAndGet());
+            // Mili end
         } catch (Exception e) {
             totalFailedTasks.incrementAndGet();
             LOGGER.error("[LMiliGlobalRegionScheduler] Failed to schedule fixed rate task for plugin {}",

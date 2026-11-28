@@ -2676,9 +2676,23 @@ public class ServerGamePacketListenerImpl
         if (rawMessage.isEmpty()) {
             LOGGER.warn("{} tried to send an empty message", this.player.getScoreboardName());
         } else if (this.getCraftPlayer().isConversing()) {
-            if (true) throw new UnsupportedOperationException(); // Folia - region threading
+            // Mili start - fix: Folia 在此处无条件抛 UnsupportedOperationException，
+            // 导致玩家处于 Conversation 中发送聊天消息时直接崩溃（插件可通过
+            // Player#beginConversation/ConversationTracker 触发该路径）。
+            // LMili 无主线程队列：把输入投递到玩家属主 region 线程执行（EntityScheduler），
+            // 与原 processQueue 的“下一 tick 在玩家上下文处理”语义等价。
             final String conversationInput = rawMessage;
-            this.server.processQueue.add(() -> ServerGamePacketListenerImpl.this.getCraftPlayer().acceptConversationInput(conversationInput));
+            final var craftPlayer = this.getCraftPlayer();
+            craftPlayer.taskScheduler.schedule(
+                (final net.minecraft.world.entity.Entity nms) -> {
+                    craftPlayer.acceptConversationInput(conversationInput);
+                },
+                (final net.minecraft.world.entity.Entity retired) -> {
+                    // 实体已移除（玩家退出）：会话输入无处投递，静默丢弃与原版关服时一致
+                },
+                1L
+            );
+            // Mili end
         } else if (this.player.getChatVisibility() == ChatVisiblity.SYSTEM) { // Re-add "Command Only" flag check
             this.send(new ClientboundSystemChatPacket(Component.translatable("chat.cannotSend").withStyle(ChatFormatting.RED), false));
         } else {

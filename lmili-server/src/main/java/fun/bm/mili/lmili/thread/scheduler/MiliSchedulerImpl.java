@@ -462,7 +462,11 @@ public final class MiliSchedulerImpl implements MiliScheduler {
             handle.cancel();
             try {
                 delegate.onCancel();
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                // Mili start - fix: delegate.onCancel 是 plugin 任务注册的取消回调，
+                // 此前静默吞掉会让 plugin 侧清理失败不可见（handle.cancel 已先行，这里只留痕）。
+                LOGGER.warn("[MiliScheduler] delegate.onCancel failed", t);
+                // Mili end
             }
         }
     }
@@ -589,7 +593,10 @@ public final class MiliSchedulerImpl implements MiliScheduler {
                                 serverLevel, chunkX, chunkZ);
                     }
                 }
-            } catch (Exception e) {
+            } catch (Throwable t) {
+                // Mili start - fix: fail-safe 降级也捕获 Throwable，避免 Error 从查询路径逃逸
+                LOGGER.debug("[MiliSchedulerImpl] Failed to resolve owning thread for entity", t);
+                // Mili end
                 // 如果无法获取位置信息，返回 false 以确保安全
             }
             return false;
@@ -613,7 +620,10 @@ public final class MiliSchedulerImpl implements MiliScheduler {
                     net.minecraft.world.entity.Entity entity = serverLevel.getEntity(entityRef.entityId());
                     return entity != null && entity.isAlive();
                 }
-            } catch (Exception e) {
+            } catch (Throwable t) {
+                // Mili start - fix: fail-safe 降级也捕获 Throwable，避免 Error 从存活检查路径逃逸
+                LOGGER.debug("[MiliSchedulerImpl] Failed to read entity liveness", t);
+                // Mili end
                 // 如果无法获取实体，假设已死亡
             }
             return false;

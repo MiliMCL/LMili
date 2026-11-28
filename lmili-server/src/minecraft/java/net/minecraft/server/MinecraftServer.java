@@ -1738,7 +1738,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
             }
             } finally { foliaProfiler.stopTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.PLAYER_PACKET_PROCESSING); } // Folia - profiler
             foliaProfiler.startTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.PLUGIN_TICK_TASKS); try { // Folia - profiler
-            ((io.papermc.paper.threadedregions.scheduler.FoliaRegionScheduler)org.bukkit.Bukkit.getRegionScheduler()).tick(); // Mili - revert to upstream scheduler impl: LMiliRegionScheduler was never wired into Bukkit API, cast caused ClassCastException on first region tick
+            ((io.papermc.paper.threadedregions.scheduler.LMiliRegionScheduler)org.bukkit.Bukkit.getRegionScheduler()).tick(); // Mili start - fix: CraftServer 已接线 LMiliRegionScheduler，cast 类型与字段一致，消除原 ClassCastException 回退
             } finally { foliaProfiler.stopTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.PLUGIN_TICK_TASKS); } // Folia - profiler
             // now run all the entity schedulers
             long tickedEntitySchedulers = 0L; // Folia - profiler

@@ -251,14 +251,40 @@ A: 使用 `SafeThread.create()` 创建受控线程，或联系库作者适配 LM
 A: 提交任务时设置高优先级，或使用 `runAt()` 绑定到特定 region。
 如果确实需要专用线程，请联系 LMili 团队评估。
 
-### Q: 如何迁移现有的 Bukkit Scheduler 代码？
+### Q: 现有基于 Bukkit Scheduler 的插件需要重写吗？
 
-| 旧代码 | 新代码 |
+A: 不需要。Folia 曾把整个遗留全局调度器（`CraftScheduler.handle`）改成无条件抛
+`UnsupportedOperationException`，导致 `runTask*` / `runTaskTimer*` / `callSyncMethod`
+全部失效。LMili 现在用 `BukkitSchedulerBridge` 把它接到自己的调度设施上：
+
+- **同步任务**（`runTask` / `runTaskLater` / `runTaskTimer` / `callSyncMethod`）实际执行在
+  **全局 tick 线程**（`RegionizedServer#addTask`），这是区域模型下唯一的全局串行点，
+  对应 Paper 语义里的"主线程"。插件不要在这些任务里触碰任意 region 的世界状态。
+- **异步任务**（`runTaskAsynchronously` 系列）经 `PluginSchedulerBridge` 提交到 LMili
+  worker，自带 owner 准入、配额与禁用联锁。
+- **周期任务**采用自重排（本轮结束后才排下一轮），单轮耗时超过周期也不会叠加并发；
+  周期间隔存在最多一个全局 tick 的抖动。
+- **取消**是完整联动的：`BukkitTask.cancel()` / `cancelTask(id)` /
+  `cancelTasks(plugin)` 都会撤销底层的 LMili 句柄，而不是只改 `CraftTask` 的状态位。
+
+延迟与周期的单位仍然是 **tick**（1 tick = 50ms），与原 Bukkit 完全一致。
+
+新代码推荐直接使用类型化 API，语义更清晰且能拿到句柄：
+
+| 旧代码 | 推荐替代 |
 |--------|--------|
 | `Bukkit.getScheduler().runTask(plugin, task)` | `scheduler.runAsync(task)` |
-| `Bukkit.getScheduler().runTaskLater(plugin, task, delay)` | `scheduler.runDelayed(task, delay * 50, TimeUnit.MILLISECONDS)` |
-| `Bukkit.getScheduler().runTaskTimer(plugin, task, delay, period)` | 使用 `runDelayed` 循环或 DAG 系统 |
+| `Bukkit.getScheduler().runTaskLater(plugin, task, delay)` | `scheduler.runDelayedCancellable(task, delay * 50, TimeUnit.MILLISECONDS)` |
+| `Bukkit.getScheduler().runTaskTimer(plugin, task, delay, period)` | `Threading.scheduler(spec).scheduleAtFixedRate(...)` |
 | `Bukkit.getScheduler().runTaskAtLocation(loc, task)` | `scheduler.runAt(loc, ctx -> task.run())` |
+
+### Q: 怎样取消一个已经排期的任务？
+
+A: `Mili.scheduler()` 的 `runAsyncCancellable` / `runDelayedCancellable` 返回
+`CancellableTask`（`fun.bm.mili.api`）：`cancel()` 返回是否成功撤销，`isCancelled()` 与
+`isDone()` 可查询终态。提交被拒（未注册身份、插件已禁用、配额耗尽）时返回一个"已取消"
+句柄而不是抛异常——与 void 版本只记日志的行为一致。底层句柄由 `PluginSchedulerBridge`
+追踪，插件禁用时随 `unloadPlugin` 一并清理，不会留下悬挂任务。
 
 ### Q: 同步任务会不会造成服务器卡顿？
 

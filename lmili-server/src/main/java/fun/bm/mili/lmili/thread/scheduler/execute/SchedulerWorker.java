@@ -114,11 +114,18 @@ public final class SchedulerWorker implements Runnable {
                             result.ownerId(), workerId);
                     try {
                         task.onCancel();
-                    } catch (Throwable ignored) {
+                    } catch (Throwable t) {
+                        // Mili start - fix: ownership 违规清理路径上的 onCancel 承担 plugin 侧收尾，
+                        // 失败被吞会让清理泄漏不可见（上层已记 ownership violation，这里补一条留痕）。
+                        LOGGER.warn("[Worker-{}] onCancel failed during ownership violation cleanup", workerId, t);
+                        // Mili end
                     }
                     try {
                         result.release();
-                    } catch (Throwable ignored) {
+                    } catch (Throwable t) {
+                        // Mili start - fix: token 释放失败 = 该 region 槽位泄漏，可能逐步拖垮调度容量；必须留痕。
+                        LOGGER.warn("[Worker-{}] token release failed (possible region slot leak)", workerId, t);
+                        // Mili end
                     }
                     tasksExecuted++;
                     totalExecutionTimeNanos += System.nanoTime() - startNanos;
@@ -142,9 +149,12 @@ public final class SchedulerWorker implements Runnable {
                         // 普通任务：直接执行，完成后释放 token
                         task.execute();
                     }
-                } catch (Exception e) {
+                } catch (Throwable t) {
+                    // Mili start - fix: 任务执行异常按项目约定提升为 Throwable 捕获，
+                    // 防止 OOM/StackOverflow 等 Error 穿透 worker 循环造成线程静默死亡
                     LOGGER.error("[Worker-{}] Error executing task for region #{}",
-                            workerId, regionId, e);
+                            workerId, regionId, t);
+                    // Mili end
                 } finally {
                     // 释放 token（如果是非阻塞任务；阻塞任务已由 BlockingWorker 释放）
                     if (!task.isBlocking()) {
@@ -158,8 +168,11 @@ public final class SchedulerWorker implements Runnable {
                     totalExecutionTimeNanos += System.nanoTime() - startNanos;
                 }
 
-            } catch (Exception e) {
-                LOGGER.error("[Worker-{}] Unexpected error in worker loop", workerId, e);
+            } catch (Throwable t) {
+                // Mili start - fix: 循环级兜底改为 Throwable —— Error 逃逸出 run()
+                // 会让本 worker 线程直接终止且池不补充（与 UnifiedRuntimeWorker 同约定）
+                LOGGER.error("[Worker-{}] Unexpected error in worker loop", workerId, t);
+                // Mili end
                 LockSupport.parkNanos(1_000_000);
             }
         }
