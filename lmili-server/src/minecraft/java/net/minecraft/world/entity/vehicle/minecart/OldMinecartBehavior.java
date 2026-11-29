@@ -396,7 +396,15 @@ public class OldMinecartBehavior extends MinecartBehavior {
                 }
             }
         } else {
-            for (Entity entity : this.level().getEntities(this.minecart, hitbox)) {
+            // Mili start - bound the neighbor query: non-rideable minecarts (e.g. TNT minecarts)
+            // run this branch every tick, so a large stack on one block would otherwise scan the
+            // whole section per minecart (O(n^2)).
+            final int neighborLimit = fun.bm.mili.config.modules.fixes.StackedEntityPerformanceConfig.vehicleNeighborLimit();
+            final List<Entity> neighbors = neighborLimit == Integer.MAX_VALUE
+                    ? this.level().getEntities(this.minecart, hitbox)
+                    : this.level().getBoundedEntities(this.minecart, hitbox, null, neighborLimit);
+            // Mili end
+            for (Entity entity : neighbors) {
                 if (!this.minecart.hasPassenger(entity) && entity.isPushable() && entity instanceof AbstractMinecart) {
                     // CraftBukkit start
                     org.bukkit.event.vehicle.VehicleEntityCollisionEvent collisionEvent = new org.bukkit.event.vehicle.VehicleEntityCollisionEvent(

@@ -26,6 +26,7 @@ import org.leavesmc.leaves.command.LiteralNode;
 import org.leavesmc.leaves.command.RootNode;
 
 import java.util.Collection;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
 /**
@@ -56,6 +57,14 @@ public final class PluginIdCommand extends RootNode {
 
     private static final String PERM_BASE = "mili.admin.identity";
 
+    /**
+     * 简写别名：{@code /pld} 与 {@code /pluginid} 等价。
+     *
+     * <p>由 {@link #aliases()} 声明，{@link RootNode#register()} 会为每个别名注册一棵
+     * 共享同名子树与执行入口的等价命令树。</p>
+     */
+    private static final List<String> ALIASES = List.of("pld");
+
     public PluginIdCommand() {
         super("pluginid", PERM_BASE);
         children(new ListCommand(),
@@ -69,6 +78,11 @@ public final class PluginIdCommand extends RootNode {
     }
 
     @Override
+    public List<String> aliases() {
+        return ALIASES;
+    }
+
+    @Override
     protected boolean execute(@NotNull final CommandContext context) throws CommandSyntaxException {
         sendHelp(context.getSender());
         return true;
@@ -76,6 +90,9 @@ public final class PluginIdCommand extends RootNode {
 
     private static void sendHelp(final CommandSender sender) {
         sender.sendMessage(Component.text(I18nManager.get("pluginid.help.title"), NamedTextColor.GOLD));
+        // Mili - 提示简写别名 /pld（仅提示文本，命令树注册见 aliases()）
+        sender.sendMessage(Component.text("  /pld" + "                   "
+                + I18nManager.get("pluginid.help.alias"), NamedTextColor.GRAY));
         sender.sendMessage(Component.text("  /pluginid list", NamedTextColor.GRAY)
                 .append(Component.text("                 " + I18nManager.get("pluginid.help.list"), NamedTextColor.WHITE)));
         sender.sendMessage(Component.text("  /pluginid info <id>", NamedTextColor.GRAY)

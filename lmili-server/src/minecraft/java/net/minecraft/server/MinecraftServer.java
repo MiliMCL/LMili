@@ -671,6 +671,11 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
             collideTeam.setSeeFriendlyInvisibles(false); // Because we want to mimic them not being on a team at all
         }
         // Paper end - Configurable player collision; Handle collideRule team for player collision toggle
+        // Lmili start - region threading: bring the unified scheduler / public scheduler API up
+        // BEFORE POSTWORLD plugins are enabled, so plugin onEnable tasks go straight to the
+        // scheduler instead of being deferred onto the not-yet-running global tick queue.
+        io.papermc.paper.threadedregions.RegionizedServer.getInstance().init(); // Lmili - scheduler ready before POSTWORLD plugins
+        // Lmili end - region threading
         this.server.enablePlugins(org.bukkit.plugin.PluginLoadOrder.POSTWORLD);
         if (false) this.server.spark.registerCommandBeforePlugins(this.server); // Paper - spark // Lmili - Force disable builtin spark
         if (false) this.server.spark.enableAfterPlugins(this.server); // Paper - spark // Lmili - Force disable builtin spark
@@ -1380,7 +1385,8 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
             if (false) this.server.spark.enableBeforePlugins(); // Paper - spark // Lmili - Force disable builtin spark
             // Folia start - region threading
             if (true) {
-                io.papermc.paper.threadedregions.RegionizedServer.getInstance().init(); // Folia - region threading - only after loading worlds
+                // Lmili - RegionizedServer#init() is invoked earlier in initPostWorld(), right before
+                // POSTWORLD plugins are enabled; do not repeat it here (double scheduling would throw).
                 final long actualDoneTimeMs = System.currentTimeMillis() - org.bukkit.craftbukkit.Main.BOOT_TIME.toEpochMilli(); // Paper - Improve startup message
                 LOGGER.info("Done ({})! For help, type \"help\"", String.format(java.util.Locale.ROOT, "%.3fs", actualDoneTimeMs / 1000.00D)); // Paper - Improve startup message
                 for (;;) {

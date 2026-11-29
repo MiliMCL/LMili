@@ -2119,7 +2119,14 @@ public final class CollisionUtil {
         aabb = aabb.inflate(-COLLISION_EPSILON, -COLLISION_EPSILON, -COLLISION_EPSILON);
         final List<Entity> entities;
         if (entity != null && ((ChunkSystemEntity)entity).moonrise$isHardColliding()) {
-            entities = world.getEntities(entity, aabb, predicate);
+            // Mili start - bound the hard-collision candidate scan for stacked entities:
+            // this branch would otherwise collect EVERY entity in the box, so a large stack of
+            // minecarts (which are hard-colliding) degrades into O(n^2) queries + collision events.
+            final int hardCollisionLimit = fun.bm.mili.config.modules.fixes.StackedEntityPerformanceConfig.hardCollisionLimit();
+            entities = hardCollisionLimit == Integer.MAX_VALUE
+                    ? world.getEntities(entity, aabb, predicate)
+                    : world.getBoundedEntities(entity, aabb, predicate, hardCollisionLimit);
+            // Mili end
         } else {
             entities = ((ChunkSystemEntityGetter)world).moonrise$getHardCollidingEntities(entity, aabb, predicate);
         }

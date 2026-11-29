@@ -579,6 +579,21 @@ public final class MiliTickRegionScheduler {
                     return;
                 }
 
+                // Mili start - fix: feed the real global-tick cadence to the TPS stabilizer.
+                // TickMonitorHook 此前在全仓没有任何调用点，TPSStabilizer 的历史缓冲恒为空，
+                // /tpsstability 的平均/P99 Tick、总 Tick、降级计数因此恒为 0（统计不可用）。
+                // 只对全局 tick（handle.region == null）采样：并行 region tick 会把节奏放大 N 倍，
+                // 且这里的口径（相邻两次全局 tick 开始的墙钟间隔）与 RealTpsSampler 完全一致。
+                if (handle.region == null) {
+                    try {
+                        fun.bm.mili.lmili.runtime.tps.TickMonitorHook.getInstance().onGlobalTickStart();
+                    } catch (Throwable t) {
+                        // 统计喂入失败绝不影响 tick 主路径
+                        LOGGER.debug("TickMonitorHook.onGlobalTickStart failed", t);
+                    }
+                }
+                // Mili end
+
                 // 执行 tick — runTick() 内部会调用 setTickingRegion() 设置上下文
                 // TPS 修复：记录 tick 开始时间，用于计算自适应延迟
                 final boolean reschedule;

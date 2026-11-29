@@ -2034,6 +2034,24 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
         return ret;
     }
 
+    // Mili - bounded raw entity query. Same as getEntities(except, boundingBox, selector) except it
+    // stops the entity-lookup scan after maxCount matches (still excluding `except`). Used to cap the
+    // otherwise O(n) scan per entity (O(n^2) total) when many entities share the same block, e.g. a
+    // large stack of TNT minecarts. Callers must pass maxCount > 0.
+    public List<Entity> getBoundedEntities(final Entity except, final AABB boundingBox,
+                                           final Predicate<? super Entity> selector, final int maxCount) {
+        // Mili - skip tick thread check for virtual threads (mirrors getEntities)
+        if (fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.getCurrent() == null) {
+            ca.spottedleaf.moonrise.common.util.TickThread.ensureTickThread((ServerLevel)this, boundingBox, "Cannot getEntities asynchronously"); // Folia - region threading
+        }
+        Profiler.get().incrementCounter("getEntities");
+        final List<Entity> ret = new java.util.ArrayList<>();
+        ((ca.spottedleaf.moonrise.patches.chunk_system.level.ChunkSystemLevel)this).moonrise$getEntityLookup()
+                .getEntities(except, boundingBox, ret, selector, maxCount);
+        ca.spottedleaf.moonrise.common.PlatformHooks.get().addToGetEntities((Level)(Object)this, except, boundingBox, selector, ret);
+        return ret;
+    }
+
     public abstract @Nullable Entity getEntity(int id);
 
     public @Nullable Entity getEntity(final UUID uuid) {

@@ -2,6 +2,7 @@ package fun.bm.mili.lmili.config;
 
 import com.mojang.logging.LogUtils;
 import fun.bm.mili.config.TomlConfigData;
+import fun.bm.mili.lmili.i18n.I18nManager;
 import io.papermc.paper.threadedregions.RegionizedServer;
 import fun.bm.mili.lmili.commands.config.ConfigCommand;
 import fun.bm.mili.lmili.config.flags.*;
@@ -72,6 +73,17 @@ public class ConfigsInstance {
     // Constants and state flags
     public boolean alreadyInit = false;
     private TomlConfigData configFileInstance;
+
+    /**
+     * Mili start - fix: 配置注释本地化。
+     *
+     * <p>{@code function.language.lang} 切换语言时，配置项注释也要跟着换语言：
+     * 记录上一次写入注释时使用的 locale，本次加载若发现语言变了，就强制刷新注释
+     * （否则 night-config 的 keepComments 语义会让旧语言的注释永远留在文件里）。</p>
+     */
+    private volatile String lastAppliedLocale = null;
+    private volatile boolean commentLanguageRefresh = false;
+    // Mili end
 
     /**
      * Private constructor to create a configuration instance
@@ -255,6 +267,13 @@ public class ConfigsInstance {
         configFileInstance = new TomlConfigData(baseConfigFile);
         configFileInstance.load();
 
+        // Mili start - fix: 先把配置里选择的语言应用起来，再写入配置注释。
+        // 注释在 loadAllModules 中就已写进 TOML，而 LanguageConfig.onLoaded 要到
+        // finalizeLoadConfig 才跑；不提前初始化就会一直用上一个 locale（默认 en_us）
+        // 写注释，用户把语言改成 zh_cn 也不生效。
+        applyConfiguredLocale();
+        // Mili end
+
         try {
             instanceAllModule();
             loadAllModules(keepComments);
@@ -271,6 +290,60 @@ public class ConfigsInstance {
             writeExampleConfigIfMissing();
         }
         // Mili end
+    }
+
+    /**
+     * Mili start - fix: 读取并应用配置文件中选择的语言（{@code function.language.lang}）。
+     *
+     * <p>必须在写注释之前调用；同时对比上次写入注释时的 locale，若发生了变化则本次加载
+     * 强制刷新注释（覆盖 keepComments），确保切换语言后配置文件里的注释跟着换。</p>
+     */
+    private void applyConfiguredLocale() {
+        String configured = null;
+        try {
+            final Object value = configFileInstance.get("function.language.lang");
+            if (value instanceof String text && !text.isBlank()) {
+                configured = text.trim();
+            }
+        } catch (Throwable ignored) {
+            // 读不到就沿用当前 locale
+        }
+        try {
+            I18nManager.init(configured == null ? I18nManager.getCurrentLocale() : configured);
+        } catch (Throwable ignored) {
+            // i18n 装配失败时保留现有 locale
+        }
+        final String applied = I18nManager.getCurrentLocale();
+        commentLanguageRefresh = !applied.equals(lastAppliedLocale);
+        lastAppliedLocale = applied;
+    }
+
+    /**
+     * 把 {@code @ConfigInfo} / {@code @ConfigClassInfo} 中的说明文字本地化为当前语言。
+     *
+     * <p>键约定：字段注释为 {@code config.<完整配置键>}，模块（类级）注释为
+     * {@code config.class.<分类>.<模块名>}。仅当当前语言<b>确实收录了该词条</b>时才替换
+     * （{@link I18nManager#getExact}，不走默认英语回退），否则保留注解原文 ——
+     * 这样 zh_cn 等未收录 config 词条的语言仍然是中文说明，不会被英语顶替。</p>
+     *
+     * @param key        配置键（或 {@code config.class.} 前缀的模块注释键）
+     * @param rawComment 注解中的原始说明文字
+     * @return 当前语言下的说明文字
+     */
+    private static String localizeComment(final String key, final String rawComment) {
+        if (rawComment == null || rawComment.isBlank()) {
+            return rawComment;
+        }
+        final String i18nKey = key.startsWith("config.") ? key : "config." + key;
+        try {
+            final String translated = I18nManager.getExact(I18nManager.getCurrentLocale(), i18nKey);
+            if (translated != null && !translated.isBlank()) {
+                return translated;
+            }
+        } catch (Throwable ignored) {
+            // i18n 不可用时保持原文
+        }
+        return rawComment;
     }
 
     /**
@@ -390,7 +463,10 @@ public class ConfigsInstance {
         if (comment == null || comment.isBlank()) {
             String comments0 = configClassInfo.comments();
             if (!comments0.isBlank()) {
-                configFileInstance.setComment(fullConfigBasePath, comments0);
+                // Mili start - fix: 模块（类级）注释同样按配置语言本地化
+                configFileInstance.setComment(fullConfigBasePath,
+                        localizeComment("config.class." + fullConfigBasePath, comments0));
+                // Mili end
             }
         }
     }
@@ -434,7 +510,9 @@ public class ConfigsInstance {
         // Mili start - fix: 收集该键的说明文字，用于生成全量模板
         final String fieldComment = configInfo.comments();
         if (fieldComment != null && !fieldComment.isBlank()) {
-            commentMap.put(fullConfigKeyName, fieldComment);
+            // Mili start - fix: 模板里写入的注释也按配置语言本地化
+            commentMap.put(fullConfigKeyName, localizeComment(fullConfigKeyName, fieldComment));
+            // Mili end
         }
         // Mili end
 
@@ -490,7 +568,10 @@ public class ConfigsInstance {
         // Add default value with comments
         final String comments = configInfo.comments();
         if (!comments.isBlank()) {
-            configFileInstance.setComment(fullConfigKeyName, comments);
+            // Mili start - fix: 注释按配置语言本地化
+            configFileInstance.setComment(fullConfigKeyName,
+                    localizeComment(fullConfigKeyName, comments));
+            // Mili end
         }
 
         configFileInstance.add(fullConfigKeyName, currentValue);
@@ -535,7 +616,10 @@ public class ConfigsInstance {
 
                     final String comments = configInfo.comments();
                     if (!comments.isBlank()) {
-                        configFileInstance.setComment(fullConfigKeyName, comments);
+                        // Mili start - fix: 注释按配置语言本地化
+                        configFileInstance.setComment(fullConfigKeyName,
+                                localizeComment(fullConfigKeyName, comments));
+                        // Mili end
                     }
 
                     if (!removed && configFileInstance.get(fullConfigKeyName) != null) {
@@ -601,10 +685,13 @@ public class ConfigsInstance {
         // Mili end
 
         // Handle comments
-        if (!keepComments) {
+        // Mili start - fix: 语言变化时强制刷新注释，否则旧语言的注释会一直留在文件里
+        if (!keepComments || commentLanguageRefresh) {
             final String comments = configInfo.comments();
-            configFileInstance.setComment(fullConfigKeyName, comments);
+            configFileInstance.setComment(fullConfigKeyName,
+                    localizeComment(fullConfigKeyName, comments));
         }
+        // Mili end
 
         // Store suggestions for command completion
         if (!alreadyInit) {

@@ -4,6 +4,7 @@ import com.mojang.datafixers.util.Pair;
 import io.netty.buffer.ByteBuf;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.function.Predicate;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Vec3i;
 import net.minecraft.network.codec.ByteBufCodecs;
@@ -522,7 +523,13 @@ public class NewMinecartBehavior extends MinecartBehavior {
 
     public boolean pickupEntities(final AABB hitbox) {
         if (this.minecart.isRideable() && !this.minecart.isVehicle()) {
-            List<Entity> entities = this.level().getEntities(this.minecart, hitbox, EntitySelector.pushableBy(this.minecart));
+            // Mili start - bound the neighbor query to avoid O(n^2) when minecarts stack on one block
+            final int neighborLimit = fun.bm.mili.config.modules.fixes.StackedEntityPerformanceConfig.vehicleNeighborLimit();
+            final Predicate<Entity> selector = EntitySelector.pushableBy(this.minecart);
+            final List<Entity> entities = neighborLimit == Integer.MAX_VALUE
+                    ? this.level().getEntities(this.minecart, hitbox, selector)
+                    : this.level().getBoundedEntities(this.minecart, hitbox, selector, neighborLimit);
+            // Mili end
             if (!entities.isEmpty()) {
                 for (Entity entity : entities) {
                     if (!(entity instanceof Player)
@@ -552,7 +559,13 @@ public class NewMinecartBehavior extends MinecartBehavior {
     public boolean pushEntities(final AABB hitbox) {
         boolean pushed = false;
         if (this.minecart.isRideable()) {
-            List<Entity> entities = this.level().getEntities(this.minecart, hitbox, EntitySelector.pushableBy(this.minecart));
+            // Mili start - bound the neighbor query to avoid O(n^2) when minecarts stack on one block
+            final int neighborLimit = fun.bm.mili.config.modules.fixes.StackedEntityPerformanceConfig.vehicleNeighborLimit();
+            final Predicate<Entity> selector = EntitySelector.pushableBy(this.minecart);
+            final List<Entity> entities = neighborLimit == Integer.MAX_VALUE
+                    ? this.level().getEntities(this.minecart, hitbox, selector)
+                    : this.level().getBoundedEntities(this.minecart, hitbox, selector, neighborLimit);
+            // Mili end
             if (!entities.isEmpty()) {
                 for (Entity entity : entities) {
                     if (entity instanceof Player
@@ -577,7 +590,13 @@ public class NewMinecartBehavior extends MinecartBehavior {
                 }
             }
         } else {
-            for (Entity entity : this.level().getEntities(this.minecart, hitbox)) {
+            // Mili start - bound the neighbor query (see OldMinecartBehavior#pushAndPickupEntities)
+            final int neighborLimit = fun.bm.mili.config.modules.fixes.StackedEntityPerformanceConfig.vehicleNeighborLimit();
+            final List<Entity> neighbors = neighborLimit == Integer.MAX_VALUE
+                    ? this.level().getEntities(this.minecart, hitbox)
+                    : this.level().getBoundedEntities(this.minecart, hitbox, null, neighborLimit);
+            // Mili end
+            for (Entity entity : neighbors) {
                 if (!this.minecart.hasPassenger(entity) && entity.isPushable() && entity instanceof AbstractMinecart) {
                     // CraftBukkit start
                     org.bukkit.event.vehicle.VehicleEntityCollisionEvent collisionEvent = new org.bukkit.event.vehicle.VehicleEntityCollisionEvent(
