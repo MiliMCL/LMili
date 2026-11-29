@@ -92,8 +92,50 @@ jobs:
         run: |
           git checkout HEAD -- lmili-server/src/minecraft/
 
+      # ==========================================
+      # 🌟 新增：自动计算下一个版本号（0.1 -> 0.2）
+      # ==========================================
+      - name: Calculate Next Version
+        id: version_bump
+        run: |
+          # 假设你的版本号在 gradle.properties 中，格式为 version=26.2-R0.1
+          RAW_VERSION=$(grep -E '^version=' gradle.properties | head -n 1 | cut -d'=' -f2 | xargs)
+          
+          if [ -z "$RAW_VERSION" ]; then
+            echo "ERROR: 无法在 gradle.properties 中读取 version 属性！"
+            exit 1
+          fi
+          
+          echo "当前版本 (Current version): $RAW_VERSION"
+          
+          # 正则匹配最后一位数字并自增 1
+          # 例如：26.2-R0.1 -> 拆分为 26.2-R0. 和 1，然后 1+1=2，拼起来变成 26.2-R0.2
+          if [[ "$RAW_VERSION" =~ ^(.*\.)([0-9]+)$ ]]; then
+            BASE="${BASH_REMATCH[1]}"
+            PATCH="${BASH_REMATCH[2]}"
+            NEW_PATCH=$((PATCH + 1))
+            NEW_VERSION="${BASE}${NEW_PATCH}"
+          else
+            # 如果版本号格式不符合以数字结尾的规则（比如 1.0.0-SNAPSHOT），则强制加上 .1
+            NEW_VERSION="${RAW_VERSION}.1"
+          fi
+          
+          echo "下一个版本 (Next version): $NEW_VERSION"
+          
+          # 输出到环境变量
+          echo "NEW_VERSION=$NEW_VERSION" >> $GITHUB_ENV
+
+      # ==========================================
+      # 🌟 修改：使用新版本号进行发布
+      # ==========================================
       - name: Publish to Maven Central
-        run: ./gradlew :lmili-api:publish --no-configuration-cache
+        run: |
+          echo "即将发布的版本号: ${{ env.NEW_VERSION }}"
+          # 将 gradle.properties 里的旧版本号替换为新版本号
+          sed -i "s/^version=.*/version=${{ env.NEW_VERSION }}/" gradle.properties
+          
+          # 执行发布，并通过 -Pversion 参数强制覆盖传递
+          ./gradlew :lmili-api:publish -Pversion=${{ env.NEW_VERSION }} --no-configuration-cache
         env:
           ORG_GRADLE_PROJECT_signingKey: ${{ secrets.PGP_PRIVATE_KEY }}
           ORG_GRADLE_PROJECT_signingPassword: ${{ secrets.PGP_PASSPHRASE }}
