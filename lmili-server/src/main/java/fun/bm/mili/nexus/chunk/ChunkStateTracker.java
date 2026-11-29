@@ -59,7 +59,7 @@ public final class ChunkStateTracker {
         this.maxAgeMillis = maxAgeMillis;
         this.chunks = new LinkedHashMap<>(16, 0.75f, true) {
             @Override
-            protected boolean removeEldestEntry(final Map.Entry<Long, Entry> eldest) {
+            protected boolean removeEldestEntry(final Map.Entry<Long, ChunkStateTracker.Entry> eldest) {
                 return this.size() > capacity;
             }
         };

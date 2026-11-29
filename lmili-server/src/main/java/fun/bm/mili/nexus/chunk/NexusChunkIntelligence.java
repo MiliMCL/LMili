@@ -47,7 +47,7 @@ public final class NexusChunkIntelligence {
     private final ConcurrentHashMap<UUID, Subscription> subscriptions = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, ChunkStateTracker> trackers = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, Long> lastRequestedChunk = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<UUID, Integer> tickCounters = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<UUID, AtomicInteger> tickCounters = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, Integer> lastPushTicks = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, PredictedMark> lastPredictions = new ConcurrentHashMap<>();
 
@@ -301,13 +301,7 @@ public final class NexusChunkIntelligence {
         return value;
     }
 
-    private static final class PredictedMark {
-        private final int chunkX;
-        private final int chunkZ;
-
-        private PredictedMark(final int chunkX, final int chunkZ) {
-            this.chunkX = chunkX;
-            this.chunkZ = chunkZ;
-        }
+    /** 最近一次成功预测的区块坐标（record 提供 {@code chunkX()/chunkZ()} 访问器）。 */
+    private record PredictedMark(int chunkX, int chunkZ) {
     }
 }

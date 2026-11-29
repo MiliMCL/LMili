@@ -42,7 +42,7 @@ public final class TtlLruCache<K, V> {
         this.ttlMillis = ttlMillis;
         this.map = new LinkedHashMap<>(16, 0.75f, true) {
             @Override
-            protected boolean removeEldestEntry(final Map.Entry<K, Entry<V>> eldest) {
+            protected boolean removeEldestEntry(final Map.Entry<K, TtlLruCache.Entry<V>> eldest) {
                 if (this.size() > capacity) {
                     evictions.increment();
                     return true;

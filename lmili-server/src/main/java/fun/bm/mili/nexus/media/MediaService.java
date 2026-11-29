@@ -67,12 +67,12 @@ public final class MediaService {
         this.commands.increment();
         switch (type) {
             case MEDIA_PLAY -> handlePlay(sender, payload);
-            case MEDIA_STOP -> handleTrackControl(sender, payload, type);
-            case MEDIA_PAUSE -> handleTrackControl(sender, payload, type);
-            case MEDIA_RESUME -> handleTrackControl(sender, payload, type);
-            case MEDIA_VOLUME -> handleVolume(sender, payload, type);
-            case MEDIA_LOOP -> handleLoop(sender, payload, type);
-            case MEDIA_SEEK -> handleSeek(sender, payload, type);
+            case MEDIA_STOP -> handleTrackControl(sender, type, payload);
+            case MEDIA_PAUSE -> handleTrackControl(sender, type, payload);
+            case MEDIA_RESUME -> handleTrackControl(sender, type, payload);
+            case MEDIA_VOLUME -> handleVolume(sender, type, payload);
+            case MEDIA_LOOP -> handleLoop(sender, type, payload);
+            case MEDIA_SEEK -> handleSeek(sender, type, payload);
             case MEDIA_FEEDBACK -> handleFeedback(sender, payload);
             default -> sender.sendError(HandshakeMessages.ErrorCode.INVALID_REQUEST,
                     "unexpected media message: " + type);
