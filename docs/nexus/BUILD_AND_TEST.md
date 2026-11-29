@@ -31,9 +31,9 @@ lmili-server 的测试依赖为 JUnit Jupiter/Platform/Suite 6.0.3、Mockito 5.2
 
 任务书要求的性能基准（缓存路径、并发合并、序列化吞吐、分片重组、预测开销、高负载背压）本轮未取得可信基线：本机为低配机器且不在本地执行 Gradle，离线 runner 只跑正确性用例、没有稳定的计时环境与足够样本量，任何百分比提升都会是编造。因此本模块不做性能回归声称；待 CI 或真实部署环境具备基准条件时再补测，届时的口径与原始数据应随结果一并公开。
 
-## 未经编译器验证的部分
+## 服务端编译验证（CI）
 
-以下文件依赖 Minecraft/Paper/宿主类型或协调器内部 API，无法离线编译，只做逐项静态核对（引用存在性、可见性、签名匹配）：`NexusSession`、`NexusManager`、`NexusTransport`、`NexusComponent`、`NexusDiagnostics`、`NexusMetrics`、`NexusChunkIntelligence` 及其 Hooks、`MediaService`、`HubComputeRunner`、`NexusConfig`、`ServerGamePacketListenerImpl` 钩子、`EntityTickDispatcher` 接线。静态核对发现并修复了真实缺陷：`NexusComponent.onStart` 曾跨包引用 package-private 的 `BuiltInComponents.CAP_TASKS`（会编译失败），已改为组件私有常量；`NexusChunkIntelligence` 的 clampedValues 计数器此前只声明不自增，已在 clamp 触发点补齐。此外还修复了离线测试暴露的三处实现 bug（区块状态帧缓冲区 21→25 字节、媒体 stop 无法删除轨道、计算取消双计数）与五处测试断言错误。
+本模块全部服务端源（含 `NexusSession`、`NexusManager`、`NexusTransport`、`NexusComponent`、`NexusDiagnostics`、`NexusMetrics`、`NexusChunkIntelligence` 及其 Hooks、`MediaService`、`HubComputeRunner`、`NexusConfig`、`CustomPacketPayload`/`ServerGamePacketListenerImpl` 补丁）已在 GitHub Actions 的 `Mili CI` 中随 `./gradlew :lmili-server:createPaperclipJar` 用真实 paperweight 环境完整编译通过（commit `4abfd47c`，run 46263441799，Build Paperclip Jar 与 Post-Build Verification 均 success）。此前静态核对阶段发现并修复了以下真实缺陷（均由真实编译或测试暴露）：`NexusComponent.onStart` 曾跨包引用 package-private 的 `BuiltInComponents.CAP_TASKS`（会编译失败），已改为组件私有常量；`NexusChunkIntelligence` 的 clampedValues 计数器此前只声明不自增，已在 clamp 触发点补齐。此外还修复了离线测试暴露的三处实现 bug（区块状态帧缓冲区 21→25 字节、媒体 stop 无法删除轨道、计算取消双计数）与五处测试断言错误。
 
 ## 已知限制
 

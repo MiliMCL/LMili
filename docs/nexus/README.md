@@ -14,7 +14,7 @@ Nexus 是 LMili 26.2 内置的服务端—客户端协同模块：自定义负�
 
 ## 现状速览
 
-服务端模块已实现并接线；纯 Java 部分经过离线编译与单元测试（服务端 14 containers / 109 用例、客户端 3 containers / 13 用例，全部通过）。客户端工程可用 `gradlew -p nexus-client build` 独立构建，其 Fabric 26.2 Mod 已在真实 26.2 客户端完成加载与初始化验证（日志出现 `[Nexus] client mod initialized`）；服务端依赖 MC/Paper 类型的文件仅做静态核对，未经编译器验证，完整服务端构建与联机握手交 CI 与部署验证。客户端实现与限制详见 `../../nexus-client/README.md`。
+服务端模块已实现并接线；纯 Java 部分经过离线编译与单元测试（服务端 14 containers / 109 用例、客户端 3 containers / 13 用例，全部通过）。服务端全部源已由 GitHub Actions 的 `Mili CI` 以真实 paperweight 环境随 `createPaperclipJar` 完整编译通过。客户端工程可用 `gradlew -p nexus-client build` 独立构建，其 Fabric 26.2 Mod 已在真实 26.2 客户端完成加载与初始化验证（日志出现 `[Nexus] client mod initialized`）；与服务端的真实联机握手尚未进行，属部署验证。客户端实现与限制详见 `../../nexus-client/README.md`。
 
 ## 快速入口
 
