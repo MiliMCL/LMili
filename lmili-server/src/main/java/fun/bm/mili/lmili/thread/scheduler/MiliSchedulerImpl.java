@@ -150,6 +150,9 @@ public final class MiliSchedulerImpl implements MiliScheduler {
             if (task.isBlocking()) {
                 // 阻塞任务 → 提交到专用阻塞池
                 submitBlockingTask(task, handle);
+            } else if (task.regionId() == RegionTask.ASYNC_REGION_ID) {
+                // 全局异步车道 → 无令牌并发执行，避免与 GLOBAL(-1) 单飞互斥自死锁
+                submitAsyncLaneTask(task, handle);
             } else {
                 // 普通任务 → 提交到 work-stealing 队列
                 submitRegionTask(task, handle);
@@ -202,6 +205,8 @@ public final class MiliSchedulerImpl implements MiliScheduler {
 
         if (task.isBlocking()) {
             submitBlockingTask(task, handle);
+        } else if (task.regionId() == RegionTask.ASYNC_REGION_ID) {
+            submitAsyncLaneTask(task, handle);
         } else {
             submitRegionTask(task, handle);
         }
@@ -237,6 +242,8 @@ public final class MiliSchedulerImpl implements MiliScheduler {
                     if (!handle.isCancelled()) {
                         if (task.isBlocking()) {
                             submitBlockingTask(task, handle);
+                        } else if (task.regionId() == RegionTask.ASYNC_REGION_ID) {
+                            submitAsyncLaneTask(task, handle);
                         } else {
                             submitRegionTask(task, handle);
                         }
@@ -481,6 +488,34 @@ public final class MiliSchedulerImpl implements MiliScheduler {
         // 性能优化：使用可复用的追踪任务包装器，避免匿名类开销
         RegionTask trackedTask = new TrackedRegionTask(task, handle, metrics, diagnostics, true);
         workStealingCoordinator.submit(trackedTask);
+    }
+
+    /**
+     * 提交全局异步车道任务 —— 直接并发执行，不占用 region execution token。
+     *
+     * <p>普通区域任务受 {@code RegionState} 单飞互斥约束：同一 regionId 同时只能有一个
+     * 执行者。若公共异步 API 的任务走 GLOBAL({@code -1})，调用方在全局任务里等待自己
+     * 提交的异步子任务时，子任务将永远拿不到执行令牌（自死锁）。
+     * {@link RegionTask#ASYNC_REGION_ID} 走本通道，由虚拟线程池并发执行。</p>
+     */
+    private void submitAsyncLaneTask(@NotNull RegionTask task, @NotNull DefaultTaskHandle handle) {
+        final RegionTask trackedTask = new TrackedRegionTask(task, handle, metrics, diagnostics, false);
+        virtualThreadPool.submit(() -> {
+            if (handle.isCancelled()) {
+                metrics.recordCancellation();
+                try {
+                    task.onCancel();
+                } catch (Throwable t) {
+                    LOGGER.warn("[MiliScheduler] Async lane delegate.onCancel failed", t);
+                }
+                return;
+            }
+            try {
+                trackedTask.execute();
+            } catch (Throwable t) {
+                // TrackedRegionTask 已记录失败并 completeExceptionally，这里不再重复日志
+            }
+        });
     }
 
     /**

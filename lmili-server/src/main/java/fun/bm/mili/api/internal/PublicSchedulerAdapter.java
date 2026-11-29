@@ -113,7 +113,7 @@ public final class PublicSchedulerAdapter implements Scheduler {
         final String pluginName = resolveCallingPluginName();
 
         try {
-            final TaskHandle handle = PluginSchedulerBridge.submit(owner, RegionTask.builder(-1L)
+            final TaskHandle handle = PluginSchedulerBridge.submit(owner, RegionTask.builder(RegionTask.ASYNC_REGION_ID)
                     .name("mili-public-runAsync")
                     .task((Runnable) () -> {
                         if (pluginName != null) MiliUsageTracker.setCurrentPlugin(pluginName);
@@ -154,7 +154,7 @@ public final class PublicSchedulerAdapter implements Scheduler {
             // Mili start - fix: 真实延迟路径 —— 任务到期前不进任何执行队列，不占线程；
             // 经桥接进入权威调度器，生命周期/配额/禁用联锁与 runAsync 一致。
             final TaskHandle handle = PluginSchedulerBridge.submitDelayed(owner,
-                    RegionTask.builder(-1L)
+                    RegionTask.builder(RegionTask.ASYNC_REGION_ID)
                     .name("mili-public-runDelayed")
                     .task((Runnable) () -> {
                         if (pluginName != null) MiliUsageTracker.setCurrentPlugin(pluginName);

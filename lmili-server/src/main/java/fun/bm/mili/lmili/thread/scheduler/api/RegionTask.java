@@ -31,6 +31,16 @@ import java.util.concurrent.TimeUnit;
 public interface RegionTask {
 
     /**
+     * 保留的全局异步车道 ID（并发执行，不参与 region 单飞互斥）。
+     *
+     * <p>{@code -1} 是「全局任务」车道，同一时刻只允许一个执行者在跑；公共异步 API
+     * 若复用 {@code -1}，当调用方本身就在全局车道里等待自己提交的异步子任务时，
+     * 子任务永远拿不到执行令牌 —— 自死锁。该 ID 把这类任务分流到无令牌的并发通道，
+     * 调用方无需关心其数值。</p>
+     */
+    long ASYNC_REGION_ID = -2L;
+
+    /**
      * 执行此任务。
      *
      * <p>实现要求：
