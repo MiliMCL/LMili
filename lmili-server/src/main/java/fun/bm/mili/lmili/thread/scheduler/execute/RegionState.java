@@ -237,7 +237,7 @@ public final class RegionState {
      * @return 之前的归属线程（可能为 null）
      */
     @javax.annotation.Nullable
-    public Thread rebindOwnerThread(@javax.annotation.NotNull final Thread newThread) {
+    public Thread rebindOwnerThread(@org.jetbrains.annotations.NotNull final Thread newThread) {
         return ownerThreadRef.getAndSet(newThread);
     }
 

@@ -154,7 +154,7 @@ public final class ChunkTickDispatcher {
         boolean tickTimedOut = false;
         // Mili start - fix: 零完成降级 —— 连续多轮零完成的 region 不再走并行切片，
         // 改为单 slice 串行，立即减少对全局 carrier 队列的压力。
-        final boolean degraded = isDegraded(regionId);
+        final boolean degraded = isDegraded(context.regionId);
         try {
             if (serialMode || degraded || chunkCount < parallelismThreshold) {
                 if (degraded && !serialMode && chunkCount >= parallelismThreshold) {
