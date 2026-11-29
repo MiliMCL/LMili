@@ -2,13 +2,10 @@ package fun.bm.mili.villager;
 
 import fun.bm.mili.config.modules.optimizations.VillagerOptimizerConfig;
 import fun.bm.mili.lmili.utils.thread.RegionTickTasks;
+import fun.bm.mili.lmili.utils.thread.RegionTickTasks.EntityChunkRef;
 import fun.bm.mili.utils.performance.TPSTracker;
-import net.minecraft.core.BlockPos;
-import net.minecraft.server.level.ServerLevel;
-import net.minecraft.world.entity.Entity;
 import org.bukkit.Chunk;
 import org.bukkit.NamespacedKey;
-import org.bukkit.craftbukkit.entity.CraftEntity;
 import org.bukkit.entity.Villager;
 import org.bukkit.persistence.PersistentDataContainer;
 import org.bukkit.persistence.PersistentDataType;
@@ -67,33 +64,18 @@ public final class VillagerAIController {
         );
     }
 
-    /** 实体所属的区块坐标与所在维度（定位结果）。 */
-    public record EntityChunkRef(ServerLevel level, int chunkX, int chunkZ) {}
-
     /**
      * 实体定位器：从 Bukkit 实体解析其当前所属区块。
      *
      * <p>抽成可替换字段是为了让单测能在没有 Minecraft 运行时的环境下验证派发行为；
-     * 生产默认实现是 {@link #locateEntity}（内部使用不受线程检查约束的 raw 句柄）。</p>
+     * 生产默认实现是 {@link RegionTickTasks#locate}（内部使用不受线程检查约束的 raw 句柄）。</p>
      */
     @FunctionalInterface
     interface EntityLocator {
         EntityChunkRef locate(org.bukkit.entity.Entity entity);
     }
 
-    static volatile EntityLocator entityLocator = VillagerAIController::locateEntity;
-
-    private static EntityChunkRef locateEntity(final org.bukkit.entity.Entity entity) {
-        try {
-            if (!(entity instanceof CraftEntity craft)) return null;
-            final Entity handle = craft.getHandleRaw();
-            if (handle == null || !(handle.level() instanceof ServerLevel level)) return null;
-            final BlockPos pos = handle.blockPosition();
-            return new EntityChunkRef(level, pos.getX() >> 4, pos.getZ() >> 4);
-        } catch (final Throwable t) {
-            return null;
-        }
-    }
+    static volatile EntityLocator entityLocator = RegionTickTasks::locate;
 
     /**
      * 把针对单个村民的操作交给其所在 chunk 的属主 region tick 线程执行。

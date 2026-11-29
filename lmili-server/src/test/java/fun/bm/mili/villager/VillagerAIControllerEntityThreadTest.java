@@ -1,7 +1,7 @@
 package fun.bm.mili.villager;
 
 import fun.bm.mili.lmili.utils.thread.RegionTickTasks;
-import fun.bm.mili.villager.VillagerAIController.EntityChunkRef;
+import fun.bm.mili.lmili.utils.thread.RegionTickTasks.EntityChunkRef;
 import org.bukkit.NamespacedKey;
 import org.bukkit.entity.Villager;
 import org.bukkit.plugin.Plugin;

@@ -123,6 +123,13 @@ public final class VillagerOptimizer implements Listener {
     }
 
     public void toggleLobotomy(Villager villager) {
+        // Mili start - fix: PDC 读写、setAware/addPotionEffect 都受 moonrise 属主线程校验约束，
+        // 而本入口可能在命令/全局线程被调用。统一派发到该村民所属的 region tick 线程执行。
+        aiController.runOnEntityThread(villager, () -> toggleLobotomyOnEntityThread(villager));
+        // Mili end
+    }
+
+    private void toggleLobotomyOnEntityThread(final Villager villager) {
         var pdc = villager.getPersistentDataContainer();
         if (aiController.getInactiveVillagers().contains(villager)) {
             // Activate
