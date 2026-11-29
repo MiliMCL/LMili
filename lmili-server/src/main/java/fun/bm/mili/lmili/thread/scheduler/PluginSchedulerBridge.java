@@ -484,6 +484,9 @@ public final class PluginSchedulerBridge {
             public long timeoutMillis() { return task.timeoutMillis(); }
 
             @Override
+            public @Nullable RegionTask.RegionContext regionContext() { return task.regionContext(); }
+
+            @Override
             public @NotNull String name() {
                 return "[" + owner.value() + "] " + task.name();
             }

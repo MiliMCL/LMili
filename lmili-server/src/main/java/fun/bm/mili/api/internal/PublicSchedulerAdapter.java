@@ -82,6 +82,9 @@ public final class PublicSchedulerAdapter implements Scheduler {
         try {
             PluginSchedulerBridge.submit(owner, RegionTask.builder(regionId)
                     .name("mili-public-runAt")
+                    // 携带 Folia 区域上下文，使 carrier worker 执行前能重建 ticking region / worldData
+                    .regionContext(new RegionTask.RegionContext(level,
+                            (int) (regionId & 0xFFFFFFFFL), (int) (regionId >>> 32)))
                     .task((Runnable) () -> {
                         if (pluginName != null) MiliUsageTracker.setCurrentPlugin(pluginName);
                         try {

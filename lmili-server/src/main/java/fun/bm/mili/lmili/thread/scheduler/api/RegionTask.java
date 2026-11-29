@@ -1,6 +1,7 @@
 package fun.bm.mili.lmili.thread.scheduler.api;
 
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.concurrent.TimeUnit;
 
@@ -65,6 +66,32 @@ public interface RegionTask {
     }
 
     /**
+     * 任务执行所需的 Folia 区域上下文（可选，默认 {@code null}）。
+     *
+     * <p>LMili 的 carrier worker 执行公共 API（{@code runAt} / {@code forEntity}）提交的任务时，
+     * 默认没有 Folia 的区域线程上下文（{@code currentTickingRegion} 与
+     * {@code currentTickingWorldRegionizedData}）。若任务体内调用
+     * {@code Level#getCurrentWorldData()}（如 {@code getBlockState}）或触发实体线程检查，
+     * 会因上下文缺失而抛 NPE / IllegalStateException。携带此上下文的任务会在执行前由
+     * {@code SchedulerWorker} 绑定到当前 {@code MiliTickThread}，执行后清除。</p>
+     *
+     * <p>不触碰世界的纯异步 / 全局任务保持默认 {@code null}，行为不变。</p>
+     */
+    default @Nullable RegionContext regionContext() {
+        return null;
+    }
+
+    /**
+     * 区域上下文三元组：目标世界（NMS）与 chunk 坐标。
+     *
+     * @param level  任务目标世界
+     * @param chunkX 任务所在 chunk 的 X 坐标
+     * @param chunkZ 任务所在 chunk 的 Z 坐标
+     */
+    record RegionContext(@NotNull net.minecraft.server.level.ServerLevel level, int chunkX, int chunkZ) {
+    }
+
+    /**
      * 是否为阻塞型任务。
      *
      * <p>阻塞型任务会被路由到专用阻塞线程池，避免影响 virtual thread carrier。
@@ -117,9 +144,20 @@ public interface RegionTask {
         private boolean blocking;
         private long timeoutMillis = 0;
         private String name;
+        private RegionContext regionContext;
 
         Builder(final long regionId) {
             this.regionId = regionId;
+        }
+
+        /**
+         * 设置任务执行所需的 Folia 区域上下文（可选）。
+         *
+         * @see RegionTask#regionContext()
+         */
+        public Builder regionContext(final @Nullable RegionContext regionContext) {
+            this.regionContext = regionContext;
+            return this;
         }
 
         public Builder task(@NotNull final Runnable task) {
@@ -161,6 +199,7 @@ public interface RegionTask {
             final boolean effectiveBlocking = this.blocking;
             final long effectiveTimeout = this.timeoutMillis;
             final String effectiveName = this.name != null ? this.name : "RegionTask-" + effectiveRegionId;
+            final RegionContext effectiveRegionContext = this.regionContext;
 
             return new RegionTask() {
                 @Override
@@ -181,6 +220,11 @@ public interface RegionTask {
                 @Override
                 public long timeoutMillis() {
                     return effectiveTimeout;
+                }
+
+                @Override
+                public @Nullable RegionContext regionContext() {
+                    return effectiveRegionContext;
                 }
 
                 @Override
