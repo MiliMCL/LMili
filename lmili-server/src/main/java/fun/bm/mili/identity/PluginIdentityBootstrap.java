@@ -128,7 +128,8 @@ public final class PluginIdentityBootstrap implements Listener {
         if (name == null || name.isEmpty()) return;
         if (!seenPluginNames.add(name)) return;
 
-        final PluginIdentity incoming = resolveIdentity(bukkitPlugin, name);
+        final IdentityResolution resolution = resolveIdentity(bukkitPlugin, name);
+        final PluginIdentity incoming = resolution.identity();
 
         // §C LMili Required 严格策略（26.2+）：plugin 没有 lmili.json 或 delegation
         // 不是 LMILI_REQUIRED → 立即禁用 plugin 并拒绝加载。
@@ -183,6 +184,18 @@ public final class PluginIdentityBootstrap implements Listener {
         PluginRuntimeContext.registerForPluginId(registered.id(), ctx);
         bukkitById.put(name, bukkitPlugin);
         logRegistered(name, ctx);
+
+        // Mili start - fix: 声明 "resourcePack": true 的插件获得专用线程通道。
+        // 该通道也是 LMili 派发服务端资源包事件的落点；未声明的插件不会创建任何线程。
+        if (resolution.loaded() != null && resolution.loaded().resourcePack()) {
+            try {
+                fun.bm.mili.lmili.thread.resourcepack.ResourcePackThreads.onPluginEnabled(registeredId);
+            } catch (final Throwable t) {
+                MiliLogger.LOGGER.warn("{}failed to open resource-pack channel for {}",
+                        LOG_PREFIX, registeredId.value(), t);
+            }
+        }
+        // Mili end
 
         // Flush pending capture stats (spark 早于 LMili bootstrap 注册 → ctx 之前为 null，
         // 报告被暂存在 LocalStats；现在 ctx 就绪，把数字写回 quota / observability）
@@ -247,6 +260,22 @@ public final class PluginIdentityBootstrap implements Listener {
                 }
             } catch (final Throwable t) {
                 MiliLogger.LOGGER.warn("{}failed to evict threading resources for {}",
+                        LOG_PREFIX, current.id().value(), t);
+            }
+            // Mili end
+
+            // Mili start - fix: 插件卸载时丢弃其尚未执行的指令注册项（否则禁用后命令仍会被注册），
+            // 并关闭其资源包专用线程通道（随 evictPluginResources 同一生命周期）。
+            try {
+                fun.bm.mili.lmili.thread.command.CommandRegistrationDispatcher.drop(name);
+            } catch (final Throwable t) {
+                MiliLogger.LOGGER.warn("{}failed to drop pending command registrations for {}",
+                        LOG_PREFIX, name, t);
+            }
+            try {
+                fun.bm.mili.lmili.thread.resourcepack.ResourcePackThreads.onPluginDisabled(current.id());
+            } catch (final Throwable t) {
+                MiliLogger.LOGGER.warn("{}failed to close resource-pack channel for {}",
                         LOG_PREFIX, current.id().value(), t);
             }
             // Mili end
@@ -328,8 +357,8 @@ public final class PluginIdentityBootstrap implements Listener {
      * falls back to {@link PluginIdentityFallback#fromBukkitPlugin}.
      */
     @NotNull
-    private PluginIdentity resolveIdentity(@NotNull final Plugin bukkitPlugin,
-                                           @NotNull final String name) {
+    private IdentityResolution resolveIdentity(@NotNull final Plugin bukkitPlugin,
+                                               @NotNull final String name) {
         LmiliJsonLoader.Loaded loaded = null;
         try {
             loaded = LmiliJsonLoader.load(bukkitPlugin.getClass().getClassLoader());
@@ -338,7 +367,8 @@ public final class PluginIdentityBootstrap implements Listener {
                     LOG_PREFIX, name, t.toString());
         }
         if (loaded != null) {
-            return PluginIdentity.of(
+            // Mili start - fix: 保留原始 Loaded（含 resourcePack 声明）供调用方接线使用
+            return new IdentityResolution(PluginIdentity.of(
                     loaded.id(),
                     loaded.name(),
                     loaded.version(),
@@ -347,7 +377,8 @@ public final class PluginIdentityBootstrap implements Listener {
                     loaded.parentId(),
                     "lmili.json",
                     name,
-                    loaded.delegation());
+                    loaded.delegation()), loaded);
+            // Mili end
         }
         // §C 26.2+: 没有 lmili.json → 不再走 PluginIdentityFallback。
         // handlePluginEnable 通过 resolveIdentity 返回的 PluginIdentity.source() 判断
@@ -356,6 +387,17 @@ public final class PluginIdentityBootstrap implements Listener {
         //
         // 兜底：返回 source = "auto-discovery (Bukkit)" 的 LEGACY 身份，让
         // handlePluginEnable 在下一行 enforceDisable。
-        return PluginIdentityFallback.forBukkit(name, "0.0.0");
+        return new IdentityResolution(PluginIdentityFallback.forBukkit(name, "0.0.0"), null);
     }
+
+    /**
+     * Mili start - fix: 身份解析结果 + 原始 {@code lmili.json} 载荷。
+     *
+     * <p>此前 {@code resolveIdentity} 读出 {@code Loaded} 后只保留身份，声明字段被丢弃，
+     * 调用方无法知道插件是否申请了资源包通道。现在原样带出，供 enable/disable 接线使用。</p>
+     */
+    private record IdentityResolution(@NotNull PluginIdentity identity,
+                                      @Nullable LmiliJsonLoader.Loaded loaded) {
+    }
+    // Mili end
 }

@@ -1,9 +1,9 @@
 package net.minecraft.network.protocol.common.custom;
 
 import io.netty.buffer.ByteBuf;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Collectors;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.codec.StreamDecoder;
@@ -24,8 +24,21 @@ public interface CustomPacketPayload {
     static <B extends FriendlyByteBuf> StreamCodec<B, CustomPacketPayload> codec(
         final CustomPacketPayload.FallbackProvider<B> fallback, final List<CustomPacketPayload.TypeAndCodec<? super B, ?>> types
     ) {
-        final Map<Identifier, StreamCodec<? super B, ? extends CustomPacketPayload>> idToType = types.stream()
-            .collect(Collectors.toUnmodifiableMap(t -> t.type().id(), CustomPacketPayload.TypeAndCodec::codec));
+        // Lmili start - Nexus: 官方只登记 BrandPayload，其它类型会被 FallbackProvider 降级为
+        // DiscardedPayload（字节丢弃）。这里把 Nexus 的 TypeAndCodec 并入类型表，使
+        // lmili:nexus 帧在收发两端都能以带数据的载荷对象编解码；其余行为保持原版。
+        final Map<Identifier, StreamCodec<? super B, ? extends CustomPacketPayload>> merged = new LinkedHashMap<>();
+        for (final CustomPacketPayload.TypeAndCodec<? super B, ?> typeAndCodec : types) {
+            merged.put(typeAndCodec.type().id(), typeAndCodec.codec());
+        }
+        if (!merged.containsKey(fun.bm.mili.nexus.protocol.NexusPayload.TYPE.id())) {
+            merged.put(
+                fun.bm.mili.nexus.protocol.NexusPayload.TYPE.id(),
+                (StreamCodec<? super B, ? extends CustomPacketPayload>) (StreamCodec<?, ?>) fun.bm.mili.nexus.protocol.NexusPayload.CODEC
+            );
+        }
+        final Map<Identifier, StreamCodec<? super B, ? extends CustomPacketPayload>> idToType = Map.copyOf(merged);
+        // Lmili end
         return new StreamCodec<B, CustomPacketPayload>() {
             private StreamCodec<? super B, ? extends CustomPacketPayload> findCodec(final Identifier typeId) {
                 StreamCodec<? super B, ? extends CustomPacketPayload> codec = idToType.get(typeId);

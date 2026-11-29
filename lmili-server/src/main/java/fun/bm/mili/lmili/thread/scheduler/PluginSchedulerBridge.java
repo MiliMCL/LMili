@@ -62,6 +62,16 @@ public final class PluginSchedulerBridge {
         if (SCHEDULER != null) return;
         SCHEDULER = scheduler;
         LOGGER.info("[PluginSchedulerBridge] Initialised");
+
+        // Mili start - fix: 统一调度就绪 —— 派发启动期积压的插件指令注册。
+        // 在此之前 enable 的插件其命令注册只排队不执行（见 CommandRegistrationDispatcher），
+        // 此处是"可以安全在全局 tick 线程串行注册"的信号点；失败仅降级不阻断启动。
+        try {
+            fun.bm.mili.lmili.thread.command.CommandRegistrationDispatcher.onSchedulerReady();
+        } catch (final Throwable t) {
+            LOGGER.warn("[PluginSchedulerBridge] command registration flush failed", t);
+        }
+        // Mili end
     }
 
     /** @return true after {@link #init} has been called. */

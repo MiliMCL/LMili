@@ -93,6 +93,11 @@ Addon：
 | `type` | ❌ | `plugin`（默认）/ `addon` |
 | `parent` | addon 必填 | 必须等于 id.parentId() |
 | `trust` | ❌ | 声明信任等级——**运行时不会自动提升到 VERIFIED** |
+| `resourcePack` | ❌ | `true` = 为该插件开启资源包专用线程通道（默认 `false`） |
+
+### 资源包专用线程通道（resourcePack）
+
+声明 `"resourcePack": true` 的插件在 enable 时会获得一条独占的虚拟线程通道 `ResourcePack-<pluginId>`，服务端资源包事件（客户端回包 `PlayerResourcePackStatusEvent`）由 LMili 派发到该通道执行；插件 disable 时通道随之关闭。未声明的插件不会产生任何额外线程。该通道属于 server-side 内部设施，插件无需调用任何新 API——插件的自定义资源包工作仍通过既有的统一调度设施提交，由 LMili 分发。
 
 ## 五、状态机（8 状态）
 

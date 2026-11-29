@@ -113,6 +113,17 @@ public final class EntityTickDispatcher {
             }
         }
 
+        // ─── Layer 4c：Nexus 区块需求预测（保守预取，需订阅） ─────────────
+        // 复用同一 moonrise$loadChunksAsync 路径；未订阅玩家零开销。
+        if (fun.bm.mili.nexus.chunk.NexusChunkIntelligenceHooks.isPredictionRunning()) {
+            try {
+                fun.bm.mili.nexus.chunk.NexusChunkIntelligenceHooks.onRegionTick(
+                        level, regionizedWorldData, context);
+            } catch (Throwable t) {
+                LOGGER.warn("[EntityTickDispatcher] Nexus chunk prediction failed: {}", t.getMessage());
+            }
+        }
+
         // ─── Layer 5：实体优先级调度器（懒初始化） ───────────────────────────
         final boolean priorityEnabled = EntityTickPerformanceConfig.tickPriorityByDistance;
         final EntityPriorityScheduler priorityScheduler = priorityEnabled

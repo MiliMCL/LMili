@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xucy10 <xucy0609@gmail.com>
+Date: Sun, 29 Nov 2026 16:58:58 +0800
+Subject: [PATCH] =?utf-8?q?lmili:=20=E6=8F=92=E4=BB=B6=E5=91=BD=E4=BB=A4?=
+ =?utf-8?q?=E6=B3=A8=E5=86=8C=E6=94=B9=E8=B5=B0=E7=BB=9F=E4=B8=80=E8=B0=83?=
+ =?utf-8?q?=E5=BA=A6=E6=B4=BE=E5=8F=91=E7=9A=84=E6=8C=87=E4=BB=A4=E6=B3=A8?=
+ =?utf-8?q?=E5=86=8C=E9=80=9A=E9=81=93?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+
+diff --git a/src/main/java/io/papermc/paper/plugin/manager/PaperPluginInstanceManager.java b/src/main/java/io/papermc/paper/plugin/manager/PaperPluginInstanceManager.java
+index 455e8c24d98fcd0ae0a349737a0e709a05ed9170..fdece21f9cf6f2d66e1349c37824bdf05f2fb1b9 100644
+--- a/src/main/java/io/papermc/paper/plugin/manager/PaperPluginInstanceManager.java
++++ b/src/main/java/io/papermc/paper/plugin/manager/PaperPluginInstanceManager.java
+@@ -178,7 +178,13 @@ class PaperPluginInstanceManager {
+             List<Command> bukkitCommands = PluginCommandYamlParser.parse(plugin);
+ 
+             if (!bukkitCommands.isEmpty()) {
+-                this.commandMap.registerAll(plugin.getPluginMeta().getName(), bukkitCommands);
++                // Mili start - fix: 插件命令注册不再在 enable 现场同步执行，而是交给
++                // LMili 的指令注册通道派发：调度器未就绪时只排队（等就绪信号统一 flush），
++                // 就绪后投到全局 tick 线程串行执行，避免"插件加载早于调度器"导致的
++                // 指令树并发修改异常。插件侧调用方式不变（仍是 commandMap.registerAll）。
++                fun.bm.mili.lmili.thread.command.CommandRegistrationDispatcher.enqueue(
++                        plugin, this.commandMap, plugin.getPluginMeta().getName(), bukkitCommands);
++                // Mili end
+             }
+         }
+ 

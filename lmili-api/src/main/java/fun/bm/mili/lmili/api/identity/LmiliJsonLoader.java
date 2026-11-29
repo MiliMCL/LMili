@@ -36,6 +36,9 @@ import java.util.Optional;
  *   <li>{@code parent}      &mdash; required when {@code type == "addon"}; must equal id.parentId()</li>
  *   <li>{@code dependencies} &mdash; free-form list of addon ids this plugin needs</li>
  *   <li>{@code trust}       &mdash; declared trust level (still defaults to UNKNOWN at runtime)</li>
+ *   <li>{@code resourcePack} &mdash; {@code true} asks LMili to run this plugin's resource-pack
+ *        work on a dedicated per-plugin thread (see the server-side resource-pack channel);
+ *        default {@code false}</li>
  * </ul>
  *
  * <p>This loader never throws on malformed input &mdash; it returns
@@ -140,8 +143,14 @@ public final class LmiliJsonLoader {
         final String delegStr = obj.string("schedulerDelegation");
         final SchedulerDelegation delegation = SchedulerDelegation.parse(delegStr);
 
+        // Mili start - fix: 解析资源包专用线程声明（"resourcePack": true）。
+        // 未声明或非布尔值一律按 false 处理（宽容降级，不阻断插件加载）。
+        final Boolean resourcePackValue = obj.bool("resourcePack");
+        final boolean resourcePack = Boolean.TRUE.equals(resourcePackValue);
+        // Mili end
+
         return new Loaded(id, name, version, publisher, type, parent,
-                deps == null ? List.of() : List.copyOf(deps), trust, delegation);
+                deps == null ? List.of() : List.copyOf(deps), trust, delegation, resourcePack);
     }
 
     /** Lenient variant: returns {@code null} instead of throwing. */
@@ -165,6 +174,7 @@ public final class LmiliJsonLoader {
         private final List<String> dependencies;
         private final PluginTrustLevel trust;
         private final SchedulerDelegation delegation;
+        private final boolean resourcePack;
 
         Loaded(@NotNull final PluginId id,
                @NotNull final String name,
@@ -174,7 +184,8 @@ public final class LmiliJsonLoader {
                @NotNull final Optional<PluginId> parent,
                @NotNull final List<String> dependencies,
                @NotNull final PluginTrustLevel trust,
-               @NotNull final SchedulerDelegation delegation) {
+               @NotNull final SchedulerDelegation delegation,
+               final boolean resourcePack) {
             this.id = id;
             this.name = name;
             this.version = version;
@@ -184,6 +195,7 @@ public final class LmiliJsonLoader {
             this.dependencies = dependencies;
             this.trust = trust;
             this.delegation = delegation;
+            this.resourcePack = resourcePack;
         }
 
         @NotNull public PluginId id() { return id; }
@@ -196,6 +208,15 @@ public final class LmiliJsonLoader {
         @NotNull public PluginTrustLevel trust() { return trust; }
         /** §C LMili Required: 调度委托策略（默认 LMILI_REQUIRED） */
         @NotNull public SchedulerDelegation delegation() { return delegation; }
+
+        /**
+         * Mili start - fix: 是否申请资源包专用线程通道。
+         *
+         * <p>声明 {@code "resourcePack": true} 的插件，其资源包相关事件与自定义
+         * 工作由 LMili 派发到该插件独占的线程上执行；未声明为 {@code false}。</p>
+         */
+        public boolean resourcePack() { return resourcePack; }
+        // Mili end
 
         public boolean hasParent() { return parent.isPresent(); }
     }
@@ -232,6 +253,13 @@ public final class LmiliJsonLoader {
                 }
                 return out;
             }
+
+            // Mili start - fix: 布尔字段读取（"resourcePack": true）
+            @Nullable Boolean bool(@NotNull final String key) {
+                final Object v = map.get(key);
+                return v instanceof Boolean b ? b : null;
+            }
+            // Mili end
         }
 
         private static final class Parser {

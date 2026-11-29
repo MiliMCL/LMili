@@ -157,6 +157,41 @@ class LmiliJsonLoaderTest {
         assertEquals("test.cl", loaded.id().value());
     }
 
+    @Test
+    void resourcePackDeclDefaultsToFalse() {
+        final String json = """
+                {"id":"xucy.mili","name":"Mili","version":"1.0.0","publisher":"xucy"}
+                """;
+        assertFalse(LmiliJsonLoader.parse(json).resourcePack());
+    }
+
+    @Test
+    void resourcePackDeclParsesTrue() {
+        final String json = """
+                {
+                  "id": "xucy.mili",
+                  "name": "Mili",
+                  "version": "1.0.0",
+                  "publisher": "xucy",
+                  "resourcePack": true
+                }
+                """;
+        assertTrue(LmiliJsonLoader.parse(json).resourcePack());
+
+        // Mili start - fix: 非布尔声明按未声明处理（宽容降级，不阻断加载）
+        final String nonBool = """
+                {
+                  "id": "xucy.mili",
+                  "name": "Mili",
+                  "version": "1.0.0",
+                  "publisher": "xucy",
+                  "resourcePack": "yes"
+                }
+                """;
+        assertFalse(LmiliJsonLoader.parse(nonBool).resourcePack());
+        // Mili end
+    }
+
     private static final class ResourceOnlyClassLoader extends ClassLoader {
         private final java.util.Map<String, byte[]> resources;
 

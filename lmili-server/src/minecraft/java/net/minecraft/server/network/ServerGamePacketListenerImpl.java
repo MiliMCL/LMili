@@ -3865,6 +3865,16 @@ public class ServerGamePacketListenerImpl
 
     @Override
     public void handleCustomPayload(final ServerboundCustomPayloadPacket packet) {
+        // Lmili start - Nexus: intercept the lmili:nexus channel before Paper's
+        // plugin-message dispatch so that Nexus has full control over framing,
+        // rate limiting and trust boundaries. Other channels fall through to Paper.
+        // 26.2 官方仅登记 BrandPayload，未注册类型会被降级为 DiscardedPayload（字节丢弃）；
+        // Nexus 已在 CustomPacketPayload.codec 登记 lmili:nexus，这里能直接拿到带数据的帧。
+        if (packet.payload() instanceof final fun.bm.mili.nexus.protocol.NexusPayload payload) {
+            fun.bm.mili.nexus.server.NexusTransport.handleInbound(this.player, payload.data());
+            return;
+        }
+        // Lmili end
         super.handleCustomPayload(packet); // Paper
     }
 

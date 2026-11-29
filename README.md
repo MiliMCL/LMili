@@ -195,6 +195,17 @@ LMili 经典的架构创新。**完全移除 Folia 原有的 EDF 调度器**，�
 | `/lmibar ...` | 状态栏（TPS/Region/Memory Bar）开关 |
 | `/tpsstability` | TPS 稳定器状态与开关（激活 `runtime/tps` 监控链） |
 | `/miperf` / `/pluginid` / `/portal` / `/heatmap` | 性能采样 / 插件身份 / 传送门配对 / 热力图 |
+| `/nexusdiag` | Nexus 运行时诊断（会话/指标/计算/区块/媒体，权限 `mili.admin.nexus`，只读） |
+
+### 服务端—客户端协同：Nexus
+
+内置原生模块（**不需要任何插件**），随服务端核心编译并由统一协调器装配，通过原版 `custom_payload` 频道 `lmili:nexus` 提供服务端—客户端双向协同，协议主/次版本 2.0、Exact Protocol Lock（锁定主版本）。包含三个子系统：共享计算服务（白名单任务、缓存键含任务/实现版本/输入哈希/世界版本/可见域，TTL/LRU/单飞/超时看门狗/背压信号量）、区块需求预测与保守预取（区分预取请求 / 服务端权威就绪 / 客户端已接收三态，复用 Moonrise 异步加载入口，不绕过原版区块生命周期）、媒体播放控制（Play/Stop/Pause/Resume/Volume/Loop/Seek、作用域广播、缺失资源反馈）。定时与异步工作走 `HubTaskScheduler`，出站不经插件消息通道，默认关闭。详见 [docs/nexus/README.md](docs/nexus/README.md)；配套 Fabric 26.2 客户端组件见 [nexus-client/](nexus-client/)。
+
+**客户端安装要求与降级行为**：Nexus 的服务端部分独立可用（诊断、内部指标），完整协同功能需要客户端安装配套的 Fabric 26.2 Mod（[nexus-client/](nexus-client/)）。未安装该 Mod 的原版客户端不受影响：Nexus 只接管 `lmili:nexus` 频道的 `NexusPayload`，其余包 fall through 给 Paper 正常分发，因此原版客户端可正常进入服务器，只是没有计算加速、区块预取提示与自定义音乐等高级功能。协议主版本不匹配时握手被拒绝并记 `REJECT_VERSION`，不会降级解析、不会让玩家崩溃。
+
+**已知限制**：`nexus.enabled` 默认 false；`inbound_frames_per_tick` 与 `outbound_queue_capacity` 两个配置仅有声明、暂无运行时消费方（见 [docs/nexus/BUILD_AND_TEST.md](docs/nexus/BUILD_AND_TEST.md)）；客户端 Fabric 26.2 Mod 已在真实客户端完成加载与初始化验证，但区块/计算结果渲染与媒体播放尚未接线，也未与服务端联机握手（见 [nexus-client/README.md](nexus-client/README.md)）。性能基准本轮未取得可信基线，不做提升百分比声称。
+
+**构建方式**：服务端模块随核心走仓库根 `./gradlew build`（paperweight/hyacinthusweight，JDK 25）；客户端 Mod 为独立 Gradle 工程（不依赖 Loom，直接以 26.2 官方 mojmap jar + fabric-loader + fabric-api 编译），执行 `./gradlew -p nexus-client build` 后把产出 jar 放入实例 `mods/`，细节见 [nexus-client/README.md](nexus-client/README.md)。
 
 ---
 
