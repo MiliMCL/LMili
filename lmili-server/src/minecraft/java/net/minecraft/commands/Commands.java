@@ -160,6 +160,9 @@ public class Commands {
     public interface RestrictedMarker { } // Paper - restricted api
     public static final String COMMAND_PREFIX = "/";
     private static final ThreadLocal<@Nullable ExecutionContext<CommandSourceStack>> CURRENT_EXECUTION_CONTEXT = new ThreadLocal<>();
+    // 无等级上下文（例如控制台/Rcon 命令在世界注册完成前入队、CommandSourceStack 固化了空 level）
+    // 时使用的默认规则集，避免下方读取 max_command_sequence_length 时抛 NPE。
+    private static final GameRules DEFAULT_GAME_RULES = new GameRules(FeatureFlags.VANILLA_SET);
     private static final Logger LOGGER = LogUtils.getLogger();
     public static final PermissionCheck LEVEL_ALL = PermissionCheck.AlwaysPass.INSTANCE;
     public static final PermissionCheck LEVEL_MODERATORS = new PermissionCheck.Require(Permissions.COMMANDS_MODERATOR);
@@ -462,7 +465,7 @@ public class Commands {
         ExecutionContext<CommandSourceStack> currentContext = CURRENT_EXECUTION_CONTEXT.get();
         boolean isTopContext = currentContext == null;
         if (isTopContext) {
-            GameRules gameRules = context.getLevel().getGameRules();
+            GameRules gameRules = context.getLevel() != null ? context.getLevel().getGameRules() : DEFAULT_GAME_RULES;
             int chainLimit = Math.max(1, gameRules.get(GameRules.MAX_COMMAND_SEQUENCE_LENGTH));
             int forkLimit = gameRules.get(GameRules.MAX_COMMAND_FORKS);
 

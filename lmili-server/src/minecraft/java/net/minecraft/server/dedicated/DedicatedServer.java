@@ -575,6 +575,11 @@ public class DedicatedServer extends MinecraftServer implements ServerInterface 
             if (event.isCancelled()) continue;
             input = new ConsoleInput(event.getCommand(), input.source);
             // CraftBukkit end
+            // 命令可能早于世界注册就入队（启动脚本预置输入、面板瞬时下发）：入队时
+            // createCommandSourceStack() 固化的 level 为空，执行前用当前维度重建来源。
+            if (input.source.getLevel() == null) {
+                input = new ConsoleInput(input.msg, this.createCommandSourceStack());
+            }
             this.getCommands().performPrefixedCommand(input.source, input.msg);
         }
     }

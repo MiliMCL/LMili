@@ -272,9 +272,17 @@ public final class PluginIdentityBootstrap implements Listener {
                     .map(parentId -> SchedulerDomain.forAddon(registered.id(), parentId))
                     .orElse(null);
         }
-        final PluginRuntimeContext ctx = PluginRuntimeContext.forIdentity(registered, inherited);
+        // Mili start - fix: 必须先把身份推进到 ACTIVE，再构建 runtime context。
+        // SchedulerDomain / ResourceQuota / PermissionContext 都由 identity.status() 派生
+        // （见 PluginRuntimeContext#forIdentity）。原顺序（先用注册时的 DISCOVERED 身份建 ctx，
+        // 随后才 setStatus(ACTIVE)）会让 ctx 固化"拒绝调度"的域/配额/权限，导致插件在
+        // onEnable 期间提交调度时被 requireScheduleSlot 误拒（SecurityException: ... in status
+        // DISCOVERED cannot submit scheduler tasks）。setStatus 返回按值替换后的新身份。
+        final PluginIdentity active = LMili.getPluginIdentityManager()
+                .setStatus(registered.id(), PluginStatus.ACTIVE)
+                .orElse(registered);
+        final PluginRuntimeContext ctx = PluginRuntimeContext.forIdentity(active, inherited);
         ctx.setLifecycleState(fun.bm.mili.lmili.api.identity.LifecycleState.ACTIVE);
-        LMili.getPluginIdentityManager().setStatus(registered.id(), PluginStatus.ACTIVE);
         return ctx;
     }
 

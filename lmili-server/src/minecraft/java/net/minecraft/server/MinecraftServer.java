@@ -2709,6 +2709,15 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
 
     public CommandSourceStack createCommandSourceStack() {
         ServerLevel level = this.findRespawnDimension();
+        if (level == null) {
+            // 控制台/Rcon 命令由专用线程读取后立即构造 CommandSourceStack，若此刻主世界
+            // （或 respawn 维度）尚未注册，level 会被固化为 null，导致
+            // Commands#executeCommandInContext 在读取 max_command_sequence_length 时抛 NPE。
+            // 退化到任意已加载维度，保证命令来源始终带可用等级；仍无可用维度时保持 null（此时服务端
+            // 尚在世界初始化中，任何命令都无法安全执行）。
+            level = this.levels.isEmpty() ? null : this.levels.values().iterator().next();
+            LOGGER.warn("[LMili] console command source has no dimension yet; fallback={}, loaded levels={}", level, this.levels.keySet());
+        }
         return new CommandSourceStack(
             this,
             Vec3.atLowerCornerOf(this.getRespawnData().pos()),

@@ -1,7 +1,12 @@
 import io.papermc.fill.model.BuildChannel
 import io.papermc.paperweight.attribute.DevBundleOutput
 import io.papermc.paperweight.util.*
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.time.Instant
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 
 plugins {
     `java-library`
@@ -427,6 +432,66 @@ tasks.registerRunTask("runPaperclip") {
     description = "Spin up a test server from the Mojang mapped Paperclip jar"
     classpath(tasks.createPaperclipJar.flatMap { it.outputZip })
     mainClass.set(null as String?)
+}
+
+// --- LMili: 修复 Riceear(hyacinthusclip) 无法启动 paperclip 的问题 ---
+// Riceear 的 PatchEntry.applyPatch 会在「原始 server jar」（download-context 下载的
+// Mojang vanilla jar）内部查找 META-INF/versions/<ver>/<server>.jar.patch，而
+// hyacinthusweight 生成的 paperclip 只把该 patch 打包在 clip 自身内部，
+// 因此运行时必然抛 NoSuchFileException（服务器无法启动）。
+// 修法（生成期）：把 patched server jar 直接嵌入 clip 的 META-INF/versions/<ver>/，
+// 并移除 patches.list，让 Riceear 命中内嵌加载分支（"Located target jar inside jar"），
+// 服务端无需在运行时打补丁即可启动。
+val embedServerInPaperclip by tasks.registering {
+    val paperclip = tasks.createPaperclipJar.flatMap { it.outputZip }
+    val serverJar = tasks.jar.flatMap { it.archiveFile }
+
+    inputs.file(paperclip)
+    inputs.file(serverJar)
+
+    doLast {
+        val clipFile = paperclip.get().asFile
+        val serverFile = serverJar.get().asFile
+
+        // versions.list 每行：<outputHash>\t<mcVersion>\t<相对路径>，相对路径是相对于 META-INF/versions/ 的
+        val versionsEntry = ZipFile(clipFile).use { zip ->
+            val entry = zip.getEntry("META-INF/versions.list")
+                ?: error("paperclip 缺少 META-INF/versions.list: $clipFile")
+            zip.getInputStream(entry).readBytes().decodeToString()
+        }.lines().filter { it.isNotBlank() }
+            .mapNotNull { line -> line.split('\t').getOrNull(2)?.takeIf { path -> path.isNotBlank() } }
+            .firstOrNull()
+            ?: error("无法从 META-INF/versions.list 解析版本条目路径")
+        val clipEntryName = "META-INF/versions/$versionsEntry"
+
+        val tmp = clipFile.toPath().resolveSibling(clipFile.name + ".tmp")
+        ZipOutputStream(tmp.toFile().outputStream().buffered()).use { out ->
+            ZipFile(clipFile).use { zip ->
+                for (entry in zip.entries()) {
+                    // 丢弃运行时补丁清单（patch 与 original 不同容器，Riceear 必然失败），并避免与嵌入条目重名
+                    if (entry.name == "META-INF/patches.list" || entry.name == clipEntryName) continue
+                    out.putNextEntry(ZipEntry(entry.name))
+                    if (!entry.isDirectory) {
+                        zip.getInputStream(entry).use { input -> input.copyTo(out) }
+                    }
+                    out.closeEntry()
+                }
+            }
+            out.putNextEntry(ZipEntry(clipEntryName))
+            serverFile.inputStream().use { input -> input.copyTo(out) }
+            out.closeEntry()
+        }
+        Files.move(
+            tmp,
+            clipFile.toPath(),
+            StandardCopyOption.REPLACE_EXISTING,
+        )
+        logger.lifecycle("[LMili] paperclip 已内嵌 patched server 条目 '{}' 并移除 patches.list", clipEntryName)
+    }
+}
+
+tasks.named("createPaperclipJar") {
+    finalizedBy(embedServerInPaperclip)
 }
 
 fill {

@@ -4,6 +4,7 @@ main: fun.bm.mili.testplugin.LMiliTestPlugin
 api-version: '1.21'
 description: Test plugin for LMili API - demonstrates unified scheduler usage
 mili-supported: true
+folia-supported: true
 authors:
   - LMiliDev
 

@@ -25,3 +25,4 @@ mili-rust/src/rust/target
 AGENTS.md
 .mcp.json
 .workbuddy
+.run-verify

@@ -60,11 +60,15 @@ public final class VillagerOptimizer implements Listener {
         Plugin activePlugin = plugin;
         Bukkit.getPluginManager().registerEvents(instance.eventHandler, activePlugin);
 
-        // Scan existing villagers
+        // Scan existing villagers（登记需读写实体 PDC，必须派发到各村民所属 region 线程）
         for (org.bukkit.World world : Bukkit.getWorlds()) {
             for (Entity entity : world.getEntities()) {
                 if (entity instanceof Villager villager) {
-                    instance.aiController.addVillager(villager);
+                    // Mili start - fix: 启动扫描发生在全局 tick 上下文，addVillager 会触碰
+                    // 实体状态；改为派发到该村民所属 region tick 线程执行。
+                    instance.aiController.runOnEntityThread(villager,
+                            () -> instance.aiController.addVillager(villager));
+                    // Mili end
                 }
             }
         }
@@ -75,11 +79,14 @@ public final class VillagerOptimizer implements Listener {
             public void run() {
                 if (instance != null) {
                     instance.aiController.processChunks();
-                    // Process restock for inactive villagers
+                    // Process restock for inactive villagers（同样必须发生在属主 region 线程）
                     for (Villager villager : instance.aiController.getInactiveVillagers()) {
-                        if (villager.isValid() && !villager.isDead()) {
-                            instance.restockProcessor.tryRestock(villager);
-                        }
+                        // Mili start - fix: tryRestock 内部直接读实体（工作站/交易），不能在
+                        // 全局 tick 线程执行；旧的前置 isValid/isDead 检查也是实体访问，一并
+                        // 收进派发任务内。
+                        instance.aiController.runOnEntityThread(villager,
+                                () -> instance.restockProcessor.tryRestock(villager));
+                        // Mili end
                     }
                 }
             }
