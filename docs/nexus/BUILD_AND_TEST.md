@@ -24,6 +24,7 @@ lmili-server 的测试依赖为 JUnit Jupiter/Platform/Suite 6.0.3、Mockito 5.2
 | 客户端工程纯 Java 协议核心 + payload/协议测试 | 编译通过；3 containers、13 tests found/started/successful、0 failed |
 | 客户端 Gradle 构建（`gradlew -p nexus-client build`，JDK 25） | **成功**；产出 `lmili-nexus-client-26.2-R0.1.jar`（含 `fabric.mod.json` 与全部主源类） |
 | 真实 26.2 Fabric 客户端加载（XMCL 实例 `26.2-fabric0.20.1`） | **成功**：Loader 列出的 119 个 mod 含 `lmili-nexus 26.2-R0.1`；游戏进入运行状态并输出 `[Nexus] client mod initialized (protocol 2.0, channel lmili:nexus)`，实例 `logs/nexus-client-boot.log` 写入启动标记 |
+| 端到端联机握手（本地 paperclip 服务端 + 本 Mod） | **成功**：服务端 `nexus.enabled=true` 后组件 ready；进服发送 HELLO→收到 WELCOME，能力掩码 0xf，服务端版本 `lmili-nexus/26.2-R0.1`；首轮暴露客户端未封帧缺陷（bad magic），修复后复测无错误 |
 
 两个临时验证目录（含 stub 与 runner）在验证完成后已删除，未留在工作区。协议测试覆盖帧编解码、分片重组与 CRC、魔数/版本/类型拒绝、主版本兼容策略与未握手白名单、HELLO/WELCOME 新字段往返、限流桶、FNV 向量、UTF 长度前缀；计算侧覆盖缓存键、TTL/LRU 统计、单飞与取消计数；区块侧覆盖预测坐标、三态迁移与陈旧清理；媒体侧覆盖状态机迁移与缺失资源反馈。
 
