@@ -60,6 +60,32 @@ class DefaultPluginIdentityManagerTest {
     }
 
     @Test
+    void sameVersionReregisterDoesNotRegressActiveStatus() {
+        // 热重载：lmili.json 解析产物恒为 DISCOVERED；重新注册不得把已激活身份打回。
+        final PluginIdentity first = identity("xucy.mili", "1.0.0");
+        mgr.register(first);
+        mgr.setStatus(PluginId.parse("xucy.mili"), PluginStatus.ACTIVE);
+
+        final PluginIdentity reloaded = identity("xucy.mili", "1.0.0");
+        final PluginIdentity result = mgr.register(reloaded);
+
+        assertEquals(PluginStatus.ACTIVE, result.status());
+        assertEquals(PluginStatus.ACTIVE,
+                mgr.getStatus(PluginId.parse("xucy.mili")).orElseThrow(AssertionError::new));
+        assertNotSame(reloaded, result);
+    }
+
+    @Test
+    void sameVersionReregisterPreservesTrustLevel() {
+        final PluginIdentity first = identity("xucy.mili", "1.0.0")
+                .withTrustLevel(fun.bm.mili.lmili.api.identity.PluginTrustLevel.LOCAL);
+        mgr.register(first);
+
+        final PluginIdentity result = mgr.register(identity("xucy.mili", "1.0.0"));
+        assertEquals(fun.bm.mili.lmili.api.identity.PluginTrustLevel.LOCAL, result.trustLevel());
+    }
+
+    @Test
     void addonsAreIndependent() {
         mgr.register(identity("xucy.mili", "1.0.0"));
         mgr.register(identity("xucy.mili.database", "1.0.0"));

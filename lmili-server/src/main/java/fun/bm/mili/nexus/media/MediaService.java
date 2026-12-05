@@ -239,6 +239,26 @@ public final class MediaService {
         }
     }
 
+    /**
+     * 向指定玩家直接下发一条媒体控制命令（供插件 API 使用）。
+     *
+     * <p>不更新本地状态、不做作用域扇出：这是“服务端 → 单客户端”的下行路径，
+     * 与入站扇出路径相互独立。
+     *
+     * @return 是否成功入队
+     */
+    public boolean sendTo(final UUID playerId, final WireType type, final byte[] payload) {
+        if (!isRunning()) {
+            return false;
+        }
+        final NexusSession session = this.manager.sessionFor(playerId);
+        if (session == null || !session.isHandshaked()
+                || !session.hasCapability(CapabilitySet.MEDIA)) {
+            return false;
+        }
+        return session.send(type, payload);
+    }
+
     private MediaSessionState stateFor(final NexusSession sender) {
         return this.states.get(sender.playerId());
     }

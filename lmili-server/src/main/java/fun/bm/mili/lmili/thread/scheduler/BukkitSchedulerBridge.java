@@ -3,7 +3,9 @@ package fun.bm.mili.lmili.thread.scheduler;
 import com.mojang.logging.LogUtils;
 import fun.bm.mili.lmili.api.LMili;
 import fun.bm.mili.lmili.api.identity.PluginId;
+import fun.bm.mili.lmili.runtime.exec.ManagedExecutors;
 import fun.bm.mili.lmili.thread.scheduler.api.TaskHandle;
+import fun.bm.mili.lmili.thread.scheduler.security.SchedulerGuard;
 import io.papermc.paper.threadedregions.RegionizedServer;
 import org.bukkit.craftbukkit.scheduler.CraftTask;
 import org.bukkit.plugin.Plugin;
@@ -11,6 +13,7 @@ import org.jetbrains.annotations.NotNull;
 import org.slf4j.Logger;
 
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -53,6 +56,18 @@ public final class BukkitSchedulerBridge {
     /** 遗留任务的追踪 id -> 取消动作。 */
     private static final ConcurrentHashMap<Integer, CancelAction> CANCEL_ACTIONS = new ConcurrentHashMap<>();
 
+    /**
+     * 桥未就绪窗口内的异步任务兜底执行器。
+     *
+     * <p>Mili start - fix: 统一调度器就绪前（STARTUP 插件的 onEnable）没有 worker
+     * 可用。此时把异步任务排进全局 tick 队列是危险的——Server 线程可能正阻塞在启动
+     * future 上（{@code enablePlugins}），排队会直接卡住启动；若调用方再对提交结果
+     * {@code future.join()} 便是双重死锁。这里改用一个小的共享 daemon 池立即开跑，
+     * 既保住异步语义又不依赖 Server 线程。仅在极早期窗口使用，池本身懒创建线程。</p>
+     */
+    private static final ExecutorService PRE_READY_ASYNC_POOL =
+            ManagedExecutors.pool("bukkit-preready-async", 2);
+
     private BukkitSchedulerBridge() {
     }
 
@@ -86,11 +101,10 @@ public final class BukkitSchedulerBridge {
         final int id = task.getTaskId();
         final PluginId owner = ownerOf(task.getOwner());
 
-        // Mili start - fix: 桥接尚未就绪（极早期启动阶段）时不能静默丢任务：
-        // 统一退化为"下一全局 tick 执行一次"，保证语义下限（至少会跑、且不在插件线程乱触碰世界）。
+        // Mili start - fix: 桥接尚未就绪（极早期启动阶段）时不能静默丢任务。
+        // 异步任务走专用兜底池（绝不排到全局 tick 队列：Server 线程可能正阻塞在启动
+        // future 上，排队即卡死）；同步任务的唯一正确串行点仍是全局 tick 线程，保持原降级。
         if (!PluginSchedulerBridge.isReady()) {
-            LOGGER.warn("[BukkitSchedulerBridge] scheduler not initialised yet, "
-                    + "deferring task #{} for {} to the global tick thread", id, owner.value());
             final Runnable fallback = () -> {
                 CANCEL_ACTIONS.remove(id);
                 scheduler.miliUnregisterRunner(id);
@@ -101,6 +115,36 @@ public final class BukkitSchedulerBridge {
                 @Override public @NotNull PluginId owner() { return owner; }
             };
             CANCEL_ACTIONS.put(id, fallbackCancel);
+
+            if (!task.isSync()) {
+                LOGGER.warn("[BukkitSchedulerBridge] scheduler not initialised yet, "
+                        + "running async task #{} for {} on the pre-ready fallback pool", id, owner.value());
+                PRE_READY_ASYNC_POOL.execute(() -> {
+                    // Mili start - fix: 预启用兜底池此前完全不过守卫（无计数、无上限），
+                    // 是「污染统一任务管理器」的隐蔽入口。现与正常路径同一套准入规则。
+                    final SchedulerGuard.Admission admission =
+                            SchedulerGuard.getInstance().admit(owner, SchedulerGuard.Source.BUKKIT_BRIDGE);
+                    if (!admission.allowed()) {
+                        LOGGER.warn("[BukkitSchedulerBridge] pre-ready async task #{} for {} denied: {}",
+                                id, owner.value(), admission.reason());
+                        return;
+                    }
+                    // Mili end
+                    try {
+                        fallback.run();
+                    } catch (final Throwable t) {
+                        LOGGER.warn("[BukkitSchedulerBridge] pre-ready async task #{} failed: {}", id, t.toString());
+                    } finally {
+                        // Mili start - fix: 配对释放守卫名额
+                        PluginSchedulerBridge.releaseReservation(owner, admission.reservation());
+                        // Mili end
+                    }
+                });
+                return;
+            }
+
+            LOGGER.warn("[BukkitSchedulerBridge] scheduler not initialised yet, "
+                    + "deferring sync task #{} for {} to the global tick thread", id, owner.value());
             if (RegionizedServer.isGlobalTickThread()) {
                 fallback.run();
             } else {
@@ -164,7 +208,7 @@ public final class BukkitSchedulerBridge {
                                          @NotNull final AtomicReference<TaskHandle> next,
                                          @NotNull final AtomicBoolean cancelled) {
         try {
-            final TaskHandle handle = PluginSchedulerBridge.submitDelayed(
+            final TaskHandle handle = PluginSchedulerBridge.submitDelayedViaBridge(
                     owner,
                     fun.bm.mili.lmili.thread.scheduler.api.RegionTask.builder(-1L)
                             .name("lmili-bukkit-sync-" + id)
@@ -247,7 +291,7 @@ public final class BukkitSchedulerBridge {
                                     @NotNull final AtomicReference<TaskHandle> next,
                                     @NotNull final AtomicBoolean cancelled) {
         try {
-            final TaskHandle handle = PluginSchedulerBridge.submitDelayed(
+            final TaskHandle handle = PluginSchedulerBridge.submitDelayedViaBridge(
                     owner,
                     fun.bm.mili.lmili.thread.scheduler.api.RegionTask.builder(-1L)
                             .name("lmili-bukkit-async-" + id)

@@ -1,467 +1,279 @@
-<p align="center">
-  <img src="public/image/Mili/1787378660721.jpg" alt="LMili Logo" width="600">
-</p>
+<div align="center">
 
-<h1 align="center">LMili（米粒）</h1>
+  <img src="public/image/Mili/1787378660721.jpg" alt="LMili Logo" width="420">
 
-<p align="center">
-  <strong>基于 Folia 的高性能 Minecraft 服务端核心：更纯粹的区域多线程体验，更多 API，更稳定</strong>
-</p>
+  # LMili（米粒）
 
-<p align="center">
-  <a href="./README.md">中文</a> | <a href="./README_EN.md">English</a>
-</p>
+  **基于 Folia 区域线程模型的 Minecraft 26.2 服务端核心**——统一的调度权威、可核验的插件身份、可观测可干预的运行时。
 
-<p align="center">
-  <img src="https://img.shields.io/badge/Minecraft-26.2-green" alt="Minecraft 26.2">
-  <img src="https://img.shields.io/badge/JDK-25+-orange" alt="JDK 25+">
-  <img src="https://img.shields.io/badge/License-GPL--3.0-blue" alt="GPL-3.0">
-</p>
+  [中文](README.md) · [English](README_EN.md)
+
+  <img src="https://img.shields.io/badge/Minecraft-26.2-4CAF50?style=flat-square" alt="Minecraft 26.2">
+  <img src="https://img.shields.io/badge/JDK-25+-FF9800?style=flat-square" alt="JDK 25+">
+  <img src="https://img.shields.io/badge/Folia--Ref-57f643f-9C27B0?style=flat-square" alt="foliaRef">
+  <img src="https://img.shields.io/badge/License-GPL--3.0-2196F3?style=flat-square" alt="GPL-3.0">
+  <img src="https://img.shields.io/badge/API-lmili--api-LGPL--3.0-00BCD4?style=flat-square" alt="lmili-api LGPL-3.0">
+
+</div>
 
 ---
 
-## 项目简介
+## 它解决什么问题
 
-LMili 是一个基于 **Paper → Folia** fork 链的 Minecraft 服务端核心。项目目标是成为一个**纯粹的 Folia**：不引入生电/红石机制修改与客户端协议魔改，专注于在 Folia 区域多线程调度模型之上提供 **更多 API、稳定性修复与 bug 修复**，以及通用的性能优化。
+Folia 把世界 tick 拆成区域并行，却同时抽空了「主线程」这个概念：`CraftScheduler` 直接抛
+`UnsupportedOperationException`，插件既有的 `runTask*` 写法全部失效；官方的 region/Entity 调度是双回调风格，
+写起来容易漏掉实体已消失的分支。更关键的是，一旦允许插件自建线程池或绕过调度器，服务端的任务总量、
+配额和归属就都无从谈起。
 
-**它同时提供两种可切换的产品身份**（`experiment.region_tick_pool.chunk-parallel-mode`）：
+LMili 的应对是四层，层层收敛到同一个目标：**让区域线程模型重新变得可写、可观测、可干预。**
+
+| | 层级 | 做什么 |
+| --- | --- | --- |
+| **01** | **统一调度权威** | 所有插件任务只能经 `Mili.scheduler()` / `UnifiedSchedulerAPI` 提交。同步任务落在全局 tick 线程（唯一的全局串行点），异步任务走统一 worker，位置/实体任务路由进对应 region。不存在第二套调度器。 |
+| **02** | **插件身份系统** | JAR 根目录必须提供 `lmili.json`，声明规范 ID、类型与调度委托。没有它的插件会被**强制禁用**并打印原因；身份注册后才有调度域、资源配额与权限上下文。 |
+| **03** | **Bukkit 兼容桥** | 既有插件的 `Bukkit.getScheduler().runTask*` 并不失效：同步系列转投全局 tick 线程、异步系列转统一 worker，并补上句柄与随插件卸载清理的能力。兼容路径，不是推荐写法。 |
+| **04** | **中央协调器** | TPS 采样、IO 反馈环、自适应切片、策略广播按依赖拓扑序装配，经 `/control` 暴露给运维，插件侧通过 `Coordinator` 接口受限访问。 |
+
+> **上游链**：Minecraft → Paper → Folia → **LMili** 
+> **包名** `fun.bm.mili` ｜ **仓库** [MiliMCL/LMili](https://github.com/MiliMCL/LMili)（分支 `ver/26.2`）｜ **坐标** `io.github.xucy10:lmili-api`
+
+---
+
+## 两种可切换的产品身份
+
+由 `experiment.region_tick_pool.chunk-parallel-mode` 一个开关切换定位，行为契约见
+[保真契约矩阵](docs/FIDELITY_MATRIX.md)，验证方法见[基准测试方法论](docs/BENCHMARK_METHODOLOGY.md)。
 
 | 模式 | 身份 | 适合 |
-|------|------|------|
-| `serial` | 更省线程的 Folia（region 内 tick 语义与原版一致） | 红石 / 技术服 / 插件重度依赖时序 |
+| --- | --- | --- |
+| `serial` | 更省线程的 Folia：region 内 tick 语义与原版一致 | 红石 / 技术服 / 重度依赖跨 chunk 时序的插件 |
 | `parallel`（默认） | region 内 chunk 并行 tick 的新服务端 | 高密度主世界的大型生存服 |
-
-行为契约见 [保真契约矩阵](docs/FIDELITY_MATRIX.md)，性能验证方法见 [基准测试方法论](docs/BENCHMARK_METHODOLOGY.md)。
-
-### 继承链
-
-```
-Minecraft（原版）
-  └── Paper（服务端框架）
-        └── Folia（区域多线程调度）
-              └── LMili（本项目）
-```
-
-> LMili 现为直接基于 Folia 的服务端，包名 `fun.bm.mili.lmili`。
-
-### Mili 与 LMili 的命名关系
-
-本项目存在"Mili"与"LMili"两套命名，二者指向不同产品：
-
-| 层面 | 名称 | 说明 |
-|------|------|------|
-| 品牌 / 产品名 | Mili | 用户面对的产品简称 |
-| GitHub 仓库 | `MiliMCL/LMili` | 代码托管地址 |
-| 服务端核心 JAR | `lmili-26.2-paperclip.jar` | 可运行的服务端产物 |
-| Maven 发布坐标 | `io.github.xucy10:lmili-api:26.2-R0.1` | 插件开发引用坐标 |
-| Gradle 模块 | `lmili-api` / `lmili-server` | 见 `settings.gradle.kts` |
-| 公共 API 包 | `fun.bm.mili.api` | 插件开发 import 的包名 |
-| 内部实现包 | `fun.bm.mili.lmili.*` | 服务端核心实现（调度器、配置等） |
-| 配置文件 | `lmili_config.toml` | 服务端主配置文件 |
-
-> **历史背景**：LMili 前身包含 Luminol 品牌代码。执行 rebrand 后，底层包名从 `me.earthme.luminol.*` 迁移至 `fun.bm.mili.lmili.*`。
-
----
-
-## 插件开发文档
-
-[插件开发文档](docs/LMili核心插件开发指南.md) · [统一调度 API](docs/UNIFIED_SCHEDULER_API.md) · [插件身份系统](docs/Plugin-Identity-System-zh.md)
-
----
-
-## 核心特性
-
-### 调度器：单一权威机制
-
-LMili 的全部任务调度收敛于**唯一权威调度器** `MiliScheduler`（唯一实现 `MiliSchedulerImpl`，唯一持有者 `MiliSchedulerHolder`）——Folia 区域 tick 入口、DAG 节点路由、插件任务（`Mili.scheduler()` / Bukkit schedulers）、跨 region 转发都走同一条链：
-
-- **唯一 work-stealing 协调器**：`WorkStealingCoordinator`（region 队列 + `ExecutionToken` 三因素所有权校验），region 独占执行
-- **唯一 worker 池**：`execute/SchedulerWorker`（tick 模式下为 `MiliTickThread`），执行前强制 ownership 三因素验证
-- **阻塞隔离**：`BlockingTaskIsolation` 专用平台线程池 + 信号量限流，防止 carrier pinning
-- **受隔离的切片执行面**：region 内并行 chunk slice 由 `UnifiedRuntime`（`UnifiedRuntimeWorker` + `SliceWorkQueue`）承载——它**不是第二个调度器**，独立成池是为了避免「region tick 等 slice、slice 等 token」死锁；调度决策仍全部由权威调度器完成
-- **上游委托壳**：Folia `TickRegionScheduler` 已掏空为纯委托（转调 `MiliTickRegionScheduler` → 权威调度器），无自有 worker；`LMiliRegionScheduler` 等三个 Bukkit 实现暂未接线（见代码内标注）
-
-> 分析或排查调度行为时，直接读 `fun.bm.mili.lmili.thread.scheduler.SchedulingArchitecture`——它是调度架构的**单一权威说明**，其 `describe()` 输出当前进程的真实装配快照（谁在运行、线程名前缀、职责边界），供 `/lmili` 诊断、JMX 与 AI 分析消费。
-
-### Parallel Simulation Runtime — 并行模拟运行时
-
-从 Folia 并行 Tick 优化核心演进的并行模拟运行时。**P1（UnifiedRuntime）与 P4（RuntimeMetrics / 长尾诊断）已接入主链**，由 `RegionTickBootstrap` 装配、`experiment.region_tick_pool.use-unified-runtime` 控制（默认开启）。
-
-#### P0: Tick Generation 生命周期（已接入）
-
-- **状态机**：CREATED → RUNNING → DEADLINE_EXCEEDED → DRAINING → COMPLETED/CANCELLED
-- **Generation ID 单调递增**：任务必须捕获创建时的 generation
-- **Late Completion 隔离**：旧 generation 任务无法影响新 generation
-- **超时 ≠ 任务停止**：cancel(true) 是 interrupt request 仅此而已
-- **Draining 状态**：已进入 draining 的任务仍可完成，但新任务无法提交
-
-#### P1: Unified Slice Runtime（已接入）
-
-- **统一任务抽象** `RuntimeTask`：`RegionSliceTask` 为切片实现（状态机 + 终态回调），platform 模式经 `UnifiedRuntime.submit()` 走切片 worker 池
-- **Work Stealing with SliceWorkQueue**：LIFO 本地执行 + FIFO 窃取
-- **Deadline Scheduler**：`deadline = previousDeadline + tickIntervalNanos`，防止 Tick 漂移
-- **Dynamic Slice Cost**：每 region 成本预测（EWMA）由实际 slice 执行时间持续校准
-- **Adaptive Slicing**：目标 ~2-4ms estimated work per slice（非固定 chunks/slice）
-- **Worker Utilization 可观测**：忙碌/空闲时间、窃取统计、队列深度追踪
-
-#### P2: Dependency-aware Tick DAG（已接入）
-
-- **Region 所有权系统**：每个对象必须有明确 Owner，非 Owner 线程不得直接修改 Region state（`RegionOwnership` 已被 TickDag 使用）
-- **跨 Region 消息**：`RegionMailbox` 经 `RegionMailboxManager` 接入真实路径 —— `CrossRegionHelper` 的两个溢出点（总队列满 / 目标 region 队列满）改投邮箱而非丢弃，目标 region owner 线程在 tick 边界补投递；连续溢出超阈值才真正丢弃
-- **并行冲突检测器**：`ConflictDetectorHolder` 装配并喂入真实信号 —— 迟到完成/失败、tick 超时，报告供 `/lmili debug` 与基准测试消费
-
-#### P3: Entity Parallel Simulation（部分接入，安全边界内）
-
-- **依赖图拓扑序**（已接入）：region 内实体按载具→乘客链拓扑排序后 tick（`entity-dependency-order`，同线程顺序重排；Kahn 环兜底回填）
-- **Phase 引擎**：`EntitySimulator` 的依赖门控为真实实现；**跨线程 Phase 并行需要 Folia 线程注册与 NMS patch 支持**（实体 tick 依赖线程本地 region 数据），接入前不做宣称
-
-#### P4: 运行时全指标（已接入）
-
-- **RuntimeMetrics 全指标链**：TPS、MSPT、P50/P95/P99、Queue Size、Worker Utilization、Steal Count、Late Completion Count
-- **真实 TPS 采样**：`RealTpsSampler` 由调度器**真实 tick 流**驱动（Folia 下无 Bukkit 全局调度器，传统采样恒返回 20.0 假值）
-- **长尾 Tick 诊断**：soft=50ms / hard=250ms 预算，结构化事件（`/lmili debug longtail`）
-- **出口**：控制面面板（`MetricsController.wireRuntimeMetrics`）+ JMX（`fun.bm.mili:type=SchedulerMetrics`）
-
-### RegionTickPool — 独立 tick 调度增强
-
-LMili 经典的架构创新。**完全移除 Folia 原有的 EDF 调度器**，用共享 worker 池 + 工作窃取替代"每区域独占一线程"。region 内并行模式由 `chunk-parallel-mode` 切换（serial / parallel，见保真契约矩阵）。
-
-- **Virtual Thread 后端**：基于 JDK 25 虚拟线程，以同步风格编写异步逻辑
-- **DAG 并行调度**：`DagExecutionEngine` 非阻塞回调驱动，`CompiledDag` 不可变编译后 DAG，`ConflictGraph` 稀疏冲突图替代 O(n²) 矩阵
-- **真实 chunk tick 执行链**：`RegionTickExecutor` 注册表持有 DAG 执行体（`ModernDagTickExecutor`，无注册 system 时回退 `LMiliTickExecutor`），执行语义与上游串行路径对齐（单次 `tickChunk`，随机刻速率取 `tickRateManager`）
-- **对象池复用**：`ExecutionContext` + `ObjectPool` ThreadLocal 池，热路径零分配
-
-执行模式根据区域 chunk 数量自动选择：
-- 小 region（chunk 数 < 阈值）：单线程同步执行（无调度开销）
-- Virtual Thread 模式：chunks 拆分为 slices，每个 slice 一个 virtual thread 并行
-- Platform Thread 模式：切片经 `UnifiedRuntime` work-stealing 池执行（region 亲和 + 窃取）
-
-> 启用 RegionTickPool 后会自动禁用 RegionBalancer — 两者互不共存。
-
-### Folia 稳定性修复
-
-- **Region Load Monitor**：无锁滑动窗口统计区域 tick 耗时
-- **真实 TPS 驱动的控制面**：压力判定 / 预算分配 / 实体限流读取 `RealTpsSampler` 的真实采样（见 P4）
-- **Cross-Region Helper**：类型化跨区事件队列（实体伤害、方块通知等）
-- **RegionTaskIdRegistry**：全局 UUID 注册中心，防止跨区块任务 ID 碰撞导致崩溃
-- **全局实体计数器**：按区域聚合 mob 数量，避免 O(entities) 扫描
-- **线程安全加固**：全局 `catch(Exception)` → `catch(Throwable)` 修复，防止 OOM/StackOverflow 等 Error 导致调度器线程静默死亡
-
-### Bug 修复
-
-大量针对 Folia 区域线程模型的修复，包括（但不限于）：
-
-- 玩家重生位置修正、实体传送（跨区/末影珍珠/维度切换）一系列竞态修复
-- 区域外寻路/拴绳/目标选择防护
-- POI 更新延迟、区块重载检测、龙部件同步等修复
-- RegionizedTaskQueue 并发引用修正
-- `RegionizedWorldData` 空连接 NPE、已移除实体仍添加效果、`/save-all` 区域安全化
-
-### 通用性能优化
-
-来自 Gale / Lithium / Pufferfish / SparklyPaper / Kaiiju / Petal / Krypton / Leaves 等上游的通用优化（不涉及生电行为修改），例如：
-
-- 噪声生成、AI 属性集合、大脑映射、准则映射等数据结构优化
-- 实体移动零位移跳过、可变实体唤醒时长、canSee 检查优化
-- 区块加载查找削减、投射物区块加载削减、寻路区域限制
-- 网络与协议层优化、区块增量压缩
-- 村民 lobotomize（发呆）优化、传感器工作削减
-- 异步寻路、动态视距、实体数据脏追踪、CPU 亲和性、SIMD 优化
-
-### API 扩展
-
-在 Folia/Paper API 之上提供更多能力：
-
-| API | 说明 |
-|------|------|
-| **统一调度 API** | region/位置感知调度（`Mili`、`Scheduler`、`EntityScheduler`、`UnifiedSchedulerAPI`）+ 插件延迟/周期任务（`Threading.scheduler`），全部汇入共享调度设施；配套安全门禁（`SchedulerSecurityManager`，审计模式）与插件线程监控 |
-| **Tick Regions API** | 查询/操作 tick 区域的 API（`ThreadedRegionizer`、`ThreadedRegion`、`TickRegionData`、`RegionStats`） |
-| **观测面** | 插件调度捕获（`PluginSchedulerCapture`）、指标注册表（`MetricsRegistry`）、长尾事件（`LongTailEvent`）、JMX（`JmxRegistrar`）、spark 桥（`SparkSamplerBridge`） |
-| **ReplayMod 摄影师** | 创建 ReplayMod 摄影师实体进行录像，`Photographer` / `PhotographerManager` API |
-| **Bytebuf API** | 面向插件的自定义数据包读写 API（Netty 风格，独立于 NMS） |
-| **数据包事件** | `PacketInEvent` / `PacketOutEvent` 监听数据包收发，可取消 |
-| **实体传送异步事件** | `EntityTeleportAsyncEvent`、`PreEntityPortalEvent`、`PostEntityPortalEvent`（传送完成后触发） |
-| **传送门事件** | `PortalLocateEvent`（可修改目标）、`EndPlatformCreateEvent`（可取消，覆盖传送门与折跃门全部平台生成路径） |
-| **玩家事件** | `PostPlayerRespawnEvent`、`PlayerOperationLimitEvent` |
-| **Waypoint API** | 实体路径点追踪与恢复 API |
-| **插件身份系统** | `PluginId` / `PluginIdentity` / 生命周期总线（`PluginLifecycleBus`）、插件事件总线（`PluginEventBus`）、i18n SPI（`LMili.i18n`） |
-
-### 命令
-
-| 命令 | 说明 |
-|------|------|
-| `/lmili control ...` | 运行时控制树（调度/预算/IO/压力面板，AdaptiveRuntime） |
-| `/lmili config ...` / `/lmiconfig` | 配置查看与编辑 |
-| `/lmibar ...` | 状态栏（TPS/Region/Memory Bar）开关 |
-| `/tpsstability` | TPS 稳定器状态与开关（激活 `runtime/tps` 监控链） |
-| `/miperf` / `/pluginid` / `/portal` / `/heatmap` | 性能采样 / 插件身份 / 传送门配对 / 热力图 |
-| `/nexusdiag` | Nexus 运行时诊断（会话/指标/计算/区块/媒体，权限 `mili.admin.nexus`，只读） |
-
-### 服务端—客户端协同：Nexus
-
-内置原生模块（**不需要任何插件**），随服务端核心编译并由统一协调器装配，通过原版 `custom_payload` 频道 `lmili:nexus` 提供服务端—客户端双向协同，协议主/次版本 2.0、Exact Protocol Lock（锁定主版本）。包含三个子系统：共享计算服务（白名单任务、缓存键含任务/实现版本/输入哈希/世界版本/可见域，TTL/LRU/单飞/超时看门狗/背压信号量）、区块需求预测与保守预取（区分预取请求 / 服务端权威就绪 / 客户端已接收三态，复用 Moonrise 异步加载入口，不绕过原版区块生命周期）、媒体播放控制（Play/Stop/Pause/Resume/Volume/Loop/Seek、作用域广播、缺失资源反馈）。定时与异步工作走 `HubTaskScheduler`，出站不经插件消息通道，默认关闭。详见 [docs/nexus/README.md](docs/nexus/README.md)；配套 Fabric 26.2 客户端组件见 [nexus-client/](nexus-client/)。
-
-**客户端安装要求与降级行为**：Nexus 的服务端部分独立可用（诊断、内部指标），完整协同功能需要客户端安装配套的 Fabric 26.2 Mod（[nexus-client/](nexus-client/)）。未安装该 Mod 的原版客户端不受影响：Nexus 只接管 `lmili:nexus` 频道的 `NexusPayload`，其余包 fall through 给 Paper 正常分发，因此原版客户端可正常进入服务器，只是没有计算加速、区块预取提示与自定义音乐等高级功能。协议主版本不匹配时握手被拒绝并记 `REJECT_VERSION`，不会降级解析、不会让玩家崩溃。
-
-**已知限制**：`nexus.enabled` 默认 false；`inbound_frames_per_tick` 与 `outbound_queue_capacity` 两个配置仅有声明、暂无运行时消费方（见 [docs/nexus/BUILD_AND_TEST.md](docs/nexus/BUILD_AND_TEST.md)）；客户端 Fabric 26.2 Mod 已在真实客户端完成加载与初始化验证，但区块/计算结果渲染与媒体播放尚未接线，也未与服务端联机握手（见 [nexus-client/README.md](nexus-client/README.md)）。性能基准本轮未取得可信基线，不做提升百分比声称。
-
-**构建方式**：服务端模块随核心走仓库根 `./gradlew build`（paperweight/hyacinthusweight，JDK 25）；客户端 Mod 为独立 Gradle 工程（不依赖 Loom，直接以 26.2 官方 mojmap jar + fabric-loader + fabric-api 编译），执行 `./gradlew -p nexus-client build` 后把产出 jar 放入实例 `mods/`，细节见 [nexus-client/README.md](nexus-client/README.md)。
 
 ---
 
 ## 快速开始
 
-### 环境要求
-
-| 依赖 | 版本 | 说明 |
-|------|------|------|
-| JDK | 25+ | 构建工具链（Mili 26.2 分支需要 Java 25，不是 JDK 21） |
-| Git | 2.x | 需启用长路径支持（Windows） |
-
-### 构建步骤
+需要 JDK 25
 
 ```bash
-# 1. 克隆仓库
-git clone https://github.com/MiliMCL/LMili
-cd LMili
-
-# 2. Windows 需启用长路径
-git config --global core.longpaths true
-
-# 3. 应用补丁（首次构建必须执行）
+# 首次构建：应用 paperweight 补丁（拉取 Folia 基线，commit 见 gradle.properties 的 foliaRef）
 ./gradlew applyAllPatches --no-configuration-cache --no-build-cache
 
-# 4. 构建 Paperclip JAR
+# 构建 paperclip 产物（finalizedBy embedServerInPaperclip）
 ./gradlew :lmili-server:createPaperclipJar
+
+# 本地起服验收
+./gradlew :lmili-server:runPaperclip
+
+# 测试
+./gradlew :lmili-server:test
+./gradlew :lmili-api:test
 ```
 
-构建产物位于 `lmili-server/build/libs/`：
-- `lmili-26.2-paperclip.jar` — 可直接运行的 Paperclip JAR
+产物名形如 `lmili-paperclip-26.2-R0.1.jar`。构建使用 paperweight（fork 为 `hyacinthusweight`）+
+paperclip（`hyacinthusclip`）。
 
-### 运行测试
-
-```bash
-./gradlew :lmili-server:test :lmili-api:test
-```
-
-server 侧测试经 `*Test.class` / `*TestSuite.class` 双模式 include（JUnit Platform，`Slow` 标签默认排除）；api 侧 7 个身份系统测试常驻执行。
+> 低配机器建议追加 `--offline --no-daemon -Dorg.gradle.jvmargs="-Xmx1400m -XX:+UseG1GC"`。
+> `:lmili-server:compileTestJava` 存在与当前改动无关的既有失败项，不要用它的结果判断补丁是否正确。
 
 ---
 
-## API 使用
+## 插件接入
 
-### Maven Central（正式版本）
+### 硬性门槛：`lmili.json`
 
-**坐标：** `io.github.xucy10:lmili-api:26.2-R0.1`
+插件 JAR 根目录必须有 `lmili.json`（与 `plugin.yml` 并列）。缺文件、必填字段不全或 ID 不合法，
+插件会在 enable 阶段被禁用；`schedulerDelegation` 的历史值一律映射为 `LMILI_REQUIRED`。
 
-#### Gradle (Kotlin DSL)
-
-```kotlin
-repositories {
-    mavenCentral()
-}
-
-dependencies {
-    compileOnly("io.github.xucy10:lmili-api:26.2-R0.1")
-}
-```
-
-#### Gradle (Groovy)
-
-```groovy
-repositories {
-    mavenCentral()
-}
-
-dependencies {
-    compileOnly 'io.github.xucy10:lmili-api:26.2-R0.1'
+```json
+{
+  "id": "xucy.mili.test",
+  "name": "LMili Test Plugin",
+  "version": "1.0.0",
+  "publisher": "xucy",
+  "type": "plugin",
+  "dependencies": [],
+  "schedulerDelegation": "LMILI_REQUIRED"
 }
 ```
 
-#### Maven
+| 字段 | 必填 | 说明 |
+| --- | --- | --- |
+| `id` | 是 | 规范 ID，见下方规则 |
+| `name` | 是 | 插件名字 |
+| `version` | 是 | 建议 SemVer |
+| `publisher` | 是 | 发布者 ID（当前仅作为元数据） |
+| `type` | 否 | `plugin`（默认）或 `addon` |
+| `parent` | addon 必填 | 合法的双段 ID；加载器不强制等于 `id.parentId()`，由调用方自行校验 |
+| `dependencies` | 否 | 该插件需要的 addon ID 列表（自由格式） |
+| `trust` | 否 | 声明的信任级别；运行期一律从 `UNKNOWN` 起步，不会因声明自动升级 |
+| `schedulerDelegation` | 否 | **唯一合法值 `LMILI_REQUIRED`**（历史值都被映射为它） |
+| `resourcePack` | 否 | `true` 表示为该插件单独开一条资源包线程通道，默认 `false` |
 
-```xml
-<dependency>
-    <groupId>io.github.xucy10</groupId>
-    <artifactId>lmili-api</artifactId>
-    <version>26.2-R0.1</version>
-    <scope>provided</scope>
-</dependency>
+**ID 规则**：`publisher.plugin`（可再叠加 `.addon` 段），每段匹配 `[a-z0-9][a-z0-9._-]*`，至少两段，
+UTF-8 长度不超过 255 字节，**严格小写**。`parse()` 不做静默改写；`normalize()` / `tryNormalize()`
+只服务于遗留命名映射与调度 API 未解析出 ID 时的兜底，**不是准入路径**。
+
+`plugin.yml` 的 `mili-supported: true` 是**信息性标记**，不影响能否加载，也不影响能否调用 `Mili.scheduler()`。
+示例工程见 [lmili-api-dev/example/LMiliTestPlugin](lmili-api-dev/example/LMiliTestPlugin)。
+
+### 调度 API 速览
+
+```java
+// 兼容检查：启动早期 scheduler 是 Noop，探测必须用它
+if (Mili.isSupported()) { ... }
+
+// 全局异步 / 延迟
+Mili.scheduler().runAsync(() -> { /* IO、阻塞操作 */ });
+CancellableTask handle = Mili.scheduler().runDelayedCancellable(() -> doWork(), 5, TimeUnit.SECONDS);
+handle.cancel();
+
+// 位置 / 实体（挂起式，写在虚拟线程上，看起来像同步代码）
+Mili.scheduler().forEntity(entity).run(ctx -> {
+    Entity e = ctx.getEntity();          // 实体消失时抛 EntityOrphanedException
+    Player p = ctx.withEntity(ent -> (Player) ent);
+});
+Mili.scheduler().runAt(location, ctx -> { /* 在该位置所在 region 执行 */ });
+
+// 跨 region 挂起等待
+String s = ctx.awaitCrossRegion(otherLoc, c -> ((Player) c.getEntity()).getName());
+
+// 插件维度调度器（带配额与指标）
+PluginScheduler ps = UnifiedSchedulerAPI.forCurrentPlugin();
+SyncTaskResult<T> r = ps.runSync(() -> cache.get(key), SyncTaskConstraints.LENIENT);
+
+// 周期 / 固定速率（Threading 系列）
+PluginScheduler sched = Threading.scheduler(Threading.spec(pluginId, "worker"));
+sched.scheduleWithFixedDelay(this::tick, 1, 1, TimeUnit.SECONDS);
+```
+
+要点：
+
+- `EntityOrphanedException` 是**受检异常**；`forEntity(...).run(consumer)` 的 `Consumer` 不声明它，
+  因此要在回调里先 `ctx.getEntity()` / `checkAlive()` 让 catch 合法。
+- 同步任务默认 5ms 超时（`SyncTaskConstraints.DEFAULT`），禁止嵌套同步；超时/失败返回
+  `SyncTaskResult.Failure` 而非阻塞调用方。
+- 插件不得自建线程；确实需要时用 `SafeThread.create(owner, target, purpose)`，它会注册进监控并在插件禁用时中断。
+
+完整说明见 [核心插件开发指南](docs/LMili核心插件开发指南.md) 与
+[统一调度 API 参考](docs/UNIFIED_SCHEDULER_API.md)。
+
+---
+
+## 命令速查
+
+命令由 Leaves 风格命令树注册到调度器根（`/pld` 是 `/pluginid` 的别名）：
+
+| 命令 | 用途 |
+| --- | --- |
+| `/pluginid list\|info\|conflicts\|observe\|enable\|disable\|tasks\|status <id>` | 插件身份查询与状态切换 |
+| `/bar tps\|memory\|region` | TPS / 内存 / 区域信息条 |
+| `/control status\|components\|schedulermode\|ioworkers\|parallel\|throttle\|degrade\|restore\|rollback\|audit` | 运行时控制树（读 `lmili.control.read`，写 `lmili.control.write`） |
+| `/lmiliconfig reload\|set\|reset\|open-gui\|submit\|clean\|reset-comments` | 配置管理（命令名 = 模块名 + `config`） |
+| `/tpsstability status\|enable\|disable\|reset` | TPS 稳定器状态与开关 |
+| `/miperf`、`/portal` | 性能采样 / 传送门配对 |
+| `/nexusdiag` | Nexus 客户端通道诊断 |
+
+---
+
+## 配置
+
+单一 TOML 文件 `lmili_config.toml`，模块源码位于 `lmili-server/src/main/java/fun/bm/mili/config/modules/`，
+分七类共 **80 个模块**：`experiment`、`fixes`、`function`、`misc`、`nexus`、`optimizations`、`unsupported`。
+
+- `@ConfigInfo(name=..., comments=..., range={min,max}, choices={...})` 声明取值约束；越界值改回默认并记一条 WARN，诊断清单上限 50 条。
+- `@HotReloadUnsupported` 字段热重载时只改磁盘、不改运行态。
+- 首次启动导出全量模板 `lmili_global_config.example.toml`（含每个键的默认值与中文说明，仅在文件不存在时生成）。
+
+| 键 | 默认 | 说明 |
+| --- | --- | --- |
+| `experiment.region_tick_pool.chunk-parallel-mode` | `parallel` | `serial` 保持 Folia 原版时序 |
+| `experiment.region_tick_pool.worker-count` | `0` = CPU−1（最小 2） | worker 线程总数 |
+| `experiment.region_tick_pool.use-unified-runtime` | `true` | 关闭退回旧贪心分发路径且指标链断开 |
+
+详见 [配置格式说明](docs/CONFIG_FORMAT.md)。
+
+---
+
+## Nexus · 服务端—客户端协同通道
+
+可选的插件式通道：MC 26.2 Fabric 客户端 Mod 在 [`nexus-client/`](nexus-client/)（独立 Gradle 工程），
+协议主版本 2、次版本 2，频道 `lmili:nexus`。服务端提供计算、区块智能、媒体、事件、通知、资源包、透传等服务，
+默认拒绝、能力位双向声明。插件侧入口是 `Nexus.get()` / `NexusApi`。
+
+完整文档：[docs/nexus/](docs/nexus/README.md)
+
+---
+
+## 补丁体系
+
+`paper-server/`、`folia-server/`、`paper-api/` 都是 paperweight 生成的独立 git 仓库并被 `.gitignore` 忽略，
+改动必须导出成补丁才能进入版本控制：
+
+| 位置 | 内容 |
+| --- | --- |
+| `lmili-server/minecraft-patches/merged-v3/` | 32 个合并补丁 |
+| `lmili-server/minecraft-patches/sources/` | 5 个 file patch |
+| `lmili-server/paper-patches/merged-v3/` | 顶层 7 个 + `features/` 6 个 |
+| `lmili-server/folia-patches/` | 当前为空 |
+| `lmili-api/paper-patches/` | `merged-v3/` 4 个参与构建，`features-original/` 11 个仅存档 |
+
+**流程**：改生成树代码 → 在对应子仓库 `git commit` → `./gradlew :lmili-server:rebuildPaperServerFeaturePatches`
+（Minecraft 侧 `rebuildMinecraftFeaturePatches`，全量 `rebuildAllServerPatches`）→ 提交生成的 `.patch`。
+自有改动用 `// Mili start` / `// Mili end` 包裹。详见 [补丁维护指南](docs/PATCH_MAINTENANCE_GUIDE.md)。
+
+---
+
+## 目录结构
+
+```
+LMili/
+├── lmili-api/            # 插件编译期 API（含 paper-api/folia-api 生成的源码面），发布到 Central
+├── lmili-server/         # 服务端核心
+│   ├── src/main/java/fun/bm/mili/          # 核心实现（调度、身份、配置、命令、nexus…）
+│   ├── src/minecraft/java/                 # NMS 覆盖层（已提交的编译输入，不是生成物）
+│   └── minecraft-patches|paper-patches|folia-patches/
+├── lmili-api-dev/        # API 开发示例（example/LMiliTestPlugin 为独立 Gradle 子项目）
+├── nexus-client/         # Fabric 26.2 客户端 Mod（刻意不并入根 settings）
+├── docs/                 # 项目文档
+├── scripts/              # 补丁合并、结构检查、CI 环境脚本
+├── paper-server/ folia-server/ paper-api/   # paperweight 生成，gitignored
+└── gradle.properties     # 版本、mcVersion、foliaRef、weightVersion、clipVersion
 ```
 
 ---
 
-## 项目结构
+## 兼容性边界（请如实告知用户）
 
-```
-Mili/
-├── lmili-api/                  # Mili API 模块（插件开发者编译时依赖）
-│   └── src/main/java/
-│       ├── fun/bm/mili/api/         # 公共 API（统一调度、EntityScheduler、安全门禁）
-│       ├── fun/bm/mili/lmili/api/   # 内部 API（区域查询、事件、身份系统、threading）
-│       └── org/leavesmc/leaves/     # Bytebuf、Photographer、数据包事件
-├── lmili-server/               # Mili 服务端核心（可运行产物）
-│   ├── minecraft-patches/     # 补丁系统
-│   │   └── merged-v3/         #   构建实际使用的合并补丁
-│   ├── paper-patches/         # Paper API/Server 层补丁
-│   └── src/main/java/fun/bm/mili/
-│       ├── bridge/            #   区块-区域桥接（250ms 热度同步）
-│       ├── chunk/             #   区块系统（异步处理、热度追踪、视距优化）
-│       ├── command/           #   命令系统（/miperf、/portal、/heatmap、/tpsstability）
-│       ├── config/            #   配置模块（TOML，纯 Java night-config 实现）
-│       ├── metrics/           #   bStats 统计
-│       ├── portal/            #   传送门管理（配对、原子写入、NPE 防护）
-│       ├── utils/             #   工具类（并发数据结构、网络优化、内存管理）
-│       ├── villager/          #   村民优化器（lobotomize + 智能补货）
-│       └── lmili/             #   核心实现子树
-│           ├── thread/        #     调度核心
-│           │   ├── scheduler/   #     唯一权威调度器（MiliScheduler + SchedulingArchitecture）
-│           │   │   ├── api/      #     公共接口（MiliScheduler、TaskHandle、RegionTask）
-│           │   │   ├── execute/  #     执行组件（SchedulerWorker、WorkStealingCoordinator、BlockingTaskIsolation）
-│           │   │   └── internal/ #     内部实现（ObjectPool、PerformanceMetrics、DiagnosticCollector）
-│           │   ├── regiontick/  #     RegionTick 调度实现
-│           │   │   ├── dag/       #     DAG 依赖图（SystemGraph、ConflictGraph、CompiledDag）
-│           │   │   ├── executor/  #     执行器（DagExecutionEngine、ModernDagTickExecutor、LMiliTickExecutor）
-│           │   │   └── suspend/   #     虚拟线程工厂
-│           │   └── runtime/     #     切片执行与策略层（P0-P4）
-│           │       ├── generation/ #   Tick Generation 生命周期
-│           │       ├── ownership/  #   Region 所有权系统
-│           │       ├── message/    #   跨 Region 消息与邮箱
-│           │       ├── conflict/   #   并行冲突检测器
-│           │       ├── metrics/    #   运行时指标收集
-│           │       └── entity/     #   Entity 并行模拟
-│           ├── runtime/       #     控制面（策略/预算/IO/压力状态机，无执行线程）
-│           ├── coordinator/   #     中枢协调器（组件拓扑序启动 + 能力图）
-│           ├── config/        #     ConfigManager + 50+ 配置模块
-│           ├── observability/ #     观测面（Capture/JMX/Threading backend/长尾桥）
-│           ├── commands/      #     /lmili 命令树（config/bar/control）
-│           └── data/          #     区块存储格式（Linear V2）
-├── folia-server/              # Folia 子模块（上游，不直接修改）
-├── paper-server/              # Paper 服务器（补丁应用目标）
-├── paper-api/                 # Paper API（补丁应用目标）
-├── docs/                      # 文档
-├── scripts/                   # 免 JVM 结构/符号检查器（8G 低内存主机）
-├── build.gradle.kts           # 根构建脚本
-└── gradle.properties          # 版本与上游 ref 配置
-```
-
-### 调度器架构（单一权威）
-
-```
-TickRegions.init()                                  ← Folia 启动
-    └── new MiliTickRegionScheduler(tickThreads)
-            └── MiliSchedulerHolder.getOrCreate()   ← 唯一权威调度器在此创建（单例）
-                └── MiliSchedulerImpl
-                      ├── WorkStealingCoordinator   ← 唯一 work-stealing（region 队列 + ExecutionToken）
-                      ├── SchedulerWorker[]         ← 唯一权威 worker 池（tick 模式 = MiliTickThread）
-                      ├── VirtualThreadPool         ← 延迟/阻塞辅助
-                      └── BlockingTaskIsolation     ← 阻塞操作隔离
-
-RegionTickBootstrap.init()                          ← TickRegions.start() 调用
-    ├── RegionTickDispatcher.init()                 ← region 内 chunk/entity 切片调度
-    │     └── ChunkTickDispatcher
-    │           ├── serial / 虚拟线程 / platform 三模式
-    │           └── RegionTickExecutor registry     ← slice 执行体（DAG → LMiliTickExecutor 回退）
-    ├── MiliSchedulerHolder.get()                   ← 复用权威调度器（不新建）
-    ├── dispatcher.attachScheduler(shared)          ← DAG 节点路由接入权威调度器
-    ├── UnifiedRuntimeHolder.install()              ← 切片执行面（策略 + 度量 + 受隔离 worker 池）
-    └── Mili.registerScheduler(adapter)             ← 公共 API 出口（Mili.scheduler()）
-
-两条提交链：
-  任务调度（权威）:  submit(RegionTask) → WorkStealingCoordinator → RegionQueue
-                     → SchedulerWorker（ExecutionToken 三因素所有权校验）→ 执行
-  切片执行（隔离）:  UnifiedRuntime.submit(RuntimeTask) → SliceWorkQueue（LIFO/窃取）
-                     → UnifiedRuntimeWorker（不做调度决策，仅执行已切片工作）
-```
-
-> 全部组件角色、线程名前缀与运行时状态见 `SchedulingArchitecture.describe()`。
+- `chunk-parallel-mode = parallel` 时，region 内不同 chunk 的 tick 时序与 Folia 原版**不再严格一致**；
+  依赖跨 chunk 时序的玩法（典型：跨 chunk 红石同步）可能偏差，技术/红石服应改用 `serial`。
+- 公共调度器在 `RegionizedServer.init()`（POSTWORLD 插件启用前）才注册；早于该点的 `Mili.scheduler()`
+  拿到 Noop。插件不要使用 `load: STARTUP`。
+- 移除了 Folia 的 `folia-supported` 标记检查，准入门槛改由 `lmili.json` 承担。
+- 两档 `chunk-parallel-mode` 是服务器级取舍，不是 bug 修复开关。
 
 ---
 
-## 配置系统
+## 文档
 
-Mili 提供 TOML 配置文件（纯 Java night-config 解析实现）：
-
-| 文件 | 包路径 | 说明 |
-|------|--------|------|
-| `lmili_config.toml` | `fun.bm.mili.config.modules` | 主配置，涵盖功能开关、实验功能、修复与优化开关 |
-
-配置分类：
-
-| 类别 | 说明 | 代表模块 |
-|------|------|----------|
-| `function` | 游戏机制与实用功能 | `LanguageConfig`、`TpsBarConfig`、`RegionBarConfig`、`MembarConfig`、`ReplayAPIConfig`、`BytebufProtocolConfig`、`VillagerTradeConfig`、`TechnicalSurvivalModeConfig`、`RedStoneConfig`、`PlayerHeatmapConfig`、`PerformanceMonitorConfig`、`ContainerExpansionConfig`、`AsyncKeepaliveConfig`、`SecureSeedConfig`、`RegionFormatConfig`、`PortalRateLimiterConfig`、`TripwireBehaviorConfig` |
-| `experiment` | 并发功能 | `RegionTickPoolConfig`、`RegionBalancerConfig`、`CrossRegionHelperConfig`、`GlobalEntitiesCounter`、`EntityDamageSourceTraceConfig`、`DisableEntityCatchConfig`、`DisableAsyncCatcherConfig` |
-| `optimizations` | 性能优化 | `NetworkOptimizerConfig`、`ChunkSystemConfig`、`VillagerOptimizerConfig`、`AsyncPathfindingConfig`、`DynamicViewDistanceConfig`、`EntityDirtyTrackingConfig`、`EntityDensityHeatmapConfig`、`ChunkDeltaCompressionConfig`、`CrossDimensionTeleportQueueConfig`、`CpuAffinityConfig`、`SIMDConfig`、`LeavesSleepingBlockEntityConfig`、`ProjectileChunkReduceConfig`、`PetalReduceSensorWorkConfig`、`OptimizedDragonRespawnConfig`、`LobotomizeVillageConfig`、`KaiijuEntityLimiterConfig`、`GaleVariableEntityWakeupConfig`、`EntityGoalSelectorInactiveTickConfig`、`AsyncProtocolChangeConfig`、`TPSStabilityConfig` |
-| `fixes` | 崩溃/行为修复 | `CollisionBehaviorConfig`、`PortalLinkFixConfig`、`VanillaRandomSourceConfig`、`UnsafeTeleportationConfig`、`PreventIncorrectTeleportAsyncConfig`、`PathfindingFixesConfig`、`POIRangeFixes`、`LongCommandSupportConfig`、`ItemMultitaskConfig`、`ForceCleanupEntityBrainMemoryConfig`、`FoliaEntityMovingFixConfig` |
-| `misc` | 杂项 | `AutoUpdateConfig`、`BStatsConfig`、`ServerModNameConfig`、`FoliaWatchdogConfig`、`UsernameCheckConfig`、`SentryConfig`、`SavePortalTicketsConfig`、`PublickeyVerifyConfig`、`PaperPacketLimiterConfig`、`InorderChatConfig`、`DisableWarningConfig`、`OldMCConfig`、`LeavesPacketEventConfig`、`DisableCheckConfig` |
-| `unsupported` | 不支持的配置 | `DisableCheckForFoliaSupported` |
+| 文档 | 内容 |
+| --- | --- |
+| [项目介绍](docs/LMili项目介绍.md) | 定位、模块职责、版本与构建坐标 |
+| [架构速查 WIKI](docs/WIKI.md) | 五张卡片架构、启动顺序时间线、常见坑 |
+| [核心插件开发指南](docs/LMili核心插件开发指南.md) | 从零写一个 LMili 原生插件 |
+| [统一调度 API 参考](docs/UNIFIED_SCHEDULER_API.md) | 签名、约束、Threading 系列、兼容桥 |
+| [插件身份系统](docs/Plugin-Identity-System-zh.md) | 状态机、校验、冲突、`/pluginid` |
+| [配置格式说明](docs/CONFIG_FORMAT.md) | TOML、约束注解与自愈行为 |
+| [补丁维护指南](docs/PATCH_MAINTENANCE_GUIDE.md) | 导出流程与上游升级步骤 |
+| [项目定位与现状](docs/PROJECT_SUMMARY_AND_POSITIONING.md) | 已接通项与已知缺口 |
+| [Nexus 文档](docs/nexus/README.md) | 通道协议与各子系统 |
+| [CHANGELOG](CHANGELOG.md) | 变更记录 |
 
 ---
 
-## 补丁系统
+## 许可与归属
 
-LMili 使用 **Hyacinthusweight**（基于 paperweight）补丁系统管理多层 fork：
-
-| 目录 | 数量 | 说明 |
-|------|------|------|
-| `minecraft-patches/merged-v3/` | 31 | **构建实际使用的补丁**（5 个功能域合并补丁 + 26 个定向修复补丁） |
-| `minecraft-patches/sources/` / `resources/` | — | 补丁系统辅助目录 |
-
-**5 个功能域合并补丁：**
-
-| 补丁文件 | 功能域 |
-|---------|--------|
-| `01-rebrand-consolidated.patch` | 品牌重命名（Luminol → Mili） |
-| `02-config-system-consolidated.patch` | 配置系统 |
-| `03-entity-optimizations-consolidated.patch` | 实体优化与调度器替换 |
-| `04-chunk-region-consolidated.patch` | 区块与区域 |
-| `06-misc-consolidated.patch` | 杂项 |
-
-**26 个定向修复补丁**（`07`–`33`，每个针对一类 Folia 区域线程模型缺陷）：传送竞态（玩家重生/末影珍珠/跨维度）、跨线程实体访问防护、区域外寻路/AI 防护、锁竞争、客户端不同步、村民传送异常、事件补齐（`33-fire-missing-events.patch`：`PostEntityPortalEvent` / `EndPlatformCreateEvent` 触发点）等。完整清单见 `minecraft-patches/merged-v3/` 目录。
-
-### 补丁工作流
-
-1. 在 `lmili-server/src/minecraft/java/` 中修改代码
-2. 提交变更：`git commit -m "描述"`
-3. 重建补丁：`./gradlew :lmili-server:rebuildAllServerPatches`
-4. 提交补丁文件并推送
-
-修改 `lmili-server/src/minecraft/java/` 下的生成文件会被 `applyAllPatches` 覆盖，必须通过补丁文件持久化。
-
-详细流程见 [贡献指南](docs/CONTRIBUTING.md) 和 [补丁维护指南](docs/PATCH_MAINTENANCE_GUIDE.md)。
-
----
-
-## 贡献
-
-欢迎 Pull Requests 与 Issue！请先阅读：
-
-- [贡献指南（中文）](docs/CONTRIBUTING.md) | [Contributing (EN)](docs/CONTRIBUTING_EN.md)
-- 报告问题时请提供完整日志、环境信息与复现步骤
-
----
-
-## 相关链接
-
-| 项目 | 链接 |
-|------|------|
-| Folia（直接上游） | https://github.com/PaperMC/Folia |
-| Paper | https://github.com/PaperMC/Paper |
-| Luminol（多数代码移植出处） | https://github.com/LuminolMC/Luminol 已删库 |
-
----
-
-## 社区
-
-<!-- [Discord](https://discord.com/invite/BSa67dbvVf)  -->
-
-QQ 群：（待添加）
-
-## 感谢
-
-感谢所有贡献者与赞助方对项目的持续支持。若项目对您有帮助，请在 GitHub 上给我们一个 star
-
-## 许可证
-
-本项目遵循 GPL-3.0 许可证。
+核心代码沿用上游许可：GPL-3.0（继承 Folia/Paper，见 [licenses/GPL.md](licenses/GPL.md)），
+贡献者可选用 MIT（[licenses/MIT.md](licenses/MIT.md)）。发布到 Maven Central 的 `lmili-api` POM 声明为
+LGPL-3.0——使用该模块的插件按 LGPL 条款对待即可。上游作者与社区（PaperMC、Folia、Leaves、Luminol）
+的贡献属于各自项目，本仓库的改动以 `// Mili start/end` 标记区分。

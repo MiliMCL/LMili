@@ -31,7 +31,6 @@ class PluginIdentityManagerConcurrencyTest {
         final ExecutorService pool = Executors.newFixedThreadPool(threadCount);
         final CountDownLatch start = new CountDownLatch(1);
         final AtomicInteger acceptCount = new AtomicInteger();
-        final AtomicInteger conflictCount = new AtomicInteger();
         final List<Future<PluginIdentity>> futures = new ArrayList<>();
 
         try {
@@ -46,8 +45,6 @@ class PluginIdentityManagerConcurrencyTest {
                     final PluginIdentity result = mgr.register(incoming);
                     if (result == incoming) {
                         acceptCount.incrementAndGet();
-                    } else {
-                        conflictCount.incrementAndGet();
                     }
                     return result;
                 }));
@@ -61,14 +58,29 @@ class PluginIdentityManagerConcurrencyTest {
             pool.shutdownNow();
         }
 
-        // The first call wins; every subsequent call sees the same id+version and
-        // therefore falls into the "same version = not a conflict" branch and
-        // replaces the slot. So we expect every call to "return its own identity"
-        // (none of them return an unrelated identity).
-        assertEquals(threadCount, acceptCount.get(),
-                "every concurrent registration should report success (same version = hot-reload semantics)");
-        assertEquals(0, conflictCount.get(), "no conflict should be produced for same-version races");
+        // Mili start - fix: 同版本并发注册按 PluginIdentityManager#register 契约执行 ——
+        // 首个到达者成为 slot 属主，其余调用返回「已存在的那条身份」（而不是各自的新对象）。
+        // 旧测试断言的「每个调用都返回自己的身份」正是被修掉的 bug 来源：旧实现每次
+        // register 都用 lmili.json 解析产物整条替换 slot，把运行期 ACTIVE 打回 DISCOVERED。
+        // 现在守护的不变量：恰好一个属主、零冲突、slot 唯一，且所有返回值都是同一条身份。
+        assertEquals(1, acceptCount.get(),
+                "同版本并发注册应恰好产生一个属主（其余调用返回已存在身份）");
+        assertEquals(0, mgr.getConflicts(PluginId.parse("xucy.mili")).size(),
+                "no conflict should be produced for same-version races");
         assertEquals(1, mgr.size());
+
+        final java.util.Set<PluginIdentity> distinct = new java.util.HashSet<>();
+        for (final Future<PluginIdentity> f : futures) {
+            try {
+                final PluginIdentity r = f.get(10, TimeUnit.SECONDS);
+                assertEquals("xucy.mili", r.id().value());
+                assertEquals("1.0.0", r.version());
+                distinct.add(r);
+            } catch (final java.util.concurrent.ExecutionException e) {
+                fail("同版本并发注册不应抛异常", e);
+            }
+        }
+        assertEquals(1, distinct.size(), "所有调用返回的应是同一条已注册身份");
 
         // Repeated registration with DIFFERENT versions must produce conflicts.
         for (int i = 0; i < 50; i++) {

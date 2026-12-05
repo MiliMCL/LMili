@@ -1,5 +1,6 @@
 package fun.bm.mili.nexus.chunk;
 
+import fun.bm.mili.chunk.ChunkKey;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -17,7 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ChunkStateTrackerTest {
 
     private static long key(final int x, final int z) {
-        return ChunkMessages.ChunkKey.pack(x, z);
+        return ChunkKey.pack(x, z);
     }
 
     @Test
@@ -115,11 +116,11 @@ class ChunkStateTrackerTest {
         assertEquals(7, decoded.chunkZ());
         assertEquals(ack.pack(), decoded.pack());
 
-        final long packed = ChunkMessages.ChunkKey.pack(-5, 7);
-        assertEquals(-5, ChunkMessages.ChunkKey.unpackX(packed));
-        assertEquals(7, ChunkMessages.ChunkKey.unpackZ(packed));
+        final long packed = ChunkKey.pack(-5, 7);
+        assertEquals(-5, ChunkKey.unpackX(packed));
+        assertEquals(7, ChunkKey.unpackZ(packed));
         // 负坐标 Z 打包后必须能无损还原
-        assertEquals(-1, ChunkMessages.ChunkKey.unpackZ(ChunkMessages.ChunkKey.pack(0, -1)));
+        assertEquals(-1, ChunkKey.unpackZ(ChunkKey.pack(0, -1)));
     }
 
     @Test
@@ -143,13 +144,13 @@ class ChunkStateTrackerTest {
         final int[] zs = {Integer.MIN_VALUE, -7, 0, 5, Integer.MAX_VALUE};
         for (final int x : xs) {
             for (final int z : zs) {
-                final long packed = ChunkMessages.ChunkKey.pack(x, z);
-                assertEquals(x, ChunkMessages.ChunkKey.unpackX(packed), "x roundtrip");
-                assertEquals(z, ChunkMessages.ChunkKey.unpackZ(packed), "z roundtrip");
+                final long packed = ChunkKey.pack(x, z);
+                assertEquals(x, ChunkKey.unpackX(packed), "x roundtrip");
+                assertEquals(z, ChunkKey.unpackZ(packed), "z roundtrip");
             }
         }
         assertArrayEquals(new int[]{1, 2}, new int[]{
-                ChunkMessages.ChunkKey.unpackX(ChunkMessages.ChunkKey.pack(1, 2)),
-                ChunkMessages.ChunkKey.unpackZ(ChunkMessages.ChunkKey.pack(1, 2))});
+                ChunkKey.unpackX(ChunkKey.pack(1, 2)),
+                ChunkKey.unpackZ(ChunkKey.pack(1, 2))});
     }
 }

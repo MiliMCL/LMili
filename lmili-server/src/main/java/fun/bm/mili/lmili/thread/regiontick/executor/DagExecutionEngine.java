@@ -182,14 +182,26 @@ public final class DagExecutionEngine {
             return; // 已取消，不再提交新节点
         }
 
-        final long nodeRegionId = dag.regionId(nodeId);
+        final long declaredRegionId = dag.regionId(nodeId);
+
+        // Mili start - fix: 动态节点在编译期固化为 DYNAMIC_REGION_ID，此处解析为运行期
+        // 真实 region，使每个 region 的 chunk tick 走各自 Region Worker 并行执行，而不是一律
+        // 落入 token=-1 的全局单飞队列。缺失有效 region（如全局 tick 上下文）时退化为 GLOBAL，
+        // 保持既有安全语义。
+        final long nodeRegionId;
+        if (declaredRegionId == CompiledDag.DYNAMIC_REGION_ID) {
+            final long liveRegionId = currentRegionContext.regionId;
+            nodeRegionId = liveRegionId > 0L ? liveRegionId : CompiledDag.GLOBAL_REGION_ID;
+        } else {
+            nodeRegionId = declaredRegionId;
+        }
 
         // 构造节点 body 之前，校验"节点 regionId 与当前 region 上下文"
         // 的一致性约束。这是一个轻量级检查（只读 currentRegionContext.regionId），
         // 真正的路由由 NodeScheduler 强制：
         //   - SameRegionNodeScheduler 只接受同 region + global
         //   - CompositeNodeScheduler 按 regionId 路由跨 region 节点
-        // 这里再加一层防御：若节点 regionId 不合法（< 0 且 != GLOBAL），直接拒绝。
+        // 这里再加一层防御：若节点 regionId 不合法（< 0 且既非 GLOBAL 也非 DYNAMIC），直接拒绝。
         if (nodeRegionId < 0 && nodeRegionId != CompiledDag.GLOBAL_REGION_ID) {
             LOGGER.error("[DAG] Illegal regionId {} for node {} — refusing to dispatch",
                     nodeRegionId, nodeId);

@@ -1,322 +1,153 @@
-# LMili 插件身份系统 — 开发文档 (V2)
-
-> 基于 `LMili_Plugin_ID_System_Design_v2.md` 实现
+# LMili 插件身份系统
 
-## 一、目标
-
-LMili 让 Minecraft 插件从普通的 jar 升级成由 Runtime 管理的"应用单元"。每个插件有自己的身份、上下文、调度域、权限、配额和可观测性记录。
-
-本阶段**不**做：数字签名、远程 Registry、Marketplace、强制联网验证。
-
-## 二、模块结构
-
-```
-lmili-api  ─┬─ identity/PluginId                命名规则值对象
-            ├─ identity/PluginStatus             8 状态枚举
-            ├─ identity/PluginType              3 类型枚举
-            ├─ identity/PluginTrustLevel        4 信任等级
-            ├─ identity/PluginIdentity          不可变身份记录
-            ├─ identity/PluginIdentityManager   interface
-            ├─ identity/DefaultPluginIdentityManager  默认实现
-            ├─ identity/PluginRuntimeContext    运行时上下文
-            ├─ identity/SchedulerDomain         调度域
-            ├─ identity/ResourceQuota           资源配额
-            ├─ identity/PermissionContext      权限
-            ├─ identity/ObservabilityContext    可观测性
-            ├─ identity/LifecycleState          生命周期
-            ├─ identity/LmiliJsonLoader         lmili.json 解析
-            ├─ identity/PluginIdentityFallback  legacy.* 兜底
-            ├─ identity/MiliIdentity            插件作者入口
-            ├─ identity/conflict/PluginIdentityConflict  冲突记录
-            ├─ identity/conflict/ConflictReason          冲突原因
-            ├─ identity/exception/*             4 个异常类
-            └─ LMili                             顶层 API 入口
-
-lmili-server ─┬─ identity/PluginIdentityBootstrap     生命周期钩子
-              ├─ config/.../PluginIdentitySystemConfig 配置开关
-              └─ command/PluginIdCommand                操作员命令
-```
-
-## 三、命名规则
-
-格式：`publisher.plugin[.addon[.addon...]]`
-
-字符集（V2 严格）：每段必须匹配 `[a-z0-9][a-z0-9._-]*`。
-
-- 至少 2 段
-- 总长 ≤ 255 字节（UTF-8）
-- 严格小写——`Xucy.Mili` 直接拒绝，不自动转换
-- 禁止：空格、中文、大写、`/`、`\`、`:`、`;`、`@`、`#`、`$`
-
-### 兼容存量插件的"自动小写"
-
-存量 Bukkit 插件的 `plugin.yml` 名字可能含大写或下划线。运行时通过 `PluginId.normalize(raw)` 桥接（lower-case + 验证），仅在 legacy 兜底路径使用，**不会影响 `lmili.json` 中的 id**。
-
-### Addon 父子关系
+本文描述 `lmili.json` 身份模型的真实实现：ID 规则、加载与校验、状态机、冲突处理、
+运行时上下文与 `/pluginid` 命令。以当前代码为准（`PluginIdentityBootstrap`、`LmiliJsonLoader`、
+`identity` 包）。
 
-addon 必须声明 `parent`，且必须匹配 id 推导出的 parent，否则构建期抛 `InvalidAddonParentException`。addon 自动共享父插件的 SchedulerDomain。
+## 1. 为什么需要身份
 
-## 四、lmili.json
+调度要回答三个问题：任务是谁提交的、它有多少配额、它被禁用后谁来清理。Bukkit 的插件名（大小写不固定、
+可重名、可被 PlugMan 随时禁用）不足以承载这些语义，所以 LMili 引入独立的身份层：
+规范 ID + 元数据文件 + 注册时的状态机 + 由身份派生的调度域/配额/权限上下文。
 
-放在 jar **根目录**，与 plugin.yml 同级。
+代价是硬门槛：**没有 `lmili.json` 的插件会被禁用**。这是 26.2 起刻意收紧的策略
+（早期版本允许无 `lmili.json` 的插件走 `BUKKIT_ONLY` 兜底，导致观测失效、线程碎片、配额失效）。
 
-主插件：
+## 2. ID 规则（`PluginId`）
 
-```json
-{
-  "id":        "xucy.mili",
-  "name":      "Mili",
-  "version":   "1.0.0",
-  "publisher": "xucy"
-}
-```
+格式：`publisher.plugin`，可继续叠加 `.addon` / `.sub` 段。
 
-Addon：
+- 每段匹配 `[a-z0-9][a-z0-9._-]*`；
+- 至少两段；总长度 ≤ 255 UTF-8 字节；
+- 不允许空段、首尾点、`..`；
+- **严格小写**：`parse()` 拒绝大写，不做静默改写——不同字符串就是不同身份；
+- `normalize()` / `tryNormalize()`：trim + ASCII 小写 + `_` → `-`，只服务于遗留命名映射和调度 API 未解析出 PluginId 时的兜底；它**不是准入路径**——缺 `lmili.json` 的插件仍然会被禁用。
 
-```json
-{
-  "id":        "xucy.mili.market",
-  "name":      "Mili Market",
-  "version":   "1.0.0",
-  "publisher": "xucy",
-  "type":      "addon",
-  "parent":    "xucy.mili"
-}
-```
+便捷方法：`publisher()`、`isAddon()`（≥3 段）、`parentId()`（去掉最后一段）、`isChildOf(parent)`。
 
-| 字段 | 必填 | 说明 |
-|------|------|------|
-| `id` | ✅ | 规范 Plugin ID |
-| `name` | ✅ | 显示名 |
-| `version` | ✅ | SemVer 推荐 |
-| `publisher` | ✅ | 本阶段只是元数据 |
-| `type` | ❌ | `plugin`（默认）/ `addon` |
-| `parent` | addon 必填 | 必须等于 id.parentId() |
-| `trust` | ❌ | 声明信任等级——**运行时不会自动提升到 VERIFIED** |
-| `resourcePack` | ❌ | `true` = 为该插件开启资源包专用线程通道（默认 `false`） |
+## 3. `lmili.json` schema（`LmiliJsonLoader`）
 
-### 资源包专用线程通道（resourcePack）
+位置：JAR 根目录，资源路径常量 `LmiliJsonLoader.RESOURCE_PATH = "lmili.json"`。
 
-声明 `"resourcePack": true` 的插件在 enable 时会获得一条独占的虚拟线程通道 `ResourcePack-<pluginId>`，服务端资源包事件（客户端回包 `PlayerResourcePackStatusEvent`）由 LMili 派发到该通道执行；插件 disable 时通道随之关闭。未声明的插件不会产生任何额外线程。该通道属于 server-side 内部设施，插件无需调用任何新 API——插件的自定义资源包工作仍通过既有的统一调度设施提交，由 LMili 分发。
+必填：`id`、`name`、`version`、`publisher`。
+可选：`type`（`plugin` 默认 / `addon`）、`parent`（addon 必填）、`dependencies`（字符串列表，注册时登记进 `DependencyDiagnostics`，可查询当前未满足的依赖；不做缺失即拒绝，避免启用顺序误伤）、
+`permissions`（细粒度动作字符串列表，构建 runtime context 时授予到 `PermissionContext`，未声明为空表）、
+`trust`（`UNKNOWN`/`LOCAL`/`VERIFIED`/`RESTRICTED`；声明 `VERIFIED` 不会被采纳，运行期从 `UNKNOWN` 起步）、
+`schedulerDelegation`、`resourcePack`（布尔）。
 
-## 五、状态机（8 状态）
+解析特性：
 
-```
-正常路径    DISCOVERED → LOADING → ACTIVE
-失败路径    LOADING → FAILED
-冲突路径    DISCOVERED → CONFLICT → OBSERVE
-运维操作    OBSERVE → ACTIVE / DISABLED
-卸载路径    ACTIVE → UNLOADED
-```
+- 内置一个最小 JSON 解析器，**畸形输入不抛异常**：`load()` 返回 `null`，`parseLenient()` 同理；
+  运行时若要严格报错用 `parse()`（抛 `InvalidPluginMetadataException`）。
+- `schedulerDelegation` 缺省即 `LMILI_REQUIRED`；`SchedulerDelegation.parse()` 对任何历史值
+  （`BUKKIT_ONLY` / `LMILI_PREFERRED` / `LMILI` / 任意字符串）一律映射为 `LMILI_REQUIRED`。
+  枚举本身现在只剩这一个值——它是「唯一调度权威」策略的落点。
+- addon 的 `parent` 必须是合法 ID，但不强制等于 `id.parentId()`（由调用方决定如何使用）。
 
-| 状态 | onEnable 跑 | 调度器 | 默认权限 | 是否可被提升 |
-|------|------------|--------|----------|--------------|
-| DISCOVERED | ❌ | 拒绝 | READ_ONLY | ❌ |
-| LOADING | ❌ | 拒绝 | READ_ONLY | ❌ |
-| ACTIVE | ✅ | 接受 | SCHEDULER | - |
-| OBSERVE | ✅ | 接受（低优先级）| READ_ONLY | ✅ |
-| CONFLICT | ❌ | 接受（最多 1 并发）| NONE | ❌ |
-| DISABLED | ❌ | 拒绝 | NONE | ❌ |
-| FAILED | ❌ | 拒绝 | NONE | ❌ |
-| UNLOADED | ❌ | 拒绝 | READ_ONLY | ❌ |
+## 4. 类型与信任
 
-## 六、冲突处理
+`PluginType`：`PLUGIN`、`ADDON`、`LEGACY`。`LEGACY` 指没有 `lmili.json` 的旧插件——它在
+26.2 下不会被真正注册，只作为禁用路径上的来源标记。
 
-```
-Thread A -> register(xucy.mili, 1.0.0)
-Thread B -> register(xucy.mili, 2.0.0)
-```
+`PluginTrustLevel`：`UNKNOWN`（默认）、`LOCAL`（本地磁盘未签名）、`VERIFIED`（预留给未来的签名体系）、
+`RESTRICTED`（被运维降级）。信任级别**不会**因为元数据里的声明自动升级。
 
-- 第一个 `xucy.mili@1.0.0` → ACTIVE
-- 第二个 `xucy.mili@2.0.0` → 被拒绝
-- 冲突记录 `PluginIdentityConflict(reason=DUPLICATE_ID, existing, incoming)` 写入 manager
-- 第二个插件进 CONFLICT（V2 §14 明确禁止随机选择、后加载覆盖、让插件自行决定）
+`PermissionLevel`：`NONE` / `READ_ONLY` / `SCHEDULER`（ACTIVE 默认）/ `REGION_PIN`（预留）/
+`ADMIN`（服务端）；`covers()` 做层级包含判断。完整 ACL 是后续阶段的事，当前这一层只是
+「这个插件能不能向调度器提交任务」的门。
 
-**禁止的 API**：`forceReplace`、`replaceIdentity`、`changeOwner`、任何字符串→id 的自动重写。
+## 5. 状态机
 
-## 七、Runtime Context
+两套状态，用途不同：
 
-每个插件拥有一个 `PluginRuntimeContext`，包含：
+`LifecycleState`（引导过程里程碑）：`DISCOVERED → READING → VALIDATING → REGISTERING →
+CONTEXT_BUILDING → ENABLING → ACTIVE`，失败进 `FAILED`，禁用/卸载走 `DISABLING → UNLOADED`。
 
-- `PluginIdentity` —— 我是谁？
-- `SchedulerDomain` —— 我什么时候可以跑？
-- `PermissionContext` —— 我能干什么？
-- `ResourceQuota` —— 我能用多少资源？
-- `LifecycleState` —— 我在哪个加载阶段？
-- `ObservabilityContext` —— 我正在做什么？
+`PluginStatus`（治理状态）：
 
-**插件不能**自行创建或替换 Context。
+| 状态 | running | canSchedule | 说明 |
+| --- | --- | --- | --- |
+| `DISCOVERED` | 否 | 否 | JAR 已发现，元数据未校验 |
+| `LOADING` | 否 | 否 | 校验中（父级/冲突/签名） |
+| `ACTIVE` | 是 | 是 | 完全载入，运行时上下文已挂 |
+| `OBSERVE` | 是 | 是 | 受限模式运行，全程审计 |
+| `CONFLICT` | 否 | 否 | 身份被别的插件占用 |
+| `DISABLED` | 否 | 否 | 运维禁用 |
+| `FAILED` | 否 | 否 | 载入失败，不会运行 |
+| `UNLOADED` | 否 | 否 | 已卸载 |
 
-## 八、并发安全（V2 §11）
+`canSchedule()` 只对 `ACTIVE` / `OBSERVE` 为真；`canBePromoted()` 只对 `OBSERVE` 为真
+（`CONFLICT` 必须先解决冲突才能恢复）。
 
-`if (!contains(id)) register(id);` 这种 check-then-act 模式被 V2 显式禁止。
+> 旧文档里「冲突进 CONFLICT 然后 OBSERVE」的路径仍存在于枚举，但 26.2 的实际行为是：
+> 重复 ID 时**既有条目保留状态**，冲突被记录，新来的插件标记 `CONFLICT`。
 
-`DefaultPluginIdentityManager.register()` 使用 `AtomicReference<Slot>` + per-slot `synchronized`，保证 100 线程并发注册同一个 id 只有一个能成为 ACTIVE。
+## 6. 注册流程（`PluginIdentityBootstrap`）
 
-## 九、Legacy 兼容
+监听 `PluginEnableEvent` / `PluginDisableEvent`（`EventPriority.MONITOR`），并在 `install()` 时
+回放所有已启用插件（幂等）。
 
-没有 `lmili.json` 的传统 Bukkit 插件：
+启用路径：
 
-```
-My_Plugin       → legacy.my-plugin
-CoolPlugin      → legacy.coolplugin
-有非法字符的     → legacy.<sanitized>
-空名            → legacy.unknown-plugin
-```
+1. `seenPluginNames` 去重，重复名字直接跳过。
+2. 优先读 `lmili.json`；读不到 → 构造 `source = "auto-discovery (Bukkit)"` 的 LEGACY 身份。
+3. 门槛校验：`source != "lmili.json"` → `enforceDisable(plugin, "missing lmili.json")`；
+   `delegation != LMILI_REQUIRED` → `enforceDisable(plugin, "non-LMILI_REQUIRED delegation")`。
+4. 注册身份；若返回的 ID/version 与提交的不一致 → 记冲突并返回。
+5. **热重载清理**：若该 PluginId 已有运行时上下文，先 `PluginSchedulerBridge.unloadPlugin(id)` 再建新的。
+6. **先 `setStatus(ACTIVE)`，再用激活后的身份构建上下文**（`PluginRuntimeContext.forIdentity`）。
+   顺序很关键：调度域/配额/权限都由 `identity.status()` 派生并固化，若先用 DISCOVERED 身份建 ctx，
+   插件在 `onEnable` 提交任务会被 `SecurityException: ... in status DISCOVERED cannot submit scheduler tasks` 拒绝。
+7. 双索引：按 Bukkit 名字与按 PluginId 各登记一份。
+8. 若声明了 `"resourcePack": true`，开一条该插件独占的资源包线程通道。
+9. 回放 spark 等早于 bootstrap 注册而暂存的 capture 统计，写回 quota / observability。
 
-统一在 `legacy.*` 命名空间，**不会**冒用正式 LMili 命名空间。类型 `LEGACY`，信任 `UNKNOWN`。
+禁用路径：`DISABLING` → 取消 pending 任务（`PluginSchedulerBridge`）→ `Threading.backend().evictPluginResources`
+（释放 executor/池，防止反复加载无限增长）→ 丢弃待注册的指令项 → 关闭资源包通道 →
+registry 置 `UNLOADED` 并注销 → 移除 Bukkit 名索引。
 
-## 十、Scheduler Owner（V2 §18）
+## 7. 冲突检测
 
-每个任务都携带 `PluginId owner`：
+`DefaultPluginIdentityManager.register()` 在 ID 重复时不会覆盖既有身份，而是记录
+`PluginIdentityConflict`（含 incoming/existing、reason、detectedAt）。`ConflictReason` 给出具体原因。
+`/pld conflicts` 列出全部冲突。
 
-```java
-LMili.bindCurrentOwner(myPlugin.id());
-try {
-    Mili.scheduler().runAt(loc, ctx -> { ... });
-} finally {
-    LMili.clearCurrentOwner();
-}
-```
+已知风险（已修）：同版本热重载时 `register()` 不再用默认 `DISCOVERED` 的新身份覆盖 slot。
+按 `PluginIdentityManager#register` 契约，同 id + 同版本时既有条目原样返回，`status` /
+`trustLevel` 不会被回退；首次注册仍会写入 `getAll()` 的插入序视图。
 
-LMili 内部任务使用 `LMili.SYSTEM_OWNER_ID = "lmili.system"`。
+## 8. 运行时上下文
 
-普通插件禁止伪造其他 Plugin ID 作为 owner——`PermissionContext.requireScheduleSlot()` 会拦截。
+`PluginRuntimeContext` 由身份派生，包含：
 
-## 十一、生命周期（V2 §32）
+- `SchedulerDomain`：优先级、最大并发、是否接受提交（addon 通过 `forAddon(id, parentId)` 继承父域）；
+- `ResourceQuota`：submitted / running / queued / completed / failed / cancelled、平均执行耗时、拒绝计数；
+- `PermissionContext`：权限级别；
+- `ObservabilityContext`：API 请求数、调度请求数、任务创建/失败数、权限拒绝数、同步任务记录。
 
-```
-Discover → READING → VALIDATING → REGISTERING → CONTEXT_BUILDING → ENABLING → ACTIVE
-卸载：   ACTIVE → UNLOADED
-```
-
-## 十二、配置
-
-```toml
-[function.plugin-identity-system]
-enabled = true
-```
-
-## 十三、操作员命令
-
-> 命令根是 `/pluginid`（不是 `/plugins`）。原因是 Paper 的 `PaperPluginsCommand` 已经占用 `/plugins`，我们注册 `/plugins` 会被 Paper 在服务端启动时覆盖。
-
-```
-/pluginid list                    列出所有身份
-/pluginid info <id>               查看详情
-/pluginid conflicts               列出冲突（V2 §23 最低要求）
-/pluginid observe <id>            进入 OBSERVE
-/pluginid enable <id>             恢复 ACTIVE
-/pluginid disable <id>            禁用
-```
-
-权限：`mili.admin.identity`
-
-## 十四、异常类型
-
-| 异常 | 抛出场景 |
-|------|----------|
-| `InvalidPluginIdException` | id 字符串不符合规则 |
-| `InvalidPluginMetadataException` | lmili.json 字段缺失或非法 |
-| `PluginIdentityConflictException` | id 被其他插件占用 |
-| `InvalidAddonParentException` | addon parent 不匹配 |
-
-**禁止** `catch (Exception ignored) {}` 静默吞错。
-
-## 十五、安全原则（V2 §30）
-
-1. ❌ 用插件名作为唯一身份
-2. ❌ 用 JAR 文件名作为唯一身份
-3. ❌ 允许插件覆盖已有 ID
-4. ❌ 插件修改自己的 Identity
-5. ❌ 插件注册其他插件的 ID
-6. ❌ IdentityManager 直接负责所有 Scheduler 逻辑
-7. ❌ 为 ID 系统重写整个 Minecraft Scheduler
-8. ❌ 引入不必要的大型第三方框架
-
-实现层保证：
-
-| 原则 | 体现 |
-|------|------|
-| 1-2 | `PluginId.parse()` 严格校验，JAR 名不参与 |
-| 3 | `register()` 永不覆盖；返回 existing |
-| 4 | `PluginIdentity` 全字段 final；状态用 `withStatus` 产生新对象 |
-| 5 | 注册接口只接受 `PluginIdentity`，由内部调用 |
-| 6 | IdentityManager 只管身份，不接收 scheduler 调用 |
-| 7 | SchedulerDomain 是独立的子系统 |
-| 8 | 仅依赖标准库（无第三方） |
-
-## 十六、性能（V2 §31）
-
-- Plugin ID 查询 O(1) — `ConcurrentHashMap.computeIfAbsent`
-- Identity 对象轻量 — 不含 task 列表、chunk、entity 数据
-- 调度域独立 — addon 共享父域（避免 N 个独立线程池）
-
-## 十七、测试矩阵
-
-按 V2 §33 实现：
-
-| 测试类 | 覆盖点 |
-|--------|--------|
-| `PluginIdTest` | 合法/非法 ID、normalize、parent、child |
-| `LmiliJsonLoaderTest` | 主插件/addon schema、addon 校验、信任陷阱 |
-| `PluginIdentityFallbackTest` | legacy 命名空间、规范化、空名兜底 |
-| `PluginIdentityTest` | 不可变、addon 父子校验、type 校验 |
-| `DefaultPluginIdentityManagerTest` | 注册、冲突、状态切换、并发不崩溃 |
-| `PluginIdentityManagerConcurrencyTest` | **100 线程并发**、冲突启动、并发读写 |
-| `PluginRuntimeContextTest` | 8 状态默认配置、addon 共享父域、配额计数器 |
-
-## 十八、API 速查
-
-```java
-// 顶层入口
-LMili.getPluginIdentityManager()
-LMili.getIdentity(pluginId)
-LMili.getRuntimeContext(pluginId)
-LMili.bindCurrentOwner(pluginId)
-LMili.clearCurrentOwner()
-
-// 命名
-PluginId id = PluginId.parse("xucy.mili");
-Optional<PluginId> parent = id.parentId();
-boolean isChild = id.isChildOf(parent);
-
-// 注册表
-mgr.register(identity)
-mgr.find(id)
-mgr.contains(id)
-mgr.getAll()
-mgr.getStatus(id)
-mgr.setStatus(id, status)
-mgr.getConflicts()
-mgr.getConflicts(id)
-mgr.findByBukkitName(pluginName)
-mgr.unregister(id)
-
-// 上下文
-ctx = PluginRuntimeContext.forIdentity(identity);
-ctx.identity()
-ctx.schedulerDomain()
-ctx.permissionContext()
-ctx.resourceQuota()
-ctx.observability()
-ctx.lifecycleState()
-ctx.requirePermission(SCHEDULER)
-ctx.requireScheduleSlot()
-
-// Legacy 兜底
-PluginIdentity id = PluginIdentityFallback.forBukkit("MyPlugin", "1.0.0");
-PluginId id = PluginIdentityFallback.synthesizeLegacyId("My_Plugin");
-                                                // -> legacy.my-plugin
-```
-
-## 十九、未来扩展
-
-按 V2 §20 / §21 / §22 预留接口：
-
-- ✅ Addon 父子关系（已实现共享域）
-- ✅ PermissionContext 保留结构（未来扩 ACL）
-- ✅ ResourceQuota 保留字段（未来加 CPU 时间、内存预算）
-- ⏳ 签名系统 → `PluginTrustLevel.VERIFIED` 真正可达
-- ⏳ 跨服务器 Registry
-- ⏳ Marketplace
+插件侧通过 `UnifiedSchedulerAPI.currentPluginContext()` / `LMili.getRuntimeContext(PluginId)` 获取。
+
+## 9. `/pluginid`（别名 `/pld`）
+
+权限根 `mili.admin.identity`。子命令：
+
+| 子命令 | 作用 |
+| --- | --- |
+| `list` | 全部身份（ID、状态、版本、类型、来源），并用 Bukkit 真实启用状态校正展示 |
+| `info <id>` | 名称/版本/发布者/类型/父级/状态/信任/来源/注册时间 |
+| `conflicts` | 冲突清单 |
+| `observe <id>` | 切到 `OBSERVE` |
+| `enable <id>` | 恢复到 `ACTIVE`（上下文保留，立即生效） |
+| `disable <id>` | 切到 `DISABLED` 并取消 pending 任务，上下文保留 |
+| `tasks <id>` | 实时 pending 数 + 累计 submitted/completed/failed/cancelled + 调度域 |
+| `status <id>` | 身份 + Bukkit 实际状态 + 生命周期/权限/调度域 + 资源配额 + observability 快照 |
+
+`<id>` 必须是完整双段 ID（Tab 补全也只列完整 ID）；单段输入会被拒绝，或经
+`PluginIdentityAutoDiscovery.resolveOrDiscover` 兜底查找（找不到就以 `DISCOVERED` 自动注册）。
+`status` 在插件走 BukkitScheduler 时会额外提示「计数器只反映 LMili 跟踪的工作」。
+
+## 10. 环境干扰排查
+
+- 空闲时 `/pld status` 的 submitted 也会增长：周期任务自重排会计在插件名下，属正常现象。
+- 若日志出现 `Task #... generated an exception` 但没有堆栈，需复现定位（历史遗留观察项）。
+- `status=ACTIVE` 但插件实际不工作：先确认 `/pld status` 的 `bukkit:` 行是否为 ENABLED。

@@ -186,27 +186,51 @@ public final class OLinearFlusherBridge implements IOStateProbe, FlusherObserver
      */
     private FlushPriority effectivePriority(final OptimizedLinearRegionFile file, final long key) {
         final FlushPriority explicit = this.priorities.get(key);
-        if (explicit != null && explicit != FlushPriority.NORMAL) {
-            return explicit;
-        }
         try {
-            final long lastSynced = file.getLastSynced();
-            final long lastWritten = file.getLastWritten();
-            // 尚未发生过写入 ⇒ 无脏数据，无需延期
-            if (lastWritten <= lastSynced) {
-                return FlushPriority.HIGH;
-            }
-            final long ageMillis = (System.nanoTime() - lastSynced) / 1_000_000L;
-            if (ageMillis >= 60_000L) {
-                return FlushPriority.HIGH;
-            }
-            if (ageMillis >= 15_000L) {
-                return FlushPriority.NORMAL;
-            }
-            return FlushPriority.LOW;
+            // Mili start - perf/testability: 判定抽为纯函数（行为不变），便于边界单测
+            return derivePriorityByAge(file.getLastSynced(), file.getLastWritten(),
+                    System.nanoTime(), explicit);
+            // Mili end
         } catch (Throwable t) {
             return explicit != null ? explicit : FlushPriority.NORMAL;
         }
+    }
+
+    /** 脏龄阈值：≥60s 视为陈旧（HIGH），≥15s 视为 NORMAL，更近则为 LOW。 */
+    static final long AGE_HIGH_MS = 60_000L;
+    static final long AGE_NORMAL_MS = 15_000L;
+
+    /**
+     * 按脏龄推导 flush 优先级（Mili start - perf/testability）。
+     *
+     * <p>显式优先级（非 NORMAL）优先；否则：</p>
+     * <ul>
+     *   <li>无脏数据（{@code lastWritten <= lastSynced}）→ HIGH（无需延期）；</li>
+     *   <li>距上次同步 ≥ 60s → HIGH；</li>
+     *   <li>≥ 15s → NORMAL；</li>
+     *   <li>更近 → LOW（刚写过，IO 紧张时可延后）。</li>
+     * </ul>
+     *
+     * <p>抽为纯函数后运行期行为完全不变。</p>
+     */
+    static FlushPriority derivePriorityByAge(final long lastSynced,
+                                             final long lastWritten,
+                                             final long nowNanos,
+                                             final FlushPriority explicit) {
+        if (explicit != null && explicit != FlushPriority.NORMAL) {
+            return explicit;
+        }
+        if (lastWritten <= lastSynced) {
+            return FlushPriority.HIGH;
+        }
+        final long ageMillis = (nowNanos - lastSynced) / 1_000_000L;
+        if (ageMillis >= AGE_HIGH_MS) {
+            return FlushPriority.HIGH;
+        }
+        if (ageMillis >= AGE_NORMAL_MS) {
+            return FlushPriority.NORMAL;
+        }
+        return FlushPriority.LOW;
     }
 
     /** sync 完成回调（成功/失败都调用；IO worker 线程） */

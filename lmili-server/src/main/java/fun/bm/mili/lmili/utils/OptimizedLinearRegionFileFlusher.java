@@ -139,6 +139,26 @@ public class OptimizedLinearRegionFileFlusher implements Runnable {
         return ioPoolSize();
     }
 
+    /**
+     * 是否应触发一次主文件同步（Mili start - perf/testability）。
+     *
+     * <p>两条触发条件任一满足即同步：</p>
+     * <ul>
+     *   <li><b>空闲超时</b>：距上次写入已至少 {@code flushOfWriteTimeoutMillis}；</li>
+     *   <li><b>最大同步年龄</b>：距上次同步已至少 {@code maxSyncAgeMillis</li>
+     *       —— 连续写入场景下仍定期落盘，限制断电时的数据丢失窗口。</li>
+     * </ul>
+     *
+     * <p>抽为纯函数后运行期行为完全不变，但边界（相等/小于/大于）可被单测精确覆盖。</p>
+     */
+    static boolean shouldSyncNow(final long idleAfterWriteMillis,
+                                 final long sinceLastSyncMillis,
+                                 final long flushOfWriteTimeoutMillis,
+                                 final long maxSyncAgeMillis) {
+        return idleAfterWriteMillis >= flushOfWriteTimeoutMillis
+                || sinceLastSyncMillis >= maxSyncAgeMillis;
+    }
+
     public void shutdown() {
         // Mili start - fix: idempotent + bounded await.
         if (!this.shutdownInitiated.compareAndSet(false, true)) {
@@ -226,8 +246,10 @@ public class OptimizedLinearRegionFileFlusher implements Runnable {
             // even under continuous writes).
             final long timeSinceSync = (currentNanos - lastSyncedNanos) / 1_000_000;
 
-            // if deadline(timeout) reached
-            if (timeElapsed >= this.flushOfWriteTimeoutMs || timeSinceSync >= this.maxSyncAgeMs) {
+            // Mili start - perf/testability: 判定抽为纯函数，运行期行为不变，
+            // 便于对"空闲超时"与"最大同步年龄"两条边界建立单测基线。
+            if (shouldSyncNow(timeElapsed, timeSinceSync,
+                    this.flushOfWriteTimeoutMs, this.maxSyncAgeMs)) {
                 // Mili start - AdaptiveRuntime §5.4 (D-08)：派发前观察者闸门。
                 // onDispatch 返回 false = 本周期跳过派发（延后）；flusher 负责 clearBeingSynced，
                 // 保证下个 checker 周期可重估（数据不丢失）。observer 异常 fail-open（放行）。

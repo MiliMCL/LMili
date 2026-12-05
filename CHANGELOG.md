@@ -1,69 +1,99 @@
 # Changelog
 
-All notable changes to this project will be documented in this file.
+All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### 两种产品身份（核心）
+### 插件身份系统（新增）
 
-- **`chunk-parallel-mode` 模式开关**（`experiment.region_tick_pool`）：`serial` = region 内 tick 语义与 Folia 原版一致（更省线程的 Folia）；`parallel`（默认）= region 内 chunk 切片并行。行为契约见 `docs/FIDELITY_MATRIX.md`。
+- **`lmili.json` 成为硬性准入门槛**：没有该文件的插件在启用时会被强制禁用；`schedulerDelegation` 唯一合法值为 `LMILI_REQUIRED`，声明为其他值同样拒绝加载。历史上"回退到 plugin.yml / BUKKIT_ONLY"的宽松路径已移除。
+- **PluginId**：双段 `publisher.plugin` 形式，插件元数据中必须显式声明，不再是 Bukkit 插件名的别名。
+- **两套状态机**：`PluginStatus`（DISCOVERED → LOADING → ACTIVE，以及 OBSERVE / CONFLICT / DISABLED / FAILED / UNLOADED）与 `LifecycleState`；调度准入只看 `canSchedule()`（ACTIVE 或 OBSERVE）。
+- **运行时上下文**：`PluginRuntimeContext` 由身份派生出 `SchedulerDomain`、`ResourceQuota`、`PermissionContext`、`ObservabilityContext`。注册顺序修正为先把身份推进到 `ACTIVE` 再建上下文，避免 `onEnable` 期间提交任务被 `requireScheduleSlot` 误拒。
+- **热重载**：同一 PluginId 再次启用时先 `PluginSchedulerBridge.unloadPlugin()` 清理旧运行时，再重建上下文；禁用时丢弃待注册命令并释放资源包线程通道。
+- **`/pluginid`（别名 `/pld`）**：`list` / `info` / `conflicts` / `observe` / `enable` / `disable` / `tasks` / `status`，展示状态以 Bukkit 实际启用情况校正 registry 快照。
+- **`resourcePack: true`** 的插件获得专用线程通道，也是 LMili 派发服务端资源包事件的落点。
 
-### P1/P4 统一运行时接入（完成装配）
+### Nexus（服务端—客户端协同通道，新增）
 
-- `UnifiedRuntime` 正式接入主链：新增 `UnifiedRuntimeHolder` 装配点与 `RegionSliceTask`（`RuntimeTask` 切片实现，状态机 + 终态回调）；platform 模式 slices 经 `UnifiedRuntime.submit()` 走 work-stealing worker 池
-- 自适应切片接入每 region 成本预测：`calculateSlicePlan` / `recordSliceExecution` 形成 EWMA 学习闭环（region 销毁时同步清理预测器）
-- P4 指标链接通：`RuntimeMetrics` 实例化并喂入 region tick 计时；经 `RuntimeMetricsAdapter` 暴露 worker 利用率/窃取统计（JMX `fun.bm.mili:type=SchedulerMetrics`）；`MetricsController.wireRuntimeMetrics` 接入控制面面板
-- 长尾 Tick 诊断（§12）上线：`DiagnosticsHolder` 装配 `LongTailTickDiagnostics`（soft=50ms / hard=250ms），慢 tick 结构化事件可查询
-- 修复 `UnifiedRuntime.shutdown()` 的 SLF4J `{:.1f}` 占位符错误（Python 风格格式串，末尾参数永远打不出）
+- 可选的双向通道：协议 `2.2`，频道 `lmili:nexus`，服务端入口 `Nexus.get()` / `NexusApi`。
+- 七个服务：`compute`、`chunk`、`media`、`event`、`notify`、`resourcepack`、`passthrough`。
+- 默认拒绝、能力位双向声明，客户端侧由 Fabric 26.2 Mod（`nexus-client/`）实现；文档见 `docs/nexus/`。
 
-### P2/P3 接入（跨区邮箱 / 冲突检测 / 实体依赖图）
+### 统一调度运行时
 
-- **跨区邮箱**：新增 `RegionMailboxManager`，`RegionMailbox`/`CrossRegionMessage` 接入真实路径 —— `CrossRegionHelper` 的两个溢出点（总队列满、目标 region 队列满）改投邮箱而非直接丢弃，目标 region owner 线程在 tick 边界补投递；同一事件最多补投 2 次（防无限弹跳），邮箱容量上限 1024
-- **冲突检测**：新增 `ConflictDetectorHolder`，喂入真实信号 —— 迟到完成/失败（`RegionTickContext` LATE_GENERATION）、platform tick 超时（`ChunkTickDispatcher`）；被动记录，零行为影响
-- **实体依赖图**：region 内实体按载具→乘客链拓扑排序后 tick（`entity-dependency-order`，默认开，仅同线程顺序重排）；Kahn 环（互相骑乘）兜底回填，不丢实体
-- **Phase 引擎补齐**：`EntitySimulator.dependenciesSatisfied` 从恒真占位改为真实依赖门控（完成阶段记录 + 前置阶段校验）；跨线程 Phase 并行需 Folia 线程注册 + NMS patch，诚实标注边界
+- `chunk-parallel-mode`（`experiment.region_tick_pool`）：`serial` 保持 region 内 tick 语义与 Folia 原版一致；`parallel`（默认）并行切片。契约见 `docs/FIDELITY_MATRIX.md`。
+- `UnifiedRuntime` 正式接入主链：`UnifiedRuntimeHolder` 装配点与 `RegionSliceTask`（状态机 + 终态回调）；platform 模式切片经 `UnifiedRuntime.submit()` 走 work-stealing worker 池。
+- 自适应切片：`calculateSlicePlan` / `recordSliceExecution` 形成 EWMA 学习闭环，region 销毁时同步清理预测器。
+- P4 指标链接通：`RuntimeMetrics` 喂入 region tick 计时，经 `RuntimeMetricsAdapter` 暴露 worker 利用率/窃取统计；控制面面板接入。
+- 长尾 Tick 诊断：`LongTailTickDiagnostics`（soft=50ms / hard=250ms），慢 tick 事件结构化可查。
+
+### 跨区邮箱 / 冲突检测 / 实体依赖图
+
+- **跨区邮箱**：`RegionMailboxManager`、`RegionMailbox`、`CrossRegionMessage` 接入真实溢出点（总队列满、目标 region 队列满），目标 region owner 线程在 tick 边界补投递，同一事件最多补投 2 次，容量上限 1024。
+- **冲突检测**：`ConflictDetectorHolder` 喂入迟到完成/失败与 platform tick 超时信号，被动记录、零行为影响。
+- **实体依赖图**：region 内实体按载具→乘客链拓扑排序后 tick（`entity-dependency-order`，默认开）；Kahn 环兜底回填不丢实体。
+- **Phase 引擎**：`EntitySimulator.dependenciesSatisfied` 从恒真占位改为真实依赖门控。
 
 ### Tick barrier 正确性
 
-- 修复 `RegionTickWorker` / `ChunkTickDispatcher` 的 **double-arrive**：`catch(failSlice)` 后 `finally` 再 `arriveSlice` 会使同一 generation 被登记两次，barrier 在 slice 仍在执行时提前放行（下一 tick 与上一轮并发写 chunk）
-- region 内并行丢弃 slice 时登记 barrier 到达（`RegionTickWorker.submit`），消除 4s 超时停顿；worker 关闭/退出时 drain 残留 slice；`submit` 增加关闭守卫
-- 新增可观测计数：`slicesDropped`（溢出丢弃）/ `slicesAbandoned`（关闭放弃）
+- 修复 `RegionTickWorker` / `ChunkTickDispatcher` 的 **double-arrive**：`catch(failSlice)` 后 `finally` 再 `arriveSlice` 会让同一 generation 登记两次，barrier 提前放行导致下一 tick 与上一轮并发写 chunk。
+- region 内并行丢弃 slice 时登记 barrier 到达；worker 关闭时 drain 残留 slice，`submit` 增加关闭守卫。
+- 新增计数 `slicesDropped` / `slicesAbandoned`。
+
+### 空世界剥离（Empty World Stripper）
+
+- **问题背景**：多世界插件（典型：Multiverse）下玩家用传送门或 `/mv` 离开 A 世界后，A 世界里残留的实体、区块和方块实体仍每刻参与全局 tick，把整体 TPS 拖垮。
+- **判据是「整个世界零玩家」**，不是单个 region：只有 `ServerLevel.players()` 完全为空才可能剥离；任何时刻有玩家立刻恢复完整 tick，避免误伤玩家所在的世界。
+- **两种模式**（`experiment.empty_world_stripper.mode`）：`skip` 完全跳过该世界的动态 tick；`throttle` 按 `throttle-interval-ticks` 周期性放行一次完整 tick，兼顾远处世界的慢速演化。
+- **宽限期**：最后一次有玩家的时刻起 `grace-period-seconds` 内不剥离，防止玩家在两个世界之间来回传送时反复切换造成抖动。
+- **三处 tick 门控**：在 `ServerLevel.mili$tickRegion`（并行调度路径）与 `ServerLevel#tick` 的串行兜底路径中分别门控区块随机 tick、实体 tick（含 `ActivationRange`）、方块实体 tick，保证 `chunk-parallel-mode=serial` 或 dispatcher 未就绪时剥离依然生效；Kaiiju 实体节流的 `start/finish` 成对跳过，避免用过期计数推进节流窗口。时间/天气/world border/raids/计划刻等世界维护逻辑保持原样，不因剥离而跳变。
+- **默认关闭**：`experiment.empty_world_stripper.enabled = false`，开启需显式配置；配置路径与说明由既有配置系统自动发现并写入 `lmili_config.toml`。
+- **可观测**：`/mili perf` 在开启时额外输出 `empty_world_stripper` 面板，含被剥离世界名单与累计跳过的三类 tick 次数；`RegionTickDispatcher.getStats()` 同步暴露。
 
 ### 调度器 API
 
-- `scheduleDelayed`（region 区域调度）延迟到期后才提交任务，并返回**可取消句柄**（`DelayedRegionSubmission`，两阶段取消）
-- `PluginSchedulerImpl.schedule(Callable, delay, unit)` 走真实延迟路径（此前 delay 被忽略、立即执行）
-- 周期任务 `active` 计数改为 per-handle 释放（此前实例字段共享，仅第一次 cancel 生效）
-- `VirtualThreadPool` 新增 `schedule(Callable, delay, unit)` 与 `isShutdown()`
+- `scheduleDelayed`（region 区域调度）延迟到期后才提交任务，返回两阶段取消句柄 `DelayedRegionSubmission`。
+- `PluginSchedulerImpl.schedule(Callable, delay, unit)` 走真实延迟路径（此前 delay 被忽略、立即执行）。
+- 周期任务 `active` 计数改为 per-handle 释放（此前实例字段共享，仅第一次 cancel 生效）。
+- `VirtualThreadPool` 新增 `schedule(Callable, delay, unit)` 与 `isShutdown()`。
+
+### 兼容桥
+
+- `BukkitSchedulerBridge` 接管 Folia 下抛 `UnsupportedOperationException` 的 `CraftScheduler.handle`：同步调用转交全局 tick 线程，异步调用转交 worker。
+- 公共调度器在 `RegionizedServer.init()`（POSTWORLD 插件启用前）注册，早于该点的 `Mili.scheduler()` 为 no-op。
 
 ### 村民优化
 
-- 修复补货单位错误：配置为毫秒却按游戏刻比较（默认 540000 被当作 7.5 小时）；换算为刻并加下限保护
-- 间隔计时改用单调 `getGameTime()`（新增 PDC 键 `mili_last_restock_tick`），不再受 `/time set`、`advance_time=false`、睡眠跳时影响；跨天判定保留世界时钟
+- 修复补货单位错误：配置为毫秒却按游戏刻比较（默认 540000 被当作 7.5 小时）。
+- 间隔计时改用单调 `getGameTime()`（新增 PDC 键 `mili_last_restock_tick`），不再受 `/time set`、睡眠跳时影响。
 
 ### 配置系统
 
-- 修复 `beforeFinalLoad` 按 `@ConfigInfo` 字段数重复注册（每模块执行 N 次）的问题，改为模块级注册一次；`finalizeLoadConfig` 释放 `pendingBeforeFinalLoad`
-- 修复 `/milibar toggle` 非 UUID 输入的未捕获异常与重复提示
+- `@ConfigInfo` 新增 `range()` 与 `choices()`：越界或不在候选集合内的值在加载期被改回默认值并记一条诊断。
+- 首次启动导出 `lmili_global_config.example.toml`，按模块列出全部键、默认值与中文说明，仅在文件不存在时生成。
+- 不支持热重载的字段以 `@HotReloadUnsupported` 标注：热重载只改磁盘文件，运行值维持到下次重启。
+- 修复 `beforeFinalLoad` 按字段数重复注册的问题，改为模块级注册一次。
+- 修复 `/bar <tps|memory|region> toggle` 非 UUID 输入的未捕获异常与重复提示。
 
-### 文档与工具
+### 文档
 
-- 新增 `docs/FIDELITY_MATRIX.md`（保真契约矩阵）与 `docs/BENCHMARK_METHODOLOGY.md`（基准测试方法论）
-- 新增 `scripts/benchmark.py` 基准驱动（三变体编排 / 日志采样 / CSV+JSON 汇总）
-- README 与实际对齐：补丁数（merged-v3 实为 30）、移除不存在的 `use-new-scheduler` 灰度开关描述、P0–P4 各层接入状态如实标注
+- README（中/英）、`docs/` 核心对外文档、`SKILL.md`、`CODEBUDDY.md` 整批重写，以当前代码为唯一依据：模块名、Gradle 任务名、补丁数量、调度 API、身份门槛、命令字面量（含 `/lmiliconfig`）均与代码对齐。
+- 补丁数量以实测为准：Minecraft 侧 `minecraft-patches/merged-v3/` 32 个 + `sources/` 5 个 file patch，Paper 侧 `paper-patches/merged-v3/` 顶层 7 个 + `features/` 6 个，Folia 侧为空。
+- 新增 `docs/FIDELITY_MATRIX.md`（保真契约矩阵）、`docs/BENCHMARK_METHODOLOGY.md`（基准测试方法论），以及 `docs/UNIFIED_SCHEDULER_API.md`、`docs/Plugin-Identity-System-zh.md`、`docs/PATCH_MAINTENANCE_GUIDE.md`、`docs/PROJECT_SUMMARY_AND_POSITIONING.md`、`docs/WIKI.md`。
 
 ## [26.2-R0.1] - 2026-08-20
 
 ### 第一个正式版本发布 🎉
 
-Mili 是基于 Paper → Folia fork 链的 Minecraft 服务端核心，专注于在 Folia 区域多线程调度模型之上提供稳定性修复、bug 修复、通用性能优化以及更多 API。
+LMili 是基于 Paper → Folia fork 链的 Minecraft 26.2 服务端核心，专注于在 Folia 区域多线程调度模型之上提供稳定性修复、bug 修复、通用性能优化以及更多 API。
 
 ### 核心架构
 
-- **RegionTickPool 调度增强**: 将 Folia "每区域独占一线程" 的模型替换为共享 worker 池 + 优先级调度，显著减少大量空闲 region 时的 CPU 占用
+- **RegionTickPool 调度增强**：将 Folia "每区域独占一线程" 的模型替换为共享 worker 池 + 优先级调度，显著减少大量空闲 region 时的 CPU 占用
   - Virtual Thread 后端：基于 JDK 25 虚拟线程，以同步风格编写异步逻辑
   - DAG 并行调度：非阻塞回调驱动，稀疏冲突图替代 O(n²) 矩阵
   - Work-Stealing 负载均衡：全局工作窃取，自动平衡各 region 负载
@@ -73,13 +103,13 @@ Mili 是基于 Paper → Folia fork 链的 Minecraft 服务端核心，专注于
 
 ### Folia 稳定性修复
 
-- **Region Balancer**: 共享线程池 + 优先级队列替代 Folia 每区域独占线程，动态负载均衡
-- **Region Load Monitor**: 无锁滑动窗口统计区域 tick 耗时
-- **Adaptive TPS Manager**: 根据实时负载动态调整 TPS
-- **Cross-Region Helper**: 类型化跨区事件队列（实体伤害、方块通知等）
-- **RegionTaskIdRegistry**: 全局 UUID 注册中心，防止跨区块任务 ID 碰撞导致崩溃
-- **全局实体计数器**: 按区域聚合 mob 数量，避免 O(entities) 扫描
-- **线程安全加固**: 全局 `catch(Exception)` → `catch(Throwable)` 修复，防止 OOM/StackOverflow 等 Error 导致调度器线程静默死亡
+- **Region Balancer**：共享线程池 + 优先级队列替代 Folia 每区域独占线程，动态负载均衡
+- **Region Load Monitor**：无锁滑动窗口统计区域 tick 耗时
+- **Adaptive TPS Manager**：根据实时负载动态调整 TPS
+- **Cross-Region Helper**：类型化跨区事件队列（实体伤害、方块通知等）
+- **RegionTaskIdRegistry**：全局 UUID 注册中心，防止跨区块任务 ID 碰撞导致崩溃
+- **全局实体计数器**：按区域聚合 mob 数量，避免 O(entities) 扫描
+- **线程安全加固**：全局 `catch(Exception)` → `catch(Throwable)`，防止 OOM/StackOverflow 等 Error 导致调度器线程静默死亡
 
 ### Bug 修复
 
@@ -105,25 +135,24 @@ Mili 是基于 Paper → Folia fork 链的 Minecraft 服务端核心，专注于
 
 ### API 扩展
 
-- **Mili 调度器 API**: 挂起式调度器（Mili、Scheduler、EntityScheduler、EntityTaskContext），支持 awaitCrossRegion 跨区挂起
-- **Tick Regions API**: 查询/操作 tick 区域的 API（ThreadedRegionizer、ThreadedRegion、TickRegionData、RegionStats）
-- **ReplayMod 摄影师**: 创建 ReplayMod 摄影师实体进行录像
-- **Bytebuf API**: 面向插件的自定义数据包读写 API
-- **数据包事件**: PacketInEvent / PacketOutEvent 监听数据包收发
-- **实体传送异步事件**: EntityTeleportAsyncEvent、PreEntityPortalEvent、PostEntityPortalEvent
-- **传送门事件**: PortalLocateEvent、EndPlatformCreateEvent
-- **玩家事件**: PostPlayerRespawnEvent、PlayerOperationLimitEvent
-- **Waypoint API**: 实体路径点追踪与恢复 API
+- **Mili 调度器 API**：挂起式调度器（Mili、Scheduler、EntityScheduler、EntityTaskContext），支持 awaitCrossRegion 跨区挂起
+- **Tick Regions API**：查询/操作 tick 区域的 API（ThreadedRegionizer、ThreadedRegion、TickRegionData、RegionStats）
+- **ReplayMod 摄影师**：创建 ReplayMod 摄影师实体进行录像
+- **Bytebuf API**：面向插件的自定义数据包读写 API
+- **数据包事件**：PacketInEvent / PacketOutEvent 监听数据包收发
+- **实体传送异步事件**：EntityTeleportAsyncEvent、PreEntityPortalEvent、PostEntityPortalEvent
+- **传送门事件**：PortalLocateEvent、EndPlatformCreateEvent
+- **玩家事件**：PostPlayerRespawnEvent、PlayerOperationLimitEvent
+- **Waypoint API**：实体路径点追踪与恢复 API
 
 ### 配置系统
 
 - TOML 配置文件（纯 Java night-config 解析实现）
-- 50+ 配置模块，分为 function / experiment / optimizations / fixes / misc 五大类别
-- 运行时可通过 /lmiconfig 命令动态修改配置
+- 配置模块按类别分组（function / experiment / optimizations / fixes / misc / region_tick_pool 等）；每个模块注册自己的 `<模块名>config` 命令（主配置即 `/lmiliconfig`）
 
 ### Maven 发布
 
-API 坐标：`io.github.xucy10:lmili-api:26.2-R0.1`
+API 坐标：`io.github.xucy10:lmili-api`
 
 ```kotlin
 repositories {
@@ -131,7 +160,7 @@ repositories {
 }
 
 dependencies {
-    compileOnly("io.github.xucy10:lmili-api:26.2-R0.1")
+    compileOnly("io.github.xucy10:lmili-api")
 }
 ```
 

@@ -220,6 +220,14 @@ try (CoordinatorSubscription sub = hub.subscribe(
 }
 ```
 
+**注册自己的组件（Mili start - fix）**：`register` 此前只供服务端装配；现在插件可经
+`MiliCoordinator.registerPluginComponent(owner, component)` 把自己的子系统纳入统一生命周期。
+实际组件 id 会被命名空间化为 `plugin.<owner>.<id>`；属主必须已注册且当前状态允许调度，
+否则抛 `SecurityException`；同 id 重复注册抛 `IllegalStateException`。若注册时协调器已启动，
+组件会立即启动（依赖/能力校验与内部组件一致，失败只标记该组件 FAILED）；插件卸载时由
+`PluginSchedulerBridge.unloadPlugin` 统一调用 `unregisterPluginComponents(owner)` 停止并注销。
+能力名建议同样带 `plugin.<id>.` 前缀，避免与公共能力冲突。
+
 **保证**：
 - 订阅回调**同步**执行于发布线程；抛异常被隔离，不影响其它订阅者；
 - 协调器未装配时 `LMili.coordinator()` 返回 `null`（插件须空值检查）。

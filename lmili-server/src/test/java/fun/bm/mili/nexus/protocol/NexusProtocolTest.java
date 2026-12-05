@@ -78,7 +78,12 @@ class NexusProtocolTest {
         assertEquals(1, onlyCompute.toServiceMask());
         assertEquals(2, CapabilitySet.of(CapabilitySet.CHUNK_INTELLIGENCE).toServiceMask());
         assertEquals(4, CapabilitySet.of(CapabilitySet.MEDIA).toServiceMask());
-        assertEquals(7, all.toServiceMask());
+        // bit3..bit6 = event / notify / resource_pack / passthrough
+        assertEquals(8, CapabilitySet.of(CapabilitySet.EVENT).toServiceMask());
+        assertEquals(16, CapabilitySet.of(CapabilitySet.NOTIFY).toServiceMask());
+        assertEquals(32, CapabilitySet.of(CapabilitySet.RESOURCE_PACK).toServiceMask());
+        assertEquals(64, CapabilitySet.of(CapabilitySet.PASSTHROUGH).toServiceMask());
+        assertEquals(0x7F, all.toServiceMask());
     }
 
     @Test
@@ -92,8 +97,22 @@ class NexusProtocolTest {
 
     @Test
     void capabilityTokensUseLowerCaseNames() {
-        assertEquals(java.util.Set.of("compute", "chunk_intelligence", "media", "fragmentation"),
+        assertEquals(java.util.Set.of("compute", "chunk_intelligence", "media", "fragmentation",
+                        "event", "notify", "resource_pack", "passthrough"),
                 CapabilitySet.all().toTokenSet());
+    }
+
+    @Test
+    void allDefinedCapabilitiesAreExposed() {
+        final CapabilitySet all = CapabilitySet.all();
+        assertTrue(all.hasEvent());
+        assertTrue(all.hasNotify());
+        assertTrue(all.hasResourcePack());
+        assertTrue(all.hasPassthrough());
+        assertEquals(1L << 4, CapabilitySet.EVENT);
+        assertEquals(1L << 5, CapabilitySet.NOTIFY);
+        assertEquals(1L << 6, CapabilitySet.RESOURCE_PACK);
+        assertEquals(1L << 7, CapabilitySet.PASSTHROUGH);
     }
 
     @Test

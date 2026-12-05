@@ -1,154 +1,117 @@
-# Mili 补丁维护指南
+# LMili 补丁维护指南
 
-## 概述
+本文描述当前仓库的补丁体系与真实维护流程。**本仓库的改动不能只靠主仓库提交生效**——
+`paper-server/`、`folia-server/`、`paper-api/` 都是 paperweight 生成的独立 git 仓库，且被 `.gitignore`
+忽略（`/paper-server`、`/folia-server`、`/paper-api`、`/lmili-server/build.gradle.kts`），
+必须导出成补丁文件才会进入版本控制。
 
-本文档描述了 Mili 项目的补丁管理系统，以及如何维护这些补丁以适应上游（Paper/Folia）的版本更新。
+## 1. 上游基线
 
-## 补丁结构
-
-### 目录布局
+构建从 PaperMC/Folia 拉取源码，基线 commit 记录在 `gradle.properties`：
 
 ```
-lmili-server/
-├── minecraft-patches/
-│   ├── features/              # 原始补丁（参考用，不再直接使用）
-│   └── merged-v3/             # 合并后的补丁（构建使用）
-│       ├── 01-rebrand-consolidated.patch
-│       ├── 02-config-system-consolidated.patch
-│       ├── 03-entity-optimizations-consolidated.patch
-│       ├── 04-chunk-region-consolidated.patch
-│       └── 06-misc-consolidated.patch
-├── paper-patches/
-│   ├── features/              # 原始补丁
-│   └── merged-v3/             # 合并后的补丁
-│       ├── 01-rebrand-consolidated.patch
-│       ├── 02-config-system-consolidated.patch
-│       ├── 03-entity-optimizations-consolidated.patch
-│       ├── 04-chunk-region-consolidated.patch
-│       └── 06-misc-consolidated.patch
-└── lophine-patches/
-    └── features/
-        └── 0001-Rebrand-to-Mili.patch  # 独立补丁，不合并
-
-lmili-api/
-└── paper-patches/
-    ├── features/              # 原始补丁
-    └── merged-v3/             # 合并后的补丁
-        ├── 01-rebrand-consolidated.patch
-        ├── 03-entity-optimizations-consolidated.patch
-        ├── 04-chunk-region-consolidated.patch
-        └── 06-misc-consolidated.patch
+foliaRef=57f643f10e0a9d01024773232d38ae666067d593
 ```
 
-### 功能域说明
+`settings.gradle.kts` 用 `paperweight.upstreams.register("folia") = github("PaperMC", "Folia")`，
+并引入 `moe.luminolmc.hyacinthusweight.patcher` / `hyacinthusweight.core`（版本见 `weightVersion`）。
+paperclip 侧是 `hyacinthusclip`（版本见 `clipVersion`）。
 
-| 补丁文件 | 功能域 | 说明 |
-|---------|--------|------|
-| `01-rebrand-consolidated.patch` | 品牌重命名 | Luminol → Mili 的品牌替换、包名修改 |
-| `02-config-system-consolidated.patch` | 配置系统 | 所有 `fun.bm.mili.lmili.config` 相关的配置选项 |
-| `03-entity-optimizations-consolidated.patch` | 实体优化 | 实体 tick、AI、移动、生成等优化 |
-| `04-chunk-region-consolidated.patch` | 区块与区域 | 区块加载、区域调度、网络优化 |
-| `05-fixes-consolidated.patch` | 编译修复 | 编译错误修复、API 迁移 |
-| `06-misc-consolidated.patch` | 杂项 | 不属于以上分类的其他修改 |
+## 2. 目录与数量（实测）
 
-## 工作流程
+| 位置 | 内容 | 是否参与构建 |
+| --- | --- | --- |
+| `lmili-server/minecraft-patches/merged-v3/` | 32 个合并补丁（01–06 consolidated + 07–34 定向修复，缺 05/16） | 是 |
+| `lmili-server/minecraft-patches/sources/` | 5 个 file patch（`LMiliWatchdogThread` + `scheduler/LMili{Async,GlobalRegion,Region}Scheduler`、`LMiliRepeatingSchedule`） | 是 |
+| `lmili-server/minecraft-patches/features/`、`resources/` | 空 | 否 |
+| `lmili-server/paper-patches/merged-v3/` | 顶层 7 个（01/02/03/04/06 + `95-remove-folia-supported-check` + `99-wire-lmili-schedulers`） | 是 |
+| `lmili-server/paper-patches/merged-v3/features/` | 6 个（95–100） | 是 |
+| `lmili-server/folia-patches/{features,files}/` | 均为空（folia-server 仅有 1 个 file-patch 提交留在生成仓库历史里） | 否 |
+| `lmili-api/paper-patches/merged-v3/` | 4 个（01/03/04/06） | 是 |
+| `lmili-api/paper-patches/features/` | 4 个同名副本 | 是 |
+| `lmili-api/paper-patches/features-original/` | 11 个原始补丁 | **仅存档** |
 
-### 日常开发
+要点：
 
-1. **修改源码**：在 `lmili-server/src/minecraft/java/` 下修改生成源码
-2. **提交修改**：`git commit -m "描述"`
-3. **重建补丁**：`./gradlew :mili-server:rebuildAllServerPatches`
-4. **提交补丁**：将重新生成的补丁文件提交到 `merged-v3/` 目录
+- **没有** `paper-patches/features/` 这种原始目录，也没有 `lophine-patches/`；特征补丁都在 `merged-v3/features/`。
+- `scripts/merge_patches_v3.py` 是当前口径（跨补丁行号依赖 + 每个文件只出现在一个补丁）；
+  `merge_patches.py` / `merge_patches_v2.py` 是历史版本。
+- `lmili-server/src/minecraft/java/` 是**已提交的编译输入**（13,882 个受管文件），不是生成物；
+  CI 会 `git checkout HEAD -- lmili-server/src/minecraft/` 还原它。
 
-### 添加新功能/配置
+## 3. 导出流程
 
-1. 确定功能所属的功能域
-2. 在 `src/minecraft/java/` 中修改对应文件
-3. 运行重建补丁命令
-4. 补丁会自动更新到对应的 `merged-v3/` 文件中
-
-### 上游版本升级
-
-当 Paper/Folia 发布新版本时：
-
-1. **更新 `foliaRef`**：修改 `gradle.properties` 中的 `foliaRef` 值为新的 commit hash
-2. **清理缓存**：`./gradlew clean`
-3. **重新应用补丁**：`./gradlew applyAllPatches --no-configuration-cache --no-build-cache`
-4. **解决冲突**：
-   - 如果补丁应用失败，会显示冲突文件
-   - 手动编辑冲突文件，保留 Mili 的修改
-   - 使用 `git add` 标记冲突已解决
-5. **验证编译**：`./gradlew :mili-server:compileJava`
-6. **重建补丁**：`./gradlew :mili-server:rebuildAllServerPatches`
-7. **提交更新**：将更新后的补丁文件提交
-
-### 冲突解决策略
-
-当补丁无法自动应用时：
-
-1. **优先保留 Mili 的修改**：Mili 的核心功能（配置系统、优化）必须保留
-2. **检查上游是否已包含**：有些优化可能已被上游采纳，可以移除
-3. **调整行号**：如果只是行号偏移，手动调整即可
-4. **重构修改**：如果上游改动较大，可能需要重构 Mili 的修改方式
-
-## 补丁合并脚本
-
-### 重新合并补丁
-
-如果需要重新合并补丁（例如添加了大量新补丁后）：
+以改 Paper 侧代码为例：
 
 ```bash
-# 合并 minecraft-patches
-python scripts/merge_patches_v3.py \
-    lmili-server/minecraft-patches/features \
-    lmili-server/minecraft-patches/merged-v3
+# 1) 在生成仓库里改代码（例如 paper-server/）
+cd paper-server
+git status                     # 确认改动在这个子仓库里
 
-# 合并 paper-patches
-python scripts/merge_patches_v3.py \
-    lmili-server/paper-patches/features \
-    lmili-server/paper-patches/merged-v3
+# 2) 在该子仓库本地 commit（必须！rebuild 任务依赖子仓库的提交历史）
+git add -A && git commit -m "lmili: 你的改动说明"
 
-# 合并 lmili-api patches
-python scripts/merge_patches_v3.py \
-    lmili-api/paper-patches/features \
-    lmili-api/paper-patches/merged-v3
+# 3) 导出补丁
+./gradlew :lmili-server:rebuildPaperServerFeaturePatches      # 只重建 feature 补丁
+#   :lmili-server:rebuildPaperServerFilePatches                # 只重建 file 补丁
+#   :lmili-server:rebuildPaperServerPatches                    # 两者都重建
+#   :lmili-server:rebuildAllServerPatches                      # 全部
+#   Minecraft 侧：:lmili-server:rebuildMinecraftFeaturePatches / ...FilePatches / ...SourcePatches / ...ResourcePatches
+
+# 4) 检查生成的 .patch，然后在主仓库提交补丁文件
 ```
 
-### 脚本参数
+不先 commit 就 rebuild，会因为 stash/checkout 机制导出 0 个补丁。改名或删除补丁后**不要重复跑同一条 rebuild**
+（重建过程会重写目标目录，可能把刚生成的补丁删掉）；必要时先备份。
 
-- `<patch_directory>`：原始补丁目录（`features/`）
-- `[output_directory]`：合并后补丁输出目录（默认为 `../merged-v3`）
+常用构建/运行任务（`./gradlew :lmili-server:tasks --all` 可核对）：
 
-## 最佳实践
+| 用途 | 任务 |
+| --- | --- |
+| paperclip 产物 | `:lmili-server:createPaperclipJar`（finalizedBy `embedServerInPaperclip`） |
+| 启动 | `:lmili-server:runServer` / `runDevServer` / `runPaperclip` / `runBundler` |
+| 测试 | `:lmili-server:test`（`**/*Test`+`**/*TestSuite`，`forkEvery=1`，排除 `Slow`） |
+| 补丁应用 | 根 `applyAllPatches`；server 侧 `applyAllServerPatches` / `applyMinecraftPatches` / `applyPaperServerPatches` / `applyFoliaServerPatches` |
+| 补丁重建 | 见上表 + `rebuildAllServerPatches` |
 
-1. **保持补丁整洁**：每个修改应该有清晰的注释标记（`// Mili start` / `// Mili end`）
-2. **避免过度修改**：只修改必要的代码，减少冲突概率
-3. **及时更新**：上游发布新版本后尽快更新，避免积压
-4. **测试验证**：每次补丁更新后运行完整测试套件
-5. **文档记录**：重要的架构决策记录在 CODEBUDDY.md 中
+注意：根项目**不存在** `rebuildPatches` 这个任务，CI 脚本里的提法是误导。
 
-## 常见问题
+## 4. 标记规范
 
-### Q: 补丁应用失败怎么办？
+自有改动用注释包裹，便于与上游区分：
 
-A: 运行 `./gradlew applyAllPatches` 时会显示失败的具体文件和原因。常见原因：
-- 行号偏移：手动调整或使用 `git apply --3way` 自动合并
-- 上下文不匹配：检查上游是否修改了相同区域
-- 文件已删除：上游可能重构了代码结构
+```java
+// Mili start - fix: 说明
+... 你的代码 ...
+// Mili end
+```
 
-### Q: 如何判断某个优化是否已被上游包含？
+构建脚本里也使用同一约定（可见 `lmili-server/build.gradle.kts` 的 `// LMili start - ...` / `// LMili end`）。
+上游遗留标记（`// Luminol - ...`、`// Leaves start/end`、`// Pufferfish start/end`）保留原样。
 
-A: 对比上游源码和 Mili 的修改。如果上游已实现相同功能，可以移除 Mili 的补丁。
+## 5. 上游升级步骤
 
-### Q: 合并补丁后如何验证正确性？
+1. 更新 `gradle.properties` 的 `foliaRef` 到新基线 commit。
+2. 清理生成仓库并重新 apply：根 `./gradlew applyAllPatches`（= `applyFoliaPatches` + `applyAllServerPatches`）。
+3. 逐个处理冲突：冲突时**优先保留 LMili 自有修改**（尤其调度接线、身份引导、配置系统），再补回上游新行为。
+4. 核对关键补丁是否仍然必要：例如 `99-wire-lmili-schedulers`、`95-remove-folia-supported-check`、
+   `34-ensure-region-scheduler-before-postworld`（启动顺序，最容易被上游同步覆盖）。
+5. 全量重建补丁并 diff 检查：`./gradlew :lmili-server:rebuildAllServerPatches`。
+6. 编译验证：`./gradlew :lmili-server:compileJava`；低配机加
+   `--offline --no-daemon -Dorg.gradle.jvmargs="-Xmx1400m -XX:+UseG1GC"`。
+7. 跑测试与实服：`:lmili-server:test`；起服确认 `[LMili][PluginID] Registered ...` 与
+   `/pld list`、`/bar tps` 正常。
 
-A:
-1. 在干净源码上应用合并补丁：`git apply 01-rebrand-consolidated.patch` 等
-2. 编译验证：`./gradlew :mili-server:compileJava`
-3. 运行测试：`./gradlew :mili-server:test`
+## 6. 检查脚本
 
-### Q: 如何回滚到原始补丁？
+- `scripts/check_java_structure.py`：免 JVM 的括号/方法结构检查。
+- `scripts/check_java_symbols.py`：包名↔目录一致性、import 可解析性、改名残留、同源根重名类。
+- `scripts/inject_kotlin.py`：强制 Kotlin 版本（当前 2.3.21）。
+- `scripts/SetENV.sh`：CI 发布环境变量。
 
-A: 原始补丁保留在 `features/` 目录中。如需回滚：
-1. 将 `features/` 目录复制回 `merged-v3/`
-2. 重新命名以匹配构建系统期望的格式
+## 7. 常见错误
+
+- **改了 `paper-server/` 但主仓库没变化**：生成仓库被 gitignore，必须导出补丁。
+- **rebuild 输出 0 个补丁**：忘了在子仓库 commit。
+- **`Unknown toolchains`/`release 25` 报错**：JDK 不是 25；本机可用 `~/.gradle/jdks/temurin-25/jdk-25.0.5.1+2`。
+- **编译报 `NoClassDefFoundError` 类在 `fun.bm.mili.api` 下**：引用了 Central 精简版 API，改用最新 release 或本地完整版。

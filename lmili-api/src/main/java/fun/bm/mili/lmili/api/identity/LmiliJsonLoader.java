@@ -127,6 +127,9 @@ public final class LmiliJsonLoader {
         }
 
         final List<String> deps = obj.stringList("dependencies");
+        // Mili start - fix: 解析细粒度权限声明（"permissions": ["action", ...]）
+        final List<String> permissions = obj.stringList("permissions");
+        // Mili end
         final String trustStr = obj.string("trust");
         PluginTrustLevel trust = PluginTrustLevel.UNKNOWN;
         if (trustStr != null) {
@@ -150,7 +153,9 @@ public final class LmiliJsonLoader {
         // Mili end
 
         return new Loaded(id, name, version, publisher, type, parent,
-                deps == null ? List.of() : List.copyOf(deps), trust, delegation, resourcePack);
+                deps == null ? List.of() : List.copyOf(deps),
+                permissions == null ? List.of() : List.copyOf(permissions),
+                trust, delegation, resourcePack);
     }
 
     /** Lenient variant: returns {@code null} instead of throwing. */
@@ -172,6 +177,8 @@ public final class LmiliJsonLoader {
         private final PluginType type;
         private final Optional<PluginId> parent;
         private final List<String> dependencies;
+        // Mili start - fix: lmili.json 声明的细粒度权限动作列表
+        private final List<String> permissions;
         private final PluginTrustLevel trust;
         private final SchedulerDelegation delegation;
         private final boolean resourcePack;
@@ -181,11 +188,12 @@ public final class LmiliJsonLoader {
                @NotNull final String version,
                @NotNull final String publisher,
                @NotNull final PluginType type,
-               @NotNull final Optional<PluginId> parent,
-               @NotNull final List<String> dependencies,
-               @NotNull final PluginTrustLevel trust,
-               @NotNull final SchedulerDelegation delegation,
-               final boolean resourcePack) {
+        @NotNull final Optional<PluginId> parent,
+        @NotNull final List<String> dependencies,
+        @NotNull final List<String> permissions,
+        @NotNull final PluginTrustLevel trust,
+        @NotNull final SchedulerDelegation delegation,
+        final boolean resourcePack) {
             this.id = id;
             this.name = name;
             this.version = version;
@@ -193,6 +201,7 @@ public final class LmiliJsonLoader {
             this.type = type;
             this.parent = parent;
             this.dependencies = dependencies;
+            this.permissions = permissions;
             this.trust = trust;
             this.delegation = delegation;
             this.resourcePack = resourcePack;
@@ -205,6 +214,9 @@ public final class LmiliJsonLoader {
         @NotNull public PluginType type() { return type; }
         @NotNull public Optional<PluginId> parentId() { return parent; }
         @NotNull public List<String> dependencies() { return dependencies; }
+        /** Mili start - fix: 已声明的细粒度权限动作列表（未声明为空表）。 */
+        @NotNull public List<String> permissions() { return permissions; }
+        // Mili end
         @NotNull public PluginTrustLevel trust() { return trust; }
         /** §C LMili Required: 调度委托策略（默认 LMILI_REQUIRED） */
         @NotNull public SchedulerDelegation delegation() { return delegation; }

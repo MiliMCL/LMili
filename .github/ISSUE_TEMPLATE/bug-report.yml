@@ -18,14 +18,14 @@ body:
         如果此bug被尝试修复，您可以帮助我们测试并回复。若bug的确被修复，您可以关闭issue来让开发者确认。
         If this bug is tried to fix, you can help us test and reply. If the bug is fixed, you can close the issue to let the developer confirm.
   - type: input
-    id: LophineMC-version
+    id: LMili-version
     attributes:
-      label: 服务端版本 LophineMC Version
+      label: 服务端版本 LMili Version
       description:
-        LophineMC服务端发行版本 LophineMC server release version (contains the git commit's hash)<br>
+        LMili服务端发行版本 LMili server release version (contains the git commit's hash)<br>
         通过执行`/version`命令将获取到的内容复制到这里。 Run `/version` on your server and paste the full, unmodified output here.
       placeholder: >
-        e.g. git-Lophine-"fa1ab90" (MC: 1.21.8)
+        e.g. git-LMili-"fa1ab90" (MC: 1.21.8)
     validations:
       required: true
   - type: textarea

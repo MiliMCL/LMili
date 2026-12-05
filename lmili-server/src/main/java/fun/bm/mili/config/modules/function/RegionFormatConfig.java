@@ -17,20 +17,20 @@ import java.util.Set;
 public class RegionFormatConfig implements IConfigModule {
     @HotReloadUnsupported
     @TransformedConfig(name = "format", directory = {"misc", "region_format"})
-    @ConfigInfo(name = "format", allowAutoReset = false, comments = "Available choices: MCA, O_LINEAR")
+    @ConfigInfo(name = "format", allowAutoReset = false, comments = "可选值：MCA、O_LINEAR")
     public static EnumRegionFormat regionFormat = EnumRegionFormat.MCA;
     @HotReloadUnsupported
     @TransformedConfig(name = "linear_compression_level", directory = {"misc", "region_format"})
-    @ConfigInfo(name = "linear_compression_level", comments = "Decides the compression level of the region file (Only works for O_LINEAR)")
+    @ConfigInfo(name = "linear_compression_level", comments = "决定 region 文件的压缩级别（仅对 O_LINEAR 生效）")
     public static int linearCompressionLevel = 1;
     @HotReloadUnsupported
-    @ConfigInfo(name = "olinear_io_flush_delay_ms", comments = "Decides when it will be flushed to the region file when there has been no write operations for n(default is 3000) milliseconds(Only works for O_LINEAR)")
+    @ConfigInfo(name = "olinear_io_flush_delay_ms", comments = "当连续 n（默认 3000）毫秒没有写操作时，数据将被刷新写入 region 文件（仅对 O_LINEAR 生效）")
     public static int olinearIoFlushDelayMs = 3000;
     @HotReloadUnsupported
-    @ConfigInfo(name = "olinear_io_thread_count", comments = "Decides the worker thread count of optimized linear(Only works for O_LINEAR)")
+    @ConfigInfo(name = "olinear_io_thread_count", comments = "优化版 linear 的工作线程数（仅对 O_LINEAR 生效）")
     public static int olinearIoThreadCount = 6;
     @HotReloadUnsupported
-    @ConfigInfo(name = "olinear_max_sync_age_ms", comments = "Forces a master-file sync after this many ms even while the region is being written to continuously, bounding how much recent data a power failure can lose (Only works for O_LINEAR). Default 15000.")
+    @ConfigInfo(name = "olinear_max_sync_age_ms", comments = "即使 region 仍在持续写入，超过该毫秒数也强制同步 master 文件，从而限制断电可能丢失的最近数据量（仅对 O_LINEAR 生效）。默认 15000。")
     public static int olinearMaxSyncAgeMs = 15000;
 
     // =====================================================================
@@ -54,7 +54,7 @@ public class RegionFormatConfig implements IConfigModule {
      * 设为 false 关闭所有优化（恢复部分原版行为；C1 force 由 olinearMaxSyncAgeMs 仍有效）。
      */
     @HotReloadUnsupported
-    @ConfigInfo(name = "linear_optimizations_enabled", comments = "Master switch for all o_linear optimizations (A1/A2/B/C1/D1). Auto-applies when regionFormat = O_LINEAR. Default true.")
+    @ConfigInfo(name = "linear_optimizations_enabled", comments = "所有 o_linear 优化（A1/A2/B/C1/D1）的总开关。regionFormat = O_LINEAR 时自动生效。默认 true。")
     public static boolean linearOptimizationsEnabled = true;
 
     /**
@@ -62,21 +62,21 @@ public class RegionFormatConfig implements IConfigModule {
      * 默认 true —— O_LINEAR 用户自动启用。
      */
     @HotReloadUnsupported
-    @ConfigInfo(name = "linear_gather_read_enabled", comments = "Stage A1: batch read of physically contiguous sectors into the page cache (O_LINEAR only). Default true.")
+    @ConfigInfo(name = "linear_gather_read_enabled", comments = "阶段 A1：把物理上连续的扇区批量读入页面缓存（仅 O_LINEAR）。默认 true。")
     public static boolean linearGatherReadEnabled = true;
 
     /**
      * Stage A1 调参：批量读扇区数上限。
      */
     @HotReloadUnsupported
-    @ConfigInfo(name = "linear_gather_read_batch_size", comments = "Stage A1: max contiguous sectors per FileChannel.read. Default 4.")
+    @ConfigInfo(name = "linear_gather_read_batch_size", comments = "阶段 A1：每次 FileChannel.read 的最大连续扇区数。默认 4。")
     public static int linearGatherReadBatchSize = 4;
 
     /**
      * Stage A1 调参：批量读总字节上限。
      */
     @HotReloadUnsupported
-    @ConfigInfo(name = "linear_gather_read_max_batch_bytes", comments = "Stage A1: max total bytes per gather read. Default 262144 (256 KiB).")
+    @ConfigInfo(name = "linear_gather_read_max_batch_bytes", comments = "阶段 A1：每次批量读的最大总字节数。默认 262144（256 KiB）。")
     public static int linearGatherReadMaxBatchBytes = 262144;
 
     /**
@@ -84,7 +84,7 @@ public class RegionFormatConfig implements IConfigModule {
      * 默认 true —— O_LINEAR 用户自动启用。
      */
     @HotReloadUnsupported
-    @ConfigInfo(name = "linear_write_buffer_pool_enabled", comments = "Stage B: ThreadLocal buffer pool for writeChunk's chunkSectionBuilder (O_LINEAR only). Default true.")
+    @ConfigInfo(name = "linear_write_buffer_pool_enabled", comments = "阶段 B：writeChunk 中 chunkSectionBuilder 的 ThreadLocal 缓冲池（仅 O_LINEAR）。默认 true。")
     public static boolean linearWriteBufferPoolEnabled = true;
 
     /**
@@ -94,21 +94,21 @@ public class RegionFormatConfig implements IConfigModule {
      * 注：本开关语义与其他优化反向：true = 原版/未优化，false = 优化版。
      */
     @HotReloadUnsupported
-    @ConfigInfo(name = "linear_force_on_every_sync", comments = "Stage C1: fsync master file + parent dir on every sync. Default false (force only when maxSyncAgeMs triggers).")
+    @ConfigInfo(name = "linear_force_on_every_sync", comments = "阶段 C1：每次 sync 都 fsync master 文件及其父目录。默认 false（仅在 maxSyncAgeMs 触发时强制）。")
     public static boolean linearForceOnEverySync = false;
 
     /**
      * Stage D2：compact 触发阈值（仅调参旋钮）。
      */
     @HotReloadUnsupported
-    @ConfigInfo(name = "linear_auto_compact_size_bytes", comments = "Stage D2: min swap spare size to trigger auto-compact on flush (O_LINEAR only). Default 1048576 (1 MiB).")
+    @ConfigInfo(name = "linear_auto_compact_size_bytes", comments = "阶段 D2：flush 时触发自动 compact 的最小 swap 空闲空间（仅 O_LINEAR）。默认 1048576（1 MiB）。")
     public static long linearAutoCompactSizeBytes = 1024L * 1024L;
 
     /**
      * Stage D2：compact 触发相对阈值（仅调参旋钮）。
      */
     @HotReloadUnsupported
-    @ConfigInfo(name = "linear_auto_compact_percent", comments = "Stage D2: compact triggers when spareSize > trackedSectorBytes * this ratio (O_LINEAR only). Default 0.6.")
+    @ConfigInfo(name = "linear_auto_compact_percent", comments = "阶段 D2：当 spareSize > trackedSectorBytes * 该比例时触发 compact（仅 O_LINEAR）。默认 0.6。")
     public static double linearAutoCompactPercent = 0.6;
 
     // Mili end

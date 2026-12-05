@@ -628,6 +628,13 @@ public final class PluginIdCommand extends RootNode {
                 sender.sendMessage(Component.text("    " + I18nManager.get("pluginid.status.tasks_created", snap.tasksCreated()), NamedTextColor.DARK_GRAY));
                 sender.sendMessage(Component.text("    " + I18nManager.get("pluginid.status.tasks_failed", snap.tasksFailed()), NamedTextColor.DARK_GRAY));
                 sender.sendMessage(Component.text("    " + I18nManager.get("pluginid.status.permission_denials", snap.permissionDenials()), NamedTextColor.DARK_GRAY));
+
+                // Mili start - fix: 统一调度守卫（防污染）全局计数 —— 让「谁在越界」可观测
+                final fun.bm.mili.lmili.thread.scheduler.security.SchedulerGuard.Snapshot guard =
+                        fun.bm.mili.lmili.thread.scheduler.security.SchedulerGuard.getInstance().snapshot();
+                sender.sendMessage(Component.text("  scheduler guard (global): ", NamedTextColor.GRAY));
+                sender.sendMessage(Component.text("    " + guard, NamedTextColor.DARK_GRAY));
+                // Mili end
             } else {
                 sender.sendMessage(Component.text("  " + I18nManager.get("pluginid.status.no_runtime_ctx"), NamedTextColor.DARK_GRAY));
             }

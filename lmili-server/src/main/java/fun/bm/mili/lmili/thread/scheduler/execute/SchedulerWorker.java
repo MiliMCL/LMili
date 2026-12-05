@@ -284,6 +284,8 @@ public final class SchedulerWorker implements Runnable {
                     workerId, context.chunkX(), context.chunkZ(), context.level().getWorld().getName());
             return false;
         }
+        // RegionizedData#get() 依赖当前线程的 currentTickingRegion，必须先建立区域再取世界数据
+        miliThread.setTickingRegion(region, null);
         final var worldData = context.level().worldRegionData.get();
         if (worldData == null) {
             LOGGER.warn("[Worker-{}] WorldRegionData absent for chunk ({}, {}) in {}, task runs without Folia context",

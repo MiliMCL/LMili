@@ -15,6 +15,11 @@ Nexus 是 LMili 26.2 内置的服务端—客户端协同模块。它不是 Pape
 | `fun.bm.mili.nexus.compute` | 共享计算服务：任务注册、缓存、单飞、背压、看门狗 | `ComputeEngine`、`ComputeTaskRegistry`、`TtlLruCache`、`HubComputeRunner` |
 | `fun.bm.mili.nexus.chunk` | 区块需求预测与保守预取、三态追踪 | `NexusChunkIntelligence`、`ChunkPredictor`、`ChunkStateTracker` |
 | `fun.bm.mili.nexus.media` | 媒体播放控制状态机与作用域广播 | `MediaService`、`MediaSessionState`、`MediaScope` |
+| `fun.bm.mili.nexus.event` | 客户端事件通道：入站解析与处理器派发 | `EventService`、`EventMessages` |
+| `fun.bm.mili.nexus.notify` | 结构化通知下发（单播/广播） | `NotifyService`、`NotifyMessages` |
+| `fun.bm.mili.nexus.resourcepack` | 资源包描述符下发、进度/结果回执与回调 | `ResourcePackService`、`ResourcePackMessages` |
+| `fun.bm.mili.nexus.passthrough` | 插件自定义双向字节通道 | `PassthroughService`、`PassthroughMessages` |
+| `fun.bm.mili.nexus.api` | 插件侧 Java API 实现（适配 lmili-api 契约） | `NexusApiImpl` |
 | `fun.bm.mili.config.modules.nexus` | 配置声明与范围校验 | `NexusConfig` |
 
 客户端侧工程 `nexus-client/` 是上述协议的 Fabric 26.2 实现：纯 Java 协议镜像与服务端共享同一套线格式常量与消息布局，MC 交互层（payload 类型注册、HELLO 发送、WELCOME/ERROR 聊天栏反馈）已接线并在真实 26.2 客户端中完成加载验证，详见 `nexus-client/README.md`。26.2 官方客户端 jar 本身即 Mojang 可读名（mojmap），无需 Yarn/intermediary 映射，此前"映射不可用导致无法构建"的判断已被证伪并废弃。
@@ -37,9 +42,13 @@ Nexus 是 LMili 26.2 内置的服务端—客户端协同模块。它不是 Pape
 
 `NexusComponent.id()` 为 `nexus`，`requires()` 声明 `tasks`（`HubTaskScheduler`），`provides()` 暴露 `CAP_NEXUS`。协调器校验依赖后调用 `onStart(CoordinatorContext)`：组件取得调度器、调用 `NexusManager.start(tasks)`，随后把管理器实例 `provide` 给协调器；停止时被依赖者后停，`onStop` 调用 `shutdown()` 并吞掉异常转为告警。配置关闭时 `start` 直接返回，组件安装但不运行，`healthDetail()` 如实区分 running 与 disabled/stopped。
 
+## 插件侧 API
+
+服务端在 `NexusManager.start()` 时装配 `fun.bm.mili.nexus.api.NexusApiImpl`，并通过 `lmili-api` 的 `fun.bm.mili.lmili.api.nexus.Nexus.get()` 暴露；停止时卸载。插件只依赖 `io.github.xucy10:lmili-api`，不需要 Minecraft/Folia 类型也不需要自带客户端 Mod。能力未协商或会话不存在时返回失败枚举/`false`，不抛异常到插件。契约细节见 [PLUGIN_API.md](PLUGIN_API.md)。
+
 ## 线程模型
 
-入站帧从网络线程进入（NMS 钩子）；出站可从任意线程调用，逐帧发送前用会话自带的字节桶限流。区块预测在区域 tick 线程执行，只操作线程安全的追踪器与并发容器，并捕获 `Throwable` 记警告而不影响区域 tick。计算任务与超时看门狗提交到 `HubTaskScheduler`，结果经同步块回写缓存。会话重连由 `PlayerQuitEvent`（MONITOR 优先级）与周期性 reap 负责清理。
+入站帧从网络线程进入（NMS 钩子）；出站可从任意线程调用，逐帧发送前用会话自带的字节桶限流。区块预测在区域 tick 线程执行，只操作线程安全的追踪器与并发容器，并捕获 `Throwable` 记警告而不影响区域 tick。计算任务与超时看门狗提交到 `HubTaskScheduler`，结果经同步块回写缓存。会话清理由 `PlayerQuitEvent`（MONITOR 优先级）负责，周期性 reap 仅按连接状态兜底（玩家死亡 respawn 期间不得关闭会话）。
 
 ## 信任边界
 

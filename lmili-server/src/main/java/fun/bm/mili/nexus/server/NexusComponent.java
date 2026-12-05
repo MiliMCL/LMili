@@ -23,6 +23,15 @@ public final class NexusComponent implements MiliComponent {
 
     private final NexusManager manager = new NexusManager();
 
+    /**
+     * Nexus 专用调度器（Mili start - fix）。
+     *
+     * <p>改造前 Nexus 的计算任务/看门狗/清理器与 LagRemover、NetworkOptimizer、reaper
+     * 共用同一条单线程 {@code HubTaskScheduler}：任一慢任务都会阻塞其余组件（互相污染）。
+     * 现在 Nexus 持有独立实例，与公共 hub 隔离；关闭时先停会话再停调度器。</p>
+     */
+    private HubTaskScheduler computeScheduler;
+
     @Override
     public String id() {
         return "nexus";
@@ -48,8 +57,9 @@ public final class NexusComponent implements MiliComponent {
 
     @Override
     public void onStart(final CoordinatorContext ctx) {
-        final HubTaskScheduler tasks = ctx.requireCapability(CAP_TASKS);
-        this.manager.start(tasks);
+        // Mili start - fix: 使用 Nexus 专用调度器，不再与公共 hub 共享单线程
+        this.computeScheduler = new HubTaskScheduler("Mili-NexusCompute");
+        this.manager.start(this.computeScheduler);
         ctx.provide(CAP_NEXUS, this.manager);
         if (this.manager.isEnabled()) {
             LOGGER.info("[Nexus] coordinator component ready");
@@ -65,6 +75,12 @@ public final class NexusComponent implements MiliComponent {
         } catch (final Throwable t) {
             LOGGER.warn("[Nexus] shutdown failed: {}", t.toString());
         }
+        // Mili start - fix: 停掉 Nexus 专用调度器，避免计算/看门狗残留线程
+        if (this.computeScheduler != null) {
+            this.computeScheduler.close();
+            this.computeScheduler = null;
+        }
+        // Mili end
     }
 
     @Override

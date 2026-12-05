@@ -26,5 +26,11 @@ AGENTS.md
 .mcp.json
 .workbuddy
 .run-verify
-nexus-client
+nexus-client/build/
+nexus-client/.gradle/
+nexus-client/logs/
 .tmp-server
+.tmp-nexus-verify
+.tmp-pm-verify
+.tmp-mv-verify
+.tmp-ews-verify

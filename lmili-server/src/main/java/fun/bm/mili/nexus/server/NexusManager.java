@@ -10,7 +10,11 @@ import fun.bm.mili.nexus.compute.ComputeTaskRegistry;
 import fun.bm.mili.nexus.compute.HubComputeRunner;
 import fun.bm.mili.nexus.compute.TtlLruCache;
 import fun.bm.mili.nexus.compute.CacheKey;
+import fun.bm.mili.nexus.event.EventService;
 import fun.bm.mili.nexus.media.MediaService;
+import fun.bm.mili.nexus.notify.NotifyService;
+import fun.bm.mili.nexus.passthrough.PassthroughService;
+import fun.bm.mili.nexus.resourcepack.ResourcePackService;
 import fun.bm.mili.nexus.protocol.CapabilitySet;
 import fun.bm.mili.nexus.protocol.HandshakeMessages;
 import fun.bm.mili.nexus.protocol.NexusFramer;
@@ -45,6 +49,11 @@ public final class NexusManager {
 
     private static final Logger LOGGER = LogUtils.getLogger();
 
+    /** 连接仍在但超过该时长无任何入站帧时给出一次告警（只观测，不踢人）。 */
+    private static final long SILENT_SESSION_WARN_MS = 120_000L;
+    /** 同一会话静默告警的最小间隔，避免刷屏。 */
+    private static final long SILENT_WARN_COOLDOWN_MS = 60_000L;
+
     private static volatile NexusManager instance;
 
     private final ConcurrentHashMap<UUID, NexusSession> sessions = new ConcurrentHashMap<>();
@@ -55,9 +64,15 @@ public final class NexusManager {
     private volatile ComputeEngine computeEngine;
     private volatile NexusChunkIntelligence chunkIntelligence;
     private volatile MediaService mediaService;
+    private volatile EventService eventService;
+    private volatile NotifyService notifyService;
+    private volatile ResourcePackService resourcePackService;
+    private volatile PassthroughService passthroughService;
     private ScheduledFuture<?> reaper;
     private ScheduledFuture<?> metricsLogger;
     private Plugin listenerHost;
+    /** 各会话上次静默告警时间，用于限流。 */
+    private final ConcurrentHashMap<UUID, Long> lastSilentWarn = new ConcurrentHashMap<>();
 
     public static NexusManager get() {
         return instance;
@@ -90,6 +105,14 @@ public final class NexusManager {
                 new HubComputeRunner(tasks));
         this.chunkIntelligence = new NexusChunkIntelligence(this);
         this.mediaService = new MediaService(this);
+        this.eventService = new EventService(this);
+        this.notifyService = new NotifyService(this);
+        this.resourcePackService = new ResourcePackService(this);
+        this.passthroughService = new PassthroughService(this);
+
+        // 插件侧 API：装配后由 lmili-api 的 Nexus.get() 暴露给插件（未启用则保持 null）。
+        fun.bm.mili.lmili.api.nexus.Nexus.install(
+                new fun.bm.mili.nexus.api.NexusApiImpl(this));
 
         registerQuitListener();
         this.reaper = tasks.scheduleAtFixedRate("nexus-reaper", 5L, 5L, TimeUnit.SECONDS, this::reap);
@@ -98,7 +121,7 @@ public final class NexusManager {
                 LOGGER.debug("[Nexus] {}", this.metrics.summary());
             }
         });
-        LOGGER.info("[Nexus] started (protocol={}, services=compute/chunk/media)",
+        LOGGER.info("[Nexus] started (protocol={}, services=compute/chunk/media/event/notify/resourcepack/passthrough)",
                 NexusProtocol.PROTOCOL_VERSION);
     }
 
@@ -124,6 +147,16 @@ public final class NexusManager {
         if (this.mediaService != null) {
             this.mediaService.shutdown();
         }
+        if (this.eventService != null) {
+            this.eventService.shutdown();
+        }
+        if (this.resourcePackService != null) {
+            this.resourcePackService.shutdown();
+        }
+        if (this.passthroughService != null) {
+            this.passthroughService.shutdown();
+        }
+        fun.bm.mili.lmili.api.nexus.Nexus.install(null);
         unregisterQuitListener();
         LOGGER.info("[Nexus] stopped (metrics: {})", this.metrics.summary());
     }
@@ -190,12 +223,16 @@ public final class NexusManager {
         }
         if (this.sessions.remove(session.playerId(), session)) {
             session.close();
+            this.lastSilentWarn.remove(session.playerId());
             this.metrics.recordSessionClosed();
             if (this.chunkIntelligence != null) {
                 this.chunkIntelligence.onPlayerQuit(session.playerId());
             }
             if (this.mediaService != null) {
                 this.mediaService.clearSession(session.playerId());
+            }
+            if (this.resourcePackService != null) {
+                this.resourcePackService.clearSession(session.playerId());
             }
         }
     }
@@ -212,17 +249,34 @@ public final class NexusManager {
             return;
         }
         if (type == WireType.PING) {
+            this.metrics.recordPing();
             session.send(WireType.PONG, payload);
             return;
         }
         switch (type) {
             case COMPUTE_SUBMIT -> handleComputeSubmit(session, payload);
             case COMPUTE_CANCEL -> handleComputeCancel(session, payload);
-            case CHUNK_SUBSCRIBE, CHUNK_PREDICT_QUERY, CHUNK_ACK ->
+            case CHUNK_SUBSCRIBE, CHUNK_PREDICT_QUERY, CHUNK_ACK, CHUNK_POSITION ->
                     this.chunkIntelligence.handleInbound(session, type, payload);
             case MEDIA_PLAY, MEDIA_STOP, MEDIA_PAUSE, MEDIA_RESUME,
                  MEDIA_VOLUME, MEDIA_LOOP, MEDIA_SEEK, MEDIA_FEEDBACK ->
                     this.mediaService.handleInbound(session, type, payload);
+            case CLIENT_EVENT -> {
+                this.metrics.recordEvent();
+                this.eventService.handleInbound(session, payload);
+            }
+            case RESOURCE_PACK_PROGRESS -> {
+                this.metrics.recordResourcePackProgress();
+                this.resourcePackService.handleProgress(session, payload);
+            }
+            case RESOURCE_PACK_RESULT -> {
+                this.metrics.recordResourcePackResult();
+                this.resourcePackService.handleResult(session, payload);
+            }
+            case PASSTHROUGH -> {
+                this.metrics.recordPassthroughIn();
+                this.passthroughService.handleInbound(session, payload);
+            }
             default -> session.sendError(HandshakeMessages.ErrorCode.FORBIDDEN,
                     "unsupported wire type: " + type);
         }
@@ -337,11 +391,18 @@ public final class NexusManager {
         for (final NexusSession session : this.sessions.values()) {
             final ServerPlayer player = session.player();
             try {
-                if (player == null || !player.isAlive()
+                // 死亡不是下线：respawn 期间 isAlive() 为 false，但连接与玩家对象都还在；
+                // 用存活状态清理会误关会话，玩家复活后客户端上报位置将全部吃 NOT_HANDSHAKED。
+                // 只按连接状态兜底，真正下线由 PlayerQuitEvent 负责。
+                if (player == null
                         || player.connection == null
                         || player.connection.connection == null
                         || !player.connection.connection.isConnected()) {
                     closeSession(session);
+                } else {
+                    // 连接正常但长时间零入站是异常信号（正常客户端 5s 内必有 PING/位置帧）；
+                    // 只做限流告警，不把静默当作下线依据。
+                    warnIfSilent(session);
                 }
             } catch (final Throwable ignored) {
                 closeSession(session);
@@ -350,6 +411,21 @@ public final class NexusManager {
         if (this.chunkIntelligence != null) {
             this.chunkIntelligence.reap();
         }
+    }
+
+    /** 连接存活但超过 {@link #SILENT_SESSION_WARN_MS} 无入站帧时限流告警一次；不踢人。 */
+    private void warnIfSilent(final NexusSession session) {
+        final long now = System.currentTimeMillis();
+        if (now - session.lastActivityMillis() < SILENT_SESSION_WARN_MS) {
+            return;
+        }
+        final Long last = this.lastSilentWarn.get(session.playerId());
+        if (last != null && now - last < SILENT_WARN_COOLDOWN_MS) {
+            return;
+        }
+        this.lastSilentWarn.put(session.playerId(), now);
+        LOGGER.warn("[Nexus] session {} silent for {} ms (connection alive, not closing)",
+                session.playerName(), now - session.lastActivityMillis());
     }
 
     private void registerQuitListener() {
@@ -411,6 +487,22 @@ public final class NexusManager {
         return this.mediaService;
     }
 
+    public EventService eventService() {
+        return this.eventService;
+    }
+
+    public NotifyService notifyService() {
+        return this.notifyService;
+    }
+
+    public ResourcePackService resourcePackService() {
+        return this.resourcePackService;
+    }
+
+    public PassthroughService passthroughService() {
+        return this.passthroughService;
+    }
+
     public boolean isEnabled() {
         return this.running;
     }
@@ -430,6 +522,18 @@ public final class NexusManager {
         }
         if (this.mediaService != null) {
             builder.append(" media=").append(this.mediaService.diagnostics());
+        }
+        if (this.eventService != null) {
+            builder.append(" event=").append(this.eventService.diagnostics());
+        }
+        if (this.notifyService != null) {
+            builder.append(" notify=").append(this.notifyService.diagnostics());
+        }
+        if (this.resourcePackService != null) {
+            builder.append(" resourcePack=").append(this.resourcePackService.diagnostics());
+        }
+        if (this.passthroughService != null) {
+            builder.append(" passthrough=").append(this.passthroughService.diagnostics());
         }
         return builder.toString();
     }

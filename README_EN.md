@@ -1,254 +1,392 @@
-<p align="center">
-  <img src="public/image/Mili/mili-logo.png" alt="Mili Logo" width="600">
-</p>
+<div align="center">
 
-<h1 align="center">Mili</h1>
+  <img src="public/image/Mili/1787378660721.jpg" alt="LMili Logo" width="420">
 
-<p align="center">
-  <strong>A high-performance Minecraft server core based on Folia: a purer region-threading experience, more APIs, better stability</strong>
-</p>
+  # LMili
 
-<p align="center">
-  <a href="./README.md">中文</a>
-</p>
+  **A Minecraft 26.2 server core built on the Folia region-threading model** — one scheduling authority, verifiable plugin identity, and an observable, steerable runtime.
 
-<p align="center">
-  <img src="https://img.shields.io/badge/Minecraft-1.21.x_(26.2)-green" alt="Minecraft 26.2">
-  <img src="https://img.shields.io/badge/JDK-25+-orange" alt="JDK 25+">
-  <img src="https://img.shields.io/badge/License-GPL--3.0-blue" alt="GPL-3.0">
-</p>
+  [English](README_EN.md) · [中文](README.md)
+
+  <img src="https://img.shields.io/badge/Minecraft-26.2-4CAF50?style=flat-square" alt="Minecraft 26.2">
+  <img src="https://img.shields.io/badge/JDK-25+-FF9800?style=flat-square" alt="JDK 25+">
+  <img src="https://img.shields.io/badge/Folia--Ref-57f643f-9C27B0?style=flat-square" alt="foliaRef">
+  <img src="https://img.shields.io/badge/License-GPL--3.0-2196F3?style=flat-square" alt="GPL-3.0">
+  <img src="https://img.shields.io/badge/API-lmili--api-LGPL--3.0-00BCD4?style=flat-square" alt="lmili-api LGPL-3.0">
+
+</div>
 
 ---
 
-## Overview
+## The problem it solves
 
-Mili is a Minecraft server core built on the **Paper → Folia** fork chain. The goal is to be a **pure Folia**: no technical/redstone mechanic modifications, no client-protocol hacks — just **more APIs, stability fixes and bug fixes**, plus general-purpose performance optimizations on top of Folia's region-based multithreading model.
+Folia parallelizes world ticking by region and, in doing so, removes the notion of a "main thread":
+`CraftScheduler` throws `UnsupportedOperationException`, so every legacy `runTask*` call breaks. The official
+region/entity schedulers use a dual-callback style where forgetting the entity-retired branch is easy. And if a
+plugin is allowed to spawn its own pools or bypass the scheduler entirely, task volume, quotas and ownership
+become unaccountable.
 
-### Fork Chain
+LMili answers with four layers, all converging on one goal: **make region threading writable, observable and
+steerable again.**
 
-```
-Minecraft (vanilla)
-  └── Paper (server framework)
-        └── Folia (region multithreading)
-              └── Mili (this project)
-```
+| | Layer | What it does |
+| --- | --- | --- |
+| **01** | **One scheduling authority** | Plugin tasks may only be submitted through `Mili.scheduler()` / `UnifiedSchedulerAPI`. Sync tasks run on the global tick thread (the only global serial point under LMili/Folia), async tasks go to the shared workers, location/entity tasks are routed into their region. There is no second scheduler. |
+| **02** | **Plugin identity** | Every plugin must ship `lmili.json` at the JAR root declaring a canonical ID, type and scheduler delegation policy. A plugin without it is **disabled** at enable time with the reason logged. Scheduling domain, resource quota and permission context only exist after identity registration. |
+| **03** | **Bukkit compatibility bridge** | `Bukkit.getScheduler().runTask*` still works: sync calls are redirected to the global tick thread, async calls to the shared workers, and both gain handles plus cleanup on plugin unload. A migration path, not the recommended style. |
+| **04** | **Central coordinator** | TPS sampling, IO feedback loops, adaptive slicing and policy broadcast are assembled in dependency order and exposed to operators through `/control`; plugins reach them through a restricted `Coordinator` interface. |
 
-> Mili is now a server directly based on Folia, with package name `fun.bm.mili.lmili`.
+> **Upstream chain**: Minecraft → Paper → Folia → **LMili**
+> **Package** `fun.bm.mili` ｜ **Repository** [MiliMCL/LMili](https://github.com/MiliMCL/LMili) (`ver/26.2`) ｜ **Coordinates** `io.github.xucy10:lmili-api`
+
+### Two switchable product identities
+
+Selected by the single key `experiment.region_tick_pool.chunk-parallel-mode`. Behavioral contract:
+[Fidelity Matrix](docs/FIDELITY_MATRIX.md) · methodology: [Benchmark Methodology](docs/BENCHMARK_METHODOLOGY.md).
+
+| Mode | Identity | Best for |
+| --- | --- | --- |
+| `serial` | A leaner Folia: per-region tick semantics match stock Folia | Redstone / technical servers, plugins that depend on cross-chunk timing |
+| `parallel` (default) | A new core with per-region chunk-parallel ticking | Large survival servers with dense overworlds |
+
+### Naming
+
+| Level | Name | Notes |
+| --- | --- | --- |
+| Brand / product | Mili | The short name users see |
+| Repository | `MiliMCL/LMili` | Where the code lives |
+| Server artifact | `lmili-paperclip-<version>.jar` | Runnable jar |
+| Maven coordinates | `io.github.xucy10:lmili-api` | For plugin authors |
+| Gradle modules | `lmili-api` / `lmili-server` | See `settings.gradle.kts` |
+| Public API package | `fun.bm.mili.api` | What plugins import |
+| Internal implementation | `fun.bm.mili.lmili.*` | Server internals |
+| Configuration | `lmili_config.toml` | Main config file |
+
+> **History**: LMili's predecessor carried the Luminol brand. After the rebrand the internal package moved from
+> `me.earthme.luminol.*` to `fun.bm.mili.lmili.*`.
 
 ---
 
-## Core Features
+## Core features
 
-### Folia Stability Fixes
+### Scheduler: a single authority
 
-- **Region Balancer**: Shared thread pool + priority queue replacing Folia's per-region exclusive threads, dynamic load balancing
-- **Region Load Monitor**: Lock-free sliding window for region tick time statistics
-- **Adaptive TPS Manager**: Dynamically adjusts TPS based on real-time load
-- **Cross-Region Helper**: Typed cross-region event queue (entity damage, block notifications, etc.)
-- **RegionTaskIdRegistry**: Global UUID registry preventing cross-chunk task ID collisions that cause crashes
-- **Global Entity Counter**: Aggregates mob counts by region, avoiding O(entities) scans
-- **Thread safety hardening**: Project-wide `catch(Exception)` → `catch(Throwable)` fix, preventing OOM/StackOverflow Errors from silently killing scheduler threads
+Every task path converges on **one authoritative scheduler** — `MiliScheduler` (sole implementation
+`MiliSchedulerImpl`, sole holder `MiliSchedulerHolder`). Folia region tick entries, DAG node routing, plugin tasks
+and cross-region forwarding all traverse the same chain:
 
-### Bug Fixes
+- **Single work-stealing coordinator**: per-region queues plus a three-factor `ExecutionToken` ownership check;
+  a region runs exclusively.
+- **Single worker pool**: `MiliTickThread`s in tick mode, with ownership verified before every execution.
+- **Blocking isolation**: a dedicated platform-thread pool with semaphore throttling to avoid carrier pinning.
+- **Isolated slice execution surface**: intra-region chunk slices live in `UnifiedRuntime` — **not a second
+  scheduler**. It is a separate pool to prevent the "region tick waits for slice, slice waits for token" deadlock;
+  scheduling decisions remain entirely with the authoritative scheduler.
+- **Upstream delegation shell**: Folia's `TickRegionScheduler` is hollowed out into a pure delegate with no
+  private workers.
 
-Numerous fixes targeting Folia's region threading model, including (but not limited to):
+> To investigate scheduler behaviour, read `fun.bm.mili.lmili.thread.scheduler.SchedulingArchitecture` — the single
+> authoritative description of the scheduling architecture; `describe()` prints the live assembly snapshot
+> (who is running, thread-name prefixes, responsibility boundaries).
 
-- Player respawn placement corrections; a series of race fixes around entity teleportation (cross-region / ender pearls / dimension switching)
-- Guards against off-region pathfinding / leashing / target selection
-- Fixes for delayed POI updates, chunk reload detection, dragon part synchronization
-- RegionizedTaskQueue concurrent reference corrections
+### RegionTickPool
 
-### General Performance Optimizations
+Replaces Folia's original "one exclusive thread per region" EDF scheduler with a shared worker pool plus work
+stealing; whether ticks within a region run in parallel is switched by `chunk-parallel-mode`.
 
-General-purpose optimizations from Gale / Lithium / Pufferfish / SparklyPaper / Kaiiju / Petal / Krypton / Leaves and others (none of which alter technical gameplay behavior), for example:
+- **Virtual Thread backend**: built on JDK 25 virtual threads, letting asynchronous logic stay written in a
+  synchronous style.
+- **DAG-parallel scheduling**: non-blocking callback driven; a sparse conflict graph replaces the O(n²) matrix;
+  `CompiledDag` is an immutable post-compilation DAG.
+- **Object pooling**: `ExecutionContext` plus ThreadLocal pools, zero allocation on hot paths.
+- **Adaptive execution modes**: small regions run single-threaded with no dispatch overhead; virtual-thread mode
+  splits chunks into parallel slices; platform mode runs through the `UnifiedRuntime` work-stealing pool.
 
-- Data structure optimizations for noise generation, AI attributes, brain maps, criterion maps
-- Zero-movement entity move skipping, variable entity wake-up duration, optimized canSee checks
-- Reduced chunk loading lookups, projectile chunk loading reduction, region-limited pathfinding
-- Network/protocol layer optimizations, chunk delta compression
-- Villager lobotomize optimization, sensor work reduction
+> Enabling RegionTickPool disables RegionBalancer automatically — the two cannot coexist.
 
-### API Extensions
+### Parallel simulation runtime (P0–P4)
 
-More capabilities on top of the Folia/Paper API:
+Evolved from the Folia parallel-tick optimization core, assembled by `RegionTickBootstrap`, controlled by
+`experiment.region_tick_pool.use-unified-runtime` (on by default).
+
+| Phase | Status | Contents |
+| --- | --- | --- |
+| **P0** Tick-generation lifecycle | Wired up | State machine CREATED → RUNNING → DEADLINE_EXCEEDED → DRAINING → COMPLETED/CANCELLED; monotonic generations; late completions are quarantined and never affect the new generation |
+| **P1** Unified slice runtime | Wired up | Single `RuntimeTask` abstraction (`RegionSliceTask`); work stealing (LIFO local + FIFO steal); deadline drift prevention; EWMA cost prediction drives adaptive slicing (~2–4 ms/slice target) |
+| **P2** Dependency-aware tick DAG | Wired up | Region ownership system; `RegionMailboxManager` cross-region mailboxes (overflow routes to a mailbox instead of being dropped, flushed at tick boundaries); conflict detectors fed with real signals |
+| **P3** Entity parallel simulation | Partially wired | Vehicle → passenger topological ordering (same-thread order shuffle) is wired; cross-thread phase parallelism needs Folia thread registration and NMS patches, so it is not claimed yet |
+| **P4** Full runtime metrics | Wired up | TPS/MSPT/P50-P95-P99, queue depth, worker utilisation, steal and late counters; `RealTpsSampler` driven by the real tick stream; long-tail diagnostics soft=50 ms / hard=250 ms; exports feed the control-plane panel and JMX (`fun.bm.mili:type=SchedulerMetrics`) |
+
+### Stability, fixes and optimizations
+
+- **Folia stability fixes**: sliding-window region load, real-TPS-driven control plane, typed cross-region event
+  queues, a global UUID task registry, per-region aggregated entity counters, and `catch(Throwable)` hardening so
+  scheduler threads cannot die silently.
+- **Targeted bug fixes**: player respawn positions, entity teleport races (cross-region / ender pearls /
+  dimension changes), out-of-region pathfinding / leash / targeting guards, POI update latency, chunk reload
+  detection, and a region-safe `/save-all`.
+- **General performance work**: optimizations ported from Gale / Lithium / Pufferfish / SparklyPaper / Kaiiju /
+  Petal / Krypton / Leaves, covering noise generation, AI attribute collections, entity movement skipping, chunk
+  loading reduction, network protocol layers, villager lobotomize, async pathfinding, dynamic view distance, CPU
+  affinity and SIMD.
+
+### API extensions
 
 | API | Description |
-|-----|-------------|
-| **Tick Regions API** | APIs for querying/operating tick regions (`ThreadedRegion`, `RegionStats`, etc.) |
-| **ReplayMod Photographer** | Create ReplayMod photographer entities for recording, `Photographer` / `PhotographerManager` API |
-| **Bytebuf API** | Custom packet read/write API for plugins |
-| **Async entity teleport events** | `EntityTeleportAsyncEvent`, `PreEntityPortalEvent`, `PostEntityPortalEvent`, etc. |
-| **Waypoint API** | Entity waypoint tracking and restoration API |
-| **ThreadedRegionizer** | API to obtain the global `ThreadedRegionizer` instance |
+| --- | --- |
+| **Unified scheduling** | Region/location-aware scheduling (`Mili`, `Scheduler`, `EntityScheduler`, `UnifiedSchedulerAPI`) plus plugin delay/periodic tasks (`Threading.scheduler`), with safety gates and thread monitoring |
+| **Tick Regions API** | Query and manipulate tick regions (`ThreadedRegionizer`, `ThreadedRegion`, `TickRegionData`, `RegionStats`) |
+| **Observability** | Plugin scheduling capture (`PluginSchedulerCapture`), metric registry, long-tail events, JMX, spark bridge |
+| **ReplayMod photographer** | `Photographer` / `PhotographerManager` |
+| **Bytebuf API** | Plugin-facing custom packet reading/writing (Netty-style, independent of NMS) |
+| **Packet events** | `PacketInEvent` / `PacketOutEvent` (cancellable) |
+| **Entity teleport / portal events** | `EntityTeleportAsyncEvent`, `PreEntityPortalEvent`, `PostEntityPortalEvent`, `PortalLocateEvent`, `EndPlatformCreateEvent` |
+| **Player events** | `PostPlayerRespawnEvent`, `PlayerOperationLimitEvent` |
+| **Waypoint API** | Entity waypoint tracking and recovery |
+| **Plugin identity system** | `PluginId` / `PluginIdentity` / lifecycle bus / i18n SPI |
 
 ---
 
-## Quick Start
+## Quick start
 
-### Requirements
-
-| Dependency | Version | Notes |
-|------------|---------|-------|
-| JDK | 25+ | Build toolchain (Mili 26.2 branch requires Java 25, not JDK 21) |
-| Git | 2.x | Enable long path support on Windows |
-
-### Build Steps
+JDK 25 
 
 ```bash
-# 1. Clone repository
-git clone https://github.com/xucy10/Mili.git
-cd Mili
-
-# 2. Enable long paths on Windows
-git config --global core.longpaths true
-
-# 3. Apply patches (required for first build)
+# First build: apply paperweight patches (pulls the Folia baseline, see foliaRef in gradle.properties)
 ./gradlew applyAllPatches --no-configuration-cache --no-build-cache
 
-# 4. Inject Kotlin support
-python scripts/inject_kotlin.py
+# Build the paperclip artifact (finalizedBy embedServerInPaperclip)
+./gradlew :lmili-server:createPaperclipJar
 
-# 5. Build Paperclip JAR
-./gradlew :mili-server:createPaperclipJar
+# Run locally
+./gradlew :lmili-server:runPaperclip
+
+# Tests
+./gradlew :lmili-server:test
+./gradlew :lmili-api:test
 ```
 
-Build artifacts in `mili-server/build/libs/`:
-- `mili-26.2-paperclip.jar` — runnable Paperclip JAR
+The artifact is named like `lmili-paperclip-26.2-R0.1.jar`. Builds use paperweight (forked as `hyacinthusweight`)
+and paperclip (`hyacinthusclip`).
 
----
-
-## API Usage
-
-### Gradle
+**Plugin coordinates** (see the [development guide](docs/LMili核心插件开发指南.md) for the latest APIs):
 
 ```kotlin
-repositories {
-    maven {
-        url = "https://repo.menthamc.org/repository/maven-public/"
-    }
-}
-
-dependencies {
-    compileOnly("io.github.xucy10:lmili-api:26.2-R0.1")
-}
+repositories { mavenCentral() }
+dependencies { compileOnly("io.github.xucy10:lmili-api:26.2-R0.2") }
 ```
 
-### Maven
-
-```xml
-<repositories>
-  <repository>
-    <id>menthamc</id>
-    <url>https://repo.menthamc.org/repository/maven-public/</url>
-  </repository>
-</repositories>
-
-<dependencies>
-<dependency>
-  <groupId>io.github.xucy10</groupId>
-  <artifactId>lmili-api</artifactId>
-  <version>26.2-R0.1</version>
-  <scope>provided</scope>
-</dependency>
-</dependencies>
-```
+> On low-spec machines add `--offline --no-daemon -Dorg.gradle.jvmargs="-Xmx1400m -XX:+UseG1GC"`.
+> `:lmili-server:compileTestJava` has pre-existing failures unrelated to current changes; do not judge patches by it.
 
 ---
 
-## Project Structure
+## Writing a plugin
 
+### Hard gate: `lmili.json`
+
+Every plugin JAR must contain `lmili.json` at its root (next to `plugin.yml`). Missing file, incomplete required
+fields or an invalid ID disable the plugin during enable; historical `schedulerDelegation` values are all mapped
+to `LMILI_REQUIRED`.
+
+```json
+{
+  "id": "xucy.mili.test",
+  "name": "LMili Test Plugin",
+  "version": "1.0.0",
+  "publisher": "xucy",
+  "type": "plugin",
+  "dependencies": [],
+  "schedulerDelegation": "LMILI_REQUIRED"
+}
 ```
-Mili/
-├── mili-api/                  # Mili API module
-│   └── src/main/java/         #   Event API, Photographer, Bytebuf
-├── mili-server/               # Mili server core
-│   ├── minecraft-patches/     #   97 feature patches (features/)
-│   ├── paper-patches/         #   Paper API/Server layer patches
-│   └── src/main/
-│       └── java/fun/bm/mili/  #   Java source
-│           ├── bridge/        #     Chunk-region bridge
-│           ├── chunk/         #     Chunk system
-│           ├── command/       #     Command system
-│           ├── config/        #     Config modules (TOML, pure Java implementation)
-│           ├── metrics/       #     bStats metrics
-│           ├── portal/        #     Portal management
-│           ├── utils/         #     Utilities (region scheduling, network optimization, memory management, etc.)
-│           └── villager/      #     Villager optimizer
-├── lmili-api/                 # LMili extra API sources (package fun.bm.mili.lmili)
-├── folia-server/              # Folia submodule (upstream, do not modify directly)
-├── paper-server/              # Paper server (patch application target)
-├── paper-api/                 # Paper API (patch application target)
-├── docs/                      # Documentation
-├── build.gradle.kts           # Root build script
-└── gradle.properties          # Version & upstream ref configuration
+
+| Field | Required | Notes |
+| --- | --- | --- |
+| `id` | yes | Canonical ID, rules below |
+| `name` | yes | plugin name |
+| `version` | yes | SemVer recommended |
+| `publisher` | yes | Publisher ID (metadata only today) |
+| `type` | no | `plugin` (default) or `addon` |
+| `parent` | for addon | A valid two-segment ID; the loader does not enforce equality with `id.parentId()` |
+| `dependencies` | no | Free-form list of addon IDs this plugin needs |
+| `trust` | no | Declared trust level; runtime always starts at `UNKNOWN` and never auto-promotes |
+| `schedulerDelegation` | no | **Only `LMILI_REQUIRED`** (historical values map to it) |
+| `resourcePack` | no | `true` opens a dedicated per-plugin resource-pack thread channel, default `false` |
+
+**ID rules**: `publisher.plugin` (further `.addon` segments allowed), each segment matching
+`[a-z0-9][a-z0-9._-]*`, at least two segments, UTF-8 length ≤ 255 bytes, **strictly lowercase**. `parse()` never
+silently rewrites; `normalize()` / `tryNormalize()` exist only for legacy name mapping and as a fallback when the
+scheduler API cannot resolve a PluginId — they are **not an admission path**.
+
+`mili-supported: true` in `plugin.yml` is an **informational marker**; it does not affect loading or access to
+`Mili.scheduler()`. See [lmili-api-dev/example/LMiliTestPlugin](lmili-api-dev/example/LMiliTestPlugin).
+
+### Scheduler API at a glance
+
+```java
+// Capability check: the scheduler is a no-op early in boot — probe with this
+if (Mili.isSupported()) { ... }
+
+// Global async / delayed
+Mili.scheduler().runAsync(() -> { /* IO, blocking work */ });
+CancellableTask handle = Mili.scheduler().runDelayedCancellable(() -> doWork(), 5, TimeUnit.SECONDS);
+handle.cancel();
+
+// Location / entity (suspend-style; looks like synchronous code on a virtual thread)
+Mili.scheduler().forEntity(entity).run(ctx -> {
+    Entity e = ctx.getEntity();          // throws EntityOrphanedException when gone
+    Player p = ctx.withEntity(ent -> (Player) ent);
+});
+Mili.scheduler().runAt(location, ctx -> { /* runs in that location's region */ });
+
+// Suspend across regions
+String s = ctx.awaitCrossRegion(otherLoc, c -> ((Player) c.getEntity()).getName());
+
+// Plugin-scoped scheduler (quota + metrics)
+PluginScheduler ps = UnifiedSchedulerAPI.forCurrentPlugin();
+SyncTaskResult<T> r = ps.runSync(() -> cache.get(key), SyncTaskConstraints.LENIENT);
+
+// Periodic / fixed-rate (Threading family)
+PluginScheduler sched = Threading.scheduler(Threading.spec(pluginId, "worker"));
+sched.scheduleWithFixedDelay(this::tick, 1, 1, TimeUnit.SECONDS);
 ```
+
+Notes:
+
+- `EntityOrphanedException` is **checked**, while `forEntity(...).run(consumer)`'s `Consumer` does not declare
+  it — call `ctx.getEntity()` / `checkAlive()` inside the callback so the catch compiles.
+- Sync tasks default to a 5 ms timeout (`SyncTaskConstraints.DEFAULT`); nesting is forbidden; timeouts/failures
+  return `SyncTaskResult.Failure` instead of blocking the caller.
+- Plugins must not spawn threads; when truly needed, `SafeThread.create(owner, target, purpose)` registers with
+  monitoring and is interrupted on plugin unload.
+
+Full guides: [Plugin Development Guide](docs/LMili核心插件开发指南.md) ·
+[Unified Scheduler API](docs/UNIFIED_SCHEDULER_API.md).
+
+---
+
+## Commands
+
+Registered as Leaves-style trees at the dispatcher root (`/pld` aliases `/pluginid`):
+
+| Command | Purpose |
+| --- | --- |
+| `/pluginid list\|info\|conflicts\|observe\|enable\|disable\|tasks\|status <id>` | Identity inspection and status transitions |
+| `/bar tps\|memory\|region` | TPS / memory / region bars |
+| `/control status\|components\|schedulermode\|ioworkers\|parallel\|throttle\|degrade\|restore\|rollback\|audit` | Runtime control tree (read `lmili.control.read`, write `lmili.control.write`) |
+| `/lmiliconfig reload\|set\|reset\|open-gui\|submit\|clean\|reset-comments` | Configuration management (command name = module name + `config`) |
+| `/tpsstability status\|enable\|disable\|reset` | TPS stabilizer state |
+| `/miperf`, `/heatmap`, `/portal` | Perf sampler / activity heatmap / portal pairing |
+| `/nexusdiag` | Nexus channel diagnostics |
 
 ---
 
 ## Configuration
 
-Mili provides a TOML configuration file (pure Java parsing implementation):
+A single TOML file, `lmili_config.toml`; module sources live in
+`lmili-server/src/main/java/fun/bm/mili/config/modules/` — seven categories, **80 modules**:
+`experiment`, `fixes`, `function`, `misc`, `nexus`, `optimizations`, `unsupported`.
 
-| File | Package | Description |
-|------|---------|-------------|
-| `lmili_config.toml` | `fun.bm.mili.config.modules` | Main config: feature toggles, experiments, fixes and optimizations |
+- `@ConfigInfo(name=..., comments=..., range={min,max}, choices={...})` declares constraints; out-of-range values fall back to defaults with one WARN; diagnostics are capped at 50 entries.
+- `@HotReloadUnsupported` fields are corrected on disk during hot reload but keep their live value until restart.
+- First boot exports `lmili_global_config.example.toml` with every key, its default and comments — only written when absent.
 
-Config categories:
+| Key | Default | Notes |
+| --- | --- | --- |
+| `experiment.region_tick_pool.chunk-parallel-mode` | `parallel` | `serial` preserves Folia ordering |
+| `experiment.region_tick_pool.worker-count` | `0` = CPU cores − 1 (min 2) | Total worker threads |
+| `experiment.region_tick_pool.use-unified-runtime` | `true` | Disabling falls back to the old greedy dispatch path and disconnects the metrics chain |
 
-| Category | Description | Example modules |
-|----------|-------------|-----------------|
-| `function` | Gameplay mechanics & utilities | `LanguageConfig`, `TpsBarConfig`, `RegionBarConfig` |
-| `experiment` | Experimental performance/concurrency features | `RegionBalancerConfig`, `CrossDimensionTeleportQueueConfig` |
-| `optimizations` | Performance optimizations | `NetworkOptimizerConfig`, `MmapRegionStorageConfig`, `VillagerOptimizerConfig` |
-| `fixes` | Crash/behavior fixes | `PortalLinkFixConfig`, `CollisionBehaviorConfig` |
-| `misc` | Miscellaneous | `AutoUpdateConfig`, `BStatsConfig`, `ServerModNameConfig` |
-
----
-
-## Patch Workflow
-
-Mili manages feature patches with the **Hyacinthusweight** (paperweight-based) patch system:
-
-1. Modify code in `mili-server/src/minecraft/java/`
-2. Commit changes: `git commit -m "description"`
-3. Rebuild patches: `./gradlew :mili-server:rebuildAllServerPatches`
-4. Commit the patch files and push
-
-Edits to generated files under `mili-server/src/minecraft/java/` are overwritten by `applyAllPatches`; changes must go through patch files in `minecraft-patches/features/`.
-
-See the [contributing guide](docs/CONTRIBUTING_EN.md) for details.
+See [Configuration Format](docs/CONFIG_FORMAT.md).
 
 ---
 
-## Contributing
+## Nexus · server ↔ client channel
 
-Pull requests and issues are welcome! Please read first:
+An optional pluggable channel: the MC 26.2 Fabric client mod lives in [`nexus-client/`](nexus-client/) (standalone
+Gradle project), protocol major 2 / minor 2, channel `lmili:nexus`. Server-side services cover compute, chunk
+intelligence, media, events, notifications, resource packs and passthrough; deny-by-default with bidirectional
+capability declaration. Minor versions add frame layouts; a mismatched major version is rejected outright
+(Exact Protocol Lock). Plugin entry points: `Nexus.get()` / `NexusApi`.
 
-- [Contributing guide](docs/CONTRIBUTING_EN.md)
-- When reporting issues, include full logs, environment info and reproduction steps
-
----
-
-## Related Links
-
-| Project | Link |
-|---------|------|
-| Folia (direct upstream) | https://github.com/PaperMC/Folia |
-| Paper | https://github.com/PaperMC/Paper |
-| Lophine (former direct upstream) | https://github.com/LophineLabs/Lophine, continued by its original developer |
+Full documentation: [docs/nexus/](docs/nexus/README.md)
 
 ---
 
-## Community
+## Patch system
 
-<!-- [Discord](https://discord.com/invite/BSa67dbvVf) -->
+`paper-server/`, `folia-server/` and `paper-api/` are paperweight-generated independent git repositories ignored
+by `.gitignore`; changes must be exported as patches to be version-controlled:
 
-QQ Group: (TBA)
+| Location | Contents |
+| --- | --- |
+| `lmili-server/minecraft-patches/merged-v3/` | 32 merged patches |
+| `lmili-server/minecraft-patches/sources/` | 5 file patches |
+| `lmili-server/paper-patches/merged-v3/` | 7 top-level + 6 in `features/` |
+| `lmili-server/folia-patches/` | currently empty |
+| `lmili-api/paper-patches/` | 4 in `merged-v3/` used by the build; 11 archived in `features-original/` |
 
-## Acknowledgements
+**Workflow**: edit the generated tree → `git commit` in that sub-repository →
+`./gradlew :lmili-server:rebuildPaperServerFeaturePatches`
+(`rebuildMinecraftFeaturePatches` for the Minecraft side, `rebuildAllServerPatches` for everything) → commit the
+generated `.patch`. Own changes are wrapped in `// Mili start` / `// Mili end`. See the
+[Patch Maintenance Guide](docs/PATCH_MAINTENANCE_GUIDE.md).
 
-Thanks to all contributors and sponsors for their continued support. If this project helps you, please give us a star on GitHub.
+---
 
-## License
+## Layout
 
-This project is licensed under GPL-3.0.
+```
+LMili/
+├── lmili-api/            # compile-time plugin API (includes generated paper-api/folia-api source sets), published to Central
+├── lmili-server/         # server core
+│   ├── src/main/java/fun/bm/mili/          # core implementation (scheduling, identity, config, commands, nexus…)
+│   ├── src/minecraft/java/                 # NMS overlay (committed compile input, not generated)
+│   └── minecraft-patches|paper-patches|folia-patches/
+├── lmili-api-dev/        # API examples (example/LMiliTestPlugin is a standalone Gradle subproject)
+├── nexus-client/         # Fabric 26.2 client mod (deliberately kept out of the root settings)
+├── docs/                 # documentation
+├── scripts/              # patch merging, structure checks, CI environment
+├── paper-server/ folia-server/ paper-api/   # paperweight-generated, gitignored
+└── gradle.properties     # version, mcVersion, foliaRef, weightVersion, clipVersion
+```
+
+---
+
+## Compatibility boundaries
+
+- With `chunk-parallel-mode = parallel`, chunk tick ordering inside a region is **not strictly identical** to
+  stock Folia; gameplay depending on cross-chunk timing (notably cross-chunk redstone sync) may drift. Technical /
+  redstone servers should use `serial`.
+- The public scheduler registers in `RegionizedServer.init()` (just before POSTWORLD plugins are enabled). Before
+  that point `Mili.scheduler()` yields the no-op. Do not use `load: STARTUP`.
+- The Folia `folia-supported` flag check was removed; admission is owned by `lmili.json`.
+- The two `chunk-parallel-mode` positions are a server-level trade-off, not a bug-fix switch.
+
+---
+
+## Documentation
+
+| Document | Contents |
+| --- | --- |
+| [Project Introduction](docs/LMili项目介绍.md) | Positioning, modules, version and build coordinates |
+| [Architecture Cheat-sheet](docs/WIKI.md) | Five-card architecture, boot timeline, common pitfalls |
+| [Plugin Development Guide](docs/LMili核心插件开发指南.md) | Build a native LMili plugin from scratch |
+| [Unified Scheduler API](docs/UNIFIED_SCHEDULER_API.md) | Signatures, constraints, Threading family, bridge |
+| [Plugin Identity System](docs/Plugin-Identity-System-zh.md) | States, validation, conflicts, `/pluginid` |
+| [Configuration Format](docs/CONFIG_FORMAT.md) | TOML, constraint annotations, self-healing |
+| [Patch Maintenance Guide](docs/PATCH_MAINTENANCE_GUIDE.md) | Export workflow and upstream upgrades |
+| [Positioning & Status](docs/PROJECT_SUMMARY_AND_POSITIONING.md) | What is wired up and known gaps |
+| [Nexus Docs](docs/nexus/README.md) | Channel protocol and subsystems |
+| [CHANGELOG](CHANGELOG.md) | Changelog |
+
+---
+
+## Licensing
+
+Core code follows the upstream licenses: GPL-3.0 (inherited from Folia/Paper, see
+[licenses/GPL.md](licenses/GPL.md)); contributors may choose MIT ([licenses/MIT.md](licenses/MIT.md)). The Maven
+Central `lmili-api` POM declares LGPL-3.0 — plugins consuming that module are covered by LGPL terms. Contributions
+from PaperMC, Folia, Leaves and Luminol belong to their respective projects; changes in this repository are marked
+with `// Mili start/end`.

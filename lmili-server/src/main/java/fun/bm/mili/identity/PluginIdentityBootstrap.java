@@ -176,6 +176,19 @@ public final class PluginIdentityBootstrap implements Listener {
         }
 
         final PluginRuntimeContext ctx = buildContext(registered);
+        // Mili start - fix: 应用 lmili.json 的 permissions 声明。改造前
+        // PermissionContext.granted 从未被填充，插件没有任何细粒度权限申请入口。
+        if (resolution.loaded() != null) {
+            for (final String action : resolution.loaded().permissions()) {
+                ctx.permissionContext().grant(action);
+            }
+        }
+        // Mili start - fix: 依赖声明登记进诊断索引，使「dependencies」可被查询/告警
+        if (resolution.loaded() != null) {
+            fun.bm.mili.lmili.api.identity.DependencyDiagnostics.declare(
+                    registeredId, resolution.loaded().dependencies());
+        }
+        // Mili end
         // If a runtime context already existed for this PluginId (hot reload),
         // the old one was cleaned up before building the new context.
         PluginRuntimeContext.registerForPlugin(name, ctx);
