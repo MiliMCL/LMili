@@ -119,8 +119,16 @@ public class OptimizedLinearRegionFileFlusher implements Runnable {
         final int capped = Math.max(1, Math.min(256, n));
         if (this.ioWorkerPool instanceof ThreadPoolExecutor tpe) {
             if (tpe.getMaximumPoolSize() != capped) {
-                tpe.setCorePoolSize(capped);
-                tpe.setMaximumPoolSize(capped);
+                // ThreadPoolExecutor 要求 corePoolSize <= maximumPoolSize：
+                // 扩容必须先抬 maximum 再抬 core，缩容必须先降 core 再降 maximum，
+                // 否则 setCorePoolSize 会因超过当前 max 抛 IllegalArgumentException 使 resize 失败。
+                if (capped > tpe.getMaximumPoolSize()) {
+                    tpe.setMaximumPoolSize(capped);
+                    tpe.setCorePoolSize(capped);
+                } else {
+                    tpe.setCorePoolSize(capped);
+                    tpe.setMaximumPoolSize(capped);
+                }
                 logger.debug("OptimizedLinearRegionFile I/O pool resized to {} workers", capped);
             }
         }
@@ -300,6 +308,16 @@ public class OptimizedLinearRegionFileFlusher implements Runnable {
                             }
                         }
                     });
+                    // Mili start - fix: 计入「已入队未开跑」的 sync，避免队列深度漏统计 Executor 等待队列。
+                    // 注意：taskObs 是 lambda 内部变量，这里用外层捕获的 obs（同样满足 observer 异常隔离）。
+                    if (obs != null) {
+                        try {
+                            obs.onSyncQueued();
+                        } catch (Throwable t) {
+                            logger.warn("FlusherObserver.onSyncQueued failed (ignored)", t);
+                        }
+                    }
+                    // Mili end
                 } catch (RejectedExecutionException rejected) {
                     // Mili - shutdown is draining the checker before the worker pool; this can only
                     // happen if the pool was independently shut down. Release the claim so the file

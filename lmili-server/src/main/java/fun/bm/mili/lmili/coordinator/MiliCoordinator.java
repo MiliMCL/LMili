@@ -85,6 +85,15 @@ public final class MiliCoordinator implements Coordinator {
     private final AtomicLong startedAtNanos = new AtomicLong(0L);
     private final CoordinatorContext context = new CoordinatorContext(this);
 
+    /**
+     * Mili start - fix（S-17）：生命周期互斥锁。
+     *
+     * <p>仅有 {@code started} 的 CAS 不足以让 start/stop 并发安全：
+     * stop 可能在 start 的组件循环中途把标志翻回 FALSE，随后两边同时推进，
+     * 造成「协调器已停止但部分组件仍被启动」的不一致。这里把两个方法整体串行化。</p>
+     */
+    private final Object lifecycleLock = new Object();
+
     // ================= 注册 =================
 
     /**
@@ -143,16 +152,18 @@ public final class MiliCoordinator implements Coordinator {
                     + ") cannot register coordinator components");
         }
         final String key = PLUGIN_COMPONENT_PREFIX + owner.value() + "." + component.id();
-        if (this.components.containsKey(key)) {
-            throw new IllegalStateException("Component already registered: " + key);
-        }
-        this.register(new PluginComponent(key, component));
-        this.pluginComponentOwners.put(key, owner);
+        synchronized (this.lifecycleLock) {
+            if (this.components.containsKey(key)) {
+                throw new IllegalStateException("Component already registered: " + key);
+            }
+            this.register(new PluginComponent(key, component));
+            this.pluginComponentOwners.put(key, owner);
 
-        final ComponentRuntime runtime = this.components.get(key);
-        if (this.started.get() && runtime != null && runtime.state() == ComponentState.REGISTERED) {
-            LOGGER.info("[Coordinator] Starting late plugin component '{}' for {}", key, owner.value());
-            this.startComponent(runtime);
+            final ComponentRuntime runtime = this.components.get(key);
+            if (this.started.get() && runtime != null && runtime.state() == ComponentState.REGISTERED) {
+                LOGGER.info("[Coordinator] Starting late plugin component '{}' for {}", key, owner.value());
+                this.startComponent(runtime);
+            }
         }
     }
 
@@ -162,28 +173,42 @@ public final class MiliCoordinator implements Coordinator {
      * @return 实际注销的组件数
      */
     public int unregisterPluginComponents(@NotNull final PluginId owner) {
-        final List<String> ids = new ArrayList<>();
-        this.pluginComponentOwners.forEach((id, o) -> { if (o.equals(owner)) ids.add(id); });
-        int removed = 0;
-        for (final String id : ids) {
-            final ComponentRuntime runtime = this.components.remove(id);
-            this.pluginComponentOwners.remove(id);
-            removed++;
-            if (runtime == null || runtime.state() != ComponentState.STARTED) {
-                continue;
+        synchronized (this.lifecycleLock) {
+            final List<String> ids = new ArrayList<>();
+            this.pluginComponentOwners.forEach((id, o) -> { if (o.equals(owner)) ids.add(id); });
+            // Mili start - fix（S-19）：按依赖逆拓扑序停止，被依赖者后停；
+            // ConcurrentHashMap 遍历顺序不保证依赖关系，可能先停掉依赖提供方。
+            final Set<String> idSet = new HashSet<>(ids);
+            final List<ComponentRuntime> stopOrder = new ArrayList<>();
+            for (final ComponentRuntime runtime : this.resolveStartOrder()) {
+                if (idSet.contains(runtime.id())) {
+                    stopOrder.add(runtime);
+                }
             }
-            runtime.state(ComponentState.STOPPING);
-            try {
-                runtime.component.onStop(this.context);
-                runtime.state(ComponentState.STOPPED);
-                runtime.clearStarted();
-                LOGGER.info("[Coordinator] Stopped plugin component '{}'", id);
-            } catch (final Throwable t) {
-                runtime.state(ComponentState.FAILED);
-                LOGGER.warn("[Coordinator] Plugin component '{}' failed to stop", id, t);
+            Collections.reverse(stopOrder);
+
+            int removed = 0;
+            for (final ComponentRuntime runtime : stopOrder) {
+                final String id = runtime.id();
+                this.components.remove(id);
+                this.pluginComponentOwners.remove(id);
+                removed++;
+                if (runtime.state() != ComponentState.STARTED) {
+                    continue;
+                }
+                runtime.state(ComponentState.STOPPING);
+                try {
+                    runtime.component.onStop(this.context);
+                    runtime.state(ComponentState.STOPPED);
+                    runtime.clearStarted();
+                    LOGGER.info("[Coordinator] Stopped plugin component '{}'", id);
+                } catch (final Throwable t) {
+                    runtime.state(ComponentState.FAILED);
+                    LOGGER.warn("[Coordinator] Plugin component '{}' failed to stop", id, t);
+                }
             }
+            return removed;
         }
-        return removed;
     }
 
     /**
@@ -218,6 +243,7 @@ public final class MiliCoordinator implements Coordinator {
      * <p>单个组件启动失败只影响它自己（标记 FAILED）及其依赖者；其它组件继续启动。
      */
     public void start() {
+        synchronized (this.lifecycleLock) {
         if (!this.started.compareAndSet(Boolean.FALSE, Boolean.TRUE)) {
             return;
         }
@@ -235,6 +261,7 @@ public final class MiliCoordinator implements Coordinator {
         LOGGER.info("[Coordinator] Started: {}/{} components OK, {} failed",
                 health.started(), health.total(), health.failed());
         this.publish(TOPIC_COORDINATOR_READY, new Coordinator.CoordinatorReadyEvent(order.size(), health));
+        }
     }
 
     /**
@@ -243,6 +270,7 @@ public final class MiliCoordinator implements Coordinator {
      * <p>幂等：重复调用直接返回。单个组件停止异常只记录日志，不影响其它组件停止。
      */
     public void stop() {
+        synchronized (this.lifecycleLock) {
         if (!this.started.compareAndSet(Boolean.TRUE, Boolean.FALSE)) {
             return;
         }
@@ -275,6 +303,7 @@ public final class MiliCoordinator implements Coordinator {
         this.clearSubscriptions();
         this.startedAtNanos.set(0L);
         LOGGER.info("[Coordinator] Stopped");
+        }
     }
 
     /** 启动单个组件（含依赖校验与失败隔离） */
@@ -315,6 +344,13 @@ public final class MiliCoordinator implements Coordinator {
             LOGGER.info("[Coordinator] Started component '{}'", id);
             this.publishLifecycle(runtime, ComponentState.STARTED, runtime.detail());
         } catch (Throwable t) {
+            // Mili start - fix（S-18）：onStart 可能已经创建了部分资源（线程/池/句柄），
+            // 必须给组件一个明确的回滚机会，否则会残留。失败本身仍只影响该组件。
+            try {
+                component.onRollback(this.context);
+            } catch (Throwable rt) {
+                LOGGER.warn("[Coordinator] Component '{}' rollback after start failure also failed", id, rt);
+            }
             // 故障隔离：单个组件启动失败不拖垮其它组件
             this.failComponent(runtime, "start failed: " + t);
             LOGGER.warn("[Coordinator] Component '{}' failed to start", id, t);
@@ -435,6 +471,11 @@ public final class MiliCoordinator implements Coordinator {
     public int publish(@NotNull final String topic, @NotNull final Object payload) {
         int notified = 0;
         for (final InternalSubscription<?> sub : this.subscriptions) {
+            // Mili start - fix（S-16）：cancel() 后不得再派发；CopyOnWriteArrayList 的快照
+            // 遍历也可能持有已取消订阅，必须逐个检查 active。
+            if (!sub.isActive()) {
+                continue;
+            }
             if (!sub.topic.equals(topic)) {
                 continue;
             }

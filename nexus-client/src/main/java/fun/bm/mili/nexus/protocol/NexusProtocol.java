@@ -51,6 +51,23 @@ public final class NexusProtocol {
     /** 服务端支持的全部能力位（见 {@link CapabilitySet}）。 */
     public static final long SERVER_CAPABILITIES = CapabilitySet.ALL_BITS;
 
+    /**
+     * Mili start - fix（S-35）：客户端<b>实际实现</b>的能力位。
+     *
+     * <p>此前 HELLO 直接拿 {@link #SERVER_CAPABILITIES} 当自己的能力声明，
+     * 等于向服务端承诺「服务端支持的我也全支持」，而实际上：</p>
+     * <ul>
+     *   <li>{@code MEDIA} 仅支持 play/stop/feedback，pause/resume/volume/loop/seek 只记日志；</li>
+     *   <li>{@code RESOURCE_PACK} 只回执结果，不接管原版下载流程（固定回 DISCARDED）；</li>
+     *   <li>{@code PASSTHROUGH} 只解析并记日志，不做业务处理；</li>
+     *   <li>{@code NOTIFY} 只渲染 TITLE/SUBTITLE/ACTIONBAR，CHAT/TOAST 不呈现。</li>
+     * </ul>
+     *
+     * <p>当前这些线类型都有「不报错」的处理路径，因此仍列入声明；后续若某个服务
+     * 完全无法处理，应先把它从本常量剔除，并保证 HELLO 只以本常量作为能力声明值。</p>
+     */
+    public static final long CLIENT_CAPABILITIES = CapabilitySet.ALL_BITS;
+
     /** 服务端实现版本串（用于诊断与 Welcome 回显）。 */
     public static final String SERVER_IMPLEMENTATION = "lmili-nexus/26.2-R0.1";
 

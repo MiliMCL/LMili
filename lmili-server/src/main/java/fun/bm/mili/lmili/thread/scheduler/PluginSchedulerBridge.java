@@ -119,7 +119,7 @@ public final class PluginSchedulerBridge {
         try {
             handle = sched.submit(stamped);
         } catch (final Throwable t) {
-            releaseReservation(owner, admission.reservation());
+            rollbackSubmission(owner, admission);
             throw t;
         }
 
@@ -190,7 +190,7 @@ public final class PluginSchedulerBridge {
         try {
             handle = sched.scheduleDelayed(stamped, delay, unit);
         } catch (final Throwable t) {
-            releaseReservation(owner, admission.reservation());
+            rollbackSubmission(owner, admission);
             throw t;
         }
 
@@ -255,7 +255,7 @@ public final class PluginSchedulerBridge {
         try {
             handle = sched.forEntity(ref).submit(stamped);
         } catch (final Throwable t) {
-            releaseReservation(owner, admission.reservation());
+            rollbackSubmission(owner, admission);
             throw t;
         }
         trackHandle(owner, handle, admission.reservation());
@@ -298,7 +298,11 @@ public final class PluginSchedulerBridge {
         final PluginRuntimeContext ctx = PluginRuntimeContext.forPluginId(owner);
         if (ctx != null) {
             ctx.observability().recordSchedulerRequest();
-            ctx.resourceQuota().onTaskSubmit();
+            // Mili start - fix（S-07）：quota 已由守卫原子预留时不得重复计数，否则会计翻倍。
+            if (!admission.quotaReserved()) {
+                ctx.resourceQuota().onTaskSubmit();
+            }
+            // Mili end
         } else if (admission.reservation() == Reservation.PROVISIONAL
                 && PROVISIONAL_NOTED.add(owner)) {
             LOGGER.debug("[PluginSchedulerBridge] identity {} not registered yet "
@@ -315,6 +319,24 @@ public final class PluginSchedulerBridge {
             case PROVISIONAL -> SchedulerGuard.getInstance().releaseProvisional(owner);
             case SYSTEM, ANONYMOUS -> SchedulerGuard.getInstance().release(reservation);
             case NONE -> { }
+        }
+    }
+
+    /**
+     * 提交同步失败回滚（Mili start - fix：S-06 / S-08）。
+     *
+     * <p>底层调度器抛异常意味着任务从未真正进入执行队列：必须同时撤销守卫受限名额与
+     * runtime quota 预留，否则 tasksQueued/submitted 虚增，后续配额误拒。
+     * owner 从 admission 上下文取，不再依赖调用方重复传递身份参数。</p>
+     */
+    static void rollbackSubmission(@NotNull final PluginId owner,
+                                  @NotNull final Admission admission) {
+        releaseReservation(owner, admission.reservation());
+        if (admission.quotaReserved()) {
+            final PluginRuntimeContext ctx = PluginRuntimeContext.forPluginId(owner);
+            if (ctx != null) {
+                ctx.resourceQuota().rollbackSubmission();
+            }
         }
     }
 

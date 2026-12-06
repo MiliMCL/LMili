@@ -76,9 +76,20 @@ public final class SchedulerGuard {
      */
     public record Admission(boolean allowed,
                             @NotNull Reservation reservation,
-                            @NotNull String reason) {
+                            @NotNull String reason,
+                            boolean quotaReserved) {
 
-        static final Admission ALLOW = new Admission(true, Reservation.NONE, "ok");
+        static final Admission ALLOW = new Admission(true, Reservation.NONE, "ok", false);
+
+        /** 未预留 runtime quota 的准入（调用方需自行记账）。 */
+        static Admission allow(@NotNull final Reservation reservation, @NotNull final String reason) {
+            return new Admission(true, reservation, reason, false);
+        }
+
+        /** 已原子预留 runtime quota 的准入（调用方不得再调 onTaskSubmit）。 */
+        static Admission allowWithQuota(@NotNull final String reason) {
+            return new Admission(true, Reservation.NONE, reason, true);
+        }
     }
 
     // ---- 限额（可用系统属性或 {@link #configure} 覆盖；默认保守宽松，避免误伤正常插件）----
@@ -206,14 +217,19 @@ public final class SchedulerGuard {
                     + "), inflight=" + inflight, deniedDomain);
         }
 
-        // 5) 已注册：runtime context 的资源配额（quota 上限）
+        // 5) 已注册：runtime context 的资源配额（quota 上限）。
+        // Mili start - fix（S-07）：检查与占额合并为一次原子 CAS，杜绝并发提交同时通过、最终超额。
         if (ctx != null) {
             final ResourceQuota quota = ctx.resourceQuota();
-            if (!quota.canAdmit((int) quota.tasksRunning(), (int) quota.tasksQueued())) {
+            final int maxConcurrent = (domain != null)
+                    ? domain.maxConcurrentTasks() : quota.maxConcurrentTasks();
+            if (!quota.tryReserve(maxConcurrent, quota.maxQueuedTasks())) {
                 return deny(id, "QUOTA", "plugin " + id.value()
                         + " exceeded resource quota (running=" + quota.tasksRunning()
                         + ", queued=" + quota.tasksQueued() + ")", deniedQuota);
             }
+            admittedRegular.incrementAndGet();
+            return Admission.allowWithQuota("regular admission (quota reserved)");
         }
 
         admittedRegular.incrementAndGet();
@@ -262,7 +278,7 @@ public final class SchedulerGuard {
             }
         }
         admittedProvisional.incrementAndGet();
-        return new Admission(true, Reservation.PROVISIONAL,
+        return Admission.allow(Reservation.PROVISIONAL,
                 "provisional admission for unregistered owner " + owner.value());
     }
 
@@ -277,7 +293,7 @@ public final class SchedulerGuard {
                     deniedSystemLimit);
         }
         admittedSystem.incrementAndGet();
-        return new Admission(true, Reservation.SYSTEM, "system admission");
+        return Admission.allow(Reservation.SYSTEM, "system admission");
     }
 
     @NotNull
@@ -294,7 +310,7 @@ public final class SchedulerGuard {
         LOGGER.warn("[SchedulerGuard] anonymous bukkit-bridge submission admitted "
                 + "({}/{}); owner could not be resolved to a plugin identity",
                 current, limit > 0 ? limit : "∞");
-        return new Admission(true, Reservation.ANONYMOUS, "anonymous bukkit-bridge admission");
+        return Admission.allow(Reservation.ANONYMOUS, "anonymous bukkit-bridge admission");
     }
 
     @NotNull
@@ -304,7 +320,7 @@ public final class SchedulerGuard {
                                   @NotNull final AtomicLong counter) {
         counter.incrementAndGet();
         LOGGER.warn("[SchedulerGuard] DENY {} {}", kind, message);
-        return new Admission(false, Reservation.NONE, kind + ": " + message);
+        return new Admission(false, Reservation.NONE, kind + ": " + message, false);
     }
 
     // ---- helpers ---------------------------------------------------------

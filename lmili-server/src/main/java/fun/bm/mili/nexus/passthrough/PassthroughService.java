@@ -21,6 +21,16 @@ import java.util.concurrent.atomic.LongAdder;
  * <p>入站帧按 {@code channel} 路由到已注册处理器；出站由插件直接指定目标会话。
  * 载荷上限 {@link PassthroughMessages#MAX_PAYLOAD_BYTES}，超出在编码前即拒绝，
  * 不会进入 framer。
+ *
+ * <p><b>命名空间（Mili start - fix：S-28）</b>：{@link #register(String, Object, Handler)}
+ * 使用全局 channel 名，同名 channel 的所有注册者都会收到同一条消息（仅在调用方明确
+ * 知道会共享时安全）。需要隔离的插件应用
+ * {@link #register(String, String, Object, Handler)}，以 {@code scope + "\u0000" + channel}
+ * 作为注册键；入站仍按报文里的原始 channel 精确匹配，客户端需发送同样的「带作用域」
+ * channel 字符串。
+ *
+ * <p><b>载荷隔离（Mili start - fix：S-29）</b>：每个处理器拿到独立的 payload 副本，
+ * 前一个处理器修改数组不会影响后一个。
  */
 public final class PassthroughService {
 
@@ -39,14 +49,16 @@ public final class PassthroughService {
     /** 注册句柄：关闭即注销。 */
     public static final class Registration implements AutoCloseable {
         private final PassthroughService service;
+        private final String key;
         private final String channel;
         private final Object token;
         private final Handler handler;
         private volatile boolean closed;
 
-        private Registration(final PassthroughService service, final String channel,
-                             final Object token, final Handler handler) {
+        private Registration(final PassthroughService service, final String key,
+                             final String channel, final Object token, final Handler handler) {
             this.service = service;
+            this.key = key;
             this.channel = channel;
             this.token = token;
             this.handler = handler;
@@ -59,7 +71,7 @@ public final class PassthroughService {
         @Override
         public void close() {
             this.closed = true;
-            this.service.remove(this.channel, this);
+            this.service.remove(this.key, this);
         }
     }
 
@@ -77,13 +89,27 @@ public final class PassthroughService {
         return this.manager != null && this.manager.isEnabled();
     }
 
-    /** 注册一个通道处理器。 */
+    /** 注册一个全局通道处理器（同一 channel 的所有注册者共享消息）。 */
     public Registration register(final String channel, final Object token, final Handler handler) {
+        return register(null, channel, token, handler);
+    }
+
+    /**
+     * 注册一个带作用域的通道处理器（Mili start - fix：S-28）。
+     *
+     * @param scope    命名空间（通常为插件 id / Bukkit 名）；null/空 表示全局
+     * @param channel  通道名
+     */
+    public Registration register(final String scope, final String channel,
+                                 final Object token, final Handler handler) {
         if (channel == null || channel.isEmpty() || handler == null) {
             throw new IllegalArgumentException("channel and handler must not be empty/null");
         }
-        final Registration registration = new Registration(this, channel, token, handler);
-        this.handlers.computeIfAbsent(channel, key -> new CopyOnWriteArrayList<>()).add(registration);
+        final String key = scope == null || scope.isEmpty()
+                ? channel
+                : scope + '\u0000' + channel;
+        final Registration registration = new Registration(this, key, channel, token, handler);
+        this.handlers.computeIfAbsent(key, k -> new CopyOnWriteArrayList<>()).add(registration);
         return registration;
     }
 
@@ -98,12 +124,20 @@ public final class PassthroughService {
             return;
         }
         for (final List<Registration> registrations : this.handlers.values()) {
-            registrations.removeIf(registration -> registration.token == token);
+            // Mili start - fix（S-30）：批量注销也必须标记 closed，
+            // 否则正在遍历的派发快照仍可能调用已批量注销的 handler。
+            registrations.removeIf(registration -> {
+                if (registration.token == token) {
+                    registration.closed = true;
+                    return true;
+                }
+                return false;
+            });
         }
     }
 
-    private void remove(final String channel, final Registration registration) {
-        final List<Registration> registrations = this.handlers.get(channel);
+    private void remove(final String key, final Registration registration) {
+        final List<Registration> registrations = this.handlers.get(key);
         if (registrations != null) {
             registrations.remove(registration);
         }
@@ -134,8 +168,6 @@ public final class PassthroughService {
             return;
         }
         this.inbound.increment();
-        final NexusPassthrough view = new NexusPassthrough(sender.playerId(), sender.playerName(),
-                message.channel(), message.payload());
         final List<Registration> registrations = this.handlers.get(message.channel());
         if (registrations == null) {
             LOGGER.debug("[Nexus][Passthrough] no handler for channel '{}'", message.channel());
@@ -145,6 +177,11 @@ public final class PassthroughService {
             if (registration.closed) {
                 continue;
             }
+            // Mili start - fix（S-29）：每个 handler 独立 payload 副本，
+            // 避免共享同一可变 byte[] 导致处理器之间互相污染。
+            final byte[] isolated = message.payload() == null ? null : message.payload().clone();
+            final NexusPassthrough view = new NexusPassthrough(sender.playerId(), sender.playerName(),
+                    registration.channel, isolated);
             try {
                 registration.handler.handle(view);
             } catch (final Throwable t) {

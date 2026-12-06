@@ -308,7 +308,7 @@ class ComputeEngineTest {
         final int id = engine.submit(ALICE, 1L, submit(SHA_TASK, "cancel-me"), cancelled.callback());
         assertTrue(id > 0);
 
-        assertTrue(engine.cancel(id));
+        assertTrue(engine.cancel(ALICE, id));
         await(cancelled);
         assertEquals(ComputeMessages.Status.CANCELLED, cancelled.result.get().status());
         assertEquals(1L, engine.stats().cancels());

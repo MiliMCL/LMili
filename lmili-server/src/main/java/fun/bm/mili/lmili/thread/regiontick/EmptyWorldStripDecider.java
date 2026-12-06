@@ -38,6 +38,13 @@ public final class EmptyWorldStripDecider {
          * 一个世界有 R 个 region 时每 tick 会评估 R 次，用计数器会让实际间隔变成
          * {@code interval / R} 个 tick，语义随区域数漂移。tick 时长固定 50ms，
          * 因此直接折算成纳秒判断。</p>
+         *
+         * <p><b>产品语义（S-12 明确）</b>：THROTTLE 的节流粒度是「世界」，不是「region」。
+         * 每个间隔窗口内，整个空世界只放行<b>一个</b> region 的完整 tick（同一 tick 内
+         * 最先被评估到的那个），其余 region 本窗口继续剥离。这样空世界的完整 tick 频率
+         * 严格受 {@code throttleIntervalTicks} 控制，不会随 region 数量线性放大 CPU 开销。
+         * 代价是同一窗口内单个 region 具有评估顺序优先权；若将来需要 region 间轮转公平，
+         * 应把 {@code regionKey} 传入 {@link #decide} 并按 region 记住上次放行时刻。</p>
          */
         volatile long lastFullTickNanos;
     }

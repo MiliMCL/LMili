@@ -53,7 +53,8 @@ public final class NexusClientProtocol {
         final HandshakeMessages.Hello hello = new HandshakeMessages.Hello(
                 NexusProtocol.PROTOCOL_MAJOR,
                 NexusProtocol.PROTOCOL_MINOR,
-                NexusProtocol.SERVER_CAPABILITIES,
+                // Mili start - fix（S-35）：声明客户端自己的实现能力，而不是照搬服务端全集
+                NexusProtocol.CLIENT_CAPABILITIES,
                 NexusProtocol.SERVER_IMPLEMENTATION,
                 serviceMask,
                 maxMessageBytes,
@@ -83,8 +84,14 @@ public final class NexusClientProtocol {
         return HandshakeMessages.ErrorEnvelope.decode(payload);
     }
 
-    /** 会话结束时清空未完成重组。 */
+    /**
+     * 会话结束时清空未完成重组与本地会话标识（Mili start - fix：S-36）。
+     *
+     * <p>此前只清 framer，{@link #lastSessionId} 仍保留上一条连接的 sessionId；
+     * 断线后读取会得到过期值而不是「未握手」的 -1。</p>
+     */
     public void clear() {
         this.framer.clear();
+        this.lastSessionId = -1L;
     }
 }

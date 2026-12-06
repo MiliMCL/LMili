@@ -78,7 +78,14 @@ public final class NotifyService {
         if (!session.hasCapability(CapabilitySet.NOTIFY)) {
             return Outcome.CAPABILITY_MISSING;
         }
-        return session.send(WireType.SERVER_NOTIFY, notify.encode()) ? Outcome.SENT : Outcome.DROPPED;
+        // Mili start - fix（S-33）：单播此前不更新统计，导致监控只反映广播；
+        // 统一走与广播相同的 sent/dropped 记账入口。
+        if (session.send(WireType.SERVER_NOTIFY, notify.encode())) {
+            this.sent.increment();
+            return Outcome.SENT;
+        }
+        this.dropped.increment();
+        return Outcome.DROPPED;
     }
 
     /** 广播给所有已握手且具备通知能力的玩家。 */

@@ -89,6 +89,15 @@ public final class MediaService {
         }
         final MediaSessionState state = states.computeIfAbsent(sender.playerId(),
                 id -> new MediaSessionState(Math.max(1, NexusConfig.mediaMaxTracksPerPlayer)));
+        // Mili start - fix（S-32）：入站处理与 setEnabled(false) 可能并发 ——
+        // 期间被停用时不得留下刚创建的状态，否则「关闭后重建」会残留。
+        if (!isRunning()) {
+            if (this.states.remove(sender.playerId(), state)) {
+                state.clear();
+            }
+            sender.sendError(HandshakeMessages.ErrorCode.FORBIDDEN, "media disabled");
+            return;
+        }
         try {
             state.start(play.trackId(), play.resourceId(), play.scope(), play.volume(),
                     play.loop(), Math.max(0, play.startMs()), play.regionRadiusChunks());

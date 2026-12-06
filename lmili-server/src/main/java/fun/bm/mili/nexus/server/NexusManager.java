@@ -57,6 +57,13 @@ public final class NexusManager {
     private static volatile NexusManager instance;
 
     private final ConcurrentHashMap<UUID, NexusSession> sessions = new ConcurrentHashMap<>();
+    /**
+     * Mili start - fix（S-21）：会话名额信号量。
+     * 原先仅靠 {@code sessions.size() >= maxSessions} 判断，多线程可同时通过检查后各自插入，
+     * 突破全局上限；改为原子预留、关闭时归还。
+     */
+    private final java.util.concurrent.Semaphore sessionPermits =
+            new java.util.concurrent.Semaphore(Math.max(1, NexusConfig.maxSessions));
     private final NexusMetrics metrics = new NexusMetrics();
     private final QuitListener quitListener = new QuitListener();
 
@@ -198,7 +205,8 @@ public final class NexusManager {
     }
 
     private NexusSession openSession(final ServerPlayer player) {
-        if (this.sessions.size() >= Math.max(1, NexusConfig.maxSessions)) {
+        // Mili start - fix（S-21）：先原子预留名额，避免并发创建突破 maxSessions
+        if (!this.sessionPermits.tryAcquire()) {
             LOGGER.warn("[Nexus] session limit reached ({}), dropping {}",
                     NexusConfig.maxSessions, player.getName().getString());
             return null;
@@ -210,6 +218,8 @@ public final class NexusManager {
                 this.metrics);
         final NexusSession raced = this.sessions.putIfAbsent(player.getUUID(), session);
         if (raced != null) {
+            // 同一玩家已有会话：归还本次预留，复用既有会话
+            this.sessionPermits.release();
             return raced;
         }
         this.metrics.recordSessionCreated();
@@ -223,6 +233,8 @@ public final class NexusManager {
         }
         if (this.sessions.remove(session.playerId(), session)) {
             session.close();
+            // Mili start - fix（S-21）：名额与会话同生共死，必须准确归还
+            this.sessionPermits.release();
             this.lastSilentWarn.remove(session.playerId());
             this.metrics.recordSessionClosed();
             if (this.chunkIntelligence != null) {
@@ -282,6 +294,14 @@ public final class NexusManager {
         }
     }
 
+    /**
+     * 处理 HELLO（Mili start - fix：S-22 明确信任边界）。
+     *
+     * <p><b>握手 ≠ 客户端软件身份认证</b>：这里只校验协议版本兼容性并对能力取交集，
+     * 证明的是「双方说同一种协议、能力可协商」，并不构成对客户端软件身份的独立认证。
+     * 不能把 {@code handshaked} 解释为「可信客户端软件」；若某项服务要求可信客户端身份，
+     * 需要独立的认证机制（签名校验 / 令牌），而不是依赖能力协商。</p>
+     */
     private void handleHello(final NexusSession session, final byte[] payload) {
         if (session.isHandshaked()) {
             session.sendError(HandshakeMessages.ErrorCode.BAD_HANDSHAKE, "already handshaked");
@@ -358,11 +378,16 @@ public final class NexusManager {
     }
 
     private void handleComputeCancel(final NexusSession session, final byte[] payload) {
+        // Mili start - fix（S-20）：取消也属于计算服务操作，需对应能力位
+        if (!requireCapability(session, CapabilitySet.COMPUTE, "compute")) {
+            return;
+        }
         try {
             final ComputeMessages.ComputeCancel cancel = ComputeMessages.ComputeCancel.decode(payload);
             final ComputeEngine engine = this.computeEngine;
             if (engine != null) {
-                engine.cancel(cancel.requestId());
+                // 必须传入当前会话玩家，由引擎校验其是否为该请求属主
+                engine.cancel(session.playerId(), cancel.requestId());
             }
         } catch (final Throwable ignored) {
             // 取消是尽力而为，格式错误不回报

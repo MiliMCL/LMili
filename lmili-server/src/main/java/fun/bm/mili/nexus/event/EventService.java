@@ -77,6 +77,12 @@ public final class EventService {
     private final LongAdder received = new LongAdder();
     private final LongAdder dispatched = new LongAdder();
     private final LongAdder failures = new LongAdder();
+    // Mili start - fix（S-31）：处理器在网络线程同步执行，慢处理器会直接拖慢网络处理；
+    // 记录耗时与慢处理器告警（不改变同步语义）。
+    private final LongAdder handlerNanos = new LongAdder();
+    private final LongAdder slowHandlers = new LongAdder();
+    /** 单次处理器调用超过该时长记一次慢处理器告警。 */
+    private static final long SLOW_HANDLER_NANOS = 16_000_000L;
 
     public EventService(final NexusManager manager) {
         this.manager = manager;
@@ -112,7 +118,14 @@ public final class EventService {
             return;
         }
         for (final List<Registration> registrations : this.handlers.values()) {
-            registrations.removeIf(registration -> registration.token == token);
+            // Mili start - fix（S-30）：批量注销同时标记 closed，避免派发快照仍调用已注销 handler
+            registrations.removeIf(registration -> {
+                if (registration.token == token) {
+                    registration.closed = true;
+                    return true;
+                }
+                return false;
+            });
         }
     }
 
@@ -148,24 +161,35 @@ public final class EventService {
             return;
         }
         this.received.increment();
-        final NexusClientEvent view = new NexusClientEvent(sender.playerId(), sender.playerName(),
-                event.type(), event.flags(), event.data());
         final List<Registration> registrations = this.handlers.get(event.type());
         if (registrations != null) {
             for (final Registration registration : registrations) {
                 if (registration.closed) {
                     continue;
                 }
+                // Mili start - fix：每个 handler 独立 data 副本，避免处理器间共享可变数组
+                final byte[] isolated = event.data() == null ? null : event.data().clone();
+                final NexusClientEvent view = new NexusClientEvent(sender.playerId(), sender.playerName(),
+                        event.type(), event.flags(), isolated);
+                final long start = System.nanoTime();
                 try {
                     registration.handler.handle(view);
                     this.dispatched.increment();
                 } catch (final Throwable t) {
                     this.failures.increment();
                     LOGGER.debug("[Nexus][Event] handler for '{}' failed: {}", event.type(), t.toString());
+                } finally {
+                    final long elapsed = System.nanoTime() - start;
+                    this.handlerNanos.add(elapsed);
+                    if (elapsed >= SLOW_HANDLER_NANOS) {
+                        this.slowHandlers.increment();
+                        LOGGER.warn("[Nexus][Event] slow handler for '{}' took {} ms on network thread",
+                                event.type(), elapsed / 1_000_000L);
+                    }
                 }
             }
         }
-        if (view.replyRequested()) {
+        if ((event.flags() & EventMessages.FLAG_REPLY_REQUESTED) != 0) {
             sender.send(fun.bm.mili.nexus.protocol.WireType.EVENT_RECEIPT,
                     new EventMessages.EventReceipt(event.type(), 0, "received").encode());
         }
@@ -180,8 +204,10 @@ public final class EventService {
     }
 
     public String diagnostics() {
-        return String.format("handlers=%d received=%d dispatched=%d failures=%d",
-                handlerCount(), this.received.sum(), this.dispatched.sum(), this.failures.sum());
+        return String.format("handlers=%d received=%d dispatched=%d failures=%d slow=%d avgHandlerNanos=%d",
+                handlerCount(), this.received.sum(), this.dispatched.sum(), this.failures.sum(),
+                this.slowHandlers.sum(),
+                this.dispatched.sum() == 0 ? 0 : this.handlerNanos.sum() / Math.max(1, this.dispatched.sum()));
     }
 
     public void shutdown() {

@@ -109,10 +109,15 @@ public final class NexusChunkIntelligence {
     public void setEnabled(final boolean enabled) {
         this.enabled = enabled;
         if (!enabled) {
+            // Mili start - fix（S-25）：停用必须释放全部运行期状态，
+            // 与 shutdown 对齐；否则 trackers/tickCounters/lastPushTicks 会随禁用一直残留。
             this.subscriptions.clear();
+            this.trackers.clear();
             this.lastRequestedChunk.clear();
             this.lastPredictions.clear();
             this.lastPositions.clear();
+            this.tickCounters.clear();
+            this.lastPushTicks.clear();
             this.lastWarmupTicks.clear();
         }
     }
@@ -250,6 +255,11 @@ public final class NexusChunkIntelligence {
         final BlockPos center = new BlockPos((chunkX << 4) + 8, blockY, (chunkZ << 4) + 8);
         final Consumer<List<ChunkAccess>> onLoad = chunks -> {
             if (chunks == null || chunks.isEmpty()) {
+                return;
+            }
+            // Mili start - fix（S-24）：玩家可能已退出/追踪器已被重建，
+            // 旧异步回调不得再更新已经不属于当前会话的 tracker。
+            if (this.trackers.get(id) != tracker) {
                 return;
             }
             for (final ChunkAccess chunk : chunks) {

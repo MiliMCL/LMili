@@ -61,11 +61,14 @@ public final class ResourcePackService {
     public static final class Listener implements AutoCloseable {
         private final ResourcePackService service;
         private final String packId;
+        private final UUID targetPlayerId;
         private volatile boolean closed;
 
-        private Listener(final ResourcePackService service, final String packId) {
+        private Listener(final ResourcePackService service, final String packId,
+                         final UUID targetPlayerId) {
             this.service = service;
             this.packId = packId;
+            this.targetPlayerId = targetPlayerId;
         }
 
         @Override
@@ -75,7 +78,11 @@ public final class ResourcePackService {
         }
     }
 
-    private record CallbackEntry(String packId, Object token,
+    /**
+     * Mili start - fix（S-26）：监听器必须携带目标玩家（可为 null = 任意玩家），
+     * 否则玩家 A 的回执会触发为玩家 B 注册的回调。
+     */
+    private record CallbackEntry(UUID targetPlayerId, String packId, Object token,
                                  Consumer<ResourcePackMessages.ResourcePackResult> callback, Listener handle) {
     }
 
@@ -121,15 +128,26 @@ public final class ResourcePackService {
         final LinkedHashMap<String, PackState> playerStates =
                 this.states.computeIfAbsent(playerId, key -> new LinkedHashMap<>());
         final int limit = Math.max(1, NexusConfig.resourcePackMaxPacksPerPlayer);
+        PackState written = null;
         synchronized (playerStates) {
             if (!playerStates.containsKey(push.id()) && playerStates.size() >= limit) {
                 return Outcome.LIMIT_REACHED;
             }
-            playerStates.put(push.id(), new PackState(push.id(), push.url(), push.sha1(),
+            written = new PackState(push.id(), push.url(), push.sha1(),
                     push.sizeBytes(), push.required(), ResourcePackMessages.Stage.PENDING,
-                    0L, -1, "", System.currentTimeMillis(), 0L));
+                    0L, -1, "", System.currentTimeMillis(), 0L);
+            playerStates.put(push.id(), written);
         }
         if (!session.send(WireType.RESOURCE_PACK_PUSH, push.encode())) {
+            // Mili start - fix（S-27）：发送失败必须回滚本次写入的 PENDING，
+            // 否则状态与实际下发不一致，并且白白占用「每玩家资源包数量上限」。
+            // 仅当条目仍是本次写入的那一个时才删除，避免误删并发更新后的状态。
+            final PackState writtenState = written;
+            synchronized (playerStates) {
+                if (playerStates.get(push.id()) == writtenState) {
+                    playerStates.remove(push.id());
+                }
+            }
             return Outcome.DROPPED;
         }
         this.pushes.increment();
@@ -181,6 +199,12 @@ public final class ResourcePackService {
                 if (entry.handle().closed) {
                     continue;
                 }
+                // Mili start - fix（S-26）：只向「目标玩家匹配」的监听器派发。
+                // targetPlayerId == null 表示调用方明确要接收任意玩家的结果。
+                if (entry.targetPlayerId() != null
+                        && !entry.targetPlayerId().equals(sender.playerId())) {
+                    continue;
+                }
                 try {
                     entry.callback().accept(result);
                 } catch (final Throwable t) {
@@ -199,12 +223,22 @@ public final class ResourcePackService {
      */
     public Listener onResult(final String packId, final Object token,
                              final Consumer<ResourcePackMessages.ResourcePackResult> callback) {
+        return onResult(null, packId, token, callback);
+    }
+
+    /**
+     * 注册「绑定到指定玩家」的结果监听器（Mili start - fix：S-26）。
+     *
+     * <p>只有该玩家会话上报的结果才会触发回调；其它玩家对同一 {@code packId} 的回执会被隔离。</p>
+     */
+    public Listener onResult(final UUID playerId, final String packId, final Object token,
+                             final Consumer<ResourcePackMessages.ResourcePackResult> callback) {
         if (packId == null || packId.isEmpty() || callback == null) {
             throw new IllegalArgumentException("packId and callback must not be empty/null");
         }
-        final Listener handle = new Listener(this, packId);
+        final Listener handle = new Listener(this, packId, playerId);
         this.listeners.computeIfAbsent(packId, key -> new CopyOnWriteArrayList<>()).add(
-                new CallbackEntry(packId, token, callback, handle));
+                new CallbackEntry(playerId, packId, token, callback, handle));
         return handle;
     }
 

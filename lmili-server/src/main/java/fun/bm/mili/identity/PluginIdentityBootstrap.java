@@ -163,6 +163,19 @@ public final class PluginIdentityBootstrap implements Listener {
             return;
         }
 
+        // Mili start - fix（S-15）：同 id + 同版本也可能来自不同 Bukkit 插件实例。
+        // 此时 manager 已记 INSTANCE_MISMATCH 冲突并保留原身份，但 registered 的
+        // bukkitPluginName 与本次传入的不一致 —— 必须拒绝后加载的实例，
+        // 否则它会拿到前者的 RuntimeContext / SchedulerDomain / 配额继续运行。
+        final String registeredBukkitName = registered.bukkitPluginName();
+        if (registeredBukkitName != null && name != null && !registeredBukkitName.equals(name)) {
+            logConflict(name, incoming, manager);
+            enforceDisable(bukkitPlugin, "identity " + registered.id().value()
+                    + "@" + registered.version() + " already owned by Bukkit plugin '"
+                    + registeredBukkitName + "'");
+            return;
+        }
+
         // Hot reload: if a runtime context already exists for this PluginId,
         // clean up the old runtime (cancel tasks, clear indices) before
         // building a new one. This ensures Identity, RuntimeContext,

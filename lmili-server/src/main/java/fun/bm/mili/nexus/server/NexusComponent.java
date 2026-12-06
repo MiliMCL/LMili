@@ -68,19 +68,38 @@ public final class NexusComponent implements MiliComponent {
         }
     }
 
+    /**
+     * Mili start - fix（S-34）：onStart 中途失败时的资源回滚。
+     *
+     * <p>改造前 {@code computeScheduler} 先创建、随后 {@code manager.start} 可能抛异常，
+     * 而协调器对启动失败组件不一定调 onStop —— 专用调度器与已建会话会残留。
+     * 这里把「停止会话 + 关闭调度器」做成可重入的回滚路径。</p>
+     */
     @Override
-    public void onStop(final CoordinatorContext ctx) {
+    public void onRollback(final CoordinatorContext ctx) {
+        rollbackResources();
+    }
+
+    private void rollbackResources() {
         try {
             this.manager.shutdown();
         } catch (final Throwable t) {
-            LOGGER.warn("[Nexus] shutdown failed: {}", t.toString());
+            LOGGER.warn("[Nexus] rollback: manager shutdown failed: {}", t.toString());
         }
-        // Mili start - fix: 停掉 Nexus 专用调度器，避免计算/看门狗残留线程
         if (this.computeScheduler != null) {
-            this.computeScheduler.close();
+            try {
+                this.computeScheduler.close();
+            } catch (final Throwable t) {
+                LOGGER.warn("[Nexus] rollback: scheduler close failed: {}", t.toString());
+            }
             this.computeScheduler = null;
         }
-        // Mili end
+    }
+
+    @Override
+    public void onStop(final CoordinatorContext ctx) {
+        // 与会话关闭、调度器关闭共用同一可重入路径（manager.shutdown 自身幂等）
+        rollbackResources();
     }
 
     @Override

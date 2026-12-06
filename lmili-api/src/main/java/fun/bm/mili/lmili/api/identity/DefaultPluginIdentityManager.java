@@ -73,8 +73,20 @@ public final class DefaultPluginIdentityManager implements PluginIdentityManager
             // status / trustLevel 是运行期托管字段（PluginIdentity#withStatus），
             // 重新注册不应回退它们。bukkitName 只是旁路索引，仍按传入值刷新。
             if (current.identity.version().equals(identity.version())) {
-                if (identity.bukkitPluginName() != null) {
-                    byBukkitName.put(identity.bukkitPluginName(), id);
+                // Mili start - fix（S-15）：同 id + 同版本有两种情形：
+                //   (a) 同一 Bukkit 插件实例重复注册（热重载/重复 enable）→ 允许复用；
+                //   (b) 不同实例争用同一 id（bukkitPluginName 不同）→ 必须记冲突并拒绝，
+                //       否则后注册者会静默共享前者的 RuntimeContext / SchedulerDomain / 配额。
+                final String existingName = current.identity.bukkitPluginName();
+                final String incomingName = identity.bukkitPluginName();
+                if (existingName != null && incomingName != null && !existingName.equals(incomingName)) {
+                    final PluginIdentityConflict conflict = new PluginIdentityConflict(
+                            id, current.identity, identity, ConflictReason.INSTANCE_MISMATCH);
+                    ref.set(new Slot(current.identity, appendList(current.conflicts, conflict)));
+                    return current.identity;
+                }
+                if (incomingName != null) {
+                    byBukkitName.put(incomingName, id);
                 }
                 // 视图按 id 记插入序：首次注册（current == identity）时也必须写入，
                 // 否则 getAll() 永远为空（原实现在这里顺带做了视图更新）。
