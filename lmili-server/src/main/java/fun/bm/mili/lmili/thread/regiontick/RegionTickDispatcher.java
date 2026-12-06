@@ -368,11 +368,19 @@ public final class RegionTickDispatcher {
         }
         final NodeScheduler previous = this.dagNodeScheduler;
 
-        // P0-1 核心：真正完成依赖注入 —— DAG executor 使用共享 scheduler 的适配器，
-        // 而不是同 region 快路径。
-        final MiliSchedulerNodeScheduler sharedRouter = new MiliSchedulerNodeScheduler(sharedScheduler);
-        this.dagNodeScheduler = sharedRouter;
-        this.dagExecutor.setNodeScheduler(sharedRouter);
+        // Mili start - fix: 不再把 DAG 节点整体改投共享 carrier。
+        // 共享 MiliScheduler 的 worker 与 region tick 是同一批 MiliTickThread（见
+        // MiliSchedulerHolder/MiliTickRegionScheduler）：region tick 线程在
+        // awaitTickCompletion 等待本 region 的 DAG 完成时不会消费 carrier 队列，
+        // 而 carrier 又只能由这批线程消费 —— 自锁，表现为每 tick 4s 零完成
+        // （chunks=2 也复现，且区块刻执行体完全没有输出）。
+        // 改用 Composite：global/同 region 节点在 region tick 线程内联执行，
+        // 跨 region 节点仍由 LMiliRegionNodeScheduler 路由到目标 region。
+        final NodeScheduler composite =
+                new fun.bm.mili.lmili.thread.regiontick.executor.CompositeNodeScheduler(
+                        this.sameRegionScheduler);
+        this.dagNodeScheduler = composite;
+        this.dagExecutor.setNodeScheduler(composite);
         this.attachedScheduler = sharedScheduler;
 
         if (sharedScheduler.isShutdown()) {

@@ -132,6 +132,9 @@ public final class SchedulerGuard {
     private final AtomicInteger systemReserved = new AtomicInteger();
     private final AtomicInteger anonymousReserved = new AtomicInteger();
 
+    /** 匿名提交自上次报告以来的累计条数，用于节流告警。 */
+    private final AtomicLong anonymousSinceReport = new AtomicLong();
+
     // ---- 审计计数 ----
     private final AtomicLong admittedRegular = new AtomicLong();
     private final AtomicLong admittedProvisional = new AtomicLong();
@@ -307,9 +310,19 @@ public final class SchedulerGuard {
                     deniedAnonymousLimit);
         }
         admittedAnonymous.incrementAndGet();
-        LOGGER.warn("[SchedulerGuard] anonymous bukkit-bridge submission admitted "
-                + "({}/{}); owner could not be resolved to a plugin identity",
-                current, limit > 0 ? limit : "∞");
+        // Mili start - fix: 逐次 WARN 会在「每 tick 一个兼容桥任务」的插件下刷屏（50/s）。
+        // 改为首次详报 + 每 256 条汇总一次，保留可观测性。
+        final long since = anonymousSinceReport.incrementAndGet();
+        if (since == 1L) {
+            LOGGER.warn("[SchedulerGuard] anonymous bukkit-bridge submission admitted "
+                    + "({}/{}); owner could not be resolved to a plugin identity",
+                    current, limit > 0 ? limit : "∞");
+        } else if (since % 256L == 0L) {
+            LOGGER.warn("[SchedulerGuard] anonymous bukkit-bridge submissions still unresolved; "
+                    + "{} admitted since last report (in-flight {}/{})",
+                    since, current, limit > 0 ? limit : "∞");
+        }
+        // Mili end
         return Admission.allow(Reservation.ANONYMOUS, "anonymous bukkit-bridge admission");
     }
 
@@ -431,6 +444,7 @@ public final class SchedulerGuard {
         INSTANCE.provisionalReserved.clear();
         INSTANCE.systemReserved.set(0);
         INSTANCE.anonymousReserved.set(0);
+        INSTANCE.anonymousSinceReport.set(0);
         INSTANCE.admittedRegular.set(0);
         INSTANCE.admittedProvisional.set(0);
         INSTANCE.admittedSystem.set(0);

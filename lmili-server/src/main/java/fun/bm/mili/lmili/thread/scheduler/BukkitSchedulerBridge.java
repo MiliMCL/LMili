@@ -3,13 +3,16 @@ package fun.bm.mili.lmili.thread.scheduler;
 import com.mojang.logging.LogUtils;
 import fun.bm.mili.lmili.api.LMili;
 import fun.bm.mili.lmili.api.identity.PluginId;
+import fun.bm.mili.lmili.api.identity.PluginIdentityManager;
 import fun.bm.mili.lmili.runtime.exec.ManagedExecutors;
 import fun.bm.mili.lmili.thread.scheduler.api.TaskHandle;
 import fun.bm.mili.lmili.thread.scheduler.security.SchedulerGuard;
 import io.papermc.paper.threadedregions.RegionizedServer;
+import org.bukkit.Bukkit;
 import org.bukkit.craftbukkit.scheduler.CraftTask;
 import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 import org.slf4j.Logger;
 
 import java.util.concurrent.ConcurrentHashMap;
@@ -407,12 +410,78 @@ public final class BukkitSchedulerBridge {
 
     @NotNull
     private static PluginId ownerOf(final Plugin plugin) {
-        if (plugin == null) {
-            return LMili.SYSTEM_OWNER_ID;
+        if (plugin != null) {
+            final PluginId direct = LMili.getPluginIdentityManager()
+                    .findByBukkitName(plugin.getName())
+                    .map(identity -> identity.id())
+                    .orElse(null);
+            if (direct != null) {
+                return direct;
+            }
+            // Mili start - fix: bukkit 名字索引落空（身份未注册 / bukkitName 缺失）时，
+            // 依次尝试栈扫描与插件名归一化，避免插件任务被洗成 system 而记入 anonymous。
+            final PluginId fromStack = resolveOwnerFromStack();
+            if (fromStack != null) {
+                return fromStack;
+            }
+            final PluginId normalized = PluginId.tryNormalize(plugin.getName());
+            if (normalized != null) {
+                return normalized;
+            }
+            // Mili start - fix: bukkit 插件名多为单段（PluginId.parse 要求 publisher.plugin），
+            // 归一化失败时补 bukkit 命名空间，让外部桥接任务仍有具体属主，不再记 anonymous。
+            final PluginId bridged = PluginId.tryNormalize("bukkit." + plugin.getName());
+            if (bridged != null) {
+                return bridged;
+            }
+            // Mili end
         }
-        return LMili.getPluginIdentityManager()
-                .findByBukkitName(plugin.getName())
-                .map(identity -> identity.id())
-                .orElse(LMili.SYSTEM_OWNER_ID);
+        // Mili start - fix: 无插件对象的提交同样先做栈扫描；识别不到才回落 lmili.system。
+        final PluginId fromStack = resolveOwnerFromStack();
+        return fromStack != null ? fromStack : LMili.SYSTEM_OWNER_ID;
+        // Mili end
+    }
+
+    /**
+     * 从当前线程调用栈识别提交方插件并映射为已注册身份；识别不到返回 {@code null}。
+     */
+    @Nullable
+    private static PluginId resolveOwnerFromStack() {
+        try {
+            final String pluginName = resolveCallingPluginName();
+            if (pluginName == null || pluginName.equals("unknown")) {
+                return null;
+            }
+            final PluginIdentityManager mgr = LMili.getPluginIdentityManager();
+            final PluginId registered = mgr.findByBukkitName(pluginName)
+                    .map(identity -> identity.id())
+                    .orElse(null);
+            if (registered != null) {
+                return registered;
+            }
+            return PluginId.tryNormalize(pluginName);
+        } catch (final Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * 栈扫描：返回第一个匹配已安装插件主类包名前缀的 Bukkit 插件名。
+     */
+    @Nullable
+    private static String resolveCallingPluginName() {
+        final StackTraceElement[] stack = Thread.currentThread().getStackTrace();
+        for (int i = 3; i < Math.min(stack.length, 15); i++) {
+            final String className = stack[i].getClassName();
+            if (className.startsWith("fun.bm.mili.") || className.startsWith("org.bukkit.")) {
+                continue;
+            }
+            for (final Plugin plugin : Bukkit.getPluginManager().getPlugins()) {
+                if (className.startsWith(plugin.getClass().getPackage().getName())) {
+                    return plugin.getName();
+                }
+            }
+        }
+        return null;
     }
 }
