@@ -142,6 +142,12 @@ public final class RegionizedServer {
         if (INSTANCE.tickHandle == TickRegionScheduler.getCurrentTickingTask()) {
             return true;
         }
+        // Mili start - Bukkit main thread is a global serial point: startup, commands and events run there
+        MinecraftServer runningServer = MinecraftServer.getServer();
+        if (runningServer != null && runningServer.getRunningThread() == Thread.currentThread()) {
+            return true;
+        }
+        // Mili end
         // Check Mili's mechanism
         return GLOBAL_TICK_ACTIVE.get();
     }
