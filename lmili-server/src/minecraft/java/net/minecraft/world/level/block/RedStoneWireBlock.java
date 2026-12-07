@@ -215,32 +215,42 @@ public class RedStoneWireBlock extends Block {
         BlockPos.MutableBlockPos blockPos = new BlockPos.MutableBlockPos();
 
         for (Direction direction : Direction.Plane.HORIZONTAL) {
-            BlockState currState; blockPos.setWithOffset(pos, direction); // Folia - block updates in unloaded chunks
+            BlockState currState;
+            blockPos.setWithOffset(pos, direction); // Folia - block updates in unloaded chunks
             RedstoneSide value = state.getValue(PROPERTY_BY_DIRECTION.get(direction));
-            if (value != RedstoneSide.NONE && (currState = (level instanceof net.minecraft.server.level.ServerLevel serverLevel && !ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(serverLevel, blockPos, 25) ? null : level.getBlockStateIfLoaded(blockPos))) != null && !currState.is(this)) { // Folia - block updates in unloaded chunks; fix cross-thread entity access
-                blockPos.move(Direction.DOWN);
-                // Folia start - fix cross-thread entity access: check thread ownership for below position
-                if (level instanceof net.minecraft.server.level.ServerLevel serverLevelDown && ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(serverLevelDown, blockPos, 25)) {
-                    BlockState blockStateDown = level.getBlockStateIfLoaded(blockPos);
-                    if (blockStateDown != null && blockStateDown.is(this)) {
-                        BlockPos neighborPos = blockPos.relative(direction.getOpposite());
-                        BlockState neighborState = level.getBlockStateIfLoaded(neighborPos);
-                        if (neighborState != null) level.neighborShapeChanged(direction.getOpposite(), blockPos, neighborPos, neighborState, updateFlags, updateLimit);
-                    }
-                }
-                // Folia end - fix cross-thread entity access
-                blockPos.setWithOffset(pos, direction).move(Direction.UP);
-                // Folia start - fix cross-thread entity access: check thread ownership for above position
-                if (level instanceof net.minecraft.server.level.ServerLevel serverLevelUp && ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(serverLevelUp, blockPos, 25)) {
-                    BlockState blockStateUp = level.getBlockStateIfLoaded(blockPos);
-                    if (blockStateUp != null && blockStateUp.is(this)) {
-                        BlockPos neighborPos = blockPos.relative(direction.getOpposite());
-                        BlockState neighborState = level.getBlockStateIfLoaded(neighborPos);
-                        if (neighborState != null) level.neighborShapeChanged(direction.getOpposite(), blockPos, neighborPos, neighborState, updateFlags, updateLimit);
-                    }
-                }
-                // Folia end - fix cross-thread entity access
+            if (value == RedstoneSide.NONE) {
+                continue;
             }
+            // LMili start - 水平/下/上三个位置处于同一区块范围，原先四次区域归属查询合并为一次。
+            final boolean ownedRegion = level instanceof net.minecraft.server.level.ServerLevel serverLevel
+                && ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(serverLevel, blockPos, 25);
+            final boolean canReadShape = !(level instanceof net.minecraft.server.level.ServerLevel) || ownedRegion;
+            // LMili end
+            if (!canReadShape || (currState = level.getBlockStateIfLoaded(blockPos)) == null || currState.is(this)) {
+                continue;
+            }
+            blockPos.move(Direction.DOWN);
+            // Folia start - fix cross-thread entity access: check thread ownership for below position
+            if (ownedRegion) {
+                BlockState blockStateDown = level.getBlockStateIfLoaded(blockPos);
+                if (blockStateDown != null && blockStateDown.is(this)) {
+                    BlockPos neighborPos = blockPos.relative(direction.getOpposite());
+                    BlockState neighborState = level.getBlockStateIfLoaded(neighborPos);
+                    if (neighborState != null) level.neighborShapeChanged(direction.getOpposite(), blockPos, neighborPos, neighborState, updateFlags, updateLimit);
+                }
+            }
+            // Folia end - fix cross-thread entity access
+            blockPos.setWithOffset(pos, direction).move(Direction.UP);
+            // Folia start - fix cross-thread entity access: check thread ownership for above position
+            if (ownedRegion) {
+                BlockState blockStateUp = level.getBlockStateIfLoaded(blockPos);
+                if (blockStateUp != null && blockStateUp.is(this)) {
+                    BlockPos neighborPos = blockPos.relative(direction.getOpposite());
+                    BlockState neighborState = level.getBlockStateIfLoaded(neighborPos);
+                    if (neighborState != null) level.neighborShapeChanged(direction.getOpposite(), blockPos, neighborPos, neighborState, updateFlags, updateLimit);
+                }
+            }
+            // Folia end - fix cross-thread entity access
         }
     }
 
@@ -281,7 +291,6 @@ public class RedStoneWireBlock extends Block {
 
     // Paper start - Optimize redstone (Eigencraft)
     // The bulk of the new functionality is found in RedstoneWireTurbo.java
-    io.papermc.paper.redstone.RedstoneWireTurbo turbo = new io.papermc.paper.redstone.RedstoneWireTurbo(this);
     // Folia start - region threading
     private io.papermc.paper.redstone.RedstoneWireTurbo getTurbo(Level world) {
         return world.getCurrentWorldData().turbo;

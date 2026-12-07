@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xucy10 <xucy0609@gmail.com>
+Date: Mon, 7 Dec 2026 08:27:35 +0800
+Subject: [PATCH] =?utf-8?q?lmili:=20=E9=BB=98=E8=AE=A4=E5=90=AF=E7=94=A8?=
+ =?utf-8?q?=E7=88=86=E7=82=B8=E5=B0=84=E7=BA=BF=E7=BC=93=E5=AD=98?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+
+diff --git a/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java b/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+index 41c7916988b7bd91fd3ebbf8ad4b8c527f01aca4..52b5f9f3f0ef46adc2e5c9e0784fd733956510f8 100644
+--- a/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
++++ b/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+@@ -412,7 +412,9 @@ public class WorldConfiguration extends ConfigurationPart {
+     public class Environment extends ConfigurationPart {
+         public boolean disableThunder = false;
+         public boolean disableIceAndSnow = false;
+-        public boolean optimizeExplosions = false;
++        // LMili start - 默认启用爆炸射线缓存，减少密集爆炸时的重复射线计算。
++        public boolean optimizeExplosions = true;
++        // LMili end
+         public boolean disableExplosionKnockback = false;
+         public boolean generateFlatBedrock = false;
+         public FrostedIce frostedIce;

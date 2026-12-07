@@ -960,14 +960,15 @@ public class LevelChunk extends ChunkAccess implements DebugValueSource, ca.spot
                 BlockPos pos = this.blockEntity.getBlockPos();
                 if (LevelChunk.this.isTicking(pos)) {
                     final ca.spottedleaf.leafprofiler.RegionizedProfiler.Handle foliaProfiler = io.papermc.paper.threadedregions.TickRegionScheduler.getProfiler(); // Folia - profiler
-                    final int timerId = this.blockEntity.getType().tileEntityTimingId; // Folia - profiler
+                    final BlockEntityType<?> blockEntityType = this.blockEntity.getType();
+                    final int timerId = blockEntityType.tileEntityTimingId; // Folia - profiler
                     try {
                         ProfilerFiller profiler = Profiler.get();
                         profiler.push(this::getType);
                         foliaProfiler.startTimer(timerId); try { // Folia - profiler
                         LevelChunk.this.chunkHot.startTicking(); // KioCG
                         BlockState blockState = LevelChunk.this.getBlockState(pos);
-                        if (this.blockEntity.getType().isValid(blockState)) {
+                        if (blockEntityType.isValid(blockState)) {
                             this.ticker.tick(LevelChunk.this.level, this.blockEntity.getBlockPos(), blockState, this.blockEntity);
                             this.loggedInvalidBlockState = false;
                             // Paper start - Remove the Block Entity if it's invalid

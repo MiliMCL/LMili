@@ -1,23 +1,6 @@
-From 807347d49082c08a69bdb30c1960138ca70f9882 Mon Sep 17 00:00:00 2001
-From: lmili-dev <dev@lmili.local>
-Date: Sat, 28 Nov 2026 19:26:17 +0800
-Subject: [PATCH] =?utf-8?q?lmili:=20=E4=BF=AE=E5=A4=8D=20MCUtil.ensureMain?=
- =?utf-8?q?=20=E7=9A=84=20Folia=20=E7=A6=81=E7=94=A8=EF=BC=88=E6=94=B9?=
- =?utf-8?q?=E8=B5=B0=E5=85=A8=E5=B1=80=20tick=20=E9=98=9F=E5=88=97?=
- =?utf-8?q?=EF=BC=89?=
-MIME-Version: 1.0
-Content-Type: text/plain; charset=utf-8
-Content-Transfer-Encoding: 8bit
-
----
- .../java/io/papermc/paper/util/MCUtil.java    | 53 ++++++++++---------
- 1 file changed, 27 insertions(+), 26 deletions(-)
-
-diff --git a/src/main/java/io/papermc/paper/util/MCUtil.java b/src/main/java/io/papermc/paper/util/MCUtil.java
-index 532076c73..f36c37846 100644
 --- a/src/main/java/io/papermc/paper/util/MCUtil.java
 +++ b/src/main/java/io/papermc/paper/util/MCUtil.java
-@@ -9,6 +9,7 @@ import io.papermc.paper.math.BlockPosition;
+@@ -9,6 +_,7 @@
  import io.papermc.paper.math.FinePosition;
  import io.papermc.paper.math.Position;
  import io.papermc.paper.registry.data.client.ClientTextureAsset;
@@ -25,7 +8,7 @@ index 532076c73..f36c37846 100644
  import java.io.ByteArrayInputStream;
  import java.io.ByteArrayOutputStream;
  import java.io.IOException;
-@@ -16,7 +17,6 @@ import java.util.Collection;
+@@ -16,7 +_,6 @@
  import java.util.Collections;
  import java.util.List;
  import java.util.concurrent.CompletableFuture;
@@ -33,7 +16,7 @@ index 532076c73..f36c37846 100644
  import java.util.concurrent.ExecutorService;
  import java.util.concurrent.Executors;
  import java.util.function.BiConsumer;
-@@ -58,7 +58,6 @@ import org.bukkit.craftbukkit.CraftRegistry;
+@@ -58,7 +_,6 @@
  import org.bukkit.craftbukkit.inventory.CraftItemStack;
  import org.bukkit.craftbukkit.util.CraftLocation;
  import org.bukkit.craftbukkit.util.CraftMagicNumbers;
@@ -41,7 +24,7 @@ index 532076c73..f36c37846 100644
  import org.jspecify.annotations.Nullable;
  
  public final class MCUtil {
-@@ -125,15 +124,19 @@ public final class MCUtil {
+@@ -125,15 +_,19 @@
       * Ensures the target code is running on the main thread.
       */
      public static void ensureMain(String reason, Runnable run) {
@@ -68,7 +51,7 @@ index 532076c73..f36c37846 100644
      }
  
      public static <T> T ensureMain(Supplier<T> run) {
-@@ -144,25 +147,23 @@ public final class MCUtil {
+@@ -144,25 +_,23 @@
       * Ensures the target code is running on the main thread.
       */
      public static <T> T ensureMain(String reason, Supplier<T> run) {
@@ -109,6 +92,3 @@ index 532076c73..f36c37846 100644
      }
  
      public static double distance(double x1, double y1, double z1, double x2, double y2, double z2) {
--- 
-2.56.1.windows.1
-

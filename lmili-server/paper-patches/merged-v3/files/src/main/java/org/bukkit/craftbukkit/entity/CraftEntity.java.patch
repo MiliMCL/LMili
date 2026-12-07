@@ -1,0 +1,38 @@
+--- a/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java
++++ b/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java
+@@ -313,11 +_,10 @@
+     }
+ 
+     protected boolean teleport0(Location location, TeleportCause cause, TeleportFlag... flags) {
+-        // Folia start - region threading
+-        if (true) {
+-            throw new UnsupportedOperationException("Must use teleportAsync while in region threading");
+-        }
+-        // Folia end - region threading
++        // Mili start - fix: Folia 在此处无条件抛出 UnsupportedOperationException，
++        // 导致所有按 Paper 语义调用同步 teleport 的插件直接崩溃。改为交给
++        // TeleportCompat：属地内联走原版同步逻辑，跨线程/跨 region 走
++        // teleportAsync 通道并有界等待，保持同步 API 的语义与返回值。
+         Entity entity = this.getHandle();
+         if (!entity.isAlive() || !entity.valid) {
+             return false;
+@@ -330,7 +_,7 @@
+             }
+         }
+ 
+-        return this.entity.teleport(new TeleportTransition(
++        final TeleportTransition transition = new TeleportTransition(
+             ((CraftWorld) location.getWorld()).getHandle(),
+             CraftLocation.toVec3(location),
+             Vec3.ZERO,
+@@ -342,7 +_,9 @@
+             TeleportTransition.DO_NOTHING,
+             cause,
+             TeleportTransition.PassengerTeleportationMode.POSITION_RIDER
+-        )) != null;
++        );
++        return fun.bm.mili.lmili.utils.TeleportCompat.teleport(entity, transition);
++        // Mili end
+     }
+ 
+     public static net.minecraft.world.entity.Relative deltaRelativeToNMS(TeleportFlag.Relative apiFlag) {
