@@ -1,0 +1,20 @@
+// LMili 内置 spark fork —— spark-api 模块（自包含构建脚本，供 LMili 多项目直接使用）
+plugins {
+    id 'java-library'
+}
+
+group = 'me.lucko'
+version = providers.gradleProperty('sparkVersion').orElse('1.10.197').get()
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    compileOnly 'org.jspecify:jspecify:1.0.0'
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 8
+}

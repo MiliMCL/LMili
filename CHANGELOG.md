@@ -85,6 +85,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 补丁数量以实测为准：Minecraft 侧 `minecraft-patches/merged-v3/` 32 个 + `sources/` 5 个 file patch，Paper 侧 `paper-patches/merged-v3/` 顶层 7 个 + `features/` 6 个，Folia 侧为空。
 - 新增 `docs/FIDELITY_MATRIX.md`（保真契约矩阵）、`docs/BENCHMARK_METHODOLOGY.md`（基准测试方法论），以及 `docs/UNIFIED_SCHEDULER_API.md`、`docs/Plugin-Identity-System-zh.md`、`docs/PATCH_MAINTENANCE_GUIDE.md`、`docs/PROJECT_SUMMARY_AND_POSITIONING.md`、`docs/WIKI.md`。
 
+### 实体 tick 滚动预算削峰（多实体集中区域）
+
+- **根因**：实体高度集中在同一 region 时，`mili$tickRegion` 在该 region 线程上串行全量 tick，耗时随实体数线性上涨，而全局 tick 要等最慢 region —— mspt 峰值直接等于该 region 的实体 tick 总时长；即便打开旧的时间/shard 预算，也是「超出即丢弃剩余」且无续跑位置，下一 tick 从队首重来，队尾实体被反复跳过，tick 行为不稳定。
+- **Layer 0 滚动预算 + 跨 tick 轮转**：新增 `RolloutWindow`（锚点定位）与 per-region 状态，每 region 每 tick 只消耗 `entity_tick_performance.entity-tick-smooth-budget-ms`（默认 20ms）；超出的实体不丢弃，记锚点顺延到后续 tick 补齐，走完一整圈后清空锚点回到普通路径。锚点按实体 id 定位而非数组下标，实体增删导致顺序漂移时自动回卷，不会错位或卡死。
+- **默认启用、轻载零影响**：`entity-tick-smooth-enabled` 默认 `true`；region 实体数低于 `entity-tick-smooth-min-entities`（默认 128）时完全不进入该路径，行为与原版一致。与按距离优先级排序协同时（近→远数组），近处实体天然先被 tick。
+- **指标**：`deferred_entities` / `rollout_ticks` / `max_ticking_entities` 并入每 region 实体指标快照。
+- **热路径**：单实体计时改为按需开启（metrics 关闭且慢实体阈值置 0 时不再付出每实体两次 `System.nanoTime()`）。
+- **验证**：新增 `RolloutWindowTest`（锚点续跑 / 末尾回卷 / 失效回退 / 单实体退化推进）；并把 `lmili-server/src/test/java` 纳入 test sourceSet —— 该模块 40 个既有测试此前从未进入 CI 编译执行。
+
+### 内置 spark（打开服务端即用）
+
+- **背景**：上游/Maven 的 spark 无法在 LMili 上运行（Folia 强制禁用了服务端内置 spark），因此把 lucko/spark 的 `spark-api` / `spark-common` / `spark-lmili` 三个模块**源码并入本仓库** `lmili-spark/`（自包含构建脚本，版本统一走 `gradle.properties` 的 `sparkVersion`），CI 无需任何外部检出即可构建出带 spark 的产物。
+- **依赖固化**：两个上游 SNAPSHOT 依赖（`bytesocks-java-client`、`adventure-text-feature-pagination`）以 jar 形式存于 `lmili-spark/spark-common/local-repo/`（changing 模块入库保证可复现构建），`bytesocks` 的传递依赖 `Java-WebSocket:1.6.0` 显式声明。
+- **嵌入**：`lmili-server` 构建时把 `:lmili-spark:spark-lmili` 的 `shadowJar` 产物嵌入服务端 jar 的 `builtin-plugins/`。
+- **释放（paper-server 补丁）**：新增 feature 补丁 `0002-lmili-spark-lmili.patch` —— 在 `org.bukkit.craftbukkit.Main#main` 入口反射调用 `BundledPluginInstaller.installToPlugins(args)`，在 Folia 扫描插件目录之前把内置 jar 释放到 `plugins/spark-lmili.jar`，随后走标准插件管线加载启用；支持 `-P/--plugins` 自定义目录、CRC32 幂等与「服主自备 spark 则让位」。反射调用避免 paper-server 编译期依赖 lmili-server，失败不阻断启动。
+- **验证**：全新空目录启动自动得到 `plugins/spark-lmili.jar` 并注册 `id=lucko.spark status=ACTIVE`、`spark v1.10.197 enabled on LMili`；重启幂等（文件 mtime 不变）、无重复插件告警、0 ERROR。
+
+### 启动告警修复 + 观测捕获延迟注册
+
+- **NPE 修复**：核心路径下 `MiliOptimizations.init()` 在 POSTWORLD 阶段执行，宿主插件解析必然为 null，此前每次启动都会经 `PaperEventManager.registerEvents` 对 null owner 解引用抛一条 NPE WARN 堆栈。
+- **延迟注册（让捕获真正生效）**：`AutoSchedulerCapture` 在无宿主时不再放弃，改为武装自重排探针 —— 走 LMili 自有调度 `Mili.scheduler().runDelayed`，按 5s/10s/20s/40s 退避探测「任意已启用插件」，命中后立即完成 Bukkit listener + 采样任务注册；尝试上限 4 次，避免无插件长跑服务器持续消耗匿名提交额度。不新建线程、不用 Bukkit `runTaskTimer`。
+- **验证**：实机启动确认 `[AutoSchedulerCapture] listening (sampling every 5s), host=Catalyst`，NPE 堆栈消失、无调度器限制告警；新增无宿主注册 / 未注册注销的回归测试。
+
 ## [26.2-R0.1] - 2026-08-20
 
 ### 第一个正式版本发布 🎉

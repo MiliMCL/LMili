@@ -1,0 +1,72 @@
+// LMili 内置 spark fork —— spark-common 模块（自包含构建脚本，供 LMili 多项目直接使用）
+plugins {
+    id 'java-library'
+    id 'com.google.protobuf' version '0.10.0'
+    id 'net.kyori.blossom' version '2.2.0'
+}
+
+group = 'me.lucko'
+version = providers.gradleProperty('sparkVersion').orElse('1.10.197').get()
+
+ext.pluginDescription = 'spark is a performance profiling plugin/mod for Minecraft clients, servers and proxies.'
+
+repositories {
+    mavenCentral()
+    maven { url "https://repo.lucko.me/" }
+    maven { url "https://repo.papermc.io/repository/maven-public/" }
+}
+
+dependencies {
+    api project(':lmili-spark:spark-api')
+    implementation 'tools.profiler:async-profiler:4.6' // spark native version: 557276c (v4.6)
+    implementation 'org.ow2.asm:asm:9.7'
+    implementation 'net.bytebuddy:byte-buddy-agent:1.14.17'
+    implementation 'com.google.protobuf:protobuf-java:4.36.2'
+
+    // 两个 SNAPSHOT 依赖固化在 libs/（上游仓库为 changing 模块，入库保证任何环境可复现构建）
+    implementation files('local-repo/bytesocks-java-client-1.0-SNAPSHOT.jar')
+    // bytesocks 的运行时依赖（原为传递依赖，files() 引入后需显式声明）
+    implementation 'org.java-websocket:Java-WebSocket:1.6.0'
+
+    api('net.kyori:adventure-api:4.21.0') {
+        exclude(module: 'adventure-bom')
+        exclude(module: 'checker-qual')
+        exclude(module: 'annotations')
+    }
+    api('net.kyori:adventure-text-serializer-gson:4.21.0') {
+        exclude(module: 'adventure-bom')
+        exclude(module: 'adventure-api')
+        exclude(module: 'gson')
+    }
+    api('net.kyori:adventure-text-serializer-legacy:4.21.0') {
+        exclude(module: 'adventure-bom')
+        exclude(module: 'adventure-api')
+    }
+    // adventure-api 由上面的 api(...) 提供（与上游一致的 exclude 语义）
+    implementation files('local-repo/adventure-text-feature-pagination-4.0.0-lucko-SNAPSHOT.jar')
+    compileOnly 'com.google.code.gson:gson:2.7'
+    compileOnly 'com.google.guava:guava:19.0'
+    compileOnly 'org.jspecify:jspecify:1.0.0'
+}
+
+protobuf {
+    protoc {
+        artifact = 'com.google.protobuf:protoc:4.36.2'
+    }
+}
+
+sourceSets {
+    main {
+        blossom {
+            javaSources {
+                property 'version', version
+                property 'description', pluginDescription
+            }
+        }
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 8
+}

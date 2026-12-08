@@ -1,0 +1,83 @@
+// LMili 内置 spark fork —— spark-lmili 插件模块（自包含构建脚本，供 LMili 多项目直接使用）
+plugins {
+    id 'java'
+    id 'com.gradleup.shadow' version '8.3.8'
+}
+
+group = 'me.lucko'
+version = providers.gradleProperty('sparkVersion').orElse('1.10.197').get()
+
+ext.pluginDescription = 'spark is a performance profiling plugin/mod for Minecraft clients, servers and proxies.'
+
+repositories {
+    // lmili-api is consumed from the local Maven cache; fall back to public repos.
+    mavenLocal()
+    mavenCentral()
+    maven { url "https://repo.papermc.io/repository/maven-public/" }
+}
+
+dependencies {
+    implementation project(':lmili-spark:spark-common')
+
+    // LMili unified scheduling API + the Paper/Folia API surface it bundles.
+    // The server provides this at runtime - never bundle it into the jar.
+    compileOnly 'io.github.xucy10:lmili-api:26.2-R0.2'
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 25
+}
+
+processResources {
+    // LMili 根构建为所有子项目配置了通用 ProcessResources 选项，这里显式声明重复策略
+    duplicatesStrategy = DuplicatesStrategy.INCLUDE
+    from(sourceSets.main.resources.srcDirs) {
+        expand(
+                'pluginVersion': version,
+                'pluginDescription': pluginDescription
+        )
+        include 'plugin.yml'
+        include 'lmili.json'
+    }
+}
+
+shadowJar {
+    archiveFileName = "spark-${version}-lmili.jar"
+
+    // Adventure (API, serializers, examination) is provided by the LMili server.
+    // Only ship the feature-pagination library and nest it so its version can never
+    // clash with the server's own Adventure build.
+    dependencies {
+        exclude(dependency('net.kyori:^(?!adventure-text-feature-pagination).+$'))
+    }
+
+    relocate 'net.kyori.adventure.text.feature.pagination', 'me.lucko.spark.lib.adventure.pagination'
+    relocate 'net.bytebuddy', 'me.lucko.spark.lib.bytebuddy'
+    relocate 'com.google.protobuf', 'me.lucko.spark.lib.protobuf'
+    relocate 'org.objectweb.asm', 'me.lucko.spark.lib.asm'
+    relocate 'one.profiler', 'me.lucko.spark.lib.asyncprofiler'
+    relocate 'me.lucko.bytesocks.client', 'me.lucko.spark.lib.bytesocks'
+    relocate 'org.java_websocket', 'me.lucko.spark.lib.bytesocks.ws'
+
+    // keep the platform supplied API out of the bundle
+    exclude 'fun/bm/mili/**'
+    exclude 'org/bukkit/**'
+    exclude 'io/papermc/**'
+    exclude 'com/destroystokyo/**'
+
+    // common packaging hygiene (formerly the upstream root applyExcludes)
+    exclude 'module-info.class'
+    exclude 'META-INF/maven/**'
+    exclude 'META-INF/proguard/**'
+    exclude 'META-INF/LICENSE'
+    exclude 'META-INF/NOTICE'
+    exclude '**/*.proto'
+    exclude '**/*.proto.bin'
+    // async-profiler: ship the Linux natives only (amd64 + aarch64)
+    exclude 'spark-native/macos/**'
+}
+
+artifacts {
+    archives shadowJar
+}

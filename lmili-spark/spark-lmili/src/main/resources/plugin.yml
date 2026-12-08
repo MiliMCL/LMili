@@ -1,0 +1,16 @@
+name: spark
+version: ${pluginVersion}
+description: ${pluginDescription}
+author: Luck
+website: https://spark.lucko.me/
+main: me.lucko.spark.lmili.LMiliSparkPlugin
+
+api-version: '1.21'
+
+# spark runs on Folia-style threading and delegates all scheduling to LMili.
+folia-supported: true
+mili-supported: true
+
+commands:
+  spark:
+    description: Main plugin command

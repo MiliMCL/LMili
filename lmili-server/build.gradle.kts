@@ -139,6 +139,10 @@ sourceSets {
         resources { srcDir("../paper-server/src/test/resources") }
         java { srcDir("../folia-server/src/test/java") }
         resources { srcDir("../folia-server/src/test/resources") }
+        // LMili start - fix: 本模块自有测试此前从未进入 test sourceSet（CI 覆盖率为 0）
+        java { srcDir("src/test/java") }
+        resources { srcDir("src/test/resources") }
+        // LMili end
     }
 }
 val log4jPlugins = sourceSets.create("log4jPlugins") {
@@ -233,6 +237,24 @@ dependencies {
     // bStats
     implementation("org.bstats:bstats-base:3.1.0")
 }
+
+// LMili start - 内置 spark 插件（源码并入本仓库的 lmili-spark/*，CI 无需外部检出即可构建）
+// 上游/Maven 的 spark 无法在 LMili 上运行（Folia 强制禁用了服务端内置 spark），
+// 因此把 spark-lmili 的 shadowJar 产物嵌入服务端 jar 的 builtin-plugins/，
+// 由 fun.bm.mili.lmili.bootstrap.BundledPluginInstaller 在进程入口释放到 plugins/。
+// 惰性解析：lmili-server 的配置阶段早于 spark-lmili 的 shadow 插件应用，
+// 必须用 Provider 延迟到任务图构建时再取产物（archiveFile 会携带任务依赖元数据，
+// 且相比直接暴露 Task 对象对 configuration cache 友好）。
+val bundledSparkJarProvider = provider {
+    project(":lmili-spark:spark-lmili").tasks.named<Jar>("shadowJar").get().archiveFile
+}
+tasks.named<Jar>("jar") {
+    from(bundledSparkJarProvider) {
+        into("builtin-plugins")
+        rename { "spark-lmili.jar" }
+    }
+}
+// LMili end
 
 // Pufferfish Start
 tasks.withType<JavaCompile> {

@@ -35,3 +35,4 @@ nexus-client/logs/
 .tmp-mv-verify
 .tmp-ews-verify
 .tmp-bench
+.tmp-spark-verify

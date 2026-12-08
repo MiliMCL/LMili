@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xucy10 <xucy0609@gmail.com>
+Date: Tue, 8 Dec 2026 19:53:49 +0800
+Subject: [PATCH] =?utf-8?q?lmili:=20=E8=BF=9B=E7=A8=8B=E5=85=A5=E5=8F=A3?=
+ =?utf-8?q?=E9=87=8A=E6=94=BE=E5=86=85=E7=BD=AE=20spark-lmili=20=E5=88=B0?=
+ =?utf-8?q?=E6=8F=92=E4=BB=B6=E7=9B=AE=E5=BD=95?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+
+diff --git a/src/main/java/org/bukkit/craftbukkit/Main.java b/src/main/java/org/bukkit/craftbukkit/Main.java
+index 8ce8de8eedfe8557848b0508857744a5b9641239..d88f7702157eb46ceb41b52419ea89d4687692da 100644
+--- a/src/main/java/org/bukkit/craftbukkit/Main.java
++++ b/src/main/java/org/bukkit/craftbukkit/Main.java
+@@ -22,6 +22,17 @@ public class Main {
+     // Paper end - Reset loggers after shutdown
+ 
+     public static void main(String[] args) {
++        // Mili start - bundled plugins: 释放随服务端包内置的 spark-lmili 到插件目录。
++        // Folia 的插件扫描发生在 CraftServer 构造期，早于任何 LMili 钩子，因此只能在进程入口完成；
++        // 反射调用以避免 paper-server 编译期依赖 lmili-server（该 jar 内嵌于 clip 的 server jar 中）。
++        try {
++            Class.forName("fun.bm.mili.lmili.bootstrap.BundledPluginInstaller")
++                    .getMethod("installToPlugins", String[].class)
++                    .invoke(null, (Object) args);
++        } catch (Throwable ignored) {
++            // 内置插件是可选增强，失败不得阻断服务端启动
++        }
++        // Mili end
+         if (System.getProperty("jdk.nio.maxCachedBufferSize") == null) System.setProperty("jdk.nio.maxCachedBufferSize", "262144"); // Paper - cap per-thread NIO cache size; https://www.evanjones.ca/java-bytebuffer-leak.html
+         OptionParser parser = new OptionParser() {
+             {
