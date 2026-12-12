@@ -23,10 +23,10 @@ export default defineConfig({
     '**/*.docx'
   ],
 
-  head: [['link', { rel: 'icon', href: `${base}logo.svg` }]],
+  head: [['link', { rel: 'icon', href: 'https://raw.githubusercontent.com/MiliMCL/LMili/ver/26.2/public/image/Mili/mili-logo.png' }]],
 
   themeConfig: {
-    logo: '/logo.svg',
+    logo: 'https://raw.githubusercontent.com/MiliMCL/LMili/ver/26.2/public/image/Mili/mili-logo.png',
     siteTitle: 'LMili',
 
     nav: [

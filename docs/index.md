@@ -6,7 +6,7 @@ hero:
   text: 基于 Folia 区域线程模型的 Minecraft 26.2 服务端核心
   tagline: 统一的调度权威、可核验的插件身份、可观测可干预的运行时。让区域线程模型重新变得可写、可观测、可干预。
   image:
-    src: /logo.svg
+    src: https://raw.githubusercontent.com/MiliMCL/LMili/ver/26.2/public/image/Mili/mili-logo.png
     alt: LMili
   actions:
     - theme: brand
