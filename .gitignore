@@ -36,3 +36,7 @@ nexus-client/logs/
 .tmp-ews-verify
 .tmp-bench
 .tmp-spark-verify
+# VitePress 文档站
+docs/node_modules/
+docs/.vitepress/dist/
+docs/.vitepress/cache/

@@ -1,7 +1,7 @@
 为 Mili 贡献代码
 ==================
 
-[English](./CONTRIBUTING_EN.md) | **中文**
+[English](https://github.com/MiliMCL/LMili/blob/ver/26.2/docs/CONTRIBUTING_EN.md) | **中文**
 
 感谢您愿意为 Mili 做出贡献！本指南给出一个清晰的入门流程、补丁工作流与常见问题解答。
 

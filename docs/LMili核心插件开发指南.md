@@ -56,7 +56,7 @@ dependencies {
 }
 ```
 
-> 引入前先看 [README 的 API 分层说明](../README.md#插件接入)：中央已发布的 `26.2-R0.1`（2026-08-14）
+> 引入前先看 [README 的 API 分层说明](https://github.com/MiliMCL/LMili/blob/ver/26.2/README.md#插件接入)：中央已发布的 `26.2-R0.1`（2026-08-14）
 > 早于 `CancellableTask`（2026-08-25）与 `UnifiedSchedulerAPI` 的引入，引用这些类会运行期
 > `NoClassDefFoundError`。判别手里这份 API 是否完整，看 `fun/bm/mili/api/` 下有没有这两个类。
 

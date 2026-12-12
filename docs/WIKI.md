@@ -118,4 +118,4 @@ Server 线程锁死）。
 - [插件身份系统](Plugin-Identity-System-zh.md)
 - [配置格式说明](CONFIG_FORMAT.md)
 - [补丁维护指南](PATCH_MAINTENANCE_GUIDE.md)
-- [项目定位与现状](../README.md)
+- [项目定位与现状](https://github.com/MiliMCL/LMili/blob/ver/26.2/README.md)

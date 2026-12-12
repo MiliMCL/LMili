@@ -93,5 +93,5 @@ Carpet 兼容、红石、更新抑制等模块；LMili 不携带这些模块，�
 
 ## 许可证
 
-核心 GPL-3.0（[licenses/GPL.md](../licenses/GPL.md)），贡献者可选用 MIT（[licenses/MIT.md](../licenses/MIT.md)）。
+核心 GPL-3.0（[licenses/GPL.md](https://github.com/MiliMCL/LMili/blob/ver/26.2/licenses/GPL.md)），贡献者可选用 MIT（[licenses/MIT.md](https://github.com/MiliMCL/LMili/blob/ver/26.2/licenses/MIT.md)）。
 `lmili-api` 发布到 Maven Central 时 POM 声明 LGPL-3.0，与 README 徽章的口径不同——以各自文件的声明为准。
