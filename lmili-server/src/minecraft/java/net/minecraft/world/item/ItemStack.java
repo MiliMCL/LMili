@@ -91,6 +91,7 @@ import net.minecraft.world.level.ItemLike;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.Spawner;
 import net.minecraft.world.level.block.entity.BlockEntityType;
+import net.minecraft.world.level.block.entity.SignText;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.pattern.BlockInWorld;
 import net.minecraft.world.level.gameevent.GameEvent;
@@ -373,144 +374,160 @@ public final class ItemStack implements DataComponentHolder, ItemInstance {
         BlockPos pos = context.getClickedPos();
         if (player != null && !player.getAbilities().mayBuild && !this.canPlaceOnBlockInAdventureMode(new BlockInWorld(context.getLevel(), pos, false))) {
             return InteractionResult.PASS;
-        }
+        } else {
+            ItemStack stackBeforeUse = this.copy();
+            Item usedItem = this.getItem();
+            // CraftBukkit start - handle all block place event logic here
+            DataComponentPatch previousPatch = this.components.asPatch();
+            int previousCount = this.getCount();
+            ServerLevel level = (ServerLevel) context.getLevel();
+            io.papermc.paper.threadedregions.RegionizedWorldData worldData = level.getCurrentWorldData(); // Folia - region threading
+            boolean isBonemeal = usedItem == Items.BONE_MEAL;
 
-        Item usedItem = this.getItem();
-        // CraftBukkit start - handle all block place event logic here
-        DataComponentPatch previousPatch = this.components.asPatch();
-        int previousCount = this.getCount();
-        ServerLevel level = (ServerLevel) context.getLevel();
-        io.papermc.paper.threadedregions.RegionizedWorldData worldData = level.getCurrentWorldData(); // Folia - region threading
-        boolean isBonemeal = usedItem == Items.BONE_MEAL;
+            if (!(usedItem instanceof BucketItem)) {
+                worldData.captureBlockStates = true; // Folia - region threading
+                worldData.captureTreeGeneration = isBonemeal; // Folia - region threading
+            }
+            List<net.minecraft.world.entity.item.ItemEntity> previousCapturedDrops = worldData.captureDrops; // Paper - Don't leak drops of reverted block changes // Folia - region threading
+            worldData.captureDrops = new java.util.ArrayList<>(); // Paper - Don't leak drops of reverted block changes // Folia - region threading
 
-        if (!(usedItem instanceof BucketItem)) {
-            worldData.captureBlockStates = true; // Folia - region threading
-            worldData.captureTreeGeneration = isBonemeal; // Folia - region threading
-        }
+            List<org.bukkit.craftbukkit.block.CraftBlockState> capturedBlockStates;
+            List<net.minecraft.world.level.block.entity.BlockEntity> capturedBlockEntities;
+            List<net.minecraft.world.entity.item.ItemEntity> capturedDrops; // Paper - Don't leak drops of reverted block changes
+            org.bukkit.TreeType treeType;
+            InteractionResult result;
+            try {
+                result = usedItem.useOn(context);
+            } finally {
+                worldData.captureBlockStates = false; // Folia - region threading
+                worldData.captureTreeGeneration = false; // Folia - region threading
+                // Paper start - Don't leak drops of reverted block changes
+                capturedDrops = worldData.captureDrops; // Folia - region threading
+                worldData.captureDrops = previousCapturedDrops; // Folia - region threading
+                // Paper end - Don't leak drops of reverted block changes
 
-        List<org.bukkit.craftbukkit.block.CraftBlockState> capturedBlockStates;
-        List<net.minecraft.world.level.block.entity.BlockEntity> capturedBlockEntities;
-        org.bukkit.TreeType treeType;
-        InteractionResult result;
-        try {
-            result = usedItem.useOn(context);
-        } finally {
-            worldData.captureBlockStates = false; // Folia - region threading
-            worldData.captureTreeGeneration = false; // Folia - region threading
+                capturedBlockStates = new java.util.ArrayList<>(worldData.capturedBlockStates.values()); // Folia - region threading
+                worldData.capturedBlockStates.clear(); // Folia - region threading
 
-            capturedBlockStates = new java.util.ArrayList<>(worldData.capturedBlockStates.values()); // Folia - region threading
-            worldData.capturedBlockStates.clear(); // Folia - region threading
+                capturedBlockEntities = new java.util.ArrayList<>(worldData.capturedTileEntities.values()); // Folia - region threading
+                worldData.capturedTileEntities.clear(); // Folia - region threading
 
-            capturedBlockEntities = new java.util.ArrayList<>(worldData.capturedTileEntities.values()); // Folia - region threading
-            worldData.capturedTileEntities.clear(); // Folia - region threading
-
-            treeType = net.minecraft.world.level.block.SaplingBlock.treeTypeRT.get(); // Folia - region threading
-            net.minecraft.world.level.block.SaplingBlock.treeTypeRT.set(null); // Folia - region threading
-        }
-
-        DataComponentPatch newPatch = this.components.asPatch();
-        int newCount = this.getCount();
-        this.setCount(previousCount);
-        this.restorePatch(previousPatch);
-
-        if (result.consumesAction() && isBonemeal && !capturedBlockStates.isEmpty()) {
-            org.bukkit.Location location = org.bukkit.craftbukkit.util.CraftLocation.toBukkit(pos, level);
-            org.bukkit.event.world.StructureGrowEvent structureEvent = null;
-            if (treeType != null) {
-                structureEvent = new org.bukkit.event.world.StructureGrowEvent(location, treeType, true, (org.bukkit.entity.Player) player.getBukkitEntity(), (List<org.bukkit.block.BlockState>) (List<? extends org.bukkit.block.BlockState>) capturedBlockStates);
-                org.bukkit.Bukkit.getPluginManager().callEvent(structureEvent);
+                treeType = net.minecraft.world.level.block.SaplingBlock.treeTypeRT.get(); // Folia - region threading
+                net.minecraft.world.level.block.SaplingBlock.treeTypeRT.set(null); // Folia - region threading
             }
 
-            org.bukkit.event.block.BlockFertilizeEvent fertilizeEvent = new org.bukkit.event.block.BlockFertilizeEvent(org.bukkit.craftbukkit.block.CraftBlock.at(level, pos), (org.bukkit.entity.Player) player.getBukkitEntity(), (List<org.bukkit.block.BlockState>) (List<? extends org.bukkit.block.BlockState>) capturedBlockStates);
-            fertilizeEvent.setCancelled(structureEvent != null && structureEvent.isCancelled());
-            org.bukkit.Bukkit.getPluginManager().callEvent(fertilizeEvent);
+            DataComponentPatch newPatch = this.components.asPatch();
+            int newCount = this.getCount();
+            this.setCount(previousCount);
+            this.restorePatch(previousPatch);
 
-            if (!fertilizeEvent.isCancelled()) {
-                // Change the stack to its new contents if it hasn't been tampered with.
-                if (this.getCount() == previousCount && Objects.equals(this.components.asPatch(), previousPatch)) {
-                    this.restorePatch(newPatch);
-                    this.setCount(newCount);
+            if (result.consumesAction() && isBonemeal && !capturedBlockStates.isEmpty()) {
+                org.bukkit.Location location = org.bukkit.craftbukkit.util.CraftLocation.toBukkit(pos, level);
+                org.bukkit.event.world.StructureGrowEvent structureEvent = null;
+                if (treeType != null) {
+                    structureEvent = new org.bukkit.event.world.StructureGrowEvent(location, treeType, true, (org.bukkit.entity.Player) player.getBukkitEntity(), (List<org.bukkit.block.BlockState>) (List<? extends org.bukkit.block.BlockState>) capturedBlockStates);
+                    org.bukkit.Bukkit.getPluginManager().callEvent(structureEvent);
                 }
-                for (org.bukkit.craftbukkit.block.CraftBlockState snapshot : capturedBlockStates) {
-                    // SPIGOT-7572 - Move fix for SPIGOT-7248 to CapturedBlockState, to allow bees in bee nest
-                    snapshot.place(snapshot.getFlags());
-                    level.checkCapturedTreeStateForObserverNotify(pos, snapshot); // Paper - notify observers even if grow failed
+
+                org.bukkit.event.block.BlockFertilizeEvent fertilizeEvent = new org.bukkit.event.block.BlockFertilizeEvent(org.bukkit.craftbukkit.block.CraftBlock.at(level, pos), (org.bukkit.entity.Player) player.getBukkitEntity(), (List<org.bukkit.block.BlockState>) (List<? extends org.bukkit.block.BlockState>) capturedBlockStates);
+                fertilizeEvent.setCancelled(structureEvent != null && structureEvent.isCancelled());
+                org.bukkit.Bukkit.getPluginManager().callEvent(fertilizeEvent);
+
+                if (!fertilizeEvent.isCancelled()) {
+                    // Change the stack to its new contents if it hasn't been tampered with.
+                    if (this.getCount() == previousCount && Objects.equals(this.components.asPatch(), previousPatch)) {
+                        this.restorePatch(newPatch);
+                        this.setCount(newCount);
+                    }
+                    for (org.bukkit.craftbukkit.block.CraftBlockState snapshot : capturedBlockStates) {
+                        // SPIGOT-7572 - Move fix for SPIGOT-7248 to CapturedBlockState, to allow bees in bee nest
+                        snapshot.place(snapshot.getFlags());
+                        level.checkCapturedTreeStateForObserverNotify(pos, snapshot); // Paper - notify observers even if grow failed
+                    }
+                    capturedDrops.forEach(level::addFreshEntity); // Paper - Don't leak drops of reverted block changes
+                    player.awardStat(Stats.ITEM_USED.get(usedItem)); // SPIGOT-7236 - award stat
                 }
-                player.awardStat(Stats.ITEM_USED.get(usedItem)); // SPIGOT-7236 - award stat
+                return result;
             }
-            return result;
-        }
 
-        if (player != null && result instanceof InteractionResult.Success success && success.wasItemInteraction()) {
-            InteractionHand hand = context.getHand();
-            org.bukkit.event.block.BlockPlaceEvent placeEvent = null;
-            if (capturedBlockStates.size() > 1) {
-                placeEvent = org.bukkit.craftbukkit.event.CraftEventFactory.callBlockMultiPlaceEvent(level, player, hand, (List<org.bukkit.block.BlockState>) (List<? extends org.bukkit.block.BlockState>) capturedBlockStates, pos);
-            } else if (capturedBlockStates.size() == 1 && usedItem != Items.POWDER_SNOW_BUCKET) { // Paper - Fix cancelled powdered snow bucket placement
-                placeEvent = org.bukkit.craftbukkit.event.CraftEventFactory.callBlockPlaceEvent(level, player, hand, capturedBlockStates.getFirst(), pos);
-            }
-
-            if (placeEvent != null && (placeEvent.isCancelled() || !placeEvent.canBuild())) {
-                result = InteractionResult.FAIL; // cancel placement
-                // PAIL: Remove this when MC-99075 fixed
-                player.containerMenu.forceHeldSlot(hand);
-                // revert back all captured blocks
-                for (org.bukkit.craftbukkit.block.CraftBlockState snapshot : capturedBlockStates) {
-                    snapshot.revertPlace(true); // poi updates needs to be skipped since the poi were never registered as part of the capture
-                }
-            } else {
-                // Change the stack to its new contents if it hasn't been tampered with.
-                if (this.getCount() == previousCount && Objects.equals(this.components.asPatch(), previousPatch)) {
-                    this.restorePatch(newPatch);
-                    this.setCount(newCount);
+            if (player != null && result instanceof InteractionResult.Success success && success.wasItemInteraction()) {
+                InteractionHand hand = context.getHand();
+                org.bukkit.event.block.BlockPlaceEvent placeEvent = null;
+                if (capturedBlockStates.size() > 1) {
+                    placeEvent = org.bukkit.craftbukkit.event.CraftEventFactory.callBlockMultiPlaceEvent(level, player, hand, (List<org.bukkit.block.BlockState>) (List<? extends org.bukkit.block.BlockState>) capturedBlockStates, pos);
+                } else if (capturedBlockStates.size() == 1 && usedItem != Items.POWDER_SNOW_BUCKET) { // Paper - Fix cancelled powdered snow bucket placement
+                    placeEvent = org.bukkit.craftbukkit.event.CraftEventFactory.callBlockPlaceEvent(level, player, hand, capturedBlockStates.getFirst(), pos);
                 }
 
-                for (net.minecraft.world.level.block.entity.BlockEntity blockEntity : capturedBlockEntities) {
-                    level.setBlockEntity(blockEntity);
-                }
-
-                for (org.bukkit.craftbukkit.block.CraftBlockState snapshot : capturedBlockStates) {
-                    net.minecraft.world.level.block.state.BlockState oldBlock = snapshot.getHandle();
-                    BlockPos newPos = snapshot.getPosition();
-                    net.minecraft.world.level.block.state.BlockState block = level.getBlockState(newPos);
-
-                    if (!(block.getBlock() instanceof net.minecraft.world.level.block.BaseEntityBlock)) { // Containers get placed automatically
-                        block.onPlace(level, newPos, oldBlock, true, context);
+                if (placeEvent != null && (placeEvent.isCancelled() || !placeEvent.canBuild())) {
+                    result = InteractionResult.FAIL; // cancel placement
+                    // PAIL: Remove this when MC-99075 fixed
+                    player.containerMenu.forceHeldSlot(hand);
+                    // revert back all captured blocks
+                    for (org.bukkit.craftbukkit.block.CraftBlockState snapshot : capturedBlockStates) {
+                        snapshot.revertPlace(true); // poi updates needs to be skipped since the poi were never registered as part of the capture
+                    }
+                } else {
+                    // Change the stack to its new contents if it hasn't been tampered with.
+                    if (this.getCount() == previousCount && Objects.equals(this.components.asPatch(), previousPatch)) {
+                        this.restorePatch(newPatch);
+                        this.setCount(newCount);
                     }
 
-                    level.notifyAndUpdatePhysics(newPos, null, oldBlock, block, level.getBlockState(newPos), snapshot.getFlags(), net.minecraft.world.level.block.Block.UPDATE_LIMIT); // send null chunk as chunk.k() returns false by this point
-                }
-
-                BlockPos placedPos = success.paperSuccessContext().placedPos();
-                if (usedItem == Items.WITHER_SKELETON_SKULL && placedPos != null) { // Special case skulls to allow wither spawns to be cancelled
-                    net.minecraft.world.level.block.entity.BlockEntity blockEntity = level.getBlockEntity(placedPos);
-                    if (blockEntity instanceof net.minecraft.world.level.block.entity.SkullBlockEntity placedSkull) {
-                        net.minecraft.world.level.block.WitherSkullBlock.checkSpawn(level, placedPos, placedSkull);
+                    for (net.minecraft.world.level.block.entity.BlockEntity blockEntity : capturedBlockEntities) {
+                        level.setBlockEntity(blockEntity);
                     }
-                }
+                    capturedDrops.forEach(level::addFreshEntity); // Paper - Don't leak drops of reverted block changes
 
-                // SPIGOT-4678
-                if (usedItem instanceof SignItem && placedPos != null && !success.paperSuccessContext().updatedBlockEntity()) {
-                    if (level.getBlockEntity(placedPos) instanceof net.minecraft.world.level.block.entity.SignBlockEntity signEntity) {
-                        if (level.getBlockState(placedPos).getBlock() instanceof net.minecraft.world.level.block.SignBlock sign) {
-                            sign.openTextEdit(player, signEntity, true, io.papermc.paper.event.player.PlayerOpenSignEvent.Cause.PLACE); // CraftBukkit // Paper - Add PlayerOpenSignEvent
+                    for (org.bukkit.craftbukkit.block.CraftBlockState snapshot : capturedBlockStates) {
+                        net.minecraft.world.level.block.state.BlockState oldBlock = snapshot.getHandle();
+                        BlockPos newPos = snapshot.getPosition();
+                        net.minecraft.world.level.block.state.BlockState block = level.getBlockState(newPos);
+
+                        if (!(block.getBlock() instanceof net.minecraft.world.level.block.BaseEntityBlock)) { // Containers get placed automatically
+                            block.onPlace(level, newPos, oldBlock, true, context);
+                        }
+
+                        level.notifyAndUpdatePhysics(newPos, null, oldBlock, block, level.getBlockState(newPos), snapshot.getFlags(), net.minecraft.world.level.block.Block.UPDATE_LIMIT); // send null chunk as chunk.k() returns false by this point
+                    }
+
+                    BlockPos placedPos = success.paperSuccessContext().placedPos();
+                    if (usedItem == Items.WITHER_SKELETON_SKULL && placedPos != null) { // Special case skulls to allow wither spawns to be cancelled
+                        net.minecraft.world.level.block.entity.BlockEntity blockEntity = level.getBlockEntity(placedPos);
+                        if (blockEntity instanceof net.minecraft.world.level.block.entity.SkullBlockEntity placedSkull) {
+                            net.minecraft.world.level.block.WitherSkullBlock.checkSpawn(level, placedPos, placedSkull);
                         }
                     }
-                }
 
-                // SPIGOT-1288 - play sound stripped from BlockItem
-                if (usedItem instanceof BlockItem blockItem && placedPos != null) {
-                    BlockState placedState = level.getBlockState(placedPos);
-                    net.minecraft.world.level.block.SoundType soundType = placedState.getSoundType();
-                    level.playSound(player, pos, blockItem.getPlaceSound(placedState), net.minecraft.sounds.SoundSource.BLOCKS, (soundType.getVolume() + 1.0F) / 2.0F, soundType.getPitch() * 0.8F);
-                }
+                    if (placedPos != null) {
+                        if (level.getBlockState(placedPos).getBlock() instanceof net.minecraft.world.level.block.SignBlock sign
+                            && level.getBlockEntity(placedPos) instanceof net.minecraft.world.level.block.entity.SignBlockEntity signEntity
+                            && !signEntity.isWaxed()
+                            && signEntity.getText(net.minecraft.world.level.block.entity.SignTextSlot.FRONT).hasEditableText(player.isTextFilteringEnabled())
+                            && !signEntity.getText(net.minecraft.world.level.block.entity.SignTextSlot.FRONT).hasMessage(player.isTextFilteringEnabled()) // Paper - don't open editor for signs placed with existing text, re-submitting would strip formatting
+                        ) {
+                            sign.openTextEdit(player, signEntity, net.minecraft.world.level.block.entity.SignTextSlot.FRONT, io.papermc.paper.event.player.PlayerOpenSignEvent.Cause.PLACE);
+                        }
+                    }
 
-                player.awardStat(Stats.ITEM_USED.get(usedItem));
+                    if (usedItem instanceof BlockItem blockItem && placedPos != null) {
+                        BlockState placedState = level.getBlockState(placedPos);
+                        net.minecraft.world.level.block.SoundType soundType = placedState.getSoundType();
+                        level.playSound(player, pos, blockItem.getPlaceSound(placedState), net.minecraft.sounds.SoundSource.BLOCKS, (soundType.getVolume() + 1.0F) / 2.0F, soundType.getPitch() * 0.8F);
+                    }
+
+                    player.awardStat(Stats.ITEM_USED.get(usedItem));
+                    ItemStack transformTo = success.heldItemTransformedTo() == null ? this : success.heldItemTransformedTo();
+                    ItemStack resultItemStack = transformTo.applyAfterUseComponentSideEffects(player, stackBeforeUse);
+                    return success.heldItemTransformedTo(resultItemStack);
+                }
+                return result;
+                // CraftBukkit end
+            } else {
+                capturedDrops.forEach(level::addFreshEntity); // Paper - Don't leak drops of reverted block changes
+                return result;
             }
         }
-        // CraftBukkit end
-
-        return result;
     }
 
     public float getDestroySpeed(final BlockState state) {
@@ -521,13 +538,13 @@ public final class ItemStack implements DataComponentHolder, ItemInstance {
         ItemStack stackBeforeUse = this.copy();
         boolean isInstantlyUsed = this.getUseDuration(player) <= 0;
         InteractionResult result = this.getItem().use(level, player, hand);
-        return isInstantlyUsed && result instanceof InteractionResult.Success success
-            ? success.heldItemTransformedTo(
-                success.heldItemTransformedTo() == null
-                    ? this.applyAfterUseComponentSideEffects(player, stackBeforeUse)
-                    : success.heldItemTransformedTo().applyAfterUseComponentSideEffects(player, stackBeforeUse)
-            )
-            : result;
+        if (isInstantlyUsed && result instanceof InteractionResult.Success success) {
+            ItemStack transformTo = success.heldItemTransformedTo() == null ? this : success.heldItemTransformedTo();
+            ItemStack resultItemStack = transformTo.applyAfterUseComponentSideEffects(player, stackBeforeUse);
+            return success.heldItemTransformedTo(resultItemStack);
+        } else {
+            return result;
+        }
     }
 
     public ItemStack finishUsingItem(final Level level, final LivingEntity livingEntity) {
@@ -584,18 +601,18 @@ public final class ItemStack implements DataComponentHolder, ItemInstance {
         return this.isDamageableItem() && this.getDamageValue() >= this.getMaxDamage() - 1;
     }
 
-    public void hurtAndBreak(final int amount, final ServerLevel level, final @Nullable LivingEntity player, final Consumer<Item> onBreak) { // Paper - Add EntityDamageItemEvent
+    public void hurtAndBreak(final int amount, final ServerLevel level, final @Nullable LivingEntity player, final Consumer<ItemStack> onBreak) { // Paper - Add EntityDamageItemEvent
         // Paper start - add force boolean overload
         this.hurtAndBreak(amount, level, player, onBreak, false);
     }
 
-    public void hurtAndBreak(final int amount, final ServerLevel level, final @Nullable LivingEntity player, final Consumer<Item> onBreak, final boolean force) { // Paper - Add EntityDamageItemEvent
+    public void hurtAndBreak(final int amount, final ServerLevel level, final @Nullable LivingEntity player, final Consumer<ItemStack> onBreak, final boolean force) { // Paper - Add EntityDamageItemEvent
         // Paper end
         final int originalDamage = amount; // Paper - Expand PlayerItemDamageEvent
         int newAmount = this.processDurabilityChange(amount, level, player, force); // Paper
         // CraftBukkit start
         if (newAmount > 0 && player instanceof final ServerPlayer serverPlayer) { // Paper - Add EntityDamageItemEvent - limit to positive damage and run for player
-            org.bukkit.event.player.PlayerItemDamageEvent event = new org.bukkit.event.player.PlayerItemDamageEvent(serverPlayer.getBukkitEntity(), org.bukkit.craftbukkit.inventory.CraftItemStack.asCraftMirror(this), newAmount, originalDamage); // Paper - Add EntityDamageItemEvent
+            org.bukkit.event.player.PlayerItemDamageEvent event = new org.bukkit.event.player.PlayerItemDamageEvent(serverPlayer.getBukkitEntity(), org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitMirror(this), newAmount, originalDamage); // Paper - Add EntityDamageItemEvent
             event.getPlayer().getServer().getPluginManager().callEvent(event);
             if (event.isCancelled()) {
                 return;
@@ -604,7 +621,7 @@ public final class ItemStack implements DataComponentHolder, ItemInstance {
             newAmount = event.getDamage();
             // Paper start - Add EntityDamageItemEvent
         } else if (newAmount > 0 && player != null) {
-            io.papermc.paper.event.entity.EntityDamageItemEvent event = new io.papermc.paper.event.entity.EntityDamageItemEvent(player.getBukkitLivingEntity(), org.bukkit.craftbukkit.inventory.CraftItemStack.asCraftMirror(this), newAmount);
+            io.papermc.paper.event.entity.EntityDamageItemEvent event = new io.papermc.paper.event.entity.EntityDamageItemEvent(player.getBukkitEntity(), org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitMirror(this), newAmount);
             if (!event.callEvent()) {
                 return;
             }
@@ -632,21 +649,21 @@ public final class ItemStack implements DataComponentHolder, ItemInstance {
         }
     }
 
-    private void applyDamage(final int newDamage, final @Nullable LivingEntity player, final Consumer<Item> onBreak) { // Paper - Add EntityDamageItemEvent
+    private void applyDamage(final int newDamage, final @Nullable LivingEntity player, final Consumer<ItemStack> onBreak) { // Paper - Add EntityDamageItemEvent
         if (player instanceof final ServerPlayer serverPlayer) { // Paper - Add EntityDamageItemEvent
             CriteriaTriggers.ITEM_DURABILITY_CHANGED.trigger(serverPlayer, this, newDamage); // Paper - Add EntityDamageItemEvent
         }
 
         this.setDamageValue(newDamage);
         if (this.isBroken()) {
-            Item item = this.getItem();
+            ItemStack broken = this.copy();
             // CraftBukkit start - Check for item breaking
             if (this.getCount() == 1 && player instanceof final ServerPlayer serverPlayer) { // Paper - Add EntityDamageItemEvent
                 org.bukkit.craftbukkit.event.CraftEventFactory.callPlayerItemBreakEvent(serverPlayer, this); // Paper - Add EntityDamageItemEvent
             }
             // CraftBukkit end
             this.shrink(1);
-            onBreak.accept(item);
+            onBreak.accept(broken);
         }
     }
 
@@ -663,7 +680,7 @@ public final class ItemStack implements DataComponentHolder, ItemInstance {
             if (newDamage - this.getDamageValue() > 0) {
                 org.bukkit.event.player.PlayerItemDamageEvent event = new org.bukkit.event.player.PlayerItemDamageEvent(
                     serverPlayer.getBukkitEntity(),
-                    org.bukkit.craftbukkit.inventory.CraftItemStack.asCraftMirror(this),
+                    org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitMirror(this),
                     newDamage - this.getDamageValue(),
                     amount
                 );
@@ -1007,28 +1024,6 @@ public final class ItemStack implements DataComponentHolder, ItemInstance {
         this.components.setAll(components);
     }
 
-    // Paper start - (this is just a good no conflict location)
-    public org.bukkit.inventory.ItemStack asBukkitMirror() {
-        return org.bukkit.craftbukkit.inventory.CraftItemStack.asCraftMirror(this);
-    }
-
-    public org.bukkit.inventory.ItemStack asBukkitCopy() {
-        return org.bukkit.craftbukkit.inventory.CraftItemStack.asCraftMirror(this.copy());
-    }
-
-    public static ItemStack fromBukkitCopy(org.bukkit.inventory.ItemStack itemstack) {
-        return org.bukkit.craftbukkit.inventory.CraftItemStack.asNMSCopy(itemstack);
-    }
-
-    private org.bukkit.craftbukkit.inventory.@Nullable CraftItemStack bukkitStack;
-    public org.bukkit.inventory.ItemStack getBukkitStack() {
-        if (this.bukkitStack == null || this.bukkitStack.handle != this) {
-            this.bukkitStack = org.bukkit.craftbukkit.inventory.CraftItemStack.asCraftMirror(this);
-        }
-        return this.bukkitStack;
-    }
-    // Paper end
-
     public Component getHoverName() {
         Component customName = this.getCustomName();
         return customName != null ? customName : this.getItemName();
@@ -1064,6 +1059,20 @@ public final class ItemStack implements DataComponentHolder, ItemInstance {
         return hoverName;
     }
 
+    public <T> void addToTooltip(
+        final DataComponentType<T> type,
+        final TooltipProvider.Getter<T> tooltipGetter,
+        final Item.TooltipContext context,
+        final TooltipDisplay display,
+        final Consumer<Component> consumer,
+        final TooltipFlag flag
+    ) {
+        T component = this.get(type);
+        if (component != null && display.shows(type)) {
+            tooltipGetter.get(component).addToTooltip(context, consumer, flag, this.components);
+        }
+    }
+
     public <T extends TooltipProvider> void addToTooltip(
         final DataComponentType<T> type,
         final Item.TooltipContext context,
@@ -1071,10 +1080,7 @@ public final class ItemStack implements DataComponentHolder, ItemInstance {
         final Consumer<Component> consumer,
         final TooltipFlag flag
     ) {
-        T component = (T)this.get(type);
-        if (component != null && display.shows(type)) {
-            component.addToTooltip(context, consumer, flag, this.components);
-        }
+        this.addToTooltip(type, c -> c, context, display, consumer, flag);
     }
 
     public List<Component> getTooltipLines(final Item.TooltipContext context, final @Nullable Player player, final TooltipFlag tooltipFlag) {
@@ -1122,6 +1128,8 @@ public final class ItemStack implements DataComponentHolder, ItemInstance {
         this.addAttributeTooltips(builder, display, player);
         this.addUnitComponentToTooltip(DataComponents.INTANGIBLE_PROJECTILE, INTANGIBLE_TOOLTIP, display, builder);
         this.addUnitComponentToTooltip(DataComponents.UNBREAKABLE, UNBREAKABLE_TOOLTIP, display, builder);
+        this.addToTooltip(DataComponents.SIGN_TEXT_FRONT, SignText.FRONT_TEXT, context, display, builder, tooltipFlag);
+        this.addToTooltip(DataComponents.SIGN_TEXT_BACK, SignText.BACK_TEXT, context, display, builder, tooltipFlag);
         this.addToTooltip(DataComponents.OMINOUS_BOTTLE_AMPLIFIER, context, display, builder, tooltipFlag);
         this.addToTooltip(DataComponents.SUSPICIOUS_STEW_EFFECTS, context, display, builder, tooltipFlag);
         this.addToTooltip(DataComponents.BLOCK_STATE, context, display, builder, tooltipFlag);
@@ -1248,7 +1256,6 @@ public final class ItemStack implements DataComponentHolder, ItemInstance {
     // CraftBukkit start
     @Deprecated
     public void setItem(Item item) {
-        this.bukkitStack = null;
         this.item = item.builtInRegistryHolder();
         // Paper start - change base component prototype
         final DataComponentPatch patch = this.getComponentsPatch();
@@ -1272,8 +1279,12 @@ public final class ItemStack implements DataComponentHolder, ItemInstance {
         return result;
     }
 
-    public SwingAnimation getSwingAnimation() {
-        return this.getOrDefault(DataComponents.SWING_ANIMATION, SwingAnimation.DEFAULT);
+    public SwingAnimation getAttackAnimation() {
+        return this.getOrDefault(DataComponents.ATTACK_ANIMATION, SwingAnimation.DEFAULT);
+    }
+
+    public SwingAnimation getInteractAnimation() {
+        return this.getOrDefault(DataComponents.INTERACT_ANIMATION, SwingAnimation.DEFAULT);
     }
 
     public boolean canPlaceOnBlockInAdventureMode(final BlockInWorld blockInWorld) {

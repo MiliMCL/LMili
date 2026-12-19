@@ -36,7 +36,8 @@ public class ThreadedRegionImpl implements ThreadedRegion {
 
     @Override
     public TickRegionData getTickRegionData() {
-        return this.internal.getData().tickRegionDataAPI;
+        // Mili - 26.3：tickRegionDataAPI 字段已不存在，直接包装上游 region data
+        return new TickRegionDataImpl(this.internal.getData());
     }
 
     @Nullable

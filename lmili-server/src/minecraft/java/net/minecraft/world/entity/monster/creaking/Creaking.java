@@ -330,7 +330,7 @@ public class Creaking extends Monster {
     }
 
     @Override
-    public void handleEntityEvent(final byte id) {
+    public void handleEntityEvent(final @EntityEvent.Value byte id) {
         if (id == EntityEvent.SHAKE) {
             this.invulnerabilityAnimationRemainingTicks = 8;
             this.playHurtSound(this.damageSources().generic());

@@ -8,7 +8,29 @@ import java.util.Optional;
 import org.apache.commons.lang3.ArrayUtils;
 
 public final class LongArrayTag implements CollectionTag {
-    private static final int SELF_SIZE_IN_BYTES = 24;
+    // Paper start - Optimize NBT reading/writing
+    @Override
+    public final void moonrise$writeWithId(final ca.spottedleaf.ioutil.stream.AbstractBufferOutputStream out, final boolean stringFallback) throws IOException {
+        out.writeByte(ca.spottedleaf.moonrise.patches.nbt_rw.NBTConstants.NBT_TAG_LONG_ARRAY);
+        this.moonrise$writeWithoutId(out, stringFallback);
+    }
+
+    @Override
+    public final void moonrise$writeWithIdAndName(final ca.spottedleaf.ioutil.stream.AbstractBufferOutputStream out, final String name, final boolean stringFallback) throws IOException {
+        out.writeByte(ca.spottedleaf.moonrise.patches.nbt_rw.NBTConstants.NBT_TAG_LONG_ARRAY);
+        ca.spottedleaf.moonrise.patches.nbt_rw.FastNBTSerialiser.writeUTF(name, out, stringFallback);
+        this.moonrise$writeWithoutId(out, stringFallback);
+    }
+
+    @Override
+    public final void moonrise$writeWithoutId(final ca.spottedleaf.ioutil.stream.AbstractBufferOutputStream out, final boolean stringFallback) throws IOException {
+        final long[] data = this.data;
+        out.writeInt(data.length);
+        out.writeLongs(data);
+    }
+    // Paper end - Optimize NBT reading/writing
+
+    public static final int SELF_SIZE_IN_BYTES = 24; // Paper - Optimize NBT reading/writing
     public static final TagType<LongArrayTag> TYPE = new TagType.VariableSize<LongArrayTag>() {
         @Override
         public LongArrayTag load(final DataInput input, final NbtAccounter accounter) throws IOException {
@@ -23,6 +45,7 @@ public final class LongArrayTag implements CollectionTag {
         private static long[] readAccounted(final DataInput input, final NbtAccounter accounter) throws IOException {
             accounter.accountBytes(24L);
             int length = input.readInt();
+            com.google.common.base.Preconditions.checkArgument(length < 1 << 24); // Spigot
             accounter.accountBytes(8L, length);
             long[] data = new long[length];
 

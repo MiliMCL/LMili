@@ -9,12 +9,12 @@ import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Optional;
-import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import net.minecraft.core.Holder;
+import net.minecraft.core.HolderSet;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.core.registries.codec.RegistryCodecs;
 import net.minecraft.resources.Identifier;
-import net.minecraft.resources.RegistryFileCodec;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.Mth;
@@ -40,28 +40,27 @@ public class LootTable implements Validatable {
                     LootContextParamSets.CODEC.lenientOptionalFieldOf("type", DEFAULT_PARAM_SET).forGetter(t -> t.paramSet),
                     Identifier.CODEC.optionalFieldOf("random_sequence").forGetter(t -> t.randomSequence),
                     LootPool.CODEC.listOf().optionalFieldOf("pools", List.of()).forGetter(t -> t.pools),
-                    LootItemFunctions.ROOT_CODEC.listOf().optionalFieldOf("functions", List.of()).forGetter(t -> t.functions)
+                    LootItemFunctions.CODEC.optionalFieldOf("modifier").forGetter(t -> t.modifier)
                 )
                 .apply(i, LootTable::new)
         )
     );
-    public static final Codec<Holder<LootTable>> CODEC = RegistryFileCodec.create(Registries.LOOT_TABLE, DIRECT_CODEC);
-    public static final LootTable EMPTY = new LootTable(LootContextParamSets.EMPTY, Optional.empty(), List.of(), List.of());
+    public static final Codec<Holder<LootTable>> CODEC = RegistryCodecs.holder(Registries.LOOT_TABLE, DIRECT_CODEC);
+    public static final Codec<HolderSet<LootTable>> LIST_CODEC = RegistryCodecs.holderSet(Registries.LOOT_TABLE, DIRECT_CODEC);
+    public static final LootTable EMPTY = new LootTable(LootContextParamSets.EMPTY, Optional.empty(), List.of(), Optional.empty());
     private final ContextKeySet paramSet;
     private final Optional<Identifier> randomSequence;
     private final List<LootPool> pools;
-    private final List<LootItemFunction> functions;
-    private final BiFunction<ItemStack, LootContext, ItemStack> compositeFunction;
+    private final Optional<Holder<LootItemFunction>> modifier;
     public org.bukkit.craftbukkit.CraftLootTable craftLootTable; // CraftBukkit
 
     private LootTable(
-        final ContextKeySet paramSet, final Optional<Identifier> randomSequence, final List<LootPool> pools, final List<LootItemFunction> functions
+        final ContextKeySet paramSet, final Optional<Identifier> randomSequence, final List<LootPool> pools, final Optional<Holder<LootItemFunction>> modifier
     ) {
         this.paramSet = paramSet;
         this.randomSequence = randomSequence;
         this.pools = pools;
-        this.functions = functions;
-        this.compositeFunction = LootItemFunctions.compose(functions);
+        this.modifier = modifier;
     }
 
     public static Consumer<ItemStack> createStackSplitter(final ServerLevel level, final Consumer<ItemStack> output) {
@@ -90,7 +89,7 @@ public class LootTable implements Validatable {
     public void getRandomItemsRaw(final LootContext context, final Consumer<ItemStack> output) {
         LootContext.VisitedEntry<?> breadcrumb = LootContext.createVisitedEntry(this);
         if (context.pushVisitedElement(breadcrumb)) {
-            Consumer<ItemStack> decoratedOutput = LootItemFunction.decorate(this.compositeFunction, output, context);
+            Consumer<ItemStack> decoratedOutput = LootItemFunction.decorate(this.modifier, output, context);
 
             for (LootPool pool : this.pools) {
                 pool.addRandomItems(decoratedOutput, context);
@@ -142,7 +141,7 @@ public class LootTable implements Validatable {
     @Override
     public void validate(final ValidationContext context) {
         Validatable.validate(context, "pools", this.pools);
-        Validatable.validate(context, "functions", this.functions);
+        Validatable.validateHolder(context, "modifier", this.modifier);
     }
 
     public void fill(final Container container, final LootParams params, final long optionalRandomSeed) {
@@ -233,7 +232,7 @@ public class LootTable implements Validatable {
 
     public static class Builder implements FunctionUserBuilder<LootTable.Builder> {
         private final ImmutableList.Builder<LootPool> pools = ImmutableList.builder();
-        private final ImmutableList.Builder<LootItemFunction> functions = ImmutableList.builder();
+        private final ImmutableList.Builder<Holder<LootItemFunction>> functions = ImmutableList.builder();
         private ContextKeySet paramSet = LootTable.DEFAULT_PARAM_SET;
         private Optional<Identifier> randomSequence = Optional.empty();
 
@@ -253,8 +252,8 @@ public class LootTable implements Validatable {
         }
 
         @Override
-        public LootTable.Builder apply(final LootItemFunction.Builder function) {
-            this.functions.add(function.build());
+        public LootTable.Builder apply(final Holder<LootItemFunction> function) {
+            this.functions.add(function);
             return this;
         }
 
@@ -264,7 +263,7 @@ public class LootTable implements Validatable {
         }
 
         public LootTable build() {
-            return new LootTable(this.paramSet, this.randomSequence, this.pools.build(), this.functions.build());
+            return new LootTable(this.paramSet, this.randomSequence, this.pools.build(), FunctionUserBuilder.buildFunction(this.functions.build()));
         }
     }
 }

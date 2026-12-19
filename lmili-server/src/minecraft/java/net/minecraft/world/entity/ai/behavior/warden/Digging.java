@@ -22,7 +22,7 @@ public class Digging<E extends Warden> extends Behavior<E> {
 
     @Override
     protected boolean checkExtraStartConditions(final ServerLevel level, final E body) {
-        return body.onGround() || body.isInWater() || body.isInLava();
+        return body.onGround() || body.isInLiquid();
     }
 
     @Override

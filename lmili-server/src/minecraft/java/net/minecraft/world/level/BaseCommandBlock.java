@@ -178,7 +178,7 @@ public abstract class BaseCommandBlock {
 
     public class CloseableCommandBlockSource implements CommandSource, AutoCloseable { // Paper - public
         private final ServerLevel level;
-        private static final ThreadLocal<DateTimeFormatter> TIME_FORMAT = ThreadLocal.withInitial(() -> DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT)); // Folia - region threading - SDF is not thread-safe
+        private static final DateTimeFormatter TIME_FORMAT = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT);
         private boolean closed;
 
         // Paper start - add back source when output disabled
@@ -213,7 +213,7 @@ public abstract class BaseCommandBlock {
             if (this.trackOutput && !this.closed) { // Paper - add back source when output disabled
                 org.spigotmc.AsyncCatcher.catchOp("sendSystemMessage to a command block"); // Paper - Don't broadcast messages to command blocks
                 BaseCommandBlock.this.threadCheck(); // Folia
-                BaseCommandBlock.this.lastOutput = Component.literal("[" + TIME_FORMAT.get().format(ZonedDateTime.now()) + "] ").append(message); // Folia - region threading - SDF is not thread-safe
+                BaseCommandBlock.this.lastOutput = Component.literal("[" + this.level.paperConfig().commandBlocks.timeFormatPattern.or(TIME_FORMAT).format(ZonedDateTime.now()) + "] ").append(message); // Paper - per-world configurable time format
                 BaseCommandBlock.this.onUpdated(this.level);
             }
         }

@@ -314,7 +314,7 @@ public class Allay extends PathfinderMob implements InventoryCarrier, VibrationS
         if (!itemInHand.isEmpty() && hand == InteractionHand.MAIN_HAND && interactionItem.isEmpty()) {
             this.setItemSlot(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
             this.level().playSound(player, this, SoundEvents.ALLAY_ITEM_TAKEN, SoundSource.NEUTRAL, 2.0F, 1.0F);
-            this.swing(InteractionHand.MAIN_HAND);
+            this.swing(InteractionHand.MAIN_HAND, itemInHand.getInteractAnimation());
 
             for (ItemStack itemStack : this.getInventory().removeAllItems()) {
                 BehaviorUtils.throwItem(this, itemStack, this.position());
@@ -428,7 +428,7 @@ public class Allay extends PathfinderMob implements InventoryCarrier, VibrationS
         this.inventory.getItems().stream().filter(item -> !item.isEmpty()).forEach(stack -> this.spawnAtLocation(level, stack)); // Paper - delay removal post event - taken from removeAllItems
         this.postDeathEventTasks.add(this.inventory::clearContent); // Paper - only clear after death event
         ItemStack itemStack = this.getItemBySlot(EquipmentSlot.MAINHAND);
-        if (!itemStack.isEmpty() && !EnchantmentHelper.has(itemStack, EnchantmentEffectComponents.PREVENT_EQUIPMENT_DROP)) {
+        if (!itemStack.isEmpty() && !EnchantmentHelper.has(itemStack, EnchantmentEffectComponents.PREVENT_EQUIPMENT_DROP) && !this.droppedEquipmentSlots.contains(EquipmentSlot.MAINHAND)) { // Paper
             this.spawnAtLocation(level, itemStack);
             this.postDeathEventTasks.add(() -> this.setItemSlot(EquipmentSlot.MAINHAND, ItemStack.EMPTY)); // Paper
         }
@@ -502,7 +502,7 @@ public class Allay extends PathfinderMob implements InventoryCarrier, VibrationS
     }
 
     @Override
-    public void handleEntityEvent(final byte id) {
+    public void handleEntityEvent(final @EntityEvent.Value byte id) {
         if (id == EntityEvent.IN_LOVE_HEARTS) {
             for (int i = 0; i < 3; i++) {
                 this.spawnHeartParticle();
@@ -601,7 +601,7 @@ public class Allay extends PathfinderMob implements InventoryCarrier, VibrationS
             final float receivingDistance
         ) {
             if (event.is(GameEvent.NOTE_BLOCK_PLAY)) {
-                AllayAi.hearNoteblock(Allay.this, new BlockPos(pos));
+                AllayAi.hearNoteblock(Allay.this, pos.immutable());
             }
         }
 

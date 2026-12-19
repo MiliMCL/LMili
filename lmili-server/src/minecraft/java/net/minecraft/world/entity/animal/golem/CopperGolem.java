@@ -39,7 +39,6 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.ServerLevelAccessor;
-import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.ChestBlock;
 import net.minecraft.world.level.block.CopperGolemStatueBlock;
@@ -236,7 +235,9 @@ public class CopperGolem extends AbstractGolem implements ContainerUser, Shearab
             }
 
             if (itemStack.is(Items.HONEYCOMB) && this.nextWeatheringTick != -2L) {
-                level.levelEvent(this, LevelEvent.PARTICLES_AND_SOUND_WAX_ON, this.blockPosition(), 0);
+                BlockPos pos = this.blockPosition();
+                level.levelEvent(this, LevelEvent.PARTICLES_WAX_ON, pos, 0);
+                level.playSound(null, pos, SoundEvents.HONEYCOMB_WAX_ON, SoundSource.BLOCKS, 1.0F, 1.0F);
                 this.nextWeatheringTick = -2L;
                 this.usePlayerItem(player, hand, itemStack);
                 return InteractionResult.SUCCESS_SERVER;
@@ -294,7 +295,7 @@ public class CopperGolem extends AbstractGolem implements ContainerUser, Shearab
     private void turnToStatue(final ServerLevel level) {
         BlockPos pos = this.blockPosition();
         // Paper start - call EntityChangeBlockEvent
-        // level.setBlock(
+        // level.setBlockAndUpdate(
         //     pos,
         BlockState newState =
             Blocks.COPPER_GOLEM_STATUE
@@ -305,12 +306,11 @@ public class CopperGolem extends AbstractGolem implements ContainerUser, Shearab
                     CopperGolemStatueBlock.POSE, CopperGolemStatueBlock.Pose.values()[this.random.nextInt(0, CopperGolemStatueBlock.Pose.values().length)]
                 )
                 .setValue(CopperGolemStatueBlock.FACING, Direction.fromYRot(this.getYRot()));
-        //     Block.UPDATE_ALL
         // );
         if (!org.bukkit.craftbukkit.event.CraftEventFactory.callEntityChangeBlockEvent(this, pos, newState)) {
             return;
         }
-        level.setBlock(pos, newState, Block.UPDATE_ALL);
+        level.setBlockAndUpdate(pos, newState);
         // Paper end - call EntityChangeBlockEvent
         if (level.getBlockEntity(pos) instanceof CopperGolemStatueBlockEntity copperGolemStatueBlockEntity) {
             copperGolemStatueBlockEntity.createStatue(this);

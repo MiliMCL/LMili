@@ -8,7 +8,7 @@ import net.minecraft.util.RandomSource;
 import net.minecraft.util.valueproviders.IntProvider;
 import net.minecraft.util.valueproviders.IntProviders;
 import net.minecraft.world.level.WorldGenLevel;
-import net.minecraft.world.level.levelgen.feature.configurations.TreeConfiguration;
+import net.minecraft.world.level.levelgen.feature.TreeFeature;
 
 public class MegaPineFoliagePlacer extends FoliagePlacer {
     public static final MapCodec<MegaPineFoliagePlacer> CODEC = RecordCodecBuilder.mapCodec(
@@ -31,7 +31,7 @@ public class MegaPineFoliagePlacer extends FoliagePlacer {
         final WorldGenLevel level,
         final FoliagePlacer.FoliageSetter foliageSetter,
         final RandomSource random,
-        final TreeConfiguration config,
+        final TreeFeature tree,
         final int treeHeight,
         final FoliagePlacer.FoliageAttachment foliageAttachment,
         final int foliageHeight,
@@ -40,10 +40,11 @@ public class MegaPineFoliagePlacer extends FoliagePlacer {
     ) {
         BlockPos foliagePos = foliageAttachment.pos();
         int prevRadius = 0;
+        int foliageHeightWithOffset = foliageHeight + foliageAttachment.foliageHeightOffset();
 
-        for (int yy = foliagePos.getY() - foliageHeight + offset; yy <= foliagePos.getY() + offset; yy++) {
+        for (int yy = foliagePos.getY() - foliageHeightWithOffset + offset; yy <= foliagePos.getY() + offset; yy++) {
             int yo = foliagePos.getY() - yy;
-            int smoothRadius = leafRadius + foliageAttachment.radiusOffset() + Mth.floor((float)yo / foliageHeight * 3.5F);
+            int smoothRadius = leafRadius + foliageAttachment.radiusOffsetXZ() + Mth.floor((float)yo / foliageHeightWithOffset * 3.5F);
             int jaggedRadius;
             if (yo > 0 && smoothRadius == prevRadius && (yy & 1) == 0) {
                 jaggedRadius = smoothRadius + 1;
@@ -52,14 +53,14 @@ public class MegaPineFoliagePlacer extends FoliagePlacer {
             }
 
             this.placeLeavesRow(
-                level, foliageSetter, random, config, new BlockPos(foliagePos.getX(), yy, foliagePos.getZ()), jaggedRadius, 0, foliageAttachment.doubleTrunk()
+                level, foliageSetter, random, tree, new BlockPos(foliagePos.getX(), yy, foliagePos.getZ()), jaggedRadius, 0, foliageAttachment.doubleTrunk()
             );
             prevRadius = smoothRadius;
         }
     }
 
     @Override
-    public int foliageHeight(final RandomSource random, final int treeHeight, final TreeConfiguration config) {
+    public int foliageHeight(final RandomSource random, final int treeHeight, final TreeFeature tree) {
         return this.crownHeight.sample(random);
     }
 

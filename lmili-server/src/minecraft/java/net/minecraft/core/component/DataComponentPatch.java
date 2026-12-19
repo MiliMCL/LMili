@@ -3,10 +3,10 @@ package net.minecraft.core.component;
 import com.google.common.collect.Sets;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.DataResult;
+import it.unimi.dsi.fastutil.objects.ObjectIterable;
 import it.unimi.dsi.fastutil.objects.Reference2ObjectArrayMap;
 import it.unimi.dsi.fastutil.objects.Reference2ObjectMap;
 import it.unimi.dsi.fastutil.objects.Reference2ObjectMaps;
-import java.util.Optional;
 import java.util.Set;
 import java.util.Map.Entry;
 import java.util.function.Predicate;
@@ -15,41 +15,31 @@ import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.ByteBufCodecs;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.resources.Identifier;
-import net.minecraft.util.Unit;
 import org.jspecify.annotations.Nullable;
 
 public final class DataComponentPatch {
     public static final DataComponentPatch EMPTY = new DataComponentPatch(Reference2ObjectMaps.emptyMap());
-    public static final Codec<DataComponentPatch> CODEC = Codec.<PatchKey, Object>dispatchedMap(DataComponentPatch.PatchKey.CODEC, DataComponentPatch.PatchKey::valueCodec)
+    public static final Codec<DataComponentPatch> CODEC = Codec.<DataComponentPatch.PatchKey, Object>dispatchedMap(DataComponentPatch.PatchKey.CODEC, DataComponentPatch.PatchKey::valueCodec)
         .xmap(data -> {
             if (data.isEmpty()) {
                 return EMPTY;
             }
 
-            Reference2ObjectMap<DataComponentType<?>, Optional<?>> map = new Reference2ObjectArrayMap<>(data.size());
+            Reference2ObjectMap<DataComponentType<?>, Object> map = new Reference2ObjectArrayMap<>(data.size());
 
             for (Entry<DataComponentPatch.PatchKey, ?> entry : data.entrySet()) {
-                DataComponentPatch.PatchKey key = entry.getKey();
-                if (key.removed()) {
-                    map.put(key.type(), Optional.empty());
-                } else {
-                    map.put(key.type(), Optional.of(entry.getValue()));
-                }
+                map.put(entry.getKey().type(), entry.getValue());
             }
 
             return new DataComponentPatch(map);
         }, patch -> {
             Reference2ObjectMap<DataComponentPatch.PatchKey, Object> map = new Reference2ObjectArrayMap<>(patch.map.size());
 
-            for (Entry<DataComponentType<?>, Optional<?>> entry : Reference2ObjectMaps.fastIterable(patch.map)) {
+            for (Entry<DataComponentType<?>, Object> entry : Reference2ObjectMaps.fastIterable(patch.map)) {
                 DataComponentType<?> type = entry.getKey();
                 if (!type.isTransient()) {
-                    Optional<?> value = entry.getValue();
-                    if (value.isPresent()) {
-                        map.put(new DataComponentPatch.PatchKey(type, false), value.get());
-                    } else {
-                        map.put(new DataComponentPatch.PatchKey(type, true), Unit.INSTANCE);
-                    }
+                    Object value = entry.getValue();
+                    map.put(new DataComponentPatch.PatchKey(type, Removed.isRemoved(value)), value);
                 }
             }
 
@@ -71,7 +61,7 @@ public final class DataComponentPatch {
         }
     );
     private static final String REMOVED_PREFIX = "!";
-    final Reference2ObjectMap<DataComponentType<?>, Optional<?>> map;
+    public final Reference2ObjectMap<DataComponentType<?>, Object> map;
 
     private static StreamCodec<RegistryFriendlyByteBuf, DataComponentPatch> createStreamCodec(final DataComponentPatch.CodecGetter codecGetter) {
         return new StreamCodec<RegistryFriendlyByteBuf, DataComponentPatch>() {
@@ -84,17 +74,17 @@ public final class DataComponentPatch {
                 }
 
                 int expectedSize = positiveCount + negativeCount;
-                Reference2ObjectMap<DataComponentType<?>, Optional<?>> map = new Reference2ObjectArrayMap<>(Math.min(expectedSize, 65536));
+                Reference2ObjectMap<DataComponentType<?>, Object> map = new Reference2ObjectArrayMap<>(Math.min(expectedSize, 65536));
 
                 for (int i = 0; i < positiveCount; i++) {
                     DataComponentType<?> type = DataComponentType.STREAM_CODEC.decode(input);
                     Object value = codecGetter.apply(type).decode(input);
-                    map.put(type, Optional.of(value));
+                    map.put(type, value);
                 }
 
                 for (int i = 0; i < negativeCount; i++) {
                     DataComponentType<?> type = DataComponentType.STREAM_CODEC.decode(input);
-                    map.put(type, Optional.empty());
+                    map.put(type, Removed.INSTANCE);
                 }
 
                 return new DataComponentPatch(map);
@@ -106,6 +96,9 @@ public final class DataComponentPatch {
                     output.writeVarInt(0);
                     output.writeVarInt(0);
                 } else {
+                    ObjectIterable<it.unimi.dsi.fastutil.objects.Reference2ObjectMap.Entry<DataComponentType<?>, Object>> fastEntries = Reference2ObjectMaps.fastIterable(
+                        patch.map
+                    );
                     // Paper start - data sanitization for items
                     final io.papermc.paper.util.sanitizer.ItemObfuscationSession itemObfuscationSession = patch.map.isEmpty()
                         ? null // Avoid thread local lookup of current session if it won't be needed anyway.
@@ -114,10 +107,8 @@ public final class DataComponentPatch {
                     int positiveCount = 0;
                     int negativeCount = 0;
 
-                    for (it.unimi.dsi.fastutil.objects.Reference2ObjectMap.Entry<DataComponentType<?>, Optional<?>> entry : Reference2ObjectMaps.fastIterable(
-                        patch.map
-                    )) {
-                        if (entry.getValue().isPresent()) {
+                    for (it.unimi.dsi.fastutil.objects.Reference2ObjectMap.Entry<DataComponentType<?>, Object> entry : fastEntries) {
+                        if (Removed.isNotRemoved(entry.getValue())) {
                             if (!io.papermc.paper.util.sanitizer.ItemComponentSanitizer.shouldDrop(itemObfuscationSession, entry.getKey())) positiveCount++; // Paper - data sanitization for items
                         } else {
                             negativeCount++;
@@ -127,22 +118,18 @@ public final class DataComponentPatch {
                     output.writeVarInt(positiveCount);
                     output.writeVarInt(negativeCount);
 
-                    for (it.unimi.dsi.fastutil.objects.Reference2ObjectMap.Entry<DataComponentType<?>, Optional<?>> entry : Reference2ObjectMaps.fastIterable(
-                        patch.map
-                    )) {
-                        Optional<?> value = entry.getValue();
-                        value = io.papermc.paper.util.sanitizer.ItemComponentSanitizer.override(itemObfuscationSession, entry.getKey(), entry.getValue()); // Paper - data sanitization for items
-                        if (value.isPresent()) {
+                    for (it.unimi.dsi.fastutil.objects.Reference2ObjectMap.Entry<DataComponentType<?>, Object> entry : fastEntries) {
+                        Object value = entry.getValue();
+                        value = io.papermc.paper.util.sanitizer.ItemComponentSanitizer.override(itemObfuscationSession, entry.getKey(), value); // Paper - data sanitization for items
+                        if (Removed.isNotRemoved(value)) {
                             DataComponentType<?> type = entry.getKey();
                             DataComponentType.STREAM_CODEC.encode(output, type);
-                            this.encodeComponent(output, type, value.get());
+                            this.encodeComponent(output, type, value);
                         }
                     }
 
-                    for (it.unimi.dsi.fastutil.objects.Reference2ObjectMap.Entry<DataComponentType<?>, Optional<?>> entry : Reference2ObjectMaps.fastIterable(
-                        patch.map
-                    )) {
-                        if (entry.getValue().isEmpty()) {
+                    for (it.unimi.dsi.fastutil.objects.Reference2ObjectMap.Entry<DataComponentType<?>, Object> entry : fastEntries) {
+                        if (Removed.isRemoved(entry.getValue())) {
                             DataComponentType<?> type = entry.getKey();
                             DataComponentType.STREAM_CODEC.encode(output, type);
                         }
@@ -162,7 +149,7 @@ public final class DataComponentPatch {
         };
     }
 
-    DataComponentPatch(final Reference2ObjectMap<DataComponentType<?>, Optional<?>> map) {
+    DataComponentPatch(final Reference2ObjectMap<DataComponentType<?>, Object> map) {
         this.map = map;
     }
 
@@ -174,15 +161,11 @@ public final class DataComponentPatch {
         return getFromPatchAndPrototype(this.map, prototype, type);
     }
 
-    static <T> @Nullable T getFromPatchAndPrototype(
-        final Reference2ObjectMap<DataComponentType<?>, Optional<?>> patch, final DataComponentGetter prototype, final DataComponentType<? extends T> type
+    static <T> T getFromPatchAndPrototype(
+        final Reference2ObjectMap<DataComponentType<?>, Object> patch, final DataComponentGetter prototype, final DataComponentType<? extends T> type
     ) {
-        Optional<? extends T> value = (Optional<? extends T>)patch.get(type);
-        return (T)(value != null ? value.orElse(null) : prototype.get(type));
-    }
-
-    public Set<Entry<DataComponentType<?>, Optional<?>>> entrySet() {
-        return this.map.entrySet();
+        Object value = patch.get(type);
+        return (T)(value != null ? Removed.removedToNull(value) : prototype.get(type));
     }
 
     public int size() {
@@ -194,7 +177,7 @@ public final class DataComponentPatch {
             return EMPTY;
         }
 
-        Reference2ObjectMap<DataComponentType<?>, Optional<?>> newMap = new Reference2ObjectArrayMap<>(this.map);
+        Reference2ObjectMap<DataComponentType<?>, Object> newMap = new Reference2ObjectArrayMap<>(this.map);
         newMap.keySet().removeIf(test);
         return newMap.isEmpty() ? EMPTY : new DataComponentPatch(newMap);
     }
@@ -210,9 +193,9 @@ public final class DataComponentPatch {
 
         DataComponentMap.Builder added = DataComponentMap.builder();
         Set<DataComponentType<?>> removed = Sets.newIdentityHashSet();
-        this.map.forEach((type, optionalValue) -> {
-            if (optionalValue.isPresent()) {
-                added.setUnchecked((DataComponentType<?>)type, optionalValue.get());
+        this.map.forEach((type, value) -> {
+            if (Removed.isNotRemoved(value)) {
+                added.setUnchecked((DataComponentType<?>)type, value);
             } else {
                 removed.add((DataComponentType<?>)type);
             }
@@ -235,23 +218,23 @@ public final class DataComponentPatch {
         return toString(this.map);
     }
 
-    static String toString(final Reference2ObjectMap<DataComponentType<?>, Optional<?>> map) {
+    static String toString(final Reference2ObjectMap<DataComponentType<?>, Object> map) {
         StringBuilder builder = new StringBuilder();
         builder.append('{');
         boolean first = true;
 
-        for (Entry<DataComponentType<?>, Optional<?>> entry : Reference2ObjectMaps.fastIterable(map)) {
+        for (Entry<DataComponentType<?>, Object> entry : Reference2ObjectMaps.fastIterable(map)) {
             if (first) {
                 first = false;
             } else {
                 builder.append(", ");
             }
 
-            Optional<?> value = entry.getValue();
-            if (value.isPresent()) {
+            Object value = entry.getValue();
+            if (Removed.isNotRemoved(value)) {
                 builder.append(entry.getKey());
                 builder.append("=>");
-                builder.append(value.get());
+                builder.append(value);
             } else {
                 builder.append("!");
                 builder.append(entry.getKey());
@@ -263,7 +246,7 @@ public final class DataComponentPatch {
     }
 
     public static class Builder {
-        private final Reference2ObjectMap<DataComponentType<?>, Optional<?>> map = new Reference2ObjectArrayMap<>();
+        private final Reference2ObjectMap<DataComponentType<?>, Object> map = new Reference2ObjectArrayMap<>();
 
         private Builder() {
         }
@@ -305,12 +288,12 @@ public final class DataComponentPatch {
         // CraftBukkit end
 
         public <T> DataComponentPatch.Builder set(final DataComponentType<T> type, final T value) {
-            this.map.put(type, Optional.of(value));
+            this.map.put(type, value);
             return this;
         }
 
         public <T> DataComponentPatch.Builder remove(final DataComponentType<T> type) {
-            this.map.put(type, Optional.empty());
+            this.map.put(type, Removed.INSTANCE);
             return this;
         }
 
@@ -365,7 +348,7 @@ public final class DataComponentPatch {
             );
 
         public Codec<?> valueCodec() {
-            return this.removed ? Codec.EMPTY.codec() : this.type.codecOrThrow();
+            return this.removed ? Removed.CODEC : this.type.codecOrThrow();
         }
     }
 

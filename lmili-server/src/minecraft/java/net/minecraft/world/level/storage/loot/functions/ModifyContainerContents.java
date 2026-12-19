@@ -2,7 +2,8 @@ package net.minecraft.world.level.storage.loot.functions;
 
 import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
-import java.util.List;
+import java.util.Optional;
+import net.minecraft.core.Holder;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.storage.loot.ContainerComponentManipulator;
 import net.minecraft.world.level.storage.loot.ContainerComponentManipulators;
@@ -17,16 +18,18 @@ public class ModifyContainerContents extends LootItemConditionalFunction {
             .and(
                 i.group(
                     ContainerComponentManipulators.CODEC.fieldOf("component").forGetter(f -> f.component),
-                    LootItemFunctions.ROOT_CODEC.fieldOf("modifier").forGetter(f -> f.modifier)
+                    LootItemFunctions.CODEC.fieldOf("modifier").forGetter(f -> f.modifier)
                 )
             )
             .apply(i, ModifyContainerContents::new)
     );
     private final ContainerComponentManipulator<?> component;
-    private final LootItemFunction modifier;
+    private final Holder<LootItemFunction> modifier;
 
-    private ModifyContainerContents(final List<LootItemCondition> predicates, final ContainerComponentManipulator<?> component, final LootItemFunction modifier) {
-        super(predicates);
+    private ModifyContainerContents(
+        final Optional<Holder<LootItemCondition>> condition, final ContainerComponentManipulator<?> component, final Holder<LootItemFunction> modifier
+    ) {
+        super(condition);
         this.component = component;
         this.modifier = modifier;
     }
@@ -42,13 +45,13 @@ public class ModifyContainerContents extends LootItemConditionalFunction {
             return itemStack;
         }
 
-        this.component.modifyItems(itemStack, c -> this.modifier.apply(c, context));
+        this.component.modifyItems(itemStack, c -> this.modifier.value().apply(c, context));
         return itemStack;
     }
 
     @Override
     public void validate(final ValidationContext context) {
         super.validate(context);
-        Validatable.validate(context, "modifier", this.modifier);
+        Validatable.validateHolder(context, "modifier", this.modifier);
     }
 }

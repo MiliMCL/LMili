@@ -8,20 +8,8 @@ import net.minecraft.network.VarInt;
 import org.apache.commons.lang3.Validate;
 import org.jspecify.annotations.Nullable;
 
-public class SingleValuePalette<T> implements Palette<T>, ca.spottedleaf.moonrise.patches.fast_palette.FastPalette<T> { // Paper - optimise palette reads
+public class SingleValuePalette<T> implements Palette<T> {
     private @Nullable T value;
-
-    // Paper start - optimise palette reads
-    private T[] rawPalette;
-
-    @Override
-    public final T[] moonrise$getRawPalette(final ca.spottedleaf.moonrise.patches.fast_palette.FastPaletteData<T> container) {
-        if (this.rawPalette != null) {
-            return this.rawPalette;
-        }
-        return this.rawPalette = (T[])new Object[] { this.value };
-    }
-    // Paper end - optimise palette reads
 
     public SingleValuePalette(final List<T> paletteEntries) {
         if (!paletteEntries.isEmpty()) {
@@ -41,11 +29,6 @@ public class SingleValuePalette<T> implements Palette<T>, ca.spottedleaf.moonris
         }
 
         this.value = value;
-        // Paper start - optimise palette reads
-        if (this.rawPalette != null) {
-            this.rawPalette[0] = value;
-        }
-        // Paper end - optimise palette reads
         return 0;
     }
 
@@ -70,11 +53,6 @@ public class SingleValuePalette<T> implements Palette<T>, ca.spottedleaf.moonris
     @Override
     public void read(final FriendlyByteBuf buffer, final IdMap<T> globalMap) {
         this.value = globalMap.byIdOrThrow(buffer.readVarInt());
-        // Paper start - optimise palette reads
-        if (this.rawPalette != null) {
-            this.rawPalette[0] = this.value;
-        }
-        // Paper end - optimise palette reads
     }
 
     @Override

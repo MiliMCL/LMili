@@ -15,8 +15,8 @@ import java.util.stream.Stream;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderGetter;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.core.registries.codec.RegistryCodecs;
 import net.minecraft.resources.Identifier;
-import net.minecraft.resources.RegistryFileCodec;
 import net.minecraft.resources.RegistryOps;
 import net.minecraft.resources.ResourceKey;
 
@@ -25,7 +25,7 @@ public class MultiNoiseBiomeSourceParameterList {
         i -> i.group(MultiNoiseBiomeSourceParameterList.Preset.CODEC.fieldOf("preset").forGetter(e -> e.preset), RegistryOps.retrieveGetter(Registries.BIOME))
             .apply(i, MultiNoiseBiomeSourceParameterList::new)
     );
-    public static final Codec<Holder<MultiNoiseBiomeSourceParameterList>> CODEC = RegistryFileCodec.create(
+    public static final Codec<Holder<MultiNoiseBiomeSourceParameterList>> CODEC = RegistryCodecs.holder(
         Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST, DIRECT_CODEC
     );
     private final MultiNoiseBiomeSourceParameterList.Preset preset;

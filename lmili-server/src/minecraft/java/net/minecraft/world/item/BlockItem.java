@@ -40,9 +40,18 @@ public class BlockItem extends Item {
     @Override
     public InteractionResult useOn(final UseOnContext context) {
         InteractionResult placeResult = this.place(new BlockPlaceContext(context));
-        return !placeResult.consumesAction() && context.getItemInHand().has(DataComponents.CONSUMABLE)
-            ? super.use(context.getLevel(), context.getPlayer(), context.getHand())
-            : placeResult;
+        if (placeResult.consumesAction()) {
+            return placeResult;
+        } else {
+            InteractionResult result = super.useOn(context);
+            if (result.consumesAction()) {
+                return result;
+            } else {
+                return context.getItemInHand().has(DataComponents.CONSUMABLE)
+                    ? super.use(context.getLevel(), context.getPlayer(), context.getHand())
+                    : placeResult;
+            }
+        }
     }
 
     public InteractionResult place(final BlockPlaceContext placeContext) {
@@ -76,11 +85,10 @@ public class BlockItem extends Item {
         BlockState placedState = level.getBlockState(pos);
         java.util.function.UnaryOperator<InteractionResult.PaperSuccessContext> context = c -> c.placedBlockAt(pos.immutable()); // Paper - track placed block position from block item
         if (placedState.is(placementState.getBlock())) {
-            placedState = this.updateBlockStateFromTag(pos, level, itemStack, placedState);
+            placedState = updateBlockStateFromTag(pos, level, itemStack, placedState);
             // Paper start - Reset placed block on exception
             try {
-                boolean updatedBlockEntity = this.updateCustomBlockEntityTag(pos, level, player, itemStack, placedState);
-                context = context.andThen(c -> c.updatedBlockEntity(updatedBlockEntity))::apply; // track whether the block entity got updated or not
+                updateCustomBlockEntityTag(level, player, pos, itemStack);
                 updateBlockEntityComponents(level, pos, itemStack);
             } catch (Exception ex) {
                 ((org.bukkit.craftbukkit.block.CraftBlockState) previousState).revertPlace(false);
@@ -133,18 +141,12 @@ public class BlockItem extends Item {
         }
     }
 
-    protected boolean updateCustomBlockEntityTag(
-        final BlockPos pos, final Level level, final @Nullable Player player, final ItemStack itemStack, final BlockState placedState
-    ) {
-        return updateCustomBlockEntityTag(level, player, pos, itemStack);
-    }
-
     protected @Nullable BlockState getPlacementState(final BlockPlaceContext context) {
         BlockState stateForPlacement = this.getBlock().getStateForPlacement(context);
         return stateForPlacement != null && this.canPlace(context, stateForPlacement) ? stateForPlacement : null;
     }
 
-    private BlockState updateBlockStateFromTag(final BlockPos pos, final Level level, final ItemStack itemStack, final BlockState placedState) {
+    private static BlockState updateBlockStateFromTag(final BlockPos pos, final Level level, final ItemStack itemStack, final BlockState placedState) {
         BlockItemStateProperties blockState = itemStack.getOrDefault(DataComponents.BLOCK_STATE, BlockItemStateProperties.EMPTY);
         if (blockState.isEmpty()) {
             return placedState;

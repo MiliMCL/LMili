@@ -25,6 +25,24 @@ public class OutgoingRpcMethods {
     public static final Holder.Reference<OutgoingRpcMethod<Void, Void>> SERVER_ACTIVITY_OCCURRED = OutgoingRpcMethod.notification()
         .description("Server activity occurred. Rate limited to 1 notification per 30 seconds")
         .register("server/activity");
+    public static final Holder.Reference<OutgoingRpcMethod<Void, Void>> WORLD_UPGRADE_STARTED = OutgoingRpcMethod.notification()
+        .allowPreServerInit()
+        .description("World upgrade started")
+        .register("world/upgrade_started");
+    public static final Holder.Reference<OutgoingRpcMethod<Float, Void>> WORLD_UPGRADE_PROGRESS = OutgoingRpcMethod.<Float>notificationWithParams()
+        .allowPreServerInit()
+        .param("progress", Schema.NUMBER_SCHEMA)
+        .description("World upgrade progress. Rate limited to 1 notification per second")
+        .register("world/upgrade_progress");
+    public static final Holder.Reference<OutgoingRpcMethod<Void, Void>> WORLD_UPGRADE_FINISHED = OutgoingRpcMethod.notification()
+        .allowPreServerInit()
+        .description("World upgrade finished")
+        .register("world/upgrade_finished");
+    public static final Holder.Reference<OutgoingRpcMethod<String, Void>> WORLD_UPGRADE_FAILED = OutgoingRpcMethod.<String>notificationWithParams()
+        .allowPreServerInit()
+        .param("reason", Schema.STRING_SCHEMA)
+        .description("World upgrade failed")
+        .register("world/upgrade_failed");
     public static final Holder.Reference<OutgoingRpcMethod<PlayerDto, Void>> PLAYER_JOINED = OutgoingRpcMethod.<PlayerDto>notificationWithParams()
         .param("player", Schema.PLAYER_SCHEMA.asRef())
         .description("Player joined")

@@ -251,7 +251,7 @@ public class Turtle extends Animal {
         if (this.isAlive() && this.isLayingEgg() && this.layEggCounter >= 1 && this.layEggCounter % 5 == 0) {
             BlockPos pos = this.blockPosition();
             if (TurtleEggBlock.onSand(this.level(), pos)) {
-                this.level().levelEvent(LevelEvent.PARTICLES_DESTROY_BLOCK, pos, Block.getId(this.level().getBlockState(pos.below())));
+                this.level().levelEvent(LevelEvent.PARTICLES_AND_SOUND_DESTROY_BLOCK, pos, Block.getId(this.level().getBlockState(pos.below())));
                 this.gameEvent(GameEvent.ENTITY_ACTION);
             }
         }
@@ -468,7 +468,7 @@ public class Turtle extends Animal {
                     level.playSound(null, turtlePos, SoundEvents.TURTLE_LAY_EGG, SoundSource.BLOCKS, 0.3F, 0.9F + level.getRandom().nextFloat() * 0.2F);
                     BlockPos eggPos = this.blockPos.above();
                     BlockState eggState = Blocks.TURTLE_EGG.defaultBlockState().setValue(TurtleEggBlock.EGGS, layEggEvent.getEggCount()); // Paper
-                    level.setBlock(eggPos, eggState, Block.UPDATE_ALL);
+                    level.setBlockAndUpdate(eggPos, eggState);
                     level.gameEvent(GameEvent.BLOCK_PLACE, eggPos, GameEvent.Context.of(this.turtle, eggState));
                     } // CraftBukkit
                     this.turtle.setHasEgg(false);

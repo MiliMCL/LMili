@@ -27,17 +27,17 @@ public record Rotations(float x, float y, float z) {
         }
     };
     // Paper start - add internal method for skipping validation for plugins using userdev
-    private static boolean SKIP_VALIDATION = false;
+    private static final ThreadLocal<Boolean> SKIP_VALIDATION = ThreadLocal.withInitial(() -> Boolean.FALSE); // Folia - region threading
     public static Rotations createWithoutValidityChecks(float x, float y, float z) {
-        SKIP_VALIDATION = true;
+        SKIP_VALIDATION.set(Boolean.TRUE); // Folia - region threading
         Rotations rotations = new Rotations(x, y, z);
-        SKIP_VALIDATION = false;
+        SKIP_VALIDATION.set(Boolean.FALSE); // Folia - region threading
         return rotations;
     }
     // Paper end - add internal method for skipping validation for plugins using userdev
 
     public Rotations {
-        if (!SKIP_VALIDATION) { // Paper - add internal method for skipping validation for plugins using userdev
+        if (!SKIP_VALIDATION.get()) { // Paper - add internal method for skipping validation for plugins using userdev // Folia - region threading
         x = !Float.isInfinite(x) && !Float.isNaN(x) ? x % 360.0F : 0.0F;
         y = !Float.isInfinite(y) && !Float.isNaN(y) ? y % 360.0F : 0.0F;
         z = !Float.isInfinite(z) && !Float.isNaN(z) ? z % 360.0F : 0.0F;

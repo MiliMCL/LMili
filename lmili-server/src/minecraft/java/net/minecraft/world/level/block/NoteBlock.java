@@ -1,6 +1,5 @@
 package net.minecraft.world.level.block;
 
-import com.mojang.serialization.MapCodec;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
@@ -35,16 +34,10 @@ import net.minecraft.world.phys.BlockHitResult;
 import org.jspecify.annotations.Nullable;
 
 public class NoteBlock extends Block {
-    public static final MapCodec<NoteBlock> CODEC = simpleCodec(NoteBlock::new);
     public static final EnumProperty<NoteBlockInstrument> INSTRUMENT = BlockStateProperties.NOTEBLOCK_INSTRUMENT;
     public static final BooleanProperty POWERED = BlockStateProperties.POWERED;
     public static final IntegerProperty NOTE = BlockStateProperties.NOTE;
     public static final int NOTE_VOLUME = 3;
-
-    @Override
-    public MapCodec<NoteBlock> codec() {
-        return CODEC;
-    }
 
     public NoteBlock(final BlockBehaviour.Properties properties) {
         super(properties);
@@ -103,7 +96,7 @@ public class NoteBlock extends Block {
                 state = level.getBlockState(pos); // CraftBukkit - SPIGOT-5617: update in case changed in event
             }
 
-            level.setBlock(pos, state.setValue(POWERED, signal), Block.UPDATE_ALL);
+            level.setBlockAndUpdate(pos, state.setValue(POWERED, signal));
         }
     }
 
@@ -132,8 +125,8 @@ public class NoteBlock extends Block {
     @Override
     protected InteractionResult useWithoutItem(BlockState state, final Level level, final BlockPos pos, final Player player, final BlockHitResult hitResult) {
         if (!level.isClientSide()) {
-            if (!io.papermc.paper.configuration.GlobalConfiguration.get().blockUpdates.disableNoteblockUpdates) state = state.cycle(NoteBlock.NOTE); // Paper - prevent noteblock note from updating
-            level.setBlock(pos, state, Block.UPDATE_ALL);
+            if (!io.papermc.paper.configuration.GlobalConfiguration.get().blockUpdates.disableNoteblockUpdates) state = state.cycle(NOTE); // Paper - prevent noteblock note from updating
+            level.setBlockAndUpdate(pos, state);
             this.playNote(player, state, level, pos);
             player.awardStat(Stats.TUNE_NOTEBLOCK);
         }

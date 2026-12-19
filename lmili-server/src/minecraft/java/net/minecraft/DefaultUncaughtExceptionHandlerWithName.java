@@ -12,7 +12,6 @@ public class DefaultUncaughtExceptionHandlerWithName implements UncaughtExceptio
 
     @Override
     public void uncaughtException(final Thread t, final Throwable e) {
-        this.logger.error("Caught previously unhandled exception :");
-        this.logger.error(t.getName(), e);
+        this.logger.error("Caught previously unhandled exception in {}", t.getName(), e);
     }
 }

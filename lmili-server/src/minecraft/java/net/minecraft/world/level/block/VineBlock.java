@@ -1,6 +1,5 @@
 package net.minecraft.world.level.block;
 
-import com.mojang.serialization.MapCodec;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.function.Function;
@@ -24,7 +23,8 @@ import net.minecraft.world.phys.shapes.VoxelShape;
 import org.jspecify.annotations.Nullable;
 
 public class VineBlock extends Block {
-    public static final MapCodec<VineBlock> CODEC = simpleCodec(VineBlock::new);
+    private static final int SEARCH_RADIUS = 4;
+    private static final int MAX_NEIGHBORS_TO_GROW = 4;
     public static final BooleanProperty UP = PipeBlock.UP;
     public static final BooleanProperty NORTH = PipeBlock.NORTH;
     public static final BooleanProperty EAST = PipeBlock.EAST;
@@ -36,11 +36,6 @@ public class VineBlock extends Block {
         .filter(e -> e.getKey() != Direction.DOWN)
         .collect(Util.toMap());
     private final Function<BlockState, VoxelShape> shapes;
-
-    @Override
-    public MapCodec<VineBlock> codec() {
-        return CODEC;
-    }
 
     public VineBlock(final BlockBehaviour.Properties properties) {
         super(properties);
@@ -266,20 +261,10 @@ public class VineBlock extends Block {
         return state.getValue(NORTH) || state.getValue(EAST) || state.getValue(SOUTH) || state.getValue(WEST);
     }
 
-    private boolean canSpread(final BlockGetter level, final BlockPos pos) {
-        int radius = 4;
-        Iterable<BlockPos> iterable = BlockPos.betweenClosed(pos.getX() - 4, pos.getY() - 1, pos.getZ() - 4, pos.getX() + 4, pos.getY() + 1, pos.getZ() + 4);
-        int max = 5;
-
-        for (BlockPos blockPos : iterable) {
-            if (level.getBlockState(blockPos).is(this)) {
-                if (--max <= 0) {
-                    return false;
-                }
-            }
-        }
-
-        return true;
+    private boolean canSpread(final LevelReader level, final BlockPos pos) {
+        BlockPos minPos = pos.offset(-4, -1, -4);
+        BlockPos maxPos = pos.offset(4, 1, 4);
+        return level.findBlocksIn(minPos, maxPos).filterState(state -> state.is(this)).atMostMatched(4);
     }
 
     @Override

@@ -130,7 +130,7 @@ public class Sniffer extends Animal {
     }
 
     public boolean isTempted() {
-        return this.brain.getMemory(MemoryModuleType.IS_TEMPTED).orElse(false);
+        return this.brain.getMemory(MemoryModuleType.TEMPTING_PLAYER).isPresent();
     }
 
     public boolean canSniff() {
@@ -324,10 +324,7 @@ public class Sniffer extends Animal {
                 }
 
                 if (this.tickCount % 10 == 0) {
-                    this.level()
-                        .playLocalSound(
-                            this.getX(), this.getY(), this.getZ(), stateBelow.getSoundType().getHitSound(), this.getSoundSource(), 0.5F, 0.5F, false
-                        );
+                    this.level().playLocalSound(this, stateBelow.getSoundType().getHitSound(), this.getSoundSource(), 0.5F, 0.5F);
                 }
             }
         }
@@ -415,7 +412,7 @@ public class Sniffer extends Animal {
 
     private void playSearchingSound() {
         if (this.level().isClientSide() && this.tickCount % 20 == 0) {
-            this.level().playLocalSound(this.getX(), this.getY(), this.getZ(), SoundEvents.SNIFFER_SEARCHING, this.getSoundSource(), 1.0F, 1.0F, false);
+            this.level().playLocalSound(this, SoundEvents.SNIFFER_SEARCHING, this.getSoundSource(), 1.0F, 1.0F);
         }
     }
 

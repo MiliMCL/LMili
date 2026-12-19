@@ -12,10 +12,10 @@ import net.minecraft.world.level.levelgen.structure.BuiltinStructureSets;
 import net.minecraft.world.level.levelgen.structure.BuiltinStructures;
 import net.minecraft.world.level.levelgen.structure.Structure;
 import net.minecraft.world.level.levelgen.structure.StructureSet;
+import net.minecraft.world.level.levelgen.structure.placement.AbstractSpreadingStructurePlacement;
 import net.minecraft.world.level.levelgen.structure.placement.ConcentricRingsStructurePlacement;
 import net.minecraft.world.level.levelgen.structure.placement.RandomSpreadStructurePlacement;
 import net.minecraft.world.level.levelgen.structure.placement.RandomSpreadType;
-import net.minecraft.world.level.levelgen.structure.placement.StructurePlacement;
 
 public interface StructureSets {
     static void bootstrap(final BootstrapContext<StructureSet> context) {
@@ -60,10 +60,10 @@ public interface StructureSets {
                 structures.getOrThrow(BuiltinStructures.PILLAGER_OUTPOST),
                 new RandomSpreadStructurePlacement(
                     Vec3i.ZERO,
-                    StructurePlacement.FrequencyReductionMethod.LEGACY_TYPE_1,
+                    AbstractSpreadingStructurePlacement.FrequencyReductionMethod.LEGACY_TYPE_1,
                     0.2F,
                     165745296,
-                    Optional.of(new StructurePlacement.ExclusionZone(villages, 10)),
+                    Optional.of(new AbstractSpreadingStructurePlacement.ExclusionZone(villages, 10)),
                     32,
                     8,
                     RandomSpreadType.LINEAR
@@ -93,7 +93,14 @@ public interface StructureSets {
             new StructureSet(
                 structures.getOrThrow(BuiltinStructures.BURIED_TREASURE),
                 new RandomSpreadStructurePlacement(
-                    new Vec3i(9, 0, 9), StructurePlacement.FrequencyReductionMethod.LEGACY_TYPE_2, 0.01F, 0, Optional.empty(), 1, 0, RandomSpreadType.LINEAR
+                    new Vec3i(9, 0, 9),
+                    AbstractSpreadingStructurePlacement.FrequencyReductionMethod.LEGACY_TYPE_2,
+                    0.01F,
+                    0,
+                    Optional.empty(),
+                    1,
+                    0,
+                    RandomSpreadType.LINEAR
                 )
             )
         );
@@ -105,7 +112,14 @@ public interface StructureSets {
                     StructureSet.entry(structures.getOrThrow(BuiltinStructures.MINESHAFT_MESA))
                 ),
                 new RandomSpreadStructurePlacement(
-                    Vec3i.ZERO, StructurePlacement.FrequencyReductionMethod.LEGACY_TYPE_3, 0.004F, 0, Optional.empty(), 1, 0, RandomSpreadType.LINEAR
+                    Vec3i.ZERO,
+                    AbstractSpreadingStructurePlacement.FrequencyReductionMethod.LEGACY_TYPE_3,
+                    0.004F,
+                    0,
+                    Optional.empty(),
+                    1,
+                    0,
+                    RandomSpreadType.LINEAR
                 )
             )
         );
@@ -181,6 +195,32 @@ public interface StructureSets {
             BuiltinStructureSets.TRIAL_CHAMBERS,
             new StructureSet(
                 structures.getOrThrow(BuiltinStructures.TRIAL_CHAMBERS), new RandomSpreadStructurePlacement(34, 12, RandomSpreadType.LINEAR, 94251327)
+            )
+        );
+        context.register(
+            BuiltinStructureSets.ABANDONED_CAMP,
+            new StructureSet(
+                List.of(
+                    StructureSet.entry(structures.getOrThrow(BuiltinStructures.ABANDONED_CAMP_BAMBOO_JUNGLE)),
+                    StructureSet.entry(structures.getOrThrow(BuiltinStructures.ABANDONED_CAMP_BIRCH_FOREST)),
+                    StructureSet.entry(structures.getOrThrow(BuiltinStructures.ABANDONED_CAMP_CHERRY_GROVE)),
+                    StructureSet.entry(structures.getOrThrow(BuiltinStructures.ABANDONED_CAMP_DAPPLED_FOREST)),
+                    StructureSet.entry(structures.getOrThrow(BuiltinStructures.ABANDONED_CAMP_FLOWER_FOREST)),
+                    StructureSet.entry(structures.getOrThrow(BuiltinStructures.ABANDONED_CAMP_FOREST)),
+                    StructureSet.entry(structures.getOrThrow(BuiltinStructures.ABANDONED_CAMP_MEADOW)),
+                    StructureSet.entry(structures.getOrThrow(BuiltinStructures.ABANDONED_CAMP_OLD_GROWTH_PINE_TAIGA)),
+                    StructureSet.entry(structures.getOrThrow(BuiltinStructures.ABANDONED_CAMP_OLD_GROWTH_BIRCH_FOREST)),
+                    StructureSet.entry(structures.getOrThrow(BuiltinStructures.ABANDONED_CAMP_OLD_GROWTH_SPRUCE_TAIGA)),
+                    StructureSet.entry(structures.getOrThrow(BuiltinStructures.ABANDONED_CAMP_PALE_GARDEN)),
+                    StructureSet.entry(structures.getOrThrow(BuiltinStructures.ABANDONED_CAMP_SAVANNA)),
+                    StructureSet.entry(structures.getOrThrow(BuiltinStructures.ABANDONED_CAMP_SNOWY_TAIGA)),
+                    StructureSet.entry(structures.getOrThrow(BuiltinStructures.ABANDONED_CAMP_SPARSE_JUNGLE)),
+                    StructureSet.entry(structures.getOrThrow(BuiltinStructures.ABANDONED_CAMP_SWAMP)),
+                    StructureSet.entry(structures.getOrThrow(BuiltinStructures.ABANDONED_CAMP_TAIGA)),
+                    StructureSet.entry(structures.getOrThrow(BuiltinStructures.ABANDONED_CAMP_WINDSWEPT_FOREST)),
+                    StructureSet.entry(structures.getOrThrow(BuiltinStructures.ABANDONED_CAMP_WOODED_BADLANDS))
+                ),
+                new RandomSpreadStructurePlacement(37, 8, RandomSpreadType.LINEAR, 91231127)
             )
         );
     }

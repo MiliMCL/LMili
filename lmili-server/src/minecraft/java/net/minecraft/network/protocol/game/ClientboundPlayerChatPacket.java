@@ -1,7 +1,8 @@
 package net.minecraft.network.protocol.game;
 
+import java.util.Optional;
 import java.util.UUID;
-import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.core.UUIDUtil;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.chat.ChatType;
 import net.minecraft.network.chat.Component;
@@ -9,48 +10,40 @@ import net.minecraft.network.chat.ComponentSerialization;
 import net.minecraft.network.chat.FilterMask;
 import net.minecraft.network.chat.MessageSignature;
 import net.minecraft.network.chat.SignedMessageBody;
+import net.minecraft.network.codec.ByteBufCodecs;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.PacketType;
-import org.jspecify.annotations.Nullable;
 
 public record ClientboundPlayerChatPacket(
     int globalIndex,
     UUID sender,
     int index,
-    @Nullable MessageSignature signature,
+    Optional<MessageSignature> signature,
     SignedMessageBody.Packed body,
-    @Nullable Component unsignedContent,
+    Optional<Component> unsignedContent,
     FilterMask filterMask,
     ChatType.Bound chatType
 ) implements Packet<ClientGamePacketListener> {
-    public static final StreamCodec<RegistryFriendlyByteBuf, ClientboundPlayerChatPacket> STREAM_CODEC = Packet.codec(
-        ClientboundPlayerChatPacket::write, ClientboundPlayerChatPacket::new
+    public static final StreamCodec<RegistryFriendlyByteBuf, ClientboundPlayerChatPacket> STREAM_CODEC = StreamCodec.composite(
+        ByteBufCodecs.VAR_INT,
+        ClientboundPlayerChatPacket::globalIndex,
+        UUIDUtil.STREAM_CODEC,
+        ClientboundPlayerChatPacket::sender,
+        ByteBufCodecs.VAR_INT,
+        ClientboundPlayerChatPacket::index,
+        MessageSignature.STREAM_CODEC.apply(ByteBufCodecs::optional),
+        ClientboundPlayerChatPacket::signature,
+        SignedMessageBody.Packed.STREAM_CODEC,
+        ClientboundPlayerChatPacket::body,
+        ComponentSerialization.TRUSTED_OPTIONAL_STREAM_CODEC,
+        ClientboundPlayerChatPacket::unsignedContent,
+        FilterMask.STREAM_CODEC,
+        ClientboundPlayerChatPacket::filterMask,
+        ChatType.Bound.STREAM_CODEC,
+        ClientboundPlayerChatPacket::chatType,
+        ClientboundPlayerChatPacket::new
     );
-
-    private ClientboundPlayerChatPacket(final RegistryFriendlyByteBuf input) {
-        this(
-            input.readVarInt(),
-            input.readUUID(),
-            input.readVarInt(),
-            input.readNullable(MessageSignature::read),
-            new SignedMessageBody.Packed(input),
-            FriendlyByteBuf.readNullable(input, ComponentSerialization.TRUSTED_STREAM_CODEC),
-            FilterMask.read(input),
-            ChatType.Bound.STREAM_CODEC.decode(input)
-        );
-    }
-
-    private void write(final RegistryFriendlyByteBuf output) {
-        output.writeVarInt(this.globalIndex);
-        output.writeUUID(this.sender);
-        output.writeVarInt(this.index);
-        output.writeNullable(this.signature, MessageSignature::write);
-        this.body.write(output);
-        FriendlyByteBuf.writeNullable(output, this.unsignedContent, ComponentSerialization.TRUSTED_STREAM_CODEC);
-        FilterMask.write(output, this.filterMask);
-        ChatType.Bound.STREAM_CODEC.encode(output, this.chatType);
-    }
 
     @Override
     public PacketType<ClientboundPlayerChatPacket> type() {

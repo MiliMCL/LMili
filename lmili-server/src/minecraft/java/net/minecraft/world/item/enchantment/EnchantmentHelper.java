@@ -33,7 +33,6 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.ai.attributes.Attribute;
 import net.minecraft.world.entity.ai.attributes.AttributeModifier;
 import net.minecraft.world.entity.projectile.Projectile;
-import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemInstance;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -242,7 +241,7 @@ public class EnchantmentHelper {
         final Entity victim,
         final DamageSource damageSource,
         final @Nullable ItemStack source,
-        final @Nullable Consumer<Item> attackerlessOnBreak
+        final @Nullable Consumer<ItemStack> attackerlessOnBreak
     ) {
         if (victim instanceof LivingEntity livingVictim) {
             runIterationOnEquipment(
@@ -322,7 +321,7 @@ public class EnchantmentHelper {
     }
 
     public static void onProjectileSpawned(
-        final ServerLevel serverLevel, final ItemStack weapon, final Projectile projectileEntity, final Consumer<Item> onBreak
+        final ServerLevel serverLevel, final ItemStack weapon, final Projectile projectileEntity, final Consumer<ItemStack> onBreak
     ) {
         LivingEntity owner = projectileEntity.getOwner() instanceof LivingEntity le ? le : null;
         EnchantedItemInUse item = new EnchantedItemInUse(weapon, null, owner, onBreak);
@@ -337,7 +336,7 @@ public class EnchantmentHelper {
         final @Nullable EquipmentSlot slot,
         final Vec3 hitLocation,
         final BlockState hitBlock,
-        final Consumer<Item> onBreak
+        final Consumer<ItemStack> onBreak
     ) {
         EnchantedItemInUse item = new EnchantedItemInUse(weapon, slot, owner, onBreak);
         runIterationOnItem(weapon, (enchantment, level) -> enchantment.value().onHitBlock(serverLevel, level, item, entity, hitLocation, hitBlock));

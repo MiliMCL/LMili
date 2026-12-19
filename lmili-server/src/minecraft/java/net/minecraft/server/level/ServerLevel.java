@@ -65,7 +65,7 @@ import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.TagKey;
-import net.minecraft.util.AbortableIterationConsumer;
+import net.minecraft.util.Continuation;
 import net.minecraft.util.CsvOutput;
 import net.minecraft.util.Mth;
 import net.minecraft.util.ProgressListener;
@@ -87,6 +87,7 @@ import net.minecraft.world.clock.ServerClockManager;
 import net.minecraft.world.clock.WorldClock;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityEvent;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.LightningBolt;
@@ -107,7 +108,6 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.raid.Raid;
 import net.minecraft.world.entity.raid.Raids;
 import net.minecraft.world.flag.FeatureFlagSet;
-import net.minecraft.world.item.alchemy.PotionBrewing;
 import net.minecraft.world.item.crafting.RecipeManager;
 import net.minecraft.world.level.BlockEventData;
 import net.minecraft.world.level.ChunkPos;
@@ -121,11 +121,12 @@ import net.minecraft.world.level.ServerExplosion;
 import net.minecraft.world.level.StructureManager;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.BiomeResolver;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.LevelEvent;
 import net.minecraft.world.level.block.SnowLayerBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
-import net.minecraft.world.level.block.entity.FuelValues;
 import net.minecraft.world.level.block.entity.TickingBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.border.WorldBorder;
@@ -218,6 +219,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
     private final List<CustomSpawner> customSpawners;
     private @Nullable EnderDragonFight dragonFight;
     private final ca.spottedleaf.concurrentutil.map.concurrent.ints.ConcurrentChainedInt2ReferenceHashTable<net.minecraft.world.entity.boss.enderdragon.EnderDragonPart> dragonParts = new ca.spottedleaf.concurrentutil.map.concurrent.ints.ConcurrentChainedInt2ReferenceHashTable<>(); // Folia - region threading
+    private final BiomeResolver uncachedBiomeResolver;
     private final StructureManager structureManager;
     private final StructureCheck structureCheck;
     public final boolean tickTime; // Folia - region threading
@@ -476,7 +478,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
         for (int cx = minChunkX; cx <= maxChunkX; ++cx) {
             for (int cz = minChunkZ; cz <= maxChunkZ; ++cz) {
                 ca.spottedleaf.moonrise.common.PlatformHooks.get().scheduleChunkLoad(
-                    this, cx, cz, net.minecraft.world.level.chunk.status.ChunkStatus.FULL, true, priority, consumer
+                    this, cx, cz, chunkStatus, true, priority, consumer
                 );
             }
         }
@@ -642,14 +644,13 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
             this,
             levelStorage,
             fixerUpper,
-            server.getStructureManager(),
+            server.getStructureTemplateManager(),
             executor,
             generator,
             this.spigotConfig.viewDistance, // Spigot
             this.spigotConfig.simulationDistance, // Spigot
             syncWrites,
-            null, // Paper - rewrite chunk system
-            () -> server.overworld().getDataStorage()
+            null // Paper - rewrite chunk system
             , savedDataStorage // Paper - initialize SavedDataStorage earlier
         );
         this.chunkSource.getGeneratorState().ensureStructuresGenerated();
@@ -669,7 +670,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
             getTypeKey(), // Paper - pass level stem
             this.chunkSource.chunkScanner(),
             this.registryAccess(),
-            server.getStructureManager(),
+            server.getStructureTemplateManager(),
             dimension,
             generator,
             this.chunkSource.randomState(),
@@ -689,6 +690,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
         //this.waypointManager = new ServerWaypointManager(this); // Paper - optimize ServerWaypointManager with locator bar disabled // Lmili - Restore waypoints
         this.waypointManager = new fun.bm.mili.lmili.utils.FoliaServerWaypointManager(this); // Lmili - Restore waypoints
         this.environmentAttributes = EnvironmentAttributeSystem.builder().addDefaultLayers(this).build();
+        this.uncachedBiomeResolver = this.getChunkSource().getGenerator().getBiomeSource().createUncachedResolver(this.getChunkSource().randomState());
         //this.updateSkyBrightness(); // Folia - region threading - delay until first tick
         // Paper start - rewrite chunk system
         this.moonrise$setEntityLookup(new ca.spottedleaf.moonrise.patches.chunk_system.level.entity.server.ServerEntityLookup((ServerLevel)(Object)this, ((ServerLevel)(Object)this).new EntityCallbacks()));
@@ -726,8 +728,6 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
 
     public static final record PendingTeleport(Entity.EntityTreeNode rootVehicle, Vec3 to) {}
     private final it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet<PendingTeleport> pendingTeleports = new it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet<>();
-
-    public long lastMapAutoSave = System.nanoTime();
 
     public void pushPendingTeleport(final PendingTeleport teleport) {
         synchronized (this.pendingTeleports) {
@@ -789,7 +789,11 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
 
     @Override
     public Holder<Biome> getUncachedNoiseBiome(final int quartX, final int quartY, final int quartZ) {
-        return this.getChunkSource().getGenerator().getBiomeSource().getNoiseBiome(quartX, quartY, quartZ, this.getChunkSource().randomState().sampler());
+        return this.uncachedBiomeResolver.getNoiseBiome(quartX, quartY, quartZ);
+    }
+
+    public BiomeResolver uncachedBiomeResolver() {
+        return this.uncachedBiomeResolver;
     }
 
     @Override // Folia - region threading
@@ -1030,6 +1034,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
 
         this.debugSynchronizers.tick(this.server.debugSubscribers());
         profiler.pop();
+        //this.chunkSource.randomState().garbageCollect(); // Folia - region threading - moved to global tick
     }
 
     // Mili start - parallel region tick via RegionTickPool
@@ -1264,16 +1269,18 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
             org.bukkit.event.world.ClockTimeSkipEvent event = null; // Paper - per-world time
             if (this.getGameRules().get(GameRules.ADVANCE_TIME) && defaultClock.isPresent()) {
                 // Paper start - per-world time
-                long currentTime = this.clockManager().getTotalTicks(defaultClock.get());
-                long delta = this.clockManager().getTotalTicksToTimeMarker(defaultClock.get(), ClockTimeMarkers.WAKE_UP_FROM_SLEEP).orElse(0L) - currentTime;
-                event = new org.bukkit.event.world.TimeSkipEvent(
-                        this.getWorld(),
+                ServerClockManager.TimerMove timerMove = this.clockManager().resolveTimerMove(defaultClock.get(), ClockTimeMarkers.WAKE_UP_FROM_SLEEP);
+                if (timerMove != null) {
+                    event = org.bukkit.craftbukkit.event.CraftEventFactory.createTimeSkipEvent(
+                        this,
+                        defaultClock.get(),
                         org.bukkit.event.world.ClockTimeSkipEvent.SkipReason.NIGHT_SKIP,
-                        delta
-                );
+                        timerMove.targetTime() - timerMove.currentTime()
+                    );
 
-                if (event.callEvent()) {
-                    this.clockManager().setTotalTicks(defaultClock.get(), currentTime + event.getSkipAmount());
+                    if (event.callEvent()) {
+                        this.clockManager().setTotalTicks(defaultClock.get(), timerMove.currentTime() + event.getSkipAmount());
+                    }
                 }
                 // Paper end - per-world time
             }
@@ -1808,12 +1815,10 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
         try {
             // Folia - region threading
             // Paper end - log detailed entity tick information
-        entity.setOldPosAndRot();
         ProfilerFiller profiler = Profiler.get();
-        entity.tickCount++;
-        entity.totalEntityAge++; // Paper - age-like counter for all entities
         profiler.push(entity.typeHolder()::getRegisteredName);
         profiler.incrementCounter("tickNonPassenger");
+        entity.commonTick();
         final boolean isActive = io.papermc.paper.entity.activation.ActivationRange.checkIfActive(entity); // Paper - EAR 2
         // Folia start - profiler
         final int timerId = isActive ? entity.getType().tickTimerId : entity.getType().inactiveTickTimerId;
@@ -1910,12 +1915,10 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
             if (levelChunk != null) levelChunk.getChunkHot().startTicking(); try { // KioCG
             try {
                 // Folia end - profiler
-            entity.setOldPosAndRot();
-            entity.tickCount++;
-            entity.totalEntityAge++; // Paper - age-like counter for all entities
             ProfilerFiller profiler = Profiler.get();
             profiler.push(entity.typeHolder()::getRegisteredName);
             profiler.incrementCounter("tickPassenger");
+            entity.commonTick();
             // Paper start - EAR 2
             if (isActive) {
             entity.rideTick();
@@ -2040,11 +2043,11 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
             if (selector.test(entity)) {
                 result.add(entity);
                 if (result.size() >= maxResults) {
-                    return AbortableIterationConsumer.Continuation.ABORT;
+                    return Continuation.ABORT;
                 }
             }
 
-            return AbortableIterationConsumer.Continuation.CONTINUE;
+            return Continuation.CONTINUE;
         });
     }
 
@@ -2326,7 +2329,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
     }
 
     @Override
-    public void globalLevelEvent(final int type, final BlockPos pos, final int data) {
+    public void globalLevelEvent(final @LevelEvent.Value int type, final BlockPos pos, final int data) {
         if (this.getGameRules().get(GameRules.GLOBAL_SOUND_EVENTS)) {
             this.server.getPlayerList().getPlayers().forEach(player -> {
                 Vec3 soundPos;
@@ -2350,7 +2353,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
     }
 
     @Override
-    public void levelEvent(final @Nullable Entity source, final int type, final BlockPos pos, final int data) {
+    public void levelEvent(final @Nullable Entity source, final @LevelEvent.Value int type, final BlockPos pos, final int data) {
         this.server
             .getPlayerList()
             .broadcast(
@@ -2462,7 +2465,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
     }
 
     @Override
-    public void broadcastEntityEvent(final Entity entity, final byte event) {
+    public void broadcastEntityEvent(final Entity entity, final @EntityEvent.Value byte event) {
         this.getChunkSource().sendToTrackingPlayersAndSelf(entity, new ClientboundEntityEventPacket(entity, event));
     }
 
@@ -2554,7 +2557,12 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
         for (ServerPlayer player : this.getLocalPlayers()) { // Folia - region thraeding
             if (player.distanceToSqr(center) < 4096.0) {
                 Optional<Vec3> playerKnockback = Optional.ofNullable(explosion.getHitPlayers().get(player));
-                player.connection.send(new ClientboundExplodePacket(center, r, blockCount, playerKnockback, explosionParticle, explosionSound, blockParticles));
+                player.connection
+                    .send(
+                        new ClientboundExplodePacket(
+                            center, r, blockCount, playerKnockback, explosionParticle, explosionSound, blockParticles, source == null || !source.isSilent()
+                        )
+                    );
             }
         }
 
@@ -2624,8 +2632,8 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
         return this.portalForcer;
     }
 
-    public StructureTemplateManager getStructureManager() {
-        return this.server.getStructureManager();
+    public StructureTemplateManager getStructureTemplateManager() {
+        return this.server.getStructureTemplateManager();
     }
 
     public <T extends ParticleOptions> int sendParticles(
@@ -2639,7 +2647,131 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
         final double zDist,
         final double speed
     ) {
-        return this.sendParticlesSource(null, particle, false, false, x, y, z, count, xDist, yDist, zDist, speed); // CraftBukkit - visibility api support
+        // Paper start - visibility API
+        return this.sendParticlesSource(null, particle, x, y, z, count, xDist, yDist, zDist, speed);
+    }
+
+    public <T extends ParticleOptions> int sendParticlesSource(
+        final @Nullable Entity sender,
+        final T particle,
+        final double x,
+        final double y,
+        final double z,
+        final int count,
+        final double xDist,
+        final double yDist,
+        final double zDist,
+        final double speed
+    ) {
+        return this.sendParticlesSource(sender, particle, false, false, x, y, z, count, xDist, yDist, zDist, speed, ClientboundLevelParticlesPacket.RandomizationType.DEFAULT);
+        // Paper end - visibility API
+    }
+
+    public <T extends ParticleOptions> int sendParticles(
+        final T particle,
+        final double x,
+        final double y,
+        final double z,
+        final int count,
+        final double xDist,
+        final double yDist,
+        final double zDist,
+        final double speed,
+        final ClientboundLevelParticlesPacket.RandomizationType randomizationType
+    ) {
+        // Paper start - visibility API
+        return this.sendParticlesSource(null, particle, x, y, z, count, xDist, yDist, zDist, speed, randomizationType);
+    }
+
+    public <T extends ParticleOptions> int sendParticlesSource(
+        final @Nullable Entity sender,
+        final T particle,
+        final double x,
+        final double y,
+        final double z,
+        final int count,
+        final double xDist,
+        final double yDist,
+        final double zDist,
+        final double speed,
+        final ClientboundLevelParticlesPacket.RandomizationType randomizationType
+    ) {
+        return this.sendParticlesSource(sender, particle, false, false, x, y, z, count, xDist, yDist, zDist, speed, randomizationType);
+        // Paper end - visibility API
+    }
+
+    public <T extends ParticleOptions> int sendParticles(
+        final T particle,
+        final double x,
+        final double y,
+        final double z,
+        final int count,
+        final double xDist,
+        final double yDist,
+        final double zDist,
+        final double xSpeed,
+        final double ySpeed,
+        final double zSpeed
+    ) {
+        // Paper start - visibility API
+        return this.sendParticlesSource(null, particle, x, y, z, count, xDist, yDist, zDist, xSpeed, ySpeed, zSpeed);
+    }
+
+    public <T extends ParticleOptions> int sendParticlesSource(
+        final @Nullable Entity sender,
+        final T particle,
+        final double x,
+        final double y,
+        final double z,
+        final int count,
+        final double xDist,
+        final double yDist,
+        final double zDist,
+        final double xSpeed,
+        final double ySpeed,
+        final double zSpeed
+    ) {
+        return this.sendParticlesSource(
+            sender, particle, false, false, x, y, z, count, xDist, yDist, zDist, xSpeed, ySpeed, zSpeed, ClientboundLevelParticlesPacket.RandomizationType.DEFAULT
+        );
+        // Paper end - visibility API
+    }
+
+    public <T extends ParticleOptions> int sendParticles(
+        final T particle,
+        final double x,
+        final double y,
+        final double z,
+        final int count,
+        final double xDist,
+        final double yDist,
+        final double zDist,
+        final double xSpeed,
+        final double ySpeed,
+        final double zSpeed,
+        final ClientboundLevelParticlesPacket.RandomizationType randomizationType
+    ) {
+        // Paper start - visibility API
+        return this.sendParticlesSource(null, particle, x, y, z, count, xDist, yDist, zDist, xSpeed, ySpeed, zSpeed, randomizationType);
+    }
+
+    public <T extends ParticleOptions> int sendParticlesSource(
+        final @Nullable Entity sender,
+        final T particle,
+        final double x,
+        final double y,
+        final double z,
+        final int count,
+        final double xDist,
+        final double yDist,
+        final double zDist,
+        final double xSpeed,
+        final double ySpeed,
+        final double zSpeed,
+        final ClientboundLevelParticlesPacket.RandomizationType randomizationType
+    ) {
+        return this.sendParticlesSource(sender, particle, false, false, x, y, z, count, xDist, yDist, zDist, xSpeed, ySpeed, zSpeed, randomizationType);
+        // Paper end - visibility API
     }
 
     public <T extends ParticleOptions> int sendParticles(
@@ -2655,43 +2787,174 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
         final double zDist,
         final double speed
     ) {
-        // Paper start - visibility api support
+        // Paper start - visibility API
         return this.sendParticlesSource(null, particle, overrideLimiter, alwaysShow, x, y, z, count, xDist, yDist, zDist, speed);
     }
+
     public <T extends ParticleOptions> int sendParticlesSource(
-        @Nullable Entity sender,
-        T options,
-        boolean overrideLimiter,
-        boolean alwaysShow,
-        double x,
-        double y,
-        double z,
-        int count,
-        double xDist,
-        double yDist,
-        double zDist,
-        double speed
+        final @Nullable Entity sender,
+        final T particle,
+        final boolean overrideLimiter,
+        final boolean alwaysShow,
+        final double x,
+        final double y,
+        final double z,
+        final int count,
+        final double xDist,
+        final double yDist,
+        final double zDist,
+        final double speed
     ) {
-        return sendParticlesSource(this.getLocalPlayers(), sender, options, overrideLimiter, alwaysShow, x, y, z, count, xDist, yDist, zDist, speed); // Folia - region threading
+        return this.sendParticlesSource(
+            sender,
+            // Paper end - visibility API
+            particle,
+            overrideLimiter,
+            alwaysShow,
+            x,
+            y,
+            z,
+            count,
+            xDist,
+            yDist,
+            zDist,
+            speed,
+            speed,
+            speed,
+            ClientboundLevelParticlesPacket.RandomizationType.DEFAULT
+        );
     }
-    public <T extends ParticleOptions> int sendParticlesSource(
-        List<ServerPlayer> receivers,
-        @Nullable Entity sender,
-        T particle,
-        boolean overrideLimiter,
-        boolean alwaysShow,
-        double x,
-        double y,
-        double z,
-        int count,
-        double xDist,
-        double yDist,
-        double zDist,
-        double speed
+
+    public <T extends ParticleOptions> int sendParticles(
+        final T particle,
+        final boolean overrideLimiter,
+        final boolean alwaysShow,
+        final double x,
+        final double y,
+        final double z,
+        final int count,
+        final double xDist,
+        final double yDist,
+        final double zDist,
+        final double speed,
+        final ClientboundLevelParticlesPacket.RandomizationType randomizationType
     ) {
-        // Paper end - visibility api support
+        // Paper start - visibility API
+        return this.sendParticlesSource(null, particle, overrideLimiter, alwaysShow, x, y, z, count, xDist, yDist, zDist, speed, randomizationType);
+    }
+
+    public <T extends ParticleOptions> int sendParticlesSource(
+        final @Nullable Entity sender,
+        final T particle,
+        final boolean overrideLimiter,
+        final boolean alwaysShow,
+        final double x,
+        final double y,
+        final double z,
+        final int count,
+        final double xDist,
+        final double yDist,
+        final double zDist,
+        final double speed,
+        final ClientboundLevelParticlesPacket.RandomizationType randomizationType
+    ) {
+        return this.sendParticlesSource(sender, particle, overrideLimiter, alwaysShow, x, y, z, count, xDist, yDist, zDist, speed, speed, speed, randomizationType);
+        // Paper end - visibility API
+    }
+
+    public <T extends ParticleOptions> int sendParticles(
+        final T particle,
+        final boolean overrideLimiter,
+        final boolean alwaysShow,
+        final double x,
+        final double y,
+        final double z,
+        final int count,
+        final double xDist,
+        final double yDist,
+        final double zDist,
+        final double xSpeed,
+        final double ySpeed,
+        final double zSpeed,
+        final ClientboundLevelParticlesPacket.RandomizationType randomizationType
+    ) {
+        // Paper start - visibility API
+        return this.sendParticlesSource(null, particle, overrideLimiter, alwaysShow, x, y, z, count, xDist, yDist, zDist, xSpeed, ySpeed, zSpeed, randomizationType);
+    }
+
+    public <T extends ParticleOptions> int sendParticlesSource(
+        final @Nullable Entity sender,
+        final T particle,
+        final boolean overrideLimiter,
+        final boolean alwaysShow,
+        final double x,
+        final double y,
+        final double z,
+        final int count,
+        final double xDist,
+        final double yDist,
+        final double zDist,
+        final double xSpeed,
+        final double ySpeed,
+        final double zSpeed,
+        final ClientboundLevelParticlesPacket.RandomizationType randomizationType
+    ) {
+        return this.sendParticlesSource(this.getLocalPlayers(), sender, particle, overrideLimiter, alwaysShow, x, y, z, count, xDist, yDist, zDist, xSpeed, ySpeed, zSpeed, randomizationType); // Folia - region threading
+    }
+
+    public <T extends ParticleOptions> int sendParticlesSource(
+        final List<ServerPlayer> receivers,
+        final @Nullable Entity sender,
+        final T particle,
+        final boolean overrideLimiter,
+        final boolean alwaysShow,
+        final double x,
+        final double y,
+        final double z,
+        final int count,
+        final double xDist,
+        final double yDist,
+        final double zDist,
+        final double speed,
+        final ClientboundLevelParticlesPacket.RandomizationType randomizationType
+    ) {
+        return this.sendParticlesSource(receivers, sender, particle, overrideLimiter, alwaysShow, x, y, z, count, xDist, yDist, zDist, speed, speed, speed, randomizationType);
+    }
+
+    public <T extends ParticleOptions> int sendParticlesSource(
+        final List<ServerPlayer> receivers,
+        final @Nullable Entity sender,
+        final T particle,
+        final boolean overrideLimiter,
+        final boolean alwaysShow,
+        final double x,
+        final double y,
+        final double z,
+        final int count,
+        final double xDist,
+        final double yDist,
+        final double zDist,
+        final double xSpeed,
+        final double ySpeed,
+        final double zSpeed,
+        final ClientboundLevelParticlesPacket.RandomizationType randomizationType
+    ) {
+        // Paper end - visibility API
         ClientboundLevelParticlesPacket packet = new ClientboundLevelParticlesPacket(
-            particle, overrideLimiter, alwaysShow, x, y, z, (float)xDist, (float)yDist, (float)zDist, (float)speed, count
+            particle,
+            overrideLimiter,
+            alwaysShow,
+            x,
+            y,
+            z,
+            (float)xDist,
+            (float)yDist,
+            (float)zDist,
+            (float)xSpeed,
+            (float)ySpeed,
+            (float)zSpeed,
+            count,
+            randomizationType
         );
         int result = 0;
 
@@ -2786,13 +3049,15 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
         final TagKey<Structure> structureTag, final BlockPos origin, final int maxSearchRadius, final boolean createReference
     ) {
         Optional<HolderSet.Named<Structure>> tag = this.registryAccess().lookupOrThrow(Registries.STRUCTURE).get(structureTag);
-        if (tag.isEmpty()) {
-            return null;
-        }
+        return tag.isEmpty() ? null : this.findNearestMapStructure(tag.get(), origin, maxSearchRadius, createReference);
+    }
 
+    public @Nullable BlockPos findNearestMapStructure(
+        final HolderSet<Structure> structureTag, final BlockPos origin, final int maxSearchRadius, final boolean createReference
+    ) {
         Pair<BlockPos, Holder<Structure>> result = this.getChunkSource()
             .getGenerator()
-            .findNearestMapStructure(this, tag.get(), origin, maxSearchRadius, createReference);
+            .findNearestMapStructure(this, structureTag, origin, maxSearchRadius, createReference);
         return result != null ? result.getFirst() : null;
     }
 
@@ -2807,7 +3072,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
             .getGenerator()
             .getBiomeSource()
             .findClosestBiome3d(
-                origin, maxSearchRadius, sampleResolutionHorizontal, sampleResolutionVertical, biomeTest, this.getChunkSource().randomState().sampler(), this
+                origin, maxSearchRadius, sampleResolutionHorizontal, sampleResolutionVertical, biomeTest, this.getChunkSource().randomState(), this
             );
     }
 
@@ -2858,35 +3123,11 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
 
     @Override
     public @Nullable MapItemSavedData getMapData(final MapId id) {
-        // Paper start - Call missing map initialize event and set id
-        final SavedDataStorage storage = this.getServer().getDataStorage();
-
-        // Folia start - region threading
-        MapItemSavedData ret = storage.read(MapItemSavedData.type(id), (MapItemSavedData fromDisk) -> {
-            if (fromDisk == null) {
-                return;
-            }
-
-            fromDisk.id = id;
-            new org.bukkit.event.server.MapInitializeEvent(fromDisk.mapView).callEvent();
-        });
-
-        if (ret != null) {
-            ret.id = id;
-        }
-
-        return ret;
-        // Folia end - region threading
-        // Paper end - Call missing map initialize event and set id
+        return this.getServer().mapDataCache.get(id); // Paper - Unload unused map data
     }
 
     public void setMapData(final MapId id, final MapItemSavedData data) {
-        // CraftBukkit start
-        data.id = id;
-        org.bukkit.event.server.MapInitializeEvent event = new org.bukkit.event.server.MapInitializeEvent(data.mapView);
-        event.callEvent();
-        // CraftBukkit end
-        this.getServer().getDataStorage().set(MapItemSavedData.type(id), data);
+        this.getServer().mapDataCache.set(id, data); // Paper - Unload unused map data
     }
 
     public MapId getFreeMapId() {
@@ -3274,16 +3515,6 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
         return this.server.getWorldData().enabledFeatures();
     }
 
-    @Override
-    public PotionBrewing potionBrewing() {
-        return this.server.potionBrewing();
-    }
-
-    @Override
-    public FuelValues fuelValues() {
-        return this.server.fuelValues();
-    }
-
     public GameRules getGameRules() {
         return this.gameRules; // Paper - per-level GameRules
     }
@@ -3461,24 +3692,13 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
         public void onTrackingEnd(final Entity entity) {
             org.spigotmc.AsyncCatcher.catchOp("entity unregister"); // Spigot
             ServerLevel.this.getCurrentWorldData().removeLoadedEntity(entity); // Folia - region threading
-            // Spigot start // TODO I don't think this is needed anymore
+            // Paper start - Rework map holder tracking - remove the player from the maps they are subscribed to
             if (entity instanceof Player player) {
-                for (final ServerLevel level : ServerLevel.this.getServer().getAllLevels()) {
-                    for (final Optional<net.minecraft.world.level.saveddata.SavedData> savedData : level.getDataStorage().cache.values()) {
-                        if (savedData.isEmpty() || !(savedData.get() instanceof MapItemSavedData map)) {
-                            continue;
-                        }
-
-                        synchronized (map) { // Folia - make map data thread-safe
-                        map.carriedByPlayers.remove(player);
-                        if (map.carriedBy.removeIf(holdingPlayer -> holdingPlayer.player == player)) {
-                            map.decorations.remove(player.getName().getString());
-                        }
-                        } // Folia - make map data thread-safe
-                    }
+                for (final MapItemSavedData map : new java.util.ArrayList<>(player.subscribedMaps)) {
+                    map.removeHolder(player);
                 }
             }
-            // Spigot end
+            // Paper end - Rework map holder tracking
             // Spigot start
             if (entity.getBukkitEntity() instanceof org.bukkit.inventory.InventoryHolder && (!(entity instanceof ServerPlayer) || entity.getRemovalReason() != Entity.RemovalReason.KILLED)) { // SPIGOT-6876: closeInventory clears death message
                 // Paper start - Fix merchant inventory not closing on entity removal
@@ -3557,7 +3777,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
     // Paper end - check global player list where appropriate
 
     // Paper start - lag compensation
-    private long lagCompensationTick = MinecraftServer.SERVER_INIT;
+    private long lagCompensationTick = currentLagCompensationTick();
 
     public long getLagCompensationTick() {
         return this.getCurrentWorldData().getLagCompensationTick(); // Folia - region threading
@@ -3565,6 +3785,10 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
 
     public void updateLagCompensationTick() {
         throw new UnsupportedOperationException(); // Folia - region threading
+    }
+
+    private static long currentLagCompensationTick() {
+        return (System.nanoTime() - MinecraftServer.SERVER_INIT) / (java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(50L));
     }
     // Paper end - lag compensation
 }

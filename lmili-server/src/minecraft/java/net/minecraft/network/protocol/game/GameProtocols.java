@@ -1,5 +1,6 @@
 package net.minecraft.network.protocol.game;
 
+import java.util.function.Function;
 import net.minecraft.network.ConnectionProtocol;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.SkipPacketDecoderException;
@@ -15,6 +16,7 @@ import net.minecraft.network.protocol.common.ClientboundCustomReportDetailsPacke
 import net.minecraft.network.protocol.common.ClientboundDisconnectPacket;
 import net.minecraft.network.protocol.common.ClientboundKeepAlivePacket;
 import net.minecraft.network.protocol.common.ClientboundPingPacket;
+import net.minecraft.network.protocol.common.ClientboundPostEffectsPacket;
 import net.minecraft.network.protocol.common.ClientboundResourcePackPopPacket;
 import net.minecraft.network.protocol.common.ClientboundResourcePackPushPacket;
 import net.minecraft.network.protocol.common.ClientboundServerLinksPacket;
@@ -58,6 +60,27 @@ public class GameProtocols {
             original.encode(output, value);
         }
     };
+    // Paper start - check if game master
+    public static final CodecModifier<RegistryFriendlyByteBuf, ServerboundTestInstanceBlockActionPacket, GameProtocols.Context> IS_GAME_MASTER = (original, context) -> new StreamCodec<>(
+    ) {
+        @Override
+        public ServerboundTestInstanceBlockActionPacket decode(final RegistryFriendlyByteBuf input) {
+            if (!context.canUseCommandBlocks()) {
+                throw new SkipPacketDecoderException("Not a game master");
+            } else {
+                return original.decode(input);
+            }
+        }
+
+        @Override
+        public void encode(final RegistryFriendlyByteBuf output, final ServerboundTestInstanceBlockActionPacket value) {
+            if (!context.canUseCommandBlocks()) {
+                throw new SkipPacketEncoderException("Not a game master");
+            }
+            original.encode(output, value);
+        }
+    };
+    // Paper end - check if game master
     public static final UnboundProtocol<ServerGamePacketListener, RegistryFriendlyByteBuf, GameProtocols.Context> SERVERBOUND_TEMPLATE = ProtocolInfoBuilder.contextServerboundProtocol(
         ConnectionProtocol.PLAY,
         builder -> builder.addPacket(GamePacketTypes.SERVERBOUND_ACCEPT_TELEPORTATION, ServerboundAcceptTeleportationPacket.STREAM_CODEC)
@@ -75,7 +98,15 @@ public class GameProtocols {
             .addPacket(GamePacketTypes.SERVERBOUND_CLIENT_COMMAND, ServerboundClientCommandPacket.STREAM_CODEC)
             .addPacket(GamePacketTypes.SERVERBOUND_CLIENT_TICK_END, ServerboundClientTickEndPacket.STREAM_CODEC)
             .addPacket(CommonPacketTypes.SERVERBOUND_CLIENT_INFORMATION, ServerboundClientInformationPacket.STREAM_CODEC)
-            .addPacket(GamePacketTypes.SERVERBOUND_COMMAND_SUGGESTION, ServerboundCommandSuggestionPacket.STREAM_CODEC)
+            .addPacket(
+                GamePacketTypes.SERVERBOUND_COMMAND_SUGGESTION,
+                ServerboundCommandSuggestionPacket.STREAM_CODEC,
+                dispatchCodec(
+                    context -> context.canUseCommandBlocks()
+                        ? ServerboundCommandSuggestionPacket.STREAM_CODEC
+                        : ServerboundCommandSuggestionPacket.CHAT_ONLY_STREAM_CODEC
+                )
+            )
             .addPacket(GamePacketTypes.SERVERBOUND_CONFIGURATION_ACKNOWLEDGED, ServerboundConfigurationAcknowledgedPacket.STREAM_CODEC)
             .addPacket(GamePacketTypes.SERVERBOUND_CONTAINER_BUTTON_CLICK, ServerboundContainerButtonClickPacket.STREAM_CODEC)
             .addPacket(GamePacketTypes.SERVERBOUND_CONTAINER_CLICK, ServerboundContainerClickPacket.STREAM_CODEC)
@@ -106,6 +137,7 @@ public class GameProtocols {
             .addPacket(GamePacketTypes.SERVERBOUND_PLAYER_INPUT, ServerboundPlayerInputPacket.STREAM_CODEC)
             .addPacket(GamePacketTypes.SERVERBOUND_PLAYER_LOADED, ServerboundPlayerLoadedPacket.STREAM_CODEC)
             .addPacket(CommonPacketTypes.SERVERBOUND_PONG, ServerboundPongPacket.STREAM_CODEC)
+            .addPacket(GamePacketTypes.SERVERBOUND_PUNCH, ServerboundPunchPacket.STREAM_CODEC)
             .addPacket(GamePacketTypes.SERVERBOUND_RECIPE_BOOK_CHANGE_SETTINGS, ServerboundRecipeBookChangeSettingsPacket.STREAM_CODEC)
             .addPacket(GamePacketTypes.SERVERBOUND_RECIPE_BOOK_SEEN_RECIPE, ServerboundRecipeBookSeenRecipePacket.STREAM_CODEC)
             .addPacket(GamePacketTypes.SERVERBOUND_RENAME_ITEM, ServerboundRenameItemPacket.STREAM_CODEC)
@@ -123,9 +155,8 @@ public class GameProtocols {
             .addPacket(GamePacketTypes.SERVERBOUND_SET_TEST_BLOCK, ServerboundSetTestBlockPacket.STREAM_CODEC)
             .addPacket(GamePacketTypes.SERVERBOUND_SIGN_UPDATE, ServerboundSignUpdatePacket.STREAM_CODEC)
             .addPacket(GamePacketTypes.SERVERBOUND_SPECTATOR_ACTION, ServerboundSpectatorActionPacket.STREAM_CODEC)
-            .addPacket(GamePacketTypes.SERVERBOUND_SWING, ServerboundSwingPacket.STREAM_CODEC)
             .addPacket(GamePacketTypes.SERVERBOUND_TELEPORT_TO_ENTITY, ServerboundTeleportToEntityPacket.STREAM_CODEC)
-            .addPacket(GamePacketTypes.SERVERBOUND_TEST_INSTANCE_BLOCK_ACTION, ServerboundTestInstanceBlockActionPacket.STREAM_CODEC)
+            .addPacket(GamePacketTypes.SERVERBOUND_TEST_INSTANCE_BLOCK_ACTION, ServerboundTestInstanceBlockActionPacket.STREAM_CODEC, IS_GAME_MASTER) // Paper - check if game master
             .addPacket(GamePacketTypes.SERVERBOUND_USE_ITEM_ON, ServerboundUseItemOnPacket.STREAM_CODEC)
             .addPacket(GamePacketTypes.SERVERBOUND_USE_ITEM, ServerboundUseItemPacket.STREAM_CODEC)
             .addPacket(CommonPacketTypes.SERVERBOUND_CUSTOM_CLICK_ACTION, ServerboundCustomClickActionPacket.STREAM_CODEC)
@@ -169,6 +200,7 @@ public class GameProtocols {
             .addPacket(GamePacketTypes.CLIENTBOUND_ENTITY_EVENT, ClientboundEntityEventPacket.STREAM_CODEC)
             .addPacket(GamePacketTypes.CLIENTBOUND_ENTITY_POSITION_SYNC, ClientboundEntityPositionSyncPacket.STREAM_CODEC)
             .addPacket(GamePacketTypes.CLIENTBOUND_EXPLODE, ClientboundExplodePacket.STREAM_CODEC)
+            .addPacket(GamePacketTypes.CLIENTBOUND_ADD_TRANSIENT_BLOCK, ClientboundAddTransientBlockPacket.STREAM_CODEC)
             .addPacket(GamePacketTypes.CLIENTBOUND_FORGET_LEVEL_CHUNK, ClientboundForgetLevelChunkPacket.STREAM_CODEC)
             .addPacket(GamePacketTypes.CLIENTBOUND_GAME_EVENT, ClientboundGameEventPacket.STREAM_CODEC)
             .addPacket(GamePacketTypes.CLIENTBOUND_GAME_RULE_VALUES, ClientboundGameRuleValuesPacket.STREAM_CODEC)
@@ -214,6 +246,7 @@ public class GameProtocols {
             .addPacket(GamePacketTypes.CLIENTBOUND_RESET_SCORE, ClientboundResetScorePacket.STREAM_CODEC)
             .addPacket(CommonPacketTypes.CLIENTBOUND_RESOURCE_PACK_POP, ClientboundResourcePackPopPacket.STREAM_CODEC)
             .addPacket(CommonPacketTypes.CLIENTBOUND_RESOURCE_PACK_PUSH, ClientboundResourcePackPushPacket.STREAM_CODEC)
+            .addPacket(CommonPacketTypes.CLIENTBOUND_POST_EFFECTS, ClientboundPostEffectsPacket.STREAM_CODEC)
             .addPacket(GamePacketTypes.CLIENTBOUND_RESPAWN, ClientboundRespawnPacket.STREAM_CODEC)
             .addPacket(GamePacketTypes.CLIENTBOUND_ROTATE_HEAD, ClientboundRotateHeadPacket.STREAM_CODEC)
             .addPacket(GamePacketTypes.CLIENTBOUND_SECTION_BLOCKS_UPDATE, ClientboundSectionBlocksUpdatePacket.STREAM_CODEC)
@@ -253,6 +286,7 @@ public class GameProtocols {
             .addPacket(GamePacketTypes.CLIENTBOUND_START_CONFIGURATION, ClientboundStartConfigurationPacket.STREAM_CODEC)
             .addPacket(GamePacketTypes.CLIENTBOUND_STOP_SOUND, ClientboundStopSoundPacket.STREAM_CODEC)
             .addPacket(CommonPacketTypes.CLIENTBOUND_STORE_COOKIE, ClientboundStoreCookiePacket.STREAM_CODEC)
+            .addPacket(GamePacketTypes.CLIENTBOUND_SWING_ANIMATION, ClientboundSwingAnimationPacket.STREAM_CODEC)
             .addPacket(GamePacketTypes.CLIENTBOUND_SYSTEM_CHAT, ClientboundSystemChatPacket.STREAM_CODEC)
             .addPacket(GamePacketTypes.CLIENTBOUND_TAB_LIST, ClientboundTabListPacket.STREAM_CODEC)
             .addPacket(GamePacketTypes.CLIENTBOUND_TAG_QUERY, ClientboundTagQueryPacket.STREAM_CODEC)
@@ -275,7 +309,25 @@ public class GameProtocols {
             .addPacket(CommonPacketTypes.CLIENTBOUND_SHOW_DIALOG, ClientboundShowDialogPacket.STREAM_CODEC)
     );
 
+    private static <P> CodecModifier<RegistryFriendlyByteBuf, P, GameProtocols.Context> dispatchCodec(
+        final Function<GameProtocols.Context, StreamCodec<? super RegistryFriendlyByteBuf, P>> codecGetter
+    ) {
+        return (var1, context) -> new StreamCodec<RegistryFriendlyByteBuf, P>() {
+            @Override
+            public P decode(final RegistryFriendlyByteBuf input) {
+                return (P)((StreamCodec)codecGetter.apply(context)).decode(input);
+            }
+
+            @Override
+            public void encode(final RegistryFriendlyByteBuf output, final P value) {
+                ((StreamCodec)codecGetter.apply(context)).encode(output, value);
+            }
+        };
+    }
+
     public interface Context {
         boolean hasInfiniteMaterials();
+
+        boolean canUseCommandBlocks();
     }
 }

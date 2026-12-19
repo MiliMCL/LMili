@@ -96,7 +96,7 @@ public interface Leashable {
                 Entity leasher = serverLevel.getEntity(leashUuid.get());
                 if (leasher != null) {
                     // Lmili start - Fix off region leashing
-                    if (!ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(leasher)) {
+                    if (!ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(leasher)) { // Folia - region threading
                         entity.spawnAtLocation(serverLevel, Items.LEAD);
                         entity.setLeashData(null);
                         return;
@@ -107,7 +107,7 @@ public interface Leashable {
                 }
             } else if (pos.isPresent()) {
                 // Lmili start - Fix off region leashing
-                if (!ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(serverLevel, pos.get())) {
+                if (!ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(serverLevel, pos.get())) { // Folia - region threading
                     entity.spawnAtLocation(serverLevel, Items.LEAD);
                     entity.setLeashData(null);
                     return;

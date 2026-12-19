@@ -10,6 +10,8 @@ import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.tags.BiomeTags;
 import net.minecraft.util.random.WeightedList;
+import net.minecraft.util.valueproviders.ConstantInt;
+import net.minecraft.util.valueproviders.UniformInt;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.MobCategory;
 import net.minecraft.world.level.biome.Biome;
@@ -56,7 +58,8 @@ public class Structures {
                         Map.of(
                             MobCategory.MONSTER,
                             new StructureSpawnOverride(
-                                StructureSpawnOverride.BoundingBoxType.STRUCTURE, WeightedList.of(new MobSpawnSettings.SpawnerData(EntityTypes.PILLAGER, 1, 1))
+                                StructureSpawnOverride.BoundingBoxType.STRUCTURE,
+                                WeightedList.of(new MobSpawnSettings.SpawnerData(EntityTypes.PILLAGER, new ConstantInt(1)))
                             )
                         )
                     )
@@ -113,11 +116,13 @@ public class Structures {
                         Map.of(
                             MobCategory.MONSTER,
                             new StructureSpawnOverride(
-                                StructureSpawnOverride.BoundingBoxType.PIECE, WeightedList.of(new MobSpawnSettings.SpawnerData(EntityTypes.WITCH, 1, 1))
+                                StructureSpawnOverride.BoundingBoxType.PIECE,
+                                WeightedList.of(new MobSpawnSettings.SpawnerData(EntityTypes.WITCH, new ConstantInt(1)))
                             ),
                             MobCategory.CREATURE,
                             new StructureSpawnOverride(
-                                StructureSpawnOverride.BoundingBoxType.PIECE, WeightedList.of(new MobSpawnSettings.SpawnerData(EntityTypes.CAT, 1, 1))
+                                StructureSpawnOverride.BoundingBoxType.PIECE,
+                                WeightedList.of(new MobSpawnSettings.SpawnerData(EntityTypes.CAT, new ConstantInt(1)))
                             )
                         )
                     )
@@ -138,7 +143,8 @@ public class Structures {
                         Map.of(
                             MobCategory.MONSTER,
                             new StructureSpawnOverride(
-                                StructureSpawnOverride.BoundingBoxType.STRUCTURE, WeightedList.of(new MobSpawnSettings.SpawnerData(EntityTypes.GUARDIAN, 2, 4))
+                                StructureSpawnOverride.BoundingBoxType.STRUCTURE,
+                                WeightedList.of(new MobSpawnSettings.SpawnerData(EntityTypes.GUARDIAN, new UniformInt(2, 4)))
                             ),
                             MobCategory.UNDERGROUND_WATER_CREATURE,
                             new StructureSpawnOverride(StructureSpawnOverride.BoundingBoxType.STRUCTURE, MobSpawnSettings.EMPTY_MOB_LIST),
@@ -263,7 +269,7 @@ public class Structures {
                 new Structure.StructureSettings(biomes.getOrThrow(BiomeTags.HAS_RUINED_PORTAL_STANDARD)),
                 List.of(
                     new RuinedPortalStructure.Setup(RuinedPortalPiece.VerticalPlacement.UNDERGROUND, 1.0F, 0.2F, false, false, true, false, 0.5F),
-                    new RuinedPortalStructure.Setup(RuinedPortalPiece.VerticalPlacement.ON_LAND_SURFACE, 0.5F, 0.2F, false, false, true, false, 0.5F)
+                    new RuinedPortalStructure.Setup(RuinedPortalPiece.VerticalPlacement.ON_LAND_SURFACE, 0.0F, 0.2F, false, false, true, false, 0.5F)
                 )
             )
         );
@@ -278,7 +284,7 @@ public class Structures {
             BuiltinStructures.RUINED_PORTAL_JUNGLE,
             new RuinedPortalStructure(
                 new Structure.StructureSettings(biomes.getOrThrow(BiomeTags.HAS_RUINED_PORTAL_JUNGLE)),
-                new RuinedPortalStructure.Setup(RuinedPortalPiece.VerticalPlacement.ON_LAND_SURFACE, 0.5F, 0.8F, true, true, false, false, 1.0F)
+                new RuinedPortalStructure.Setup(RuinedPortalPiece.VerticalPlacement.ON_LAND_SURFACE, 0.0F, 0.8F, true, true, false, false, 1.0F)
             )
         );
         context.register(
@@ -294,7 +300,7 @@ public class Structures {
                 new Structure.StructureSettings(biomes.getOrThrow(BiomeTags.HAS_RUINED_PORTAL_MOUNTAIN)),
                 List.of(
                     new RuinedPortalStructure.Setup(RuinedPortalPiece.VerticalPlacement.IN_MOUNTAIN, 1.0F, 0.2F, false, false, true, false, 0.5F),
-                    new RuinedPortalStructure.Setup(RuinedPortalPiece.VerticalPlacement.ON_LAND_SURFACE, 0.5F, 0.2F, false, false, true, false, 0.5F)
+                    new RuinedPortalStructure.Setup(RuinedPortalPiece.VerticalPlacement.ON_LAND_SURFACE, 0.0F, 0.2F, false, false, true, false, 0.5F)
                 )
             )
         );
@@ -309,7 +315,7 @@ public class Structures {
             BuiltinStructures.RUINED_PORTAL_NETHER,
             new RuinedPortalStructure(
                 new Structure.StructureSettings(biomes.getOrThrow(BiomeTags.HAS_RUINED_PORTAL_NETHER)),
-                new RuinedPortalStructure.Setup(RuinedPortalPiece.VerticalPlacement.IN_NETHER, 0.5F, 0.0F, false, false, false, true, 1.0F)
+                new RuinedPortalStructure.Setup(RuinedPortalPiece.VerticalPlacement.IN_NETHER, 0.0F, 0.0F, false, false, false, true, 1.0F)
             )
         );
         context.register(
@@ -378,6 +384,240 @@ public class Structures {
                 TrialChambersStructurePools.ALIAS_BINDINGS,
                 new DimensionPadding(10),
                 LiquidSettings.IGNORE_WATERLOGGING
+            )
+        );
+        context.register(
+            BuiltinStructures.ABANDONED_CAMP_BAMBOO_JUNGLE,
+            new JigsawStructure(
+                new Structure.StructureSettings.Builder(biomes.getOrThrow(BiomeTags.HAS_ABANDONED_CAMP_BAMBOO_JUNGLE))
+                    .terrainAdapation(TerrainAdjustment.BEARD_THIN)
+                    .build(),
+                templates.getOrThrow(AbandonedCampStructurePools.BAMBOO_JUNGLE.tentStructureDirectory()),
+                2,
+                ConstantHeight.of(VerticalAnchor.absolute(0)),
+                true,
+                Heightmap.Types.WORLD_SURFACE_WG
+            )
+        );
+        context.register(
+            BuiltinStructures.ABANDONED_CAMP_BIRCH_FOREST,
+            new JigsawStructure(
+                new Structure.StructureSettings.Builder(biomes.getOrThrow(BiomeTags.HAS_ABANDONED_CAMP_BIRCH_FOREST))
+                    .terrainAdapation(TerrainAdjustment.BEARD_THIN)
+                    .build(),
+                templates.getOrThrow(AbandonedCampStructurePools.BIRCH_FOREST.tentStructureDirectory()),
+                2,
+                ConstantHeight.of(VerticalAnchor.absolute(0)),
+                true,
+                Heightmap.Types.WORLD_SURFACE_WG
+            )
+        );
+        context.register(
+            BuiltinStructures.ABANDONED_CAMP_CHERRY_GROVE,
+            new JigsawStructure(
+                new Structure.StructureSettings.Builder(biomes.getOrThrow(BiomeTags.HAS_ABANDONED_CAMP_CHERRY_GROVE))
+                    .terrainAdapation(TerrainAdjustment.BEARD_THIN)
+                    .build(),
+                templates.getOrThrow(AbandonedCampStructurePools.CHERRY_GROVE.tentStructureDirectory()),
+                2,
+                ConstantHeight.of(VerticalAnchor.absolute(0)),
+                true,
+                Heightmap.Types.WORLD_SURFACE_WG
+            )
+        );
+        context.register(
+            BuiltinStructures.ABANDONED_CAMP_DAPPLED_FOREST,
+            new JigsawStructure(
+                new Structure.StructureSettings.Builder(biomes.getOrThrow(BiomeTags.HAS_ABANDONED_CAMP_DAPPLED_FOREST))
+                    .terrainAdapation(TerrainAdjustment.BEARD_THIN)
+                    .build(),
+                templates.getOrThrow(AbandonedCampStructurePools.DAPPLED_FOREST.tentStructureDirectory()),
+                2,
+                ConstantHeight.of(VerticalAnchor.absolute(0)),
+                true,
+                Heightmap.Types.WORLD_SURFACE_WG
+            )
+        );
+        context.register(
+            BuiltinStructures.ABANDONED_CAMP_FLOWER_FOREST,
+            new JigsawStructure(
+                new Structure.StructureSettings.Builder(biomes.getOrThrow(BiomeTags.HAS_ABANDONED_CAMP_FLOWER_FOREST))
+                    .terrainAdapation(TerrainAdjustment.BEARD_THIN)
+                    .build(),
+                templates.getOrThrow(AbandonedCampStructurePools.FLOWER_FOREST.tentStructureDirectory()),
+                2,
+                ConstantHeight.of(VerticalAnchor.absolute(0)),
+                true,
+                Heightmap.Types.WORLD_SURFACE_WG
+            )
+        );
+        context.register(
+            BuiltinStructures.ABANDONED_CAMP_FOREST,
+            new JigsawStructure(
+                new Structure.StructureSettings.Builder(biomes.getOrThrow(BiomeTags.HAS_ABANDONED_CAMP_FOREST))
+                    .terrainAdapation(TerrainAdjustment.BEARD_THIN)
+                    .build(),
+                templates.getOrThrow(AbandonedCampStructurePools.FOREST.tentStructureDirectory()),
+                2,
+                ConstantHeight.of(VerticalAnchor.absolute(0)),
+                true,
+                Heightmap.Types.WORLD_SURFACE_WG
+            )
+        );
+        context.register(
+            BuiltinStructures.ABANDONED_CAMP_MEADOW,
+            new JigsawStructure(
+                new Structure.StructureSettings.Builder(biomes.getOrThrow(BiomeTags.HAS_ABANDONED_CAMP_MEADOW))
+                    .terrainAdapation(TerrainAdjustment.BEARD_THIN)
+                    .build(),
+                templates.getOrThrow(AbandonedCampStructurePools.MEADOW.tentStructureDirectory()),
+                2,
+                ConstantHeight.of(VerticalAnchor.absolute(0)),
+                true,
+                Heightmap.Types.WORLD_SURFACE_WG
+            )
+        );
+        context.register(
+            BuiltinStructures.ABANDONED_CAMP_OLD_GROWTH_BIRCH_FOREST,
+            new JigsawStructure(
+                new Structure.StructureSettings.Builder(biomes.getOrThrow(BiomeTags.HAS_ABANDONED_CAMP_OLD_GROWTH_BIRCH_FOREST))
+                    .terrainAdapation(TerrainAdjustment.BEARD_THIN)
+                    .build(),
+                templates.getOrThrow(AbandonedCampStructurePools.OLD_GROWTH_BIRCH_FOREST.tentStructureDirectory()),
+                2,
+                ConstantHeight.of(VerticalAnchor.absolute(0)),
+                true,
+                Heightmap.Types.WORLD_SURFACE_WG
+            )
+        );
+        context.register(
+            BuiltinStructures.ABANDONED_CAMP_OLD_GROWTH_PINE_TAIGA,
+            new JigsawStructure(
+                new Structure.StructureSettings.Builder(biomes.getOrThrow(BiomeTags.HAS_ABANDONED_CAMP_OLD_GROWTH_PINE_TAIGA))
+                    .terrainAdapation(TerrainAdjustment.BEARD_THIN)
+                    .build(),
+                templates.getOrThrow(AbandonedCampStructurePools.OLD_GROWTH_PINE_TAIGA.tentStructureDirectory()),
+                2,
+                ConstantHeight.of(VerticalAnchor.absolute(0)),
+                true,
+                Heightmap.Types.WORLD_SURFACE_WG
+            )
+        );
+        context.register(
+            BuiltinStructures.ABANDONED_CAMP_OLD_GROWTH_SPRUCE_TAIGA,
+            new JigsawStructure(
+                new Structure.StructureSettings.Builder(biomes.getOrThrow(BiomeTags.HAS_ABANDONED_CAMP_OLD_GROWTH_SPRUCE_TAIGA))
+                    .terrainAdapation(TerrainAdjustment.BEARD_THIN)
+                    .build(),
+                templates.getOrThrow(AbandonedCampStructurePools.OLD_GROWTH_SPRUCE_TAIGA.tentStructureDirectory()),
+                2,
+                ConstantHeight.of(VerticalAnchor.absolute(0)),
+                true,
+                Heightmap.Types.WORLD_SURFACE_WG
+            )
+        );
+        context.register(
+            BuiltinStructures.ABANDONED_CAMP_PALE_GARDEN,
+            new JigsawStructure(
+                new Structure.StructureSettings.Builder(biomes.getOrThrow(BiomeTags.HAS_ABANDONED_CAMP_PALE_GARDEN))
+                    .terrainAdapation(TerrainAdjustment.BEARD_THIN)
+                    .build(),
+                templates.getOrThrow(AbandonedCampStructurePools.PALE_GARDEN.tentStructureDirectory()),
+                2,
+                ConstantHeight.of(VerticalAnchor.absolute(0)),
+                true,
+                Heightmap.Types.WORLD_SURFACE_WG
+            )
+        );
+        context.register(
+            BuiltinStructures.ABANDONED_CAMP_SAVANNA,
+            new JigsawStructure(
+                new Structure.StructureSettings.Builder(biomes.getOrThrow(BiomeTags.HAS_ABANDONED_CAMP_SAVANNA))
+                    .terrainAdapation(TerrainAdjustment.BEARD_THIN)
+                    .build(),
+                templates.getOrThrow(AbandonedCampStructurePools.SAVANNA.tentStructureDirectory()),
+                2,
+                ConstantHeight.of(VerticalAnchor.absolute(0)),
+                true,
+                Heightmap.Types.WORLD_SURFACE_WG
+            )
+        );
+        context.register(
+            BuiltinStructures.ABANDONED_CAMP_SNOWY_TAIGA,
+            new JigsawStructure(
+                new Structure.StructureSettings.Builder(biomes.getOrThrow(BiomeTags.HAS_ABANDONED_CAMP_SNOWY_TAIGA))
+                    .terrainAdapation(TerrainAdjustment.BEARD_THIN)
+                    .build(),
+                templates.getOrThrow(AbandonedCampStructurePools.SNOWY_TAIGA.tentStructureDirectory()),
+                2,
+                ConstantHeight.of(VerticalAnchor.absolute(0)),
+                true,
+                Heightmap.Types.WORLD_SURFACE_WG
+            )
+        );
+        context.register(
+            BuiltinStructures.ABANDONED_CAMP_SPARSE_JUNGLE,
+            new JigsawStructure(
+                new Structure.StructureSettings.Builder(biomes.getOrThrow(BiomeTags.HAS_ABANDONED_CAMP_SPARSE_JUNGLE))
+                    .terrainAdapation(TerrainAdjustment.BEARD_THIN)
+                    .build(),
+                templates.getOrThrow(AbandonedCampStructurePools.SPARSE_JUNGLE.tentStructureDirectory()),
+                2,
+                ConstantHeight.of(VerticalAnchor.absolute(0)),
+                true,
+                Heightmap.Types.WORLD_SURFACE_WG
+            )
+        );
+        context.register(
+            BuiltinStructures.ABANDONED_CAMP_SWAMP,
+            new JigsawStructure(
+                new Structure.StructureSettings.Builder(biomes.getOrThrow(BiomeTags.HAS_ABANDONED_CAMP_SWAMP))
+                    .terrainAdapation(TerrainAdjustment.BEARD_THIN)
+                    .build(),
+                templates.getOrThrow(AbandonedCampStructurePools.SWAMP.tentStructureDirectory()),
+                2,
+                ConstantHeight.of(VerticalAnchor.absolute(0)),
+                true,
+                Heightmap.Types.WORLD_SURFACE_WG
+            )
+        );
+        context.register(
+            BuiltinStructures.ABANDONED_CAMP_TAIGA,
+            new JigsawStructure(
+                new Structure.StructureSettings.Builder(biomes.getOrThrow(BiomeTags.HAS_ABANDONED_CAMP_TAIGA))
+                    .terrainAdapation(TerrainAdjustment.BEARD_THIN)
+                    .build(),
+                templates.getOrThrow(AbandonedCampStructurePools.TAIGA.tentStructureDirectory()),
+                2,
+                ConstantHeight.of(VerticalAnchor.absolute(0)),
+                true,
+                Heightmap.Types.WORLD_SURFACE_WG
+            )
+        );
+        context.register(
+            BuiltinStructures.ABANDONED_CAMP_WINDSWEPT_FOREST,
+            new JigsawStructure(
+                new Structure.StructureSettings.Builder(biomes.getOrThrow(BiomeTags.HAS_ABANDONED_CAMP_WINDSWEPT_FOREST))
+                    .terrainAdapation(TerrainAdjustment.BEARD_THIN)
+                    .build(),
+                templates.getOrThrow(AbandonedCampStructurePools.WINDSWEPT_FOREST.tentStructureDirectory()),
+                2,
+                ConstantHeight.of(VerticalAnchor.absolute(0)),
+                true,
+                Heightmap.Types.WORLD_SURFACE_WG
+            )
+        );
+        context.register(
+            BuiltinStructures.ABANDONED_CAMP_WOODED_BADLANDS,
+            new JigsawStructure(
+                new Structure.StructureSettings.Builder(biomes.getOrThrow(BiomeTags.HAS_ABANDONED_CAMP_WOODED_BADLANDS))
+                    .terrainAdapation(TerrainAdjustment.BEARD_THIN)
+                    .build(),
+                templates.getOrThrow(AbandonedCampStructurePools.WOODED_BADLANDS.tentStructureDirectory()),
+                2,
+                ConstantHeight.of(VerticalAnchor.absolute(0)),
+                true,
+                Heightmap.Types.WORLD_SURFACE_WG
             )
         );
     }

@@ -126,14 +126,8 @@ public class RuinedPortalStructure extends Structure {
                         setup.canBeCold()
                             && isCold(
                                 origin,
-                                context.chunkGenerator()
-                                    .getBiomeSource()
-                                    .getNoiseBiome(
-                                        QuartPos.fromBlock(origin.getX()),
-                                        QuartPos.fromBlock(origin.getY()),
-                                        QuartPos.fromBlock(origin.getZ()),
-                                        randomState.sampler()
-                                    ),
+                                context.biomeResolver()
+                                    .getNoiseBiome(QuartPos.fromBlock(origin.getX()), QuartPos.fromBlock(origin.getY()), QuartPos.fromBlock(origin.getZ())),
                                 chunkGenerator.getSeaLevel()
                             ),
                         setup.mossiness(),

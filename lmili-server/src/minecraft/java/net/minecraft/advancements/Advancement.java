@@ -6,12 +6,11 @@ import com.mojang.serialization.DataResult;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import java.util.Map;
 import java.util.Optional;
-import java.util.function.Consumer;
 import net.minecraft.ChatFormatting;
 import net.minecraft.advancements.triggers.Criterion;
 import net.minecraft.core.ClientAsset;
 import net.minecraft.core.HolderGetter;
-import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.data.worldgen.BootstrapContext;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.ComponentUtils;
@@ -21,10 +20,9 @@ import net.minecraft.network.codec.ByteBufCodecs;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.ProblemReporter;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStackTemplate;
-import net.minecraft.world.level.ItemLike;
 import net.minecraft.world.level.storage.loot.ValidationContextSource;
-import org.jspecify.annotations.Nullable;
 
 public record Advancement(
     Optional<Identifier> parent,
@@ -52,7 +50,19 @@ public record Advancement(
                 })
         )
         .validate(Advancement::validate);
-    public static final StreamCodec<RegistryFriendlyByteBuf, Advancement> STREAM_CODEC = StreamCodec.ofMember(Advancement::write, Advancement::read);
+    public static final StreamCodec<RegistryFriendlyByteBuf, Advancement> STREAM_CODEC = StreamCodec.composite(
+        Identifier.STREAM_CODEC.apply(ByteBufCodecs::optional),
+        Advancement::parent,
+        DisplayInfo.STREAM_CODEC.apply(ByteBufCodecs::optional),
+        Advancement::display,
+        AdvancementRequirements.STREAM_CODEC,
+        Advancement::requirements,
+        ByteBufCodecs.BOOL,
+        Advancement::sendsTelemetryEvent,
+        (parent, display, requirements, sendsTelemetryEvent) -> new Advancement(
+            parent, display, AdvancementRewards.EMPTY, Map.of(), requirements, sendsTelemetryEvent
+        )
+    );
 
     public Advancement(
         final Optional<Identifier> parent,
@@ -66,37 +76,31 @@ public record Advancement(
     }
 
     private static DataResult<Advancement> validate(final Advancement advancement) {
-        return advancement.requirements().validate(advancement.criteria().keySet()).map(r -> advancement);
+        boolean isRoot = advancement.parent.isEmpty();
+        boolean isVisible = advancement.display.isPresent();
+        boolean hasBackground = isVisible && advancement.display.get().background().isPresent();
+        if (isRoot && isVisible && !hasBackground) {
+            return DataResult.error(() -> "Visible advancement roots must have background");
+        }
+
+        if (!isRoot && hasBackground) {
+            return DataResult.error(() -> "Only advancement roots can have background");
+        }
+
+        DataResult<AdvancementRequirements> requirementValidation = advancement.requirements().validate(advancement.criteria().keySet());
+        return requirementValidation.isError() ? requirementValidation.map(var1x -> advancement) : DataResult.success(advancement);
     }
 
     public static Component decorateName(final DisplayInfo display) {
-        Component displayTitle = display.getTitle();
-        ChatFormatting color = display.getType().getChatColor();
-        Component tooltip = ComponentUtils.mergeStyles(displayTitle.copy(), Style.EMPTY.withColor(color)).append("\n").append(display.getDescription());
+        Component displayTitle = display.title();
+        ChatFormatting color = display.type().getChatColor();
+        Component tooltip = ComponentUtils.mergeStyles(displayTitle.copy(), Style.EMPTY.withColor(color)).append("\n").append(display.description());
         Component title = displayTitle.copy().withStyle(s -> s.withHoverEvent(new HoverEvent.ShowText(tooltip)));
         return ComponentUtils.wrapInSquareBrackets(title).withStyle(color);
     }
 
     public static Component name(final AdvancementHolder holder) {
         return holder.value().name().orElseGet(() -> Component.literal(holder.id().toString()));
-    }
-
-    private void write(final RegistryFriendlyByteBuf output) {
-        output.writeOptional(this.parent, FriendlyByteBuf::writeIdentifier);
-        DisplayInfo.STREAM_CODEC.apply(ByteBufCodecs::optional).encode(output, this.display);
-        this.requirements.write(output);
-        output.writeBoolean(this.sendsTelemetryEvent);
-    }
-
-    private static Advancement read(final RegistryFriendlyByteBuf input) {
-        return new Advancement(
-            input.readOptional(FriendlyByteBuf::readIdentifier),
-            (Optional<DisplayInfo>)DisplayInfo.STREAM_CODEC.apply(ByteBufCodecs::optional).decode(input),
-            AdvancementRewards.EMPTY,
-            Map.of(),
-            new AdvancementRequirements(input),
-            input.readBoolean()
-        );
     }
 
     public boolean isRoot() {
@@ -138,45 +142,56 @@ public record Advancement(
             return this;
         }
 
+        public Advancement.Builder rootDisplay(
+            final ItemStackTemplate icon,
+            final Component title,
+            final Component description,
+            final Identifier background,
+            final AdvancementType frame,
+            final boolean showToast,
+            final boolean announceChat,
+            final boolean hidden
+        ) {
+            return this.display(
+                new DisplayInfo(icon, title, description, Optional.of(new ClientAsset.ResourceTexture(background)), frame, showToast, announceChat, hidden)
+            );
+        }
+
+        public Advancement.Builder rootDisplay(
+            final Item icon,
+            final Component title,
+            final Component description,
+            final Identifier background,
+            final AdvancementType frame,
+            final boolean showToast,
+            final boolean announceChat,
+            final boolean hidden
+        ) {
+            return this.rootDisplay(new ItemStackTemplate(icon), title, description, background, frame, showToast, announceChat, hidden);
+        }
+
         public Advancement.Builder display(
             final ItemStackTemplate icon,
             final Component title,
             final Component description,
-            final @Nullable Identifier background,
             final AdvancementType frame,
             final boolean showToast,
             final boolean announceChat,
             final boolean hidden
         ) {
-            return this.display(
-                new DisplayInfo(
-                    icon, title, description, Optional.ofNullable(background).map(ClientAsset.ResourceTexture::new), frame, showToast, announceChat, hidden
-                )
-            );
+            return this.display(new DisplayInfo(icon, title, description, Optional.empty(), frame, showToast, announceChat, hidden));
         }
 
         public Advancement.Builder display(
-            final ItemLike icon,
+            final Item icon,
             final Component title,
             final Component description,
-            final @Nullable Identifier background,
             final AdvancementType frame,
             final boolean showToast,
             final boolean announceChat,
             final boolean hidden
         ) {
-            return this.display(
-                new DisplayInfo(
-                    new ItemStackTemplate(icon.asItem()),
-                    title,
-                    description,
-                    Optional.ofNullable(background).map(ClientAsset.ResourceTexture::new),
-                    frame,
-                    showToast,
-                    announceChat,
-                    hidden
-                )
-            );
+            return this.display(new ItemStackTemplate(icon), title, description, frame, showToast, announceChat, hidden);
         }
 
         public Advancement.Builder display(final DisplayInfo display) {
@@ -219,9 +234,9 @@ public record Advancement(
             return new AdvancementHolder(id, new Advancement(this.parent, this.display, this.rewards, criteria, requirements, this.sendsTelemetryEvent));
         }
 
-        public AdvancementHolder save(final Consumer<AdvancementHolder> output, final String name) {
+        public AdvancementHolder save(final BootstrapContext<Advancement> output, final String name) {
             AdvancementHolder advancement = this.build(Identifier.parse(name));
-            output.accept(advancement);
+            advancement.register(output);
             return advancement;
         }
     }

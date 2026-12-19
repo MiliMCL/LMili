@@ -13,7 +13,6 @@ import net.minecraft.world.ContainerHelper;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.ItemContainerContents;
-import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.ChiseledBookShelfBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BooleanProperty;
@@ -80,7 +79,7 @@ public class ChiseledBookShelfBlockEntity extends BlockEntity implements ListBac
                 updatedState = updatedState.setValue(slotProperty, slotIsOccupied);
             }
 
-            Objects.requireNonNull(this.level).setBlock(this.worldPosition, updatedState, Block.UPDATE_ALL);
+            Objects.requireNonNull(this.level).setBlockAndUpdate(this.worldPosition, updatedState);
             this.level.gameEvent(GameEvent.BLOCK_CHANGE, this.worldPosition, GameEvent.Context.of(updatedState));
         } else {
             LOGGER.error("Expected slot 0-5, got {}", interactedSlot);

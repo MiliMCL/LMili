@@ -4,6 +4,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderGetter;
+import net.minecraft.core.Vec3i;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.data.worldgen.BootstrapContext;
 import net.minecraft.data.worldgen.features.MiscOverworldFeatures;
@@ -14,7 +15,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.VerticalAnchor;
 import net.minecraft.world.level.levelgen.blockpredicates.BlockPredicate;
-import net.minecraft.world.level.levelgen.feature.ConfiguredFeature;
+import net.minecraft.world.level.levelgen.feature.Feature;
 import net.minecraft.world.level.levelgen.heightproviders.UniformHeight;
 import net.minecraft.world.level.levelgen.heightproviders.VeryBiasedToBottomHeight;
 import net.minecraft.world.level.levelgen.placement.BiomeFilter;
@@ -23,8 +24,8 @@ import net.minecraft.world.level.levelgen.placement.CountPlacement;
 import net.minecraft.world.level.levelgen.placement.EnvironmentScanPlacement;
 import net.minecraft.world.level.levelgen.placement.HeightRangePlacement;
 import net.minecraft.world.level.levelgen.placement.InSquarePlacement;
+import net.minecraft.world.level.levelgen.placement.OffsetPlacement;
 import net.minecraft.world.level.levelgen.placement.PlacedFeature;
-import net.minecraft.world.level.levelgen.placement.RandomOffsetPlacement;
 import net.minecraft.world.level.levelgen.placement.RarityFilter;
 import net.minecraft.world.level.levelgen.placement.SurfaceRelativeThresholdFilter;
 import net.minecraft.world.level.material.Fluids;
@@ -51,25 +52,25 @@ public class MiscOverworldPlacements {
     public static final ResourceKey<PlacedFeature> SPRING_WATER = PlacementUtils.createKey("spring_water");
 
     public static void bootstrap(final BootstrapContext<PlacedFeature> context) {
-        HolderGetter<ConfiguredFeature<?, ?>> configuredFeatures = context.lookup(Registries.CONFIGURED_FEATURE);
-        Holder<ConfiguredFeature<?, ?>> iceSpike = configuredFeatures.getOrThrow(MiscOverworldFeatures.ICE_SPIKE);
-        Holder<ConfiguredFeature<?, ?>> icePatch = configuredFeatures.getOrThrow(MiscOverworldFeatures.ICE_PATCH);
-        Holder<ConfiguredFeature<?, ?>> forestRock = configuredFeatures.getOrThrow(MiscOverworldFeatures.FOREST_ROCK);
-        Holder<ConfiguredFeature<?, ?>> icebergPacked = configuredFeatures.getOrThrow(MiscOverworldFeatures.ICEBERG_PACKED);
-        Holder<ConfiguredFeature<?, ?>> icebergBlue = configuredFeatures.getOrThrow(MiscOverworldFeatures.ICEBERG_BLUE);
-        Holder<ConfiguredFeature<?, ?>> blueIce = configuredFeatures.getOrThrow(MiscOverworldFeatures.BLUE_ICE);
-        Holder<ConfiguredFeature<?, ?>> lakeLava = configuredFeatures.getOrThrow(MiscOverworldFeatures.LAKE_LAVA);
-        Holder<ConfiguredFeature<?, ?>> sulfurPool = configuredFeatures.getOrThrow(MiscOverworldFeatures.SULFUR_POOL);
-        Holder<ConfiguredFeature<?, ?>> diskClay = configuredFeatures.getOrThrow(MiscOverworldFeatures.DISK_CLAY);
-        Holder<ConfiguredFeature<?, ?>> diskGravel = configuredFeatures.getOrThrow(MiscOverworldFeatures.DISK_GRAVEL);
-        Holder<ConfiguredFeature<?, ?>> diskSand = configuredFeatures.getOrThrow(MiscOverworldFeatures.DISK_SAND);
-        Holder<ConfiguredFeature<?, ?>> diskGrass = configuredFeatures.getOrThrow(MiscOverworldFeatures.DISK_GRASS);
-        Holder<ConfiguredFeature<?, ?>> freezeTopLayer = configuredFeatures.getOrThrow(MiscOverworldFeatures.FREEZE_TOP_LAYER);
-        Holder<ConfiguredFeature<?, ?>> voidStartPlatform = configuredFeatures.getOrThrow(MiscOverworldFeatures.VOID_START_PLATFORM);
-        Holder<ConfiguredFeature<?, ?>> desertWell = configuredFeatures.getOrThrow(MiscOverworldFeatures.DESERT_WELL);
-        Holder<ConfiguredFeature<?, ?>> springLavaOverworld = configuredFeatures.getOrThrow(MiscOverworldFeatures.SPRING_LAVA_OVERWORLD);
-        Holder<ConfiguredFeature<?, ?>> springLavaFrozen = configuredFeatures.getOrThrow(MiscOverworldFeatures.SPRING_LAVA_FROZEN);
-        Holder<ConfiguredFeature<?, ?>> springWater = configuredFeatures.getOrThrow(MiscOverworldFeatures.SPRING_WATER);
+        HolderGetter<Feature> configuredFeatures = context.lookup(Registries.FEATURE);
+        Holder<Feature> iceSpike = configuredFeatures.getOrThrow(MiscOverworldFeatures.ICE_SPIKE);
+        Holder<Feature> icePatch = configuredFeatures.getOrThrow(MiscOverworldFeatures.ICE_PATCH);
+        Holder<Feature> forestRock = configuredFeatures.getOrThrow(MiscOverworldFeatures.FOREST_ROCK);
+        Holder<Feature> icebergPacked = configuredFeatures.getOrThrow(MiscOverworldFeatures.ICEBERG_PACKED);
+        Holder<Feature> icebergBlue = configuredFeatures.getOrThrow(MiscOverworldFeatures.ICEBERG_BLUE);
+        Holder<Feature> blueIce = configuredFeatures.getOrThrow(MiscOverworldFeatures.BLUE_ICE);
+        Holder<Feature> lakeLava = configuredFeatures.getOrThrow(MiscOverworldFeatures.LAKE_LAVA);
+        Holder<Feature> sulfurPool = configuredFeatures.getOrThrow(MiscOverworldFeatures.SULFUR_POOL);
+        Holder<Feature> diskClay = configuredFeatures.getOrThrow(MiscOverworldFeatures.DISK_CLAY);
+        Holder<Feature> diskGravel = configuredFeatures.getOrThrow(MiscOverworldFeatures.DISK_GRAVEL);
+        Holder<Feature> diskSand = configuredFeatures.getOrThrow(MiscOverworldFeatures.DISK_SAND);
+        Holder<Feature> diskGrass = configuredFeatures.getOrThrow(MiscOverworldFeatures.DISK_GRASS);
+        Holder<Feature> freezeTopLayer = configuredFeatures.getOrThrow(MiscOverworldFeatures.FREEZE_TOP_LAYER);
+        Holder<Feature> voidStartPlatform = configuredFeatures.getOrThrow(MiscOverworldFeatures.VOID_START_PLATFORM);
+        Holder<Feature> desertWell = configuredFeatures.getOrThrow(MiscOverworldFeatures.DESERT_WELL);
+        Holder<Feature> springLavaOverworld = configuredFeatures.getOrThrow(MiscOverworldFeatures.SPRING_LAVA_OVERWORLD);
+        Holder<Feature> springLavaFrozen = configuredFeatures.getOrThrow(MiscOverworldFeatures.SPRING_LAVA_FROZEN);
+        Holder<Feature> springWater = configuredFeatures.getOrThrow(MiscOverworldFeatures.SPRING_WATER);
         PlacementUtils.register(context, ICE_SPIKE, iceSpike, CountPlacement.of(3), InSquarePlacement.spread(), PlacementUtils.HEIGHTMAP, BiomeFilter.biome());
         PlacementUtils.register(
             context,
@@ -78,7 +79,7 @@ public class MiscOverworldPlacements {
             CountPlacement.of(2),
             InSquarePlacement.spread(),
             PlacementUtils.HEIGHTMAP,
-            RandomOffsetPlacement.vertical(ConstantInt.of(-1)),
+            OffsetPlacement.vertical(ConstantInt.of(-1)),
             BlockPredicateFilter.forPredicate(BlockPredicate.matchesBlocks(Blocks.SNOW_BLOCK)),
             BiomeFilter.biome()
         );
@@ -129,7 +130,7 @@ public class MiscOverworldPlacements {
             PlacementUtils.RANGE_BOTTOM_TO_MAX_TERRAIN_HEIGHT,
             BlockPredicateFilter.forPredicate(BlockPredicate.solid()),
             EnvironmentScanPlacement.scanningFor(Direction.UP, BlockPredicate.ONLY_IN_AIR_PREDICATE, 32),
-            RandomOffsetPlacement.vertical(ConstantInt.of(-1)),
+            OffsetPlacement.vertical(ConstantInt.of(-1)),
             BlockPredicateFilter.forPredicate(BlockPredicate.matchesBlocks(Blocks.SULFUR)),
             BiomeFilter.biome()
         );
@@ -168,14 +169,27 @@ public class MiscOverworldPlacements {
             CountPlacement.of(1),
             InSquarePlacement.spread(),
             PlacementUtils.HEIGHTMAP_TOP_SOLID,
-            RandomOffsetPlacement.vertical(ConstantInt.of(-1)),
+            OffsetPlacement.vertical(ConstantInt.of(-1)),
             BlockPredicateFilter.forPredicate(BlockPredicate.matchesBlocks(Blocks.MUD)),
             BiomeFilter.biome()
         );
         PlacementUtils.register(context, FREEZE_TOP_LAYER, freezeTopLayer, BiomeFilter.biome());
         PlacementUtils.register(context, VOID_START_PLATFORM, voidStartPlatform, BiomeFilter.biome());
         PlacementUtils.register(
-            context, DESERT_WELL, desertWell, RarityFilter.onAverageOnceEvery(1000), InSquarePlacement.spread(), PlacementUtils.HEIGHTMAP, BiomeFilter.biome()
+            context,
+            DESERT_WELL,
+            desertWell,
+            RarityFilter.onAverageOnceEvery(1000),
+            InSquarePlacement.spread(),
+            PlacementUtils.HEIGHTMAP,
+            OffsetPlacement.of(Direction.DOWN),
+            BlockPredicateFilter.forPredicate(
+                BlockPredicate.allOf(
+                    BlockPredicate.matchesBlocks(Blocks.SAND),
+                    BlockPredicate.volumeMatch(new Vec3i(-2, -2, -2), new Vec3i(2, -1, 2), BlockPredicate.not(BlockPredicate.ONLY_IN_AIR_PREDICATE))
+                )
+            ),
+            BiomeFilter.biome()
         );
         PlacementUtils.register(
             context,

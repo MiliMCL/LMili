@@ -59,6 +59,14 @@ public class TeamCommand {
     private static final SimpleCommandExceptionType ERROR_TEAM_COLLISION_UNCHANGED = new SimpleCommandExceptionType(
         Component.translatable("commands.team.option.collisionRule.unchanged")
     );
+    private static final CommandResponseTracker.Messages<ScoreHolder> RESPONSE_LEAVE = CommandResponseTracker.messages(
+        (holder, var1) -> Component.translatable("commands.team.leave.success.single", holder.getFeedbackDisplayName()),
+        (holderCount, var1) -> Component.translatable("commands.team.leave.success.multiple", holderCount)
+    );
+    private static final CommandResponseTracker.MessagesWithArg<ScoreHolder, PlayerTeam> RESPONSE_JOIN = CommandResponseTracker.messages(
+        (holder, var1, team) -> Component.translatable("commands.team.join.success.single", holder.getFeedbackDisplayName(), team.getFormattedDisplayName()),
+        (holderCount, var1, team) -> Component.translatable("commands.team.join.success.multiple", holderCount, team.getFormattedDisplayName())
+    );
 
     public static void register(final CommandDispatcher<CommandSourceStack> dispatcher, final CommandBuildContext context) {
         dispatcher.register(
@@ -269,42 +277,26 @@ public class TeamCommand {
         );
     }
 
-    private static Component getFirstMemberName(final Collection<ScoreHolder> members) {
-        return members.iterator().next().getFeedbackDisplayName();
-    }
-
-    private static int leaveTeam(final CommandSourceStack source, final Collection<ScoreHolder> members) {
+    private static int leaveTeam(final CommandSourceStack source, final Collection<ScoreHolder> members) throws CommandSyntaxException {
+        CommandResponseTracker<ScoreHolder> tracker = CommandResponseTracker.create();
         Scoreboard scoreboard = source.getServer().getScoreboard();
 
         for (ScoreHolder member : members) {
-            scoreboard.removePlayerFromTeam(member.getScoreboardName());
+            tracker.track(member, scoreboard.removePlayerFromTeam(member.getScoreboardName()));
         }
 
-        if (members.size() == 1) {
-            source.sendSuccess(() -> Component.translatable("commands.team.leave.success.single", getFirstMemberName(members)), true);
-        } else {
-            source.sendSuccess(() -> Component.translatable("commands.team.leave.success.multiple", members.size()), true);
-        }
-
-        return members.size();
+        return tracker.sendFeedback(source, true, RESPONSE_LEAVE);
     }
 
-    private static int joinTeam(final CommandSourceStack source, final PlayerTeam team, final Collection<ScoreHolder> members) {
+    private static int joinTeam(final CommandSourceStack source, final PlayerTeam team, final Collection<ScoreHolder> members) throws CommandSyntaxException {
+        CommandResponseTracker<ScoreHolder> tracker = CommandResponseTracker.create();
         Scoreboard scoreboard = source.getServer().getScoreboard();
 
         for (ScoreHolder member : members) {
-            scoreboard.addPlayerToTeam(member.getScoreboardName(), team);
+            tracker.track(member, scoreboard.addPlayerToTeam(member.getScoreboardName(), team));
         }
 
-        if (members.size() == 1) {
-            source.sendSuccess(
-                () -> Component.translatable("commands.team.join.success.single", getFirstMemberName(members), team.getFormattedDisplayName()), true
-            );
-        } else {
-            source.sendSuccess(() -> Component.translatable("commands.team.join.success.multiple", members.size(), team.getFormattedDisplayName()), true);
-        }
-
-        return members.size();
+        return tracker.sendFeedback(source, true, RESPONSE_JOIN, team);
     }
 
     private static int setNameTagVisibility(final CommandSourceStack source, final PlayerTeam team, final Team.Visibility visibility) throws CommandSyntaxException {

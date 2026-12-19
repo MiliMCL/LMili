@@ -20,7 +20,7 @@ public class AssignProfessionFromJobSite {
                     i,
                     (potentialJobSite, jobSite) -> (level, body, timestamp) -> {
                         GlobalPos pos = i.get(potentialJobSite);
-                        if (!pos.pos().closerToCenterThan(body.position(), 2.0) && !body.assignProfessionWhenSpawned()) {
+                        if (!pos.pos().closerToCenterThan(body.position(), 2.0)) {
                             return false;
                         }
 

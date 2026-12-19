@@ -18,7 +18,7 @@ public class AdvancementVisibilityEvaluator {
         } else if (isDone) {
             return AdvancementVisibilityEvaluator.VisibilityRule.SHOW;
         } else {
-            return display.get().isHidden() ? AdvancementVisibilityEvaluator.VisibilityRule.HIDE : AdvancementVisibilityEvaluator.VisibilityRule.NO_CHANGE;
+            return display.get().hidden() ? AdvancementVisibilityEvaluator.VisibilityRule.HIDE : AdvancementVisibilityEvaluator.VisibilityRule.NO_CHANGE;
         }
     }
 

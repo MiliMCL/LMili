@@ -67,6 +67,26 @@ public class NotificationManager implements NotificationService {
     }
 
     @Override
+    public void worldUpgradeStarted() {
+        this.notificationServices.forEach(notificationService -> notificationService.worldUpgradeStarted());
+    }
+
+    @Override
+    public void worldUpgradeProgress(final float progressPercentage) {
+        this.notificationServices.forEach(notificationService -> notificationService.worldUpgradeProgress(progressPercentage));
+    }
+
+    @Override
+    public void worldUpgradeFinished() {
+        this.notificationServices.forEach(notificationService -> notificationService.worldUpgradeFinished());
+    }
+
+    @Override
+    public void worldUpgradeFailed(final String reason) {
+        this.notificationServices.forEach(notificationService -> notificationService.worldUpgradeFailed(reason));
+    }
+
+    @Override
     public void playerOped(final ServerOpListEntry operator) {
         this.notificationServices.forEach(notificationService -> notificationService.playerOped(operator));
     }

@@ -140,8 +140,8 @@ public class VillagerTradesTagsProvider extends TagsProvider<VillagerTrade> {
         this.tag(VillagerTradeTags.CARTOGRAPHER_LEVEL_3)
             .add(
                 VillagerTrades.CARTOGRAPHER_3_COMPASS_EMERALD,
-                VillagerTrades.CARTOGRAPHER_3_EMERALD_AND_COMPASS_OCEAN_EXPLORER_MAP,
-                VillagerTrades.CARTOGRAPHER_3_EMERALD_AND_COMPASS_TRIAL_CHAMBER_MAP
+                VillagerTrades.CARTOGRAPHER_3_EMERALD_AND_COMPASS_OCEAN_MONUMENT_MAP,
+                VillagerTrades.CARTOGRAPHER_3_EMERALD_AND_COMPASS_BURIED_TRIAL_CHAMBERS_MAP
             );
         this.tag(VillagerTradeTags.CARTOGRAPHER_LEVEL_4)
             .add(
@@ -305,6 +305,7 @@ public class VillagerTradesTagsProvider extends TagsProvider<VillagerTrade> {
                 VillagerTrades.WANDERING_TRADER_EMERALD_CHERRY_LOG,
                 VillagerTrades.WANDERING_TRADER_EMERALD_MANGROVE_LOG,
                 VillagerTrades.WANDERING_TRADER_EMERALD_PALE_OAK_LOG,
+                VillagerTrades.WANDERING_TRADER_EMERALD_POPLAR_LOG,
                 VillagerTrades.WANDERING_TRADER_EMERALD_ENCHANTED_IRON_PICKAXE,
                 VillagerTrades.WANDERING_TRADER_EMERALD_LONG_INVISIBILITY_POTION
             );
@@ -348,6 +349,7 @@ public class VillagerTradesTagsProvider extends TagsProvider<VillagerTrade> {
                 VillagerTrades.WANDERING_TRADER_EMERALD_CHERRY_SAPLING,
                 VillagerTrades.WANDERING_TRADER_EMERALD_PALE_OAK_SAPLING,
                 VillagerTrades.WANDERING_TRADER_EMERALD_MANGROVE_PROPAGULE,
+                VillagerTrades.WANDERING_TRADER_EMERALD_POPLAR_SAPLING,
                 VillagerTrades.WANDERING_TRADER_EMERALD_BRAIN_CORAL_BLOCK,
                 VillagerTrades.WANDERING_TRADER_EMERALD_BUBBLE_CORAL_BLOCK,
                 VillagerTrades.WANDERING_TRADER_EMERALD_FIRE_CORAL_BLOCK,
@@ -370,7 +372,8 @@ public class VillagerTradesTagsProvider extends TagsProvider<VillagerTrade> {
                 VillagerTrades.WANDERING_TRADER_EMERALD_DRY_TALL_GRASS,
                 VillagerTrades.WANDERING_TRADER_EMERALD_FIREFLY_BUSH,
                 VillagerTrades.WANDERING_TRADER_EMERALD_GOLDEN_DANDELION,
-                VillagerTrades.WANDERING_TRADER_EMERALD_NAME_TAG
+                VillagerTrades.WANDERING_TRADER_EMERALD_NAME_TAG,
+                VillagerTrades.WANDERING_TRADER_EMERALD_SHELF_MUSHROOM
             );
     }
 }

@@ -1,7 +1,5 @@
 package net.minecraft.world.level.block;
 
-import com.mojang.serialization.MapCodec;
-import com.mojang.serialization.codecs.RecordCodecBuilder;
 import java.util.Map;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -38,19 +36,11 @@ import net.minecraft.world.phys.shapes.VoxelShape;
 import org.jspecify.annotations.Nullable;
 
 public class WallHangingSignBlock extends SignBlock implements HangingSignBlock {
-    public static final MapCodec<WallHangingSignBlock> CODEC = RecordCodecBuilder.mapCodec(
-        i -> i.group(WoodType.CODEC.fieldOf("wood_type").forGetter(SignBlock::type), propertiesCodec()).apply(i, WallHangingSignBlock::new)
-    );
     public static final EnumProperty<Direction> FACING = HorizontalDirectionalBlock.FACING;
     private static final Map<Direction.Axis, VoxelShape> SHAPES_PLANK = Shapes.rotateHorizontalAxis(Block.column(16.0, 4.0, 14.0, 16.0));
     private static final Map<Direction.Axis, VoxelShape> SHAPES = Shapes.rotateHorizontalAxis(
         Shapes.or(SHAPES_PLANK.get(Direction.Axis.Z), Block.column(14.0, 2.0, 0.0, 10.0))
     );
-
-    @Override
-    public MapCodec<WallHangingSignBlock> codec() {
-        return CODEC;
-    }
 
     public WallHangingSignBlock(final WoodType type, final BlockBehaviour.Properties properties) {
         super(type, properties.sound(type.hangingSignSoundType()));
@@ -76,7 +66,7 @@ public class WallHangingSignBlock extends SignBlock implements HangingSignBlock 
     private boolean shouldTryToChainAnotherHangingSign(
         final BlockState state, final Player player, final BlockHitResult hitResult, final SignBlockEntity signEntity, final ItemStack itemStack
     ) {
-        return !signEntity.canExecuteClickCommands(signEntity.isFacingFrontText(player), player)
+        return !signEntity.canExecuteClickCommands(signEntity.getSlotPlayerIsFacing(player), player)
             && itemStack.getItem() instanceof HangingSignItem
             && !this.isHittingEditableSide(hitResult, state);
     }

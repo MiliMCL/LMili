@@ -27,6 +27,7 @@ import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.ExperienceOrb;
 import net.minecraft.world.entity.InterpolationHandler;
+import net.minecraft.world.entity.LinearInterpolationHandler;
 import net.minecraft.world.entity.MoverType;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Player;
@@ -64,11 +65,11 @@ public class FishingHook extends Projectile {
     public int timeUntilHooked;
     public float fishAngle;
     private boolean openWater = true;
+    private static final float GRAVITY = 0.03F;
     private @Nullable Entity hookedIn;
     public FishingHook.FishHookState currentState = FishingHook.FishHookState.FLYING;
     private final int luck;
     private final int lureSpeed;
-    private final InterpolationHandler interpolationHandler = new InterpolationHandler(this);
 
     // CraftBukkit start - Extra variables to enable modification of fishing wait time, values are minecraft defaults
     public int minWaitTime = 100;
@@ -80,6 +81,7 @@ public class FishingHook extends Projectile {
     public boolean applyLure = true;
     public boolean rainInfluenced = true;
     public boolean skyInfluenced = true;
+    public float maxFishHookDistance = 32F; // Paper - Add max fishhook distance (default value was 1024.0/2 based in shouldStopFishing method check)
     // CraftBukkit end
 
     private FishingHook(final EntityType<? extends FishingHook> type, final Level level, final int luck, final int lureSpeed) {
@@ -124,8 +126,8 @@ public class FishingHook extends Projectile {
     }
 
     @Override
-    public InterpolationHandler getInterpolation() {
-        return this.interpolationHandler;
+    protected InterpolationHandler createInterpolationHandler() {
+        return LinearInterpolationHandler.create(this);
     }
 
     @Override
@@ -165,7 +167,6 @@ public class FishingHook extends Projectile {
     @Override
     public void tick() {
         this.syncronizedRandom.setSeed(this.getUUID().getLeastSignificantBits() ^ this.level().getGameTime());
-        this.getInterpolation().interpolate();
         super.tick();
         Player owner = this.getPlayerOwner();
         if (owner == null) {
@@ -261,7 +262,7 @@ public class FishingHook extends Projectile {
             }
 
             if (!fluidState.is(FluidTags.WATER) && !this.onGround() && this.hookedIn == null) {
-                this.setDeltaMovement(this.getDeltaMovement().add(0.0, -0.03, 0.0));
+                this.setDeltaMovement(this.getDeltaMovement().add(0.0, -this.getDefaultGravity(), 0.0));
             }
 
             this.move(MoverType.SELF, this.getDeltaMovement());
@@ -288,7 +289,7 @@ public class FishingHook extends Projectile {
             ItemStack selectedItemOffHand = owner.getOffhandItem();
             boolean mainHandIsFishing = selectedItem.is(Items.FISHING_ROD);
             boolean offHandIsFishing = selectedItemOffHand.is(Items.FISHING_ROD);
-            if ((mainHandIsFishing || offHandIsFishing) && this.distanceToSqr(owner) <= 1024.0) {
+            if ((mainHandIsFishing || offHandIsFishing) && this.distanceToSqr(owner) <= (this.maxFishHookDistance * this.maxFishHookDistance)) { // Paper - Add max fishhook distance
                 return false;
             }
         }
@@ -601,17 +602,22 @@ public class FishingHook extends Projectile {
     }
 
     @Override
-    public void handleEntityEvent(final byte id) {
-        if (id == EntityEvent.FISHING_ROD_REEL_IN && this.level().isClientSide() && this.hookedIn instanceof Player player && player.isLocalPlayer()) {
+    public void handleEntityEvent(final @EntityEvent.Value byte id) {
+        if (id == EntityEvent.FISHING_ROD_REEL_IN && this.hookedIn != null) {
             this.pullEntity(this.hookedIn);
         }
 
         super.handleEntityEvent(id);
     }
 
+    @Override
+    public double getDefaultGravity() {
+        return 0.03F;
+    }
+
     public void pullEntity(final Entity entity) {
         Entity owner = this.getOwner();
-        if (owner != null) {
+        if (owner != null && entity.canSimulateMovement()) {
             Vec3 delta = new Vec3(owner.getX() - this.getX(), owner.getY() - this.getY(), owner.getZ() - this.getZ()).scale(0.1);
             entity.setDeltaMovement(entity.getDeltaMovement().add(delta));
         }

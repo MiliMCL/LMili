@@ -1,8 +1,7 @@
 package net.minecraft.world.level.levelgen.placement;
 
 import com.mojang.serialization.MapCodec;
-import java.util.stream.Stream;
-import java.util.stream.Stream.Builder;
+import java.util.function.Consumer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.RandomSource;
 import net.minecraft.util.valueproviders.ConstantInt;
@@ -13,15 +12,10 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Heightmap;
 
 @Deprecated
-public class CountOnEveryLayerPlacement extends PlacementModifier {
+public record CountOnEveryLayerPlacement(IntProvider count) implements PlacementModifier {
     public static final MapCodec<CountOnEveryLayerPlacement> CODEC = IntProviders.codec(0, 256)
         .fieldOf("count")
-        .xmap(CountOnEveryLayerPlacement::new, c -> c.count);
-    private final IntProvider count;
-
-    private CountOnEveryLayerPlacement(final IntProvider count) {
-        this.count = count;
-    }
+        .xmap(CountOnEveryLayerPlacement::new, CountOnEveryLayerPlacement::count);
 
     public static CountOnEveryLayerPlacement of(final IntProvider count) {
         return new CountOnEveryLayerPlacement(count);
@@ -32,8 +26,7 @@ public class CountOnEveryLayerPlacement extends PlacementModifier {
     }
 
     @Override
-    public Stream<BlockPos> getPositions(final PlacementContext context, final RandomSource random, final BlockPos origin) {
-        Builder<BlockPos> positions = Stream.builder();
+    public void modify(final PlacementContext context, final RandomSource random, final BlockPos origin, final Consumer<BlockPos> output) {
         int layer = 0;
 
         boolean foundAny;
@@ -46,20 +39,18 @@ public class CountOnEveryLayerPlacement extends PlacementModifier {
                 int startY = context.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z);
                 int y = findOnGroundYPosition(context, x, startY, z, layer);
                 if (y != Integer.MAX_VALUE) {
-                    positions.add(new BlockPos(x, y, z));
+                    output.accept(new BlockPos(x, y, z));
                     foundAny = true;
                 }
             }
 
             layer++;
         } while (foundAny);
-
-        return positions.build();
     }
 
     @Override
-    public PlacementModifierType<?> type() {
-        return PlacementModifierType.COUNT_ON_EVERY_LAYER;
+    public MapCodec<CountOnEveryLayerPlacement> codec() {
+        return CODEC;
     }
 
     private static int findOnGroundYPosition(final PlacementContext context, final int xStart, final int yStart, final int zStart, final int layerToPlaceOn) {

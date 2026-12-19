@@ -7,7 +7,6 @@ import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.StructureManager;
 import net.minecraft.world.level.WorldGenLevel;
-import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkGenerator;
@@ -62,9 +61,9 @@ public class BuriedTreasurePieces {
                             BlockPos belowRelativePos = relativePos.below();
                             BlockState belowRelativeState = level.getBlockState(belowRelativePos);
                             if ((belowRelativeState.isAir() || isLiquid(belowRelativeState)) && direction != Direction.UP) {
-                                level.setBlock(relativePos, belowState, Block.UPDATE_ALL);
+                                level.setBlockAndUpdate(relativePos, belowState);
                             } else {
-                                level.setBlock(relativePos, softState, Block.UPDATE_ALL);
+                                level.setBlockAndUpdate(relativePos, softState);
                             }
                         }
                     }

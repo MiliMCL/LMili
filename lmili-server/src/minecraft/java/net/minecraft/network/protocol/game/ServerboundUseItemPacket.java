@@ -1,42 +1,29 @@
 package net.minecraft.network.protocol.game;
 
 import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.network.codec.ByteBufCodecs;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.PacketType;
 import net.minecraft.world.InteractionHand;
 
-public class ServerboundUseItemPacket implements Packet<ServerGamePacketListener> {
-    public static final StreamCodec<FriendlyByteBuf, ServerboundUseItemPacket> STREAM_CODEC = Packet.codec(
-        ServerboundUseItemPacket::write, ServerboundUseItemPacket::new
-    );
-    private final InteractionHand hand;
-    private final int sequence;
-    private final float yRot;
-    private final float xRot;
-    public long timestamp; // Spigot
-
+// Paper start - timestamp of use item packet
+public record ServerboundUseItemPacket(InteractionHand hand, int sequence, float yRot, float xRot, long timestamp) implements Packet<ServerGamePacketListener> {
     public ServerboundUseItemPacket(final InteractionHand hand, final int sequence, final float yRot, final float xRot) {
-        this.hand = hand;
-        this.sequence = sequence;
-        this.yRot = yRot;
-        this.xRot = xRot;
+        this(hand, sequence, yRot, xRot, System.currentTimeMillis());
     }
-
-    private ServerboundUseItemPacket(final FriendlyByteBuf input) {
-        this.timestamp = System.currentTimeMillis(); // Spigot
-        this.hand = input.readEnum(InteractionHand.class);
-        this.sequence = input.readVarInt();
-        this.yRot = input.readFloat();
-        this.xRot = input.readFloat();
-    }
-
-    private void write(final FriendlyByteBuf output) {
-        output.writeEnum(this.hand);
-        output.writeVarInt(this.sequence);
-        output.writeFloat(this.yRot);
-        output.writeFloat(this.xRot);
-    }
+// Paper end - timestamp of use item packet
+    public static final StreamCodec<FriendlyByteBuf, ServerboundUseItemPacket> STREAM_CODEC = StreamCodec.composite(
+        InteractionHand.STREAM_CODEC,
+        ServerboundUseItemPacket::hand,
+        ByteBufCodecs.VAR_INT,
+        ServerboundUseItemPacket::sequence,
+        ByteBufCodecs.FLOAT,
+        ServerboundUseItemPacket::yRot,
+        ByteBufCodecs.FLOAT,
+        ServerboundUseItemPacket::xRot,
+        ServerboundUseItemPacket::new
+    );
 
     @Override
     public PacketType<ServerboundUseItemPacket> type() {
@@ -46,21 +33,5 @@ public class ServerboundUseItemPacket implements Packet<ServerGamePacketListener
     @Override
     public void handle(final ServerGamePacketListener listener) {
         listener.handleUseItem(this);
-    }
-
-    public InteractionHand getHand() {
-        return this.hand;
-    }
-
-    public int getSequence() {
-        return this.sequence;
-    }
-
-    public float getYRot() {
-        return this.yRot;
-    }
-
-    public float getXRot() {
-        return this.xRot;
     }
 }

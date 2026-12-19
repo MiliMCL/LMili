@@ -18,7 +18,6 @@ import net.minecraft.world.inventory.ChestMenu;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.BarrelBlock;
-import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.storage.ValueInput;
 import net.minecraft.world.level.storage.ValueOutput;
@@ -61,12 +60,12 @@ public class BarrelBlockEntity extends RandomizableContainerBlockEntity {
     private static final Component DEFAULT_NAME = Component.translatable("container.barrel");
     private NonNullList<ItemStack> items = NonNullList.withSize(27, ItemStack.EMPTY);
     public final ContainerOpenersCounter openersCounter = new ContainerOpenersCounter() {
-        // Paper start - delay open/close callbacks
+        // Paper start - delay close callbacks
         @Override
         public boolean delayCallbacks() {
             return true;
         }
-        // Paper end - delay open/close callbacks
+        // Paper end - delay close callbacks
 
         @Override
         protected void onOpen(final Level level, final BlockPos pos, final BlockState state) {
@@ -170,7 +169,7 @@ public class BarrelBlockEntity extends RandomizableContainerBlockEntity {
     }
 
     private void updateBlockState(final BlockState state, final boolean isOpen) {
-        this.level.setBlock(this.getBlockPos(), state.setValue(BarrelBlock.OPEN, isOpen), Block.UPDATE_ALL);
+        this.level.setBlockAndUpdate(this.getBlockPos(), state.setValue(BarrelBlock.OPEN, isOpen));
     }
 
     private void playSound(final BlockState state, final SoundEvent event) {

@@ -143,4 +143,17 @@ public class NexusConfig implements IConfigModule {
             comments = "启用插件自定义的基于 Nexus 的双向字节通道。",
             range = {})
     public static boolean passthroughEnabled = true;
+
+    // ── 内容注册表 / 渲染协作 ───────────────────────────────
+
+    @ConfigInfo(name = "render_enabled",
+            comments = "启用内容注册表下发与渲染预加载（REGISTRY_DELTA / RENDER_PRELOAD / RENDER_ACK）。"
+                    + "默认关闭：仅在需要客户端 mod 识别自定义内容（如 CraftEngine 物品）时开启。",
+            range = {})
+    public static boolean renderEnabled = false;
+
+    @ConfigInfo(name = "render_preload_max_ids",
+            comments = "握手后单次预加载请求包含的最大内容 id 数（钳制到 [1, 4096]）。",
+            range = {1, 4096})
+    public static int renderPreloadMaxIds = 256;
 }

@@ -29,6 +29,7 @@ import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.structure.pieces.StructurePieceSerializationContext;
 import net.minecraft.world.level.levelgen.structure.pieces.StructurePieceType;
+import net.minecraft.world.level.levelgen.structure.pieces.StructurePiecesBuilder;
 import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.level.storage.loot.LootTable;
 import org.jspecify.annotations.Nullable;
@@ -93,7 +94,7 @@ public abstract class StructurePiece {
 
     protected abstract void addAdditionalSaveData(StructurePieceSerializationContext context, CompoundTag tag);
 
-    public void addChildren(final StructurePiece startPiece, final StructurePieceAccessor structurePieceAccessor, final RandomSource random) {
+    public void addChildren(final StructurePiece startPiece, final StructurePiecesBuilder builder, final RandomSource random) {
     }
 
     public abstract void postProcess(
@@ -125,7 +126,7 @@ public abstract class StructurePiece {
     }
 
     public BlockPos getLocatorPosition() {
-        return new BlockPos(this.boundingBox.getCenter());
+        return this.boundingBox.getCenter();
     }
 
     protected BlockPos.MutableBlockPos getWorldPos(final int x, final int y, final int z) {

@@ -109,7 +109,7 @@ public class GossipContainer {
         return this.gossips.computeIfAbsent(target, uuid -> new GossipContainer.EntityGossips());
     }
 
-    public void transferFrom(final GossipContainer source, final RandomSource random, final int maxCount) {
+    public int transferFrom(final GossipContainer source, final RandomSource random, final int maxCount) {
         Collection<GossipContainer.GossipEntry> newGossips = source.selectGossipsForTransfer(random, maxCount);
         newGossips.forEach(newGossip -> {
             int decayedValue = newGossip.value - newGossip.type.decayPerTransfer;
@@ -117,6 +117,7 @@ public class GossipContainer {
                 this.getOrCreate(newGossip.target).entries.mergeInt(newGossip.type, decayedValue, GossipContainer::mergeValuesForTransfer);
             }
         });
+        return newGossips.size();
     }
 
     public int getReputation(final UUID entity, final Predicate<GossipType> types) {

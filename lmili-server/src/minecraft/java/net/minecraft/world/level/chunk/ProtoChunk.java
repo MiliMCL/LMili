@@ -40,15 +40,59 @@ import net.minecraft.world.ticks.TickContainerAccess;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 
-public class ProtoChunk extends ChunkAccess {
+public class ProtoChunk extends ChunkAccess implements ca.spottedleaf.moonrise.patches.getblock.GetBlockChunk { // Paper - get block chunk optimisation
     private static final Logger LOGGER = LogUtils.getLogger();
     private volatile @Nullable LevelLightEngine lightEngine;
     private volatile ChunkStatus status = ChunkStatus.EMPTY;
     private final List<CompoundTag> entities = Lists.newArrayList();
-    private @Nullable CarvingMask carvingMask;
     private @Nullable BelowZeroRetrogen belowZeroRetrogen;
     private final ProtoChunkTicks<Block> blockTicks;
     private final ProtoChunkTicks<Fluid> fluidTicks;
+    // Paper start - get block chunk optimisation
+    private static final BlockState AIR_BLOCKSTATE = Blocks.AIR.defaultBlockState();
+    private static final FluidState AIR_FLUIDSTATE = Fluids.EMPTY.defaultFluidState();
+    private static final BlockState VOID_AIR_BLOCKSTATE = Blocks.VOID_AIR.defaultBlockState();
+    private final int minSection;
+    private final int maxSection;
+
+    @Override
+    public BlockState moonrise$getBlock(final int x, final int y, final int z) {
+        final int sectionY = (y >> 4) - this.minSection;
+
+        final LevelChunkSection[] sections = this.sections;
+        if (sectionY < 0 || sectionY >= sections.length) {
+            return VOID_AIR_BLOCKSTATE;
+        }
+
+        final LevelChunkSection section = sections[sectionY];
+
+        if (!section.hasOnlyAir()) {
+            final int index = (x & 15) | ((z & 15) << 4) | ((y & 15) << (4+4));
+            return section.getStates().get(index);
+        }
+
+        return AIR_BLOCKSTATE;
+    }
+
+    @Override
+    public FluidState moonrise$getFluid(final int x, final int y, final int z) {
+        final int sectionY = (y >> 4) - this.minSection;
+
+        final LevelChunkSection[] sections = this.sections;
+        if (sectionY < 0 || sectionY >= sections.length) {
+            return AIR_FLUIDSTATE;
+        }
+
+        final LevelChunkSection section = sections[sectionY];
+
+        if (!section.hasOnlyAir()) {
+            final int index = (x & 15) | ((z & 15) << 4) | ((y & 15) << (4+4));
+            return section.getStates().get(index).getFluidState();
+        }
+
+        return AIR_FLUIDSTATE;
+    }
+    // Paper end - get block chunk optimisation
 
     public ProtoChunk(
         final ChunkPos chunkPos,
@@ -73,6 +117,10 @@ public class ProtoChunk extends ChunkAccess {
         super(chunkPos, upgradeData, levelHeightAccessor, containerFactory, 0L, sections, blendingData);
         this.blockTicks = blockTicks;
         this.fluidTicks = fluidTicks;
+        // Paper start - get block chunk optimisation
+        this.minSection = ca.spottedleaf.moonrise.common.util.WorldUtil.getMinSection(levelHeightAccessor);
+        this.maxSection = ca.spottedleaf.moonrise.common.util.WorldUtil.getMaxSection(levelHeightAccessor);
+        // Paper end - get block chunk optimisation
     }
 
     @Override
@@ -110,23 +158,12 @@ public class ProtoChunk extends ChunkAccess {
 
     public BlockState getBlockState(final int x, final int y, final int z) {
         // Paper end
-        if (this.isOutsideBuildHeight(y)) {
-            return Blocks.VOID_AIR.defaultBlockState();
-        }
-
-        LevelChunkSection section = this.getSection(this.getSectionIndex(y));
-        return section.hasOnlyAir() ? Blocks.AIR.defaultBlockState() : section.getBlockState(x & 15, y & 15, z & 15); // Paper
+        return this.moonrise$getBlock(x, y, z); // Paper - get block chunk optimisation
     }
 
     @Override
     public FluidState getFluidState(final BlockPos pos) {
-        int y = pos.getY();
-        if (this.isOutsideBuildHeight(y)) {
-            return Fluids.EMPTY.defaultFluidState();
-        }
-
-        LevelChunkSection section = this.getSection(this.getSectionIndex(y));
-        return section.hasOnlyAir() ? Fluids.EMPTY.defaultFluidState() : section.getFluidState(pos.getX() & 15, y & 15, pos.getZ() & 15);
+        return this.moonrise$getFluid(pos.getX(), pos.getY(), pos.getZ()); // Paper - get block chunk optimisation
     }
 
     @Override
@@ -172,15 +209,13 @@ public class ProtoChunk extends ChunkAccess {
                 }
 
                 toPrime.add(type);
+            } else {
+                heightmap.update(localX, y, localZ, state);
             }
         }
 
         if (toPrime != null) {
             Heightmap.primeHeightmaps(this, toPrime);
-        }
-
-        for (Heightmap.Types type : heightmapsAfter) {
-            this.heightmaps.get(type).update(localX, y, localZ, state);
         }
 
         return oldState;
@@ -300,22 +335,6 @@ public class ProtoChunk extends ChunkAccess {
     public void removeBlockEntity(final BlockPos pos) {
         this.blockEntities.remove(pos);
         this.pendingBlockEntities.remove(pos);
-    }
-
-    public @Nullable CarvingMask getCarvingMask() {
-        return this.carvingMask;
-    }
-
-    public CarvingMask getOrCreateCarvingMask() {
-        if (this.carvingMask == null) {
-            this.carvingMask = new CarvingMask(this.getHeight(), this.getMinY());
-        }
-
-        return this.carvingMask;
-    }
-
-    public void setCarvingMask(final CarvingMask data) {
-        this.carvingMask = data;
     }
 
     public void setLightEngine(final LevelLightEngine lightEngine) {

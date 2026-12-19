@@ -25,7 +25,7 @@ import org.jspecify.annotations.Nullable;
 public class PalettedContainer<T> implements PaletteResize<T>, PalettedContainerRO<T> {
     private static final int MIN_PALETTE_BITS = 0;
     public volatile PalettedContainer.Data<T> data; // Paper - optimise collisions - public
-    private final Strategy<T> strategy;
+    public final Strategy<T> strategy; // Paper - optimise chunk generation - public
     private final T @Nullable [] presetValues; // Paper - Anti-Xray - Add preset values
     //private final ThreadingDetector threadingDetector = new ThreadingDetector("PalettedContainer"); // Paper - unused
 
@@ -73,29 +73,12 @@ public class PalettedContainer<T> implements PaletteResize<T>, PalettedContainer
     }
 
     // Paper start - optimise palette reads
-    private void updateData(final PalettedContainer.Data<T> data) {
-        if (data != null) {
-            ((ca.spottedleaf.moonrise.patches.fast_palette.FastPaletteData<T>)(Object)data).moonrise$setPalette(
-                ((ca.spottedleaf.moonrise.patches.fast_palette.FastPalette<T>)data.palette).moonrise$getRawPalette((ca.spottedleaf.moonrise.patches.fast_palette.FastPaletteData<T>)(Object)data)
-            );
+    private static <T> T readPalette(final PalettedContainer.Data<T> data, final int paletteIdx) {
+        final Palette<T> palette = data.palette;
+        if (palette instanceof ca.spottedleaf.moonrise.patches.fast_palette.FastHashMapPalette<T> hashMapPalette) {
+            return hashMapPalette.valueFor(paletteIdx);
         }
-    }
-
-    private T readPaletteSlow(final PalettedContainer.Data<T> data, final int paletteIdx) {
-        return data.palette.valueFor(paletteIdx);
-    }
-
-    private T readPalette(final PalettedContainer.Data<T> data, final int paletteIdx) {
-        final T[] palette = ((ca.spottedleaf.moonrise.patches.fast_palette.FastPaletteData<T>)(Object)data).moonrise$getPalette();
-        if (palette == null) {
-            return this.readPaletteSlow(data, paletteIdx);
-        }
-
-        final T ret = palette[paletteIdx];
-        if (ret == null) {
-            throw new IllegalArgumentException("Palette index out of bounds");
-        }
-        return ret;
+        return palette.valueFor(paletteIdx);
     }
     // Paper end - optimise palette reads
 
@@ -106,7 +89,6 @@ public class PalettedContainer<T> implements PaletteResize<T>, PalettedContainer
         // Paper end - Anti-Xray - Add preset values
         this.strategy = strategy;
         this.data = new PalettedContainer.Data<>(dataConfiguration, storage, palette);
-        this.updateData(this.data); // Paper - optimise palette reads
         // Paper start - Anti-Xray
         if (presetValues != null
             && (dataConfiguration instanceof Configuration.Simple simpleFactory && simpleFactory.factory() == Strategy.SINGLE_VALUE_PALETTE_FACTORY
@@ -116,20 +98,25 @@ public class PalettedContainer<T> implements PaletteResize<T>, PalettedContainer
             // We readd this here but in a smarter way than it was before
             int maxSize = 1 << dataConfiguration.bitsInMemory();
 
-            for (T presetValue : presetValues) {
+            for (int i = 0; i < presetValues.length; i++) {
                 if (this.data.palette.getSize() >= maxSize) {
                     java.util.Set<T> allValues = new java.util.HashSet<>(values);
+                    int duplicates = values.size() - allValues.size();
                     allValues.addAll(Arrays.asList(presetValues));
-                    int newBits = net.minecraft.util.Mth.ceillog2(allValues.size());
+                    int newBits = net.minecraft.util.Mth.ceillog2(allValues.size() + duplicates);
 
                     if (newBits > dataConfiguration.bitsInMemory()) {
                         this.onResize(newBits, null);
+                    } else {
+                        for (int j = i; j < presetValues.length; j++) {
+                            this.data.palette.idFor(presetValues[j], this);
+                        }
                     }
 
                     break;
                 }
 
-                this.data.palette.idFor(presetValue, this);
+                this.data.palette.idFor(presetValues[i], this);
             }
         }
         // Paper end - Anti-Xray
@@ -139,7 +126,6 @@ public class PalettedContainer<T> implements PaletteResize<T>, PalettedContainer
         this.presetValues = presetValues; // Paper - Anti-Xray - Add preset values
         this.strategy = source.strategy;
         this.data = source.data.copy();
-        this.updateData(this.data); // Paper - optimise palette reads
     }
 
     @Deprecated @io.papermc.paper.annotation.DoNotUse // Paper - Anti-Xray
@@ -153,7 +139,6 @@ public class PalettedContainer<T> implements PaletteResize<T>, PalettedContainer
         this.strategy = strategy;
         this.data = this.createOrReuseData(null, 0);
         this.data.palette.idFor(initialValue, this);
-        this.updateData(this.data); // Paper - optimise palette reads
     }
 
     private PalettedContainer.Data<T> createOrReuseData(final PalettedContainer.@Nullable Data<T> oldData, final int targetBits) {
@@ -195,7 +180,6 @@ public class PalettedContainer<T> implements PaletteResize<T>, PalettedContainer
         PalettedContainer.Data<T> newData = this.createOrReuseData(oldData, bits);
         newData.copyFrom(oldData.palette, oldData.storage);
         this.data = newData;
-        this.updateData(this.data); // Paper - optimise palette reads
         // Paper start - Anti-Xray
         this.addPresetValues();
         return lastAddedValue == null ? -1 : newData.palette.idFor(lastAddedValue, PaletteResize.noResizeExpected());
@@ -222,7 +206,7 @@ public class PalettedContainer<T> implements PaletteResize<T>, PalettedContainer
         final int paletteIdx = this.data.palette.idFor(value, this);
         final PalettedContainer.Data<T> data = this.data;
         final int prev = data.storage.getAndSet(index, paletteIdx);
-        return this.readPalette(data, prev);
+        return readPalette(data, prev);
         // Paper end - optimise palette reads
     }
 
@@ -236,7 +220,7 @@ public class PalettedContainer<T> implements PaletteResize<T>, PalettedContainer
         }
     }
 
-    private void set(final int index, final T value) {
+    public void set(final int index, final T value) { // Paper - optimise chunk generation - public
         int id = this.data.palette.idFor(value, this);
         this.data.storage.set(index, id);
     }
@@ -249,7 +233,7 @@ public class PalettedContainer<T> implements PaletteResize<T>, PalettedContainer
     public T get(final int index) { // Paper - public
         // Paper start - optimise palette reads
         final PalettedContainer.Data<T> data = this.data;
-        return this.readPalette(data, data.storage.get(index));
+        return readPalette(data, data.storage.get(index));
         // Paper end - optimise palette reads
     }
 
@@ -270,7 +254,6 @@ public class PalettedContainer<T> implements PaletteResize<T>, PalettedContainer
             newData.palette.read(buffer, this.strategy.globalMap());
             buffer.readFixedSizeLongArray(newData.storage.getRaw());
             this.data = newData;
-            this.updateData(this.data); // Paper - optimise palette reads
             this.addPresetValues(); // Paper - Anti-Xray - Add preset values (inefficient, but this isn't used by the server)
         } finally {
             this.release();
@@ -344,30 +327,104 @@ public class PalettedContainer<T> implements PaletteResize<T>, PalettedContainer
         return DataResult.success(new PalettedContainer<>(strategy, storedConfiguration, storage, palette, paletteEntries, defaultValue, presetValues)); // Paper - Anti-Xray - Add preset values
     }
 
+    // Paper start - optimise PalettedContainer packing
+    private static final ThreadLocal<ca.spottedleaf.moonrise.patches.bitstorage.PaletteReadoutCache> READOUT_CACHE = ThreadLocal.withInitial(() -> {
+        return new ca.spottedleaf.moonrise.patches.bitstorage.PaletteReadoutCache();
+    });
+    private static final boolean DEBUG_PACKING = false;
+    private static <T> void validate(List<T> palette, long[] data, int bits,
+                                     BitStorage againstStorage, Palette<T> againstPalette) {
+        BitStorage storage = data == null ? new ZeroBitStorage(againstStorage.getSize()) :
+            new SimpleBitStorage(bits, againstStorage.getSize(), data);
+
+        for (int i = 0; i < storage.getSize(); ++i) {
+            T expect = againstPalette.valueFor(againstStorage.get(i));
+            T got = palette.get(storage.get(i));
+
+            if (expect != got) {
+                throw new IllegalStateException();
+            }
+        }
+    }
+    // Paper end - optimise PalettedContainer packing
+
     @Override
     public synchronized PalettedContainerRO.PackedData<T> pack(final Strategy<T> strategy) { // Paper - synchronize
+        // Paper start - optimise PalettedContainer packing
         this.acquire();
 
         try {
-            BitStorage currentStorage = this.data.storage;
-            Palette<T> currentPalette = this.data.palette;
-            HashMapPalette<T> newPalette = new HashMapPalette<>(currentStorage.getBits());
-            int entryCount = strategy.entryCount();
-            int[] newContents = reencodeContents(currentStorage, currentPalette, newPalette);
-            Configuration storedConfiguration = strategy.getConfigurationForPaletteSize(newPalette.getSize());
-            int bitsOnDisc = storedConfiguration.bitsInStorage();
-            Optional<LongStream> values;
-            if (bitsOnDisc != 0) {
-                SimpleBitStorage storage = new SimpleBitStorage(bitsOnDisc, entryCount, newContents);
-                values = Optional.of(Arrays.stream(storage.getRaw()));
+            final PalettedContainer.Data<T> data = this.data;
+
+            final BitStorage storage = data.storage();
+            final Palette<T> palette = data.palette();
+
+            final ca.spottedleaf.moonrise.patches.bitstorage.PaletteReadoutCache readoutCache = READOUT_CACHE.get();
+
+            final boolean zero = !readoutCache.readout(storage, palette);
+
+            final int newPaletteSize = zero ? 1 : readoutCache.newPaletteCount;
+            final List<T> newPalette = new java.util.ArrayList<>(newPaletteSize);
+            final long[] dataArray;
+            final Configuration configuration = strategy.getConfigurationForPaletteSize(newPaletteSize);
+            final int bitsToUse = configuration.bitsInStorage();
+            if (zero) {
+                newPalette.add(palette.valueFor(0));
+                if (bitsToUse == 0) {
+                    dataArray = null;
+                } else {
+                    dataArray = new SimpleBitStorage(bitsToUse, storage.getSize()).getRaw();
+                }
             } else {
-                values = Optional.empty();
+                if (bitsToUse != 0 && newPaletteSize == palette.getSize() && bitsToUse == storage.getBits()) {
+                    // palette and bits are identical, so we can just use the old data
+
+                    final List<T> oldPalette = new java.util.ArrayList<>(newPaletteSize);
+                    for (int i = 0; i < newPaletteSize; ++i) {
+                        oldPalette.add(palette.valueFor(i));
+                    }
+
+                    // avoid holding references to palette entries
+                    Arrays.fill(readoutCache.newPalette, 0, newPaletteSize, null);
+
+                    // we need to use the copy cache here, as some bad mods may write to the container off-thread which
+                    // may leave the palette desynced
+
+                    final long[] cpy = Arrays.copyOf(readoutCache.copyCache, storage.getRaw().length);
+
+                    if (DEBUG_PACKING) {
+                        validate(oldPalette, cpy, bitsToUse, storage, palette);
+                    }
+
+                    return new PalettedContainerRO.PackedData<>(oldPalette, Optional.of(Arrays.stream(cpy)), bitsToUse);
+                } else {
+                    final Object[] newPaletteRaw = readoutCache.newPalette;
+                    java.util.Objects.checkFromToIndex(0, readoutCache.newPaletteCount, newPaletteRaw.length);
+                    for (int i = 0, len = readoutCache.newPaletteCount; i < len; ++i) {
+                        final T entry = (T)newPaletteRaw[i];
+                        // avoid holding references to palette entries
+                        newPaletteRaw[i] = null;
+                        newPalette.add(entry);
+                    }
+
+                    if (bitsToUse == 0) {
+                        dataArray = null;
+                    } else {
+                        dataArray = readoutCache.repack(bitsToUse, storage.getSize()).getRaw();
+                    }
+                }
             }
 
-            return new PalettedContainerRO.PackedData<>(newPalette.getEntries(), values, bitsOnDisc);
+            if (DEBUG_PACKING) {
+                validate(newPalette, dataArray, bitsToUse, storage, palette);
+            }
+
+            // why does this trash use streams...?
+            return new PalettedContainerRO.PackedData<>(newPalette, dataArray == null ? Optional.empty() : Optional.of(Arrays.stream(dataArray)), bitsToUse);
         } finally {
             this.release();
         }
+        // Paper end - optimise PalettedContainer packing
     }
 
     private static <T> int[] reencodeContents(final BitStorage storage, final Palette<T> oldPalette, final Palette<T> newPalette) {
@@ -438,50 +495,26 @@ public class PalettedContainer<T> implements PaletteResize<T>, PalettedContainer
         void accept(final T entry, final int count);
     }
 
-    // Paper start - optimise palette reads
-    public static final class Data<T> implements ca.spottedleaf.moonrise.patches.fast_palette.FastPaletteData<T> {
-
-        private final Configuration configuration;
-        private final BitStorage storage;
-        private final Palette<T> palette;
-
-        private T[] moonrise$palette;
-
-        public Data(final Configuration configuration, final BitStorage storage, final Palette<T> palette) {
-            this.configuration = configuration;
-            this.storage = storage;
-            this.palette = palette;
-        }
-
-        public Configuration configuration() {
-            return this.configuration;
-        }
-
-        public BitStorage storage() {
-            return this.storage;
-        }
-
-        public Palette<T> palette() {
-            return this.palette;
-        }
-
-        @Override
-        public final T[] moonrise$getPalette() {
-            return this.moonrise$palette;
-        }
-
-        @Override
-        public final void moonrise$setPalette(final T[] palette) {
-            this.moonrise$palette = palette;
-        }
-        // Paper end - optimise palette reads
-
+    public record Data<T>(Configuration configuration, BitStorage storage, Palette<T> palette) { // Paper - public
         public void copyFrom(final Palette<T> oldPalette, final BitStorage oldStorage) {
             PaletteResize<T> dummyResizer = PaletteResize.noResizeExpected();
+            if (oldPalette.getSize() == 1) {
+                T value = oldPalette.valueFor(0);
+                this.storage.fill(this.palette.idFor(value, dummyResizer));
+            } else {
+                int lastOldId = -1;
+                int newId = -1;
 
-            for (int i = 0; i < oldStorage.getSize(); i++) {
-                T value = oldPalette.valueFor(oldStorage.get(i));
-                this.storage.set(i, this.palette.idFor(value, dummyResizer));
+                for (int i = 0; i < oldStorage.getSize(); i++) {
+                    int oldId = oldStorage.get(i);
+                    if (oldId != lastOldId) {
+                        T value = oldPalette.valueFor(oldId);
+                        newId = this.palette.idFor(value, dummyResizer);
+                        lastOldId = oldId;
+                    }
+
+                    this.storage.set(i, newId);
+                }
             }
         }
 

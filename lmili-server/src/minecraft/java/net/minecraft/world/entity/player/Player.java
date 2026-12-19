@@ -6,6 +6,7 @@ import com.google.common.collect.Lists;
 import com.google.common.math.IntMath;
 import com.mojang.authlib.GameProfile;
 import com.mojang.datafixers.util.Either;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
@@ -27,7 +28,6 @@ import net.minecraft.network.syncher.EntityDataAccessor;
 import net.minecraft.network.syncher.EntityDataSerializers;
 import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.resources.Identifier;
-import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.dialog.Dialog;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -53,7 +53,7 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.ItemStackWithSlot;
 import net.minecraft.world.MenuProvider;
-import net.minecraft.world.attribute.EnvironmentAttributes;
+import net.minecraft.world.attribute.BedRule;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffectUtil;
@@ -69,6 +69,7 @@ import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.HumanoidArm;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.MoveSimulationType;
 import net.minecraft.world.entity.MoverType;
 import net.minecraft.world.entity.Pose;
 import net.minecraft.world.entity.SlotAccess;
@@ -79,8 +80,6 @@ import net.minecraft.world.entity.animal.nautilus.AbstractNautilus;
 import net.minecraft.world.entity.animal.parrot.Parrot;
 import net.minecraft.world.entity.boss.enderdragon.EnderDragonPart;
 import net.minecraft.world.entity.decoration.ArmorStand;
-import net.minecraft.world.entity.item.ItemEntity;
-import net.minecraft.world.entity.monster.warden.WardenSpawnTracker;
 import net.minecraft.world.entity.projectile.FishingHook;
 import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.entity.projectile.ProjectileDeflection;
@@ -97,7 +96,6 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.item.ProjectileWeaponItem;
 import net.minecraft.world.item.component.BlocksAttacks;
 import net.minecraft.world.item.component.ResolvableProfile;
-import net.minecraft.world.item.crafting.Recipe;
 import net.minecraft.world.item.crafting.RecipeHolder;
 import net.minecraft.world.item.enchantment.EnchantmentEffectComponents;
 import net.minecraft.world.item.enchantment.EnchantmentHelper;
@@ -105,10 +103,12 @@ import net.minecraft.world.item.equipment.Equippable;
 import net.minecraft.world.item.trading.MerchantOffers;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.AbstractBedBlock;
 import net.minecraft.world.level.block.entity.CommandBlockEntity;
 import net.minecraft.world.level.block.entity.ContainerOpenersCounter;
 import net.minecraft.world.level.block.entity.JigsawBlockEntity;
 import net.minecraft.world.level.block.entity.SignBlockEntity;
+import net.minecraft.world.level.block.entity.SignTextSlot;
 import net.minecraft.world.level.block.entity.StructureBlockEntity;
 import net.minecraft.world.level.block.entity.TestBlockEntity;
 import net.minecraft.world.level.block.entity.TestInstanceBlockEntity;
@@ -121,7 +121,6 @@ import net.minecraft.world.level.storage.ValueOutput;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.scores.PlayerTeam;
-import net.minecraft.world.scores.Team;
 import org.jspecify.annotations.Nullable;
 
 public abstract class Player extends Avatar implements ContainerUser {
@@ -151,6 +150,11 @@ public abstract class Player extends Avatar implements ContainerUser {
     public static final float CREATIVE_ENTITY_INTERACTION_RANGE_MODIFIER_VALUE = 2.0F;
     private final Inventory inventory;
     protected PlayerEnderChestContainer enderChestInventory = new PlayerEnderChestContainer(this); // CraftBukkit - add "this" to constructor
+    // Paper start - Rework map holder tracking
+    // maps this player is subscribed to (a holder of), and the subset of those in their inventory or equipment
+    public final java.util.Set<net.minecraft.world.level.saveddata.maps.MapItemSavedData> subscribedMaps = new it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet<>();
+    public final java.util.Set<net.minecraft.world.level.saveddata.maps.MapItemSavedData> inventoryMaps = new it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet<>();
+    // Paper end - Rework map holder tracking
     public final InventoryMenu inventoryMenu;
     public AbstractContainerMenu containerMenu;
     protected FoodData foodData = new FoodData();
@@ -170,6 +174,7 @@ public abstract class Player extends Avatar implements ContainerUser {
     private ItemStack lastItemInMainHand = ItemStack.EMPTY;
     private final ItemCooldowns cooldowns = this.createItemCooldowns();
     private Optional<GlobalPos> lastDeathLocation = Optional.empty();
+    protected final List<Identifier> postEffects = new ArrayList<>();
     public fun.bm.mili.lmili.functions.bars.TickableStatusBarList statusBarList = new fun.bm.mili.lmili.functions.bars.TickableStatusBarList(this); // Lmili status bars
     public @Nullable FishingHook fishing;
     public float hurtDir;
@@ -267,7 +272,8 @@ public abstract class Player extends Avatar implements ContainerUser {
             }
 
             if (!this.level().isClientSide()
-                && !this.level().environmentAttributes().getValue(EnvironmentAttributes.BED_RULE, this.position()).canSleep(this.level())) {
+                && this.getInBlockState().getBlock() instanceof AbstractBedBlock abstractBedBlock
+                && !abstractBedBlock.getBedRule(this.level(), this.blockPosition()).canSleep(this.level())) {
                 this.stopSleepInBed(false, true);
             }
         } else if (this.sleepCounter > 0) {
@@ -431,7 +437,7 @@ public abstract class Player extends Avatar implements ContainerUser {
     }
 
     @Override
-    public void handleEntityEvent(final byte id) {
+    public void handleEntityEvent(final @EntityEvent.Value byte id) {
         if (id == EntityEvent.USE_ITEM_COMPLETE) {
             this.completeUsingItem();
         } else if (id == EntityEvent.FULL_DEBUG_INFO) {
@@ -491,7 +497,7 @@ public abstract class Player extends Avatar implements ContainerUser {
         }
 
         super.aiStep();
-        this.updateSwingTime();
+        this.checkInventoryMaps(); // Paper - Rework map holder tracking - inventory and equipment have been ticked, maps that were not ticked have left the inventory
         this.yHeadRot = this.getYRot();
         this.setSpeed((float)this.getAttributeValue(Attributes.MOVEMENT_SPEED));
         if (this.getHealth() > 0.0F && !this.isSpectator()) {
@@ -520,6 +526,38 @@ public abstract class Player extends Avatar implements ContainerUser {
 
         this.handleShoulderEntities();
     }
+
+    // Paper start - Rework map holder tracking
+    private void checkInventoryMaps() {
+        // checkStillInInventory must not modify inventoryMaps, this iterator does not detect concurrent modification
+        for (final java.util.Iterator<net.minecraft.world.level.saveddata.maps.MapItemSavedData> iterator = this.inventoryMaps.iterator(); iterator.hasNext();) {
+            if (!iterator.next().checkStillInInventory(this)) {
+                iterator.remove();
+            }
+        }
+    }
+
+    // For players whose tick is skipped (spectators touching unloaded chunks): keeps their markers and holders up to date
+    // without a full inventory tick, which would also update held maps from the world
+    public void tickInventoryMapsWithoutInventoryTick() {
+        if (this.inventoryMaps.isEmpty()) {
+            return;
+        }
+        for (int i = 0; i < this.inventory.getContainerSize(); i++) {
+            this.tickInventoryMap(this.inventory.getItem(i));
+        }
+        this.checkInventoryMaps();
+    }
+
+    private void tickInventoryMap(final ItemStack itemStack) {
+        if (itemStack.getItem() instanceof net.minecraft.world.item.MapItem) {
+            final net.minecraft.world.level.saveddata.maps.MapItemSavedData data = net.minecraft.world.item.MapItem.getSavedData(itemStack, this.level());
+            if (data != null) {
+                data.tickCarriedBy(this, itemStack);
+            }
+        }
+    }
+    // Paper end - Rework map holder tracking
 
     protected void tickRegeneration() {
     }
@@ -619,10 +657,6 @@ public abstract class Player extends Avatar implements ContainerUser {
     public void handleCreativeModeItemDrop(final ItemStack stack) {
     }
 
-    public @Nullable ItemEntity drop(final ItemStack itemStack, final boolean thrownFromHand) {
-        return this.drop(itemStack, false, thrownFromHand);
-    }
-
     public float getDestroySpeed(final BlockState state) {
         float speed = this.inventory.getSelectedItem().getDestroySpeed(state);
         if (speed > 1.0F) {
@@ -634,12 +668,8 @@ public abstract class Player extends Avatar implements ContainerUser {
         }
 
         if (this.hasEffect(MobEffects.MINING_FATIGUE)) {
-            float scale = switch (this.getEffect(MobEffects.MINING_FATIGUE).getAmplifier()) {
-                case 0 -> 0.3F;
-                case 1 -> 0.09F;
-                case 2 -> 0.0027F;
-                default -> 8.1E-4F;
-            };
+            int amplifier = this.getEffect(MobEffects.MINING_FATIGUE).getAmplifier();
+            float scale = (float)Math.pow(0.3, amplifier + 1);
             speed *= scale;
         }
 
@@ -758,8 +788,10 @@ public abstract class Player extends Avatar implements ContainerUser {
     }
 
     @Override
-    protected void blockUsingItem(final ServerLevel level, final LivingEntity attacker, final DamageSource source, final float damage) {
-        super.blockUsingItem(level, attacker, source, damage);
+    protected void blockUsingItem(
+        final ServerLevel level, final LivingEntity attacker, final DamageSource source, final float damage, final boolean fullyBlocked
+    ) {
+        super.blockUsingItem(level, attacker, source, damage, fullyBlocked);
         ItemStack itemBlockingWith = this.getItemBlockingWith();
         BlocksAttacks blocksAttacks = itemBlockingWith != null ? itemBlockingWith.get(DataComponents.BLOCKS_ATTACKS) : null;
         float secondsToDisableBlocking = attacker.getSecondsToDisableBlocking();
@@ -774,7 +806,12 @@ public abstract class Player extends Avatar implements ContainerUser {
     }
 
     public boolean canHarmPlayer(final Player target) {
-        // CraftBukkit start - Change to check OTHER player's scoreboard team according to API
+        return this.doTeamsAllowDamage(target);
+    }
+
+    // CraftBukkit start - Change to check OTHER player's scoreboard team according to API
+    @Override
+    public boolean doTeamsAllowDamage(final Entity target) {
         // To summarize this method's logic, it's "Can parameter hurt this"
         org.bukkit.scoreboard.Team team;
         if (target instanceof ServerPlayer) {
@@ -796,8 +833,8 @@ public abstract class Player extends Avatar implements ContainerUser {
             return !team.hasPlayer(((ServerPlayer) this).getBukkitEntity());
         }
         return !team.hasPlayer(this.level().getCraftServer().getOfflinePlayer(this.getScoreboardName()));
-        // CraftBukkit end
     }
+    // CraftBukkit end
 
     @Override
     protected void hurtArmor(final DamageSource damageSource, final float damage) {
@@ -845,7 +882,7 @@ public abstract class Player extends Avatar implements ContainerUser {
         return false;
     }
 
-    public void openTextEdit(final SignBlockEntity sign, final boolean isFrontText) {
+    public void openTextEdit(final SignBlockEntity sign, final SignTextSlot slot) {
     }
 
     public void openMinecartCommandBlock(final MinecartCommandBlock commandBlock) {
@@ -1107,7 +1144,7 @@ public abstract class Player extends Avatar implements ContainerUser {
         if (entity.is(EntityTypeTags.REDIRECTABLE_PROJECTILE)
             && entity instanceof Projectile projectile
             && callEvent.getAsBoolean() // Paper - damage events
-            && projectile.deflect(ProjectileDeflection.AIM_DEFLECT, this, EntityReference.of(this), true)) {
+            && projectile.deflect(ProjectileDeflection.AIM_DEFLECT, this, EntityReference.of(this), true, 1.0)) {
             this.makeSound(SoundEvents.PLAYER_ATTACK_NODAMAGE); // Paper - Use makeSound to avoid duplicating client-side sound for source player
             return true;
         } else {
@@ -1115,7 +1152,7 @@ public abstract class Player extends Avatar implements ContainerUser {
         }
     }
 
-    private boolean canCriticalAttack(final Entity entity) {
+    public boolean canCriticalAttack(final Entity entity) {
         return this.fallDistance > 0.0
             && !this.onGround()
             && !this.onClimbable()
@@ -1230,7 +1267,7 @@ public abstract class Player extends Avatar implements ContainerUser {
             // Paper end - Configurable sprint interruption on attack
         }
 
-        if (entity instanceof ServerPlayer serverPlayer && entity.hurtMarked) {
+        if (entity instanceof ServerPlayer serverPlayer && entity.syncVelocity) {
             // CraftBukkit start - Add Velocity Event
             boolean cancelled = false;
             org.bukkit.entity.Player player = (org.bukkit.entity.Player) entity.getBukkitEntity();
@@ -1247,7 +1284,7 @@ public abstract class Player extends Avatar implements ContainerUser {
 
             if (!cancelled) {
             serverPlayer.connection.send(new ClientboundSetEntityMotionPacket(entity));
-            entity.hurtMarked = false;
+            entity.syncVelocity = false;
             entity.setDeltaMovement(oldMovement);
             }
             // CraftBukkit end
@@ -1350,7 +1387,7 @@ public abstract class Player extends Avatar implements ContainerUser {
         }
 
         boolean dismounted = false;
-        if (dismounts && target.isPassenger()) {
+        if (dismounts && target.isPassenger() && !target.is(EntityTypeTags.CANNOT_BE_DISMOUNTED_BY_ITEM_USAGE)) {
             dismounted = true;
             target.stopRiding();
         }
@@ -1402,8 +1439,8 @@ public abstract class Player extends Avatar implements ContainerUser {
     }
 
     @Override
-    public boolean canSimulateMovement() {
-        return !this.level().isClientSide() || this.isLocalPlayer();
+    public MoveSimulationType getMoveSimulationType() {
+        return MoveSimulationType.AUTHORITATIVE_SIDE_AND_SERVER;
     }
 
     @Override
@@ -1447,14 +1484,21 @@ public abstract class Player extends Avatar implements ContainerUser {
         return true;
     }
 
-    public Either<Player.BedSleepingProblem, Unit> startSleepInBed(final BlockPos pos) {
+    public Either<Player.BedSleepingProblem, Unit> startSleepInBed(
+        final AbstractBedBlock bedBlock, final BlockState bedBlockState, final BedRule rule, final BlockPos pos
+    ) {
         // CraftBukkit start
-        return this.startSleepInBed(pos, false);
+        return this.startSleepInBed(bedBlock, bedBlockState, rule, pos, false);
     }
 
-    public Either<Player.BedSleepingProblem, Unit> startSleepInBed(final BlockPos pos, final boolean force) {
+    public Either<Player.BedSleepingProblem, Unit> startSleepInBed(
+        final AbstractBedBlock bedBlock, final BlockState bedBlockState, final BedRule rule, final BlockPos pos, final boolean force // Paper - add force
+    ) {
         // CraftBukkit end
-        this.startSleeping(pos);
+        if (!this.startSleeping(pos)) {
+            return Either.left(Player.BedSleepingProblem.OTHER_PROBLEM);
+        }
+
         this.sleepCounter = 0;
         return Either.right(Unit.INSTANCE);
     }
@@ -1510,13 +1554,6 @@ public abstract class Player extends Avatar implements ContainerUser {
     }
 
     public void triggerRecipeCrafted(final RecipeHolder<?> recipe, final List<ItemStack> itemStacks) {
-    }
-
-    public void awardRecipesByKey(final List<ResourceKey<Recipe<?>>> recipeIds) {
-    }
-
-    public int resetRecipes(final Collection<RecipeHolder<?>> recipe) {
-        return 0;
     }
 
     @Override
@@ -1582,7 +1619,7 @@ public abstract class Player extends Avatar implements ContainerUser {
     }
 
     public boolean tryToStartFallFlying() {
-        if (!this.isFallFlying() && this.canGlide() && !this.isInWater()) {
+        if (!this.isFallFlying() && this.canGlide() && !this.isInLiquid()) {
             this.startFallFlying();
             return true;
         } else {
@@ -1740,10 +1777,6 @@ public abstract class Player extends Avatar implements ContainerUser {
 
     protected boolean hasEnoughFoodToDoExhaustiveManoeuvres() {
         return this.getFoodData().hasEnoughFood() || this.getAbilities().mayfly;
-    }
-
-    public Optional<WardenSpawnTracker> getWardenSpawnTracker() {
-        return Optional.empty();
     }
 
     public FoodData getFoodData() {
@@ -2057,8 +2090,8 @@ public abstract class Player extends Avatar implements ContainerUser {
         if (!(this instanceof final ServerPlayer serverPlayer)) return true;
         final boolean notCancelled = new com.destroystokyo.paper.event.player.PlayerReadyArrowEvent(
             serverPlayer.getBukkitEntity(),
-            org.bukkit.craftbukkit.inventory.CraftItemStack.asCraftMirror(bow),
-            org.bukkit.craftbukkit.inventory.CraftItemStack.asCraftMirror(itemstack)
+            org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitMirror(bow),
+            org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitMirror(itemstack)
         ).callEvent();
         if (!notCancelled) cancelled.setValue(true);
         return notCancelled;

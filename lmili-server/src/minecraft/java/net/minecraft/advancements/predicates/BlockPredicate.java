@@ -1,6 +1,7 @@
 package net.minecraft.advancements.predicates;
 
 import com.mojang.serialization.Codec;
+import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import java.util.Arrays;
 import java.util.Collection;
@@ -8,8 +9,8 @@ import java.util.Optional;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderGetter;
 import net.minecraft.core.HolderSet;
-import net.minecraft.core.RegistryCodecs;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.core.registries.codec.RegistryCodecs;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.ByteBufCodecs;
@@ -26,15 +27,16 @@ import org.jspecify.annotations.Nullable;
 public record BlockPredicate(
     Optional<HolderSet<Block>> blocks, Optional<StatePropertiesPredicate> properties, Optional<NbtPredicate> nbt, DataComponentMatchers components
 ) {
-    public static final Codec<BlockPredicate> CODEC = RecordCodecBuilder.create(
+    public static final MapCodec<BlockPredicate> MAP_CODEC = RecordCodecBuilder.mapCodec(
         i -> i.group(
-                RegistryCodecs.homogeneousList(Registries.BLOCK).optionalFieldOf("blocks").forGetter(BlockPredicate::blocks),
+                RegistryCodecs.holderSet(Registries.BLOCK).optionalFieldOf("blocks").forGetter(BlockPredicate::blocks),
                 StatePropertiesPredicate.CODEC.optionalFieldOf("state").forGetter(BlockPredicate::properties),
                 NbtPredicate.CODEC.optionalFieldOf("nbt").forGetter(BlockPredicate::nbt),
                 DataComponentMatchers.CODEC.forGetter(BlockPredicate::components)
             )
             .apply(i, BlockPredicate::new)
     );
+    public static final Codec<BlockPredicate> CODEC = MAP_CODEC.codec();
     public static final StreamCodec<RegistryFriendlyByteBuf, BlockPredicate> STREAM_CODEC = StreamCodec.composite(
         ByteBufCodecs.optional(ByteBufCodecs.holderSet(Registries.BLOCK)),
         BlockPredicate::blocks,
@@ -56,13 +58,9 @@ public record BlockPredicate(
             return false;
         }
 
-        if (this.nbt.isPresent() || !this.components.isEmpty()) {
+        if (this.willMatchBlockEntity()) {
             BlockEntity blockEntity = level.getBlockEntity(pos);
-            if (this.nbt.isPresent() && !matchesBlockEntity(level, blockEntity, this.nbt.get())) {
-                return false;
-            }
-
-            if (!this.components.isEmpty() && !matchesComponents(blockEntity, this.components)) {
+            if (!this.matchesBlockEntity(level, blockEntity)) {
                 return false;
             }
         }
@@ -70,16 +68,25 @@ public record BlockPredicate(
         return true;
     }
 
-    public boolean matches(final BlockInWorld blockInWorld) {
-        return this.matchesState(blockInWorld.getState())
-            && (!this.nbt.isPresent() || matchesBlockEntity(blockInWorld.getLevel(), blockInWorld.getEntity(), this.nbt.get()));
+    public boolean willMatchBlockEntity() {
+        return this.nbt.isPresent() || !this.components.isEmpty();
     }
 
-    private boolean matchesState(final BlockState state) {
+    public boolean matches(final BlockInWorld blockInWorld) {
+        return this.matchesState(blockInWorld.getState())
+            && (!this.nbt.isPresent() || matchesBlockEntityData(blockInWorld.getLevel(), blockInWorld.getEntity(), this.nbt.get()));
+    }
+
+    public boolean matchesState(final BlockState state) {
         return (!this.blocks.isPresent() || state.is(this.blocks.get())) && (!this.properties.isPresent() || this.properties.get().matches(state));
     }
 
-    private static boolean matchesBlockEntity(final LevelReader level, final @Nullable BlockEntity entity, final NbtPredicate nbt) {
+    public boolean matchesBlockEntity(final LevelReader level, final @Nullable BlockEntity blockEntity) {
+        return (!this.nbt.isPresent() || matchesBlockEntityData(level, blockEntity, this.nbt.get()))
+            && (this.components.isEmpty() || matchesComponents(blockEntity, this.components));
+    }
+
+    private static boolean matchesBlockEntityData(final LevelReader level, final @Nullable BlockEntity entity, final NbtPredicate nbt) {
         return entity != null && nbt.matches(entity.saveWithFullMetadata(level.registryAccess()));
     }
 

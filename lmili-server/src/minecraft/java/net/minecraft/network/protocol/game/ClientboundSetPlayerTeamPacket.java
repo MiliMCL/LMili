@@ -1,9 +1,9 @@
 package net.minecraft.network.protocol.game;
 
-import com.google.common.collect.ImmutableList;
+import io.netty.buffer.ByteBuf;
 import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
-import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.ComponentSerialization;
@@ -17,6 +17,7 @@ import net.minecraft.world.scores.TeamColor;
 import org.jspecify.annotations.Nullable;
 
 public class ClientboundSetPlayerTeamPacket implements Packet<ClientGamePacketListener> {
+    private static final StreamCodec<ByteBuf, List<String>> PLAYER_LIST_STREAM_CODEC = ByteBufCodecs.STRING_UTF8.apply(ByteBufCodecs.list());
     public static final StreamCodec<RegistryFriendlyByteBuf, ClientboundSetPlayerTeamPacket> STREAM_CODEC = Packet.codec(
         ClientboundSetPlayerTeamPacket::write, ClientboundSetPlayerTeamPacket::new
     );
@@ -27,7 +28,7 @@ public class ClientboundSetPlayerTeamPacket implements Packet<ClientGamePacketLi
     private static final int METHOD_LEAVE = 4;
     private final int method;
     private final String name;
-    private final Collection<String> players;
+    private final List<String> players;
     private final Optional<ClientboundSetPlayerTeamPacket.Parameters> parameters;
 
     private ClientboundSetPlayerTeamPacket(
@@ -36,7 +37,7 @@ public class ClientboundSetPlayerTeamPacket implements Packet<ClientGamePacketLi
         this.name = name;
         this.method = method;
         this.parameters = parameters;
-        this.players = ImmutableList.copyOf(players);
+        this.players = List.copyOf(players);
     }
 
     public static ClientboundSetPlayerTeamPacket createAddOrModifyPacket(final PlayerTeam team, final boolean createNew) {
@@ -44,19 +45,19 @@ public class ClientboundSetPlayerTeamPacket implements Packet<ClientGamePacketLi
             team.getName(),
             createNew ? METHOD_ADD : METHOD_CHANGE,
             Optional.of(new ClientboundSetPlayerTeamPacket.Parameters(team)),
-            createNew ? team.getPlayers() : ImmutableList.of()
+            createNew ? team.getPlayers() : List.of()
         );
     }
 
     public static ClientboundSetPlayerTeamPacket createRemovePacket(final PlayerTeam team) {
-        return new ClientboundSetPlayerTeamPacket(team.getName(), METHOD_REMOVE, Optional.empty(), ImmutableList.of());
+        return new ClientboundSetPlayerTeamPacket(team.getName(), METHOD_REMOVE, Optional.empty(), List.of());
     }
 
     public static ClientboundSetPlayerTeamPacket createPlayerPacket(
         final PlayerTeam team, final String player, final ClientboundSetPlayerTeamPacket.Action action
     ) {
         return new ClientboundSetPlayerTeamPacket(
-            team.getName(), action == ClientboundSetPlayerTeamPacket.Action.ADD ? METHOD_JOIN : METHOD_LEAVE, Optional.empty(), ImmutableList.of(player)
+            team.getName(), action == ClientboundSetPlayerTeamPacket.Action.ADD ? METHOD_JOIN : METHOD_LEAVE, Optional.empty(), List.of(player)
         );
     }
 
@@ -76,9 +77,9 @@ public class ClientboundSetPlayerTeamPacket implements Packet<ClientGamePacketLi
         }
 
         if (shouldHavePlayerList(this.method)) {
-            this.players = input.readList(FriendlyByteBuf::readUtf);
+            this.players = PLAYER_LIST_STREAM_CODEC.decode(input);
         } else {
-            this.players = ImmutableList.of();
+            this.players = List.of();
         }
     }
 
@@ -91,7 +92,7 @@ public class ClientboundSetPlayerTeamPacket implements Packet<ClientGamePacketLi
         }
 
         if (shouldHavePlayerList(this.method)) {
-            output.writeCollection(this.players, FriendlyByteBuf::writeUtf);
+            PLAYER_LIST_STREAM_CODEC.encode(output, this.players);
         }
     }
 

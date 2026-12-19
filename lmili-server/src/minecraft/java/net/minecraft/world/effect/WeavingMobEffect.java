@@ -11,7 +11,6 @@ import net.minecraft.util.RandomSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
-import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.LevelEvent;
 import net.minecraft.world.level.gamerules.GameRules;
@@ -49,7 +48,7 @@ class WeavingMobEffect extends MobEffect {
 
         for (BlockPos blockPos : positionsToTransform) {
             if (!org.bukkit.craftbukkit.event.CraftEventFactory.callEntityChangeBlockEvent(entity, blockPos, Blocks.COBWEB.defaultBlockState())) continue; // Paper - Fire EntityChangeBlockEvent in more places
-            level.setBlock(blockPos, Blocks.COBWEB.defaultBlockState(), Block.UPDATE_ALL);
+            level.setBlockAndUpdate(blockPos, Blocks.COBWEB.defaultBlockState());
             level.levelEvent(LevelEvent.ANIMATION_SPAWN_COBWEB, blockPos, 0);
         }
     }

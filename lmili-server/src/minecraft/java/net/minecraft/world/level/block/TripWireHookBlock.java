@@ -1,7 +1,6 @@
 package net.minecraft.world.level.block;
 
 import com.google.common.base.MoreObjects;
-import com.mojang.serialization.MapCodec;
 import java.util.Map;
 import java.util.Optional;
 import net.minecraft.core.BlockPos;
@@ -33,7 +32,6 @@ import net.minecraft.world.phys.shapes.VoxelShape;
 import org.jspecify.annotations.Nullable;
 
 public class TripWireHookBlock extends Block {
-    public static final MapCodec<TripWireHookBlock> CODEC = simpleCodec(TripWireHookBlock::new);
     public static final EnumProperty<Direction> FACING = HorizontalDirectionalBlock.FACING;
     public static final BooleanProperty POWERED = BlockStateProperties.POWERED;
     public static final BooleanProperty ATTACHED = BlockStateProperties.ATTACHED;
@@ -41,11 +39,6 @@ public class TripWireHookBlock extends Block {
     protected static final int WIRE_DIST_MAX = 42;
     private static final int RECHECK_PERIOD = 10;
     private static final Map<Direction, VoxelShape> SHAPES = Shapes.rotateHorizontal(Block.boxZ(6.0, 0.0, 10.0, 10.0, 16.0));
-
-    @Override
-    public MapCodec<TripWireHookBlock> codec() {
-        return CODEC;
-    }
 
     public TripWireHookBlock(final BlockBehaviour.Properties properties) {
         super(properties);
@@ -169,7 +162,7 @@ public class TripWireHookBlock extends Block {
                 if (!cancelledReceiverHook) { // always trigger two events even when the first hook current change is cancelled
                 // Paper end - Call BlockRedstoneEvent
                 Direction opposite = direction.getOpposite();
-                level.setBlock(testPos, newState.setValue(FACING, opposite), Block.UPDATE_ALL);
+                level.setBlockAndUpdate(testPos, newState.setValue(FACING, opposite));
                 notifyNeighbors(block, level, testPos, opposite);
                 if (!level.getBlockState(pos).is(Blocks.TRIPWIRE_HOOK)) {
                     onRemoved(newState, level, pos);
@@ -189,7 +182,7 @@ public class TripWireHookBlock extends Block {
             emitState(level, pos, attached, powered, wasAttached, wasPowered);
             if (!isBeingDestroyed) {
                 if (io.papermc.paper.configuration.GlobalConfiguration.get().unsupportedSettings.skipTripwireHookPlacementValidation || level.getBlockState(pos).is(Blocks.TRIPWIRE_HOOK)) // Paper - Validate tripwire hook placement before update
-                level.setBlock(pos, newState.setValue(FACING, direction), Block.UPDATE_ALL);
+                level.setBlockAndUpdate(pos, newState.setValue(FACING, direction));
                 if (canUpdate) {
                     notifyNeighbors(block, level, pos, direction);
                 }
@@ -208,7 +201,7 @@ public class TripWireHookBlock extends Block {
                         } else {
                             BlockState testPosState = level.getBlockState(testPos);
                             if (testPosState.is(Blocks.TRIPWIRE) || testPosState.is(Blocks.TRIPWIRE_HOOK)) {
-                                if (!io.papermc.paper.configuration.GlobalConfiguration.get().blockUpdates.disableTripwireUpdates || !testPosState.is(Blocks.TRIPWIRE)) level.setBlock(testPos, wireData.trySetValue(ATTACHED, attached), 3); // Paper - prevent tripwire from updating
+                                if (!io.papermc.paper.configuration.GlobalConfiguration.get().blockUpdates.disableTripwireUpdates || !testPosState.is(Blocks.TRIPWIRE)) level.setBlockAndUpdate(testPos, wireData.trySetValue(ATTACHED, attached)); // Paper - prevent tripwire from updating
                             }
                         }
                         // Lmili end - tripwire and tripwireHook dupe

@@ -1,12 +1,13 @@
 package net.minecraft.world.inventory;
 
+import net.minecraft.util.Prediction;
 import net.minecraft.world.Container;
 import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 
 public class LecternMenu extends AbstractContainerMenu {
-    private static final int DATA_COUNT = 1;
+    public static final int DATA_COUNT = 1;
     private static final int SLOT_COUNT = 1;
     public static final int BUTTON_PREV_PAGE = 1;
     public static final int BUTTON_NEXT_PAGE = 2;
@@ -67,7 +68,7 @@ public class LecternMenu extends AbstractContainerMenu {
                 int currentPage = this.lecternData.get(0);
                 // Paper start - Add PlayerLecternPageChangeEvent
                 bukkitView = (org.bukkit.craftbukkit.inventory.CraftInventoryLectern) getBukkitView().getTopInventory();
-                playerLecternPageChangeEvent = new io.papermc.paper.event.player.PlayerLecternPageChangeEvent((org.bukkit.entity.Player) player.getBukkitEntity(), bukkitView.getHolder(), bukkitView.getBook(), io.papermc.paper.event.player.PlayerLecternPageChangeEvent.PageChangeDirection.LEFT, currentPage, currentPage - 1);
+                playerLecternPageChangeEvent = new io.papermc.paper.event.player.PlayerLecternPageChangeEvent((org.bukkit.entity.Player) player.getBukkitEntity(), bukkitView, bukkitView.getHolder(), bukkitView.getBook(), io.papermc.paper.event.player.PlayerLecternPageChangeEvent.PageChangeDirection.LEFT, currentPage, currentPage - 1);
                 if (!playerLecternPageChangeEvent.callEvent()) {
                     return false;
                 }
@@ -79,7 +80,7 @@ public class LecternMenu extends AbstractContainerMenu {
                 int currentPage = this.lecternData.get(0);
                 // Paper start - Add PlayerLecternPageChangeEvent
                 bukkitView = (org.bukkit.craftbukkit.inventory.CraftInventoryLectern) getBukkitView().getTopInventory();
-                playerLecternPageChangeEvent = new io.papermc.paper.event.player.PlayerLecternPageChangeEvent((org.bukkit.entity.Player) player.getBukkitEntity(), bukkitView.getHolder(), bukkitView.getBook(), io.papermc.paper.event.player.PlayerLecternPageChangeEvent.PageChangeDirection.RIGHT, currentPage, currentPage + 1);
+                playerLecternPageChangeEvent = new io.papermc.paper.event.player.PlayerLecternPageChangeEvent((org.bukkit.entity.Player) player.getBukkitEntity(), bukkitView, bukkitView.getHolder(), bukkitView.getBook(), io.papermc.paper.event.player.PlayerLecternPageChangeEvent.PageChangeDirection.RIGHT, currentPage, currentPage + 1);
                 if (!playerLecternPageChangeEvent.callEvent()) {
                     return false;
                 }
@@ -93,7 +94,7 @@ public class LecternMenu extends AbstractContainerMenu {
                 }
 
                 // CraftBukkit start - Event for taking the book
-                org.bukkit.event.player.PlayerTakeLecternBookEvent event = new org.bukkit.event.player.PlayerTakeLecternBookEvent(this.player, this.getBukkitView().getTopInventory().getHolder());
+                org.bukkit.event.player.PlayerTakeLecternBookEvent event = new org.bukkit.event.player.PlayerTakeLecternBookEvent(this.player, this.getBukkitView().getTopInventory(), this.getBukkitView().getTopInventory().getHolder());
                 if (!event.callEvent()) {
                     return false;
                 }
@@ -101,7 +102,7 @@ public class LecternMenu extends AbstractContainerMenu {
                 ItemStack book = this.lectern.removeItemNoUpdate(0);
                 this.lectern.setChanged();
                 if (!player.getInventory().add(book)) {
-                    player.drop(book, false);
+                    player.drop(book, false, Prediction.PREDICTED);
                 }
 
                 return true;

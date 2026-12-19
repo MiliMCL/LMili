@@ -1,6 +1,5 @@
 package net.minecraft.world.level.block;
 
-import com.mojang.serialization.MapCodec;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.particles.DustParticleOptions;
@@ -8,6 +7,7 @@ import net.minecraft.util.RandomSource;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.context.BlockPlaceContext;
+import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelReader;
 import net.minecraft.world.level.ScheduledTickAccess;
@@ -18,16 +18,11 @@ import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.BooleanProperty;
 import net.minecraft.world.level.block.state.properties.IntegerProperty;
 import net.minecraft.world.phys.BlockHitResult;
+import org.jspecify.annotations.Nullable;
 
 public class RepeaterBlock extends DiodeBlock {
-    public static final MapCodec<RepeaterBlock> CODEC = simpleCodec(RepeaterBlock::new);
     public static final BooleanProperty LOCKED = BlockStateProperties.LOCKED;
     public static final IntegerProperty DELAY = BlockStateProperties.DELAY;
-
-    @Override
-    public MapCodec<RepeaterBlock> codec() {
-        return CODEC;
-    }
 
     protected RepeaterBlock(final BlockBehaviour.Properties properties) {
         super(properties);
@@ -44,7 +39,7 @@ public class RepeaterBlock extends DiodeBlock {
             return InteractionResult.PASS;
         }
 
-        level.setBlock(pos, state.cycle(DELAY), Block.UPDATE_ALL);
+        level.setBlockAndUpdate(pos, state.cycle(DELAY));
         return InteractionResult.SUCCESS;
     }
 
@@ -77,6 +72,12 @@ public class RepeaterBlock extends DiodeBlock {
                 ? state.setValue(LOCKED, this.isLocked(level, pos, state))
                 : super.updateShape(state, level, ticks, pos, directionToNeighbour, neighbourPos, neighbourState, random);
         }
+    }
+
+    @Override
+    protected boolean shouldRedstoneWireConnectTo(final BlockState state, final BlockGetter level, final BlockPos pos, final @Nullable Direction direction) {
+        Direction repeaterDirection = state.getValue(FACING);
+        return repeaterDirection == direction || repeaterDirection.getOpposite() == direction;
     }
 
     @Override

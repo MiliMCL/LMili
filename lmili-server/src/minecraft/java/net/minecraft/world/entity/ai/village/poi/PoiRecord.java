@@ -6,7 +6,7 @@ import java.util.Objects;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.registries.Registries;
-import net.minecraft.resources.RegistryFixedCodec;
+import net.minecraft.core.registries.codec.RegistryCodecs;
 import net.minecraft.util.VisibleForDebug;
 
 public class PoiRecord {
@@ -86,7 +86,7 @@ public class PoiRecord {
         public static final Codec<PoiRecord.Packed> CODEC = RecordCodecBuilder.create(
             i -> i.group(
                     BlockPos.CODEC.fieldOf("pos").forGetter(PoiRecord.Packed::pos),
-                    RegistryFixedCodec.create(Registries.POINT_OF_INTEREST_TYPE).fieldOf("type").forGetter(PoiRecord.Packed::poiType),
+                    RegistryCodecs.holder(Registries.POINT_OF_INTEREST_TYPE).fieldOf("type").forGetter(PoiRecord.Packed::poiType),
                     Codec.INT.optionalFieldOf("free_tickets", 0).forGetter(PoiRecord.Packed::freeTickets)
                 )
                 .apply(i, PoiRecord.Packed::new)

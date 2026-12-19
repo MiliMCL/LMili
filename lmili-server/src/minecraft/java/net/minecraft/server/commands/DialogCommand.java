@@ -1,6 +1,7 @@
 package net.minecraft.server.commands;
 
 import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import java.util.Collection;
 import net.minecraft.commands.CommandBuildContext;
 import net.minecraft.commands.CommandSourceStack;
@@ -14,6 +15,15 @@ import net.minecraft.server.dialog.Dialog;
 import net.minecraft.server.level.ServerPlayer;
 
 public class DialogCommand {
+    private static final CommandResponseTracker.Messages<ServerPlayer> RESPONSE_SHOW = CommandResponseTracker.messages(
+        (player, var1) -> Component.translatable("commands.dialog.show.single", player.getDisplayName()),
+        (playerCount, var1) -> Component.translatable("commands.dialog.show.multiple", playerCount)
+    );
+    private static final CommandResponseTracker.Messages<ServerPlayer> RESPONSE_CLEAR = CommandResponseTracker.messages(
+        (player, var1) -> Component.translatable("commands.dialog.clear.single", player.getDisplayName()),
+        (playerCount, var1) -> Component.translatable("commands.dialog.clear.multiple", playerCount)
+    );
+
     public static void register(final CommandDispatcher<CommandSourceStack> dispatcher, final CommandBuildContext context) {
         dispatcher.register(
             Commands.literal("dialog")
@@ -44,31 +54,25 @@ public class DialogCommand {
         );
     }
 
-    private static int showDialog(final CommandSourceStack sender, final Collection<ServerPlayer> targets, final Holder<Dialog> dialog) {
+    private static int showDialog(final CommandSourceStack sender, final Collection<ServerPlayer> targets, final Holder<Dialog> dialog) throws CommandSyntaxException {
+        CommandResponseTracker<ServerPlayer> tracker = CommandResponseTracker.create();
+
         for (ServerPlayer target : targets) {
             target.openDialog(dialog);
+            tracker.track(target);
         }
 
-        if (targets.size() == 1) {
-            sender.sendSuccess(() -> Component.translatable("commands.dialog.show.single", targets.iterator().next().getDisplayName()), true);
-        } else {
-            sender.sendSuccess(() -> Component.translatable("commands.dialog.show.multiple", targets.size()), true);
-        }
-
-        return targets.size();
+        return tracker.sendFeedback(sender, true, RESPONSE_SHOW);
     }
 
-    private static int clearDialog(final CommandSourceStack sender, final Collection<ServerPlayer> targets) {
+    private static int clearDialog(final CommandSourceStack sender, final Collection<ServerPlayer> targets) throws CommandSyntaxException {
+        CommandResponseTracker<ServerPlayer> tracker = CommandResponseTracker.create();
+
         for (ServerPlayer target : targets) {
             target.connection.send(ClientboundClearDialogPacket.INSTANCE);
+            tracker.track(target);
         }
 
-        if (targets.size() == 1) {
-            sender.sendSuccess(() -> Component.translatable("commands.dialog.clear.single", targets.iterator().next().getDisplayName()), true);
-        } else {
-            sender.sendSuccess(() -> Component.translatable("commands.dialog.clear.multiple", targets.size()), true);
-        }
-
-        return targets.size();
+        return tracker.sendFeedback(sender, true, RESPONSE_CLEAR);
     }
 }

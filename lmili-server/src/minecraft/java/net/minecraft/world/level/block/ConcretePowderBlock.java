@@ -1,10 +1,7 @@
 package net.minecraft.world.level.block;
 
-import com.mojang.serialization.MapCodec;
-import com.mojang.serialization.codecs.RecordCodecBuilder;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.entity.item.FallingBlockEntity;
@@ -17,16 +14,7 @@ import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.block.state.BlockState;
 
 public class ConcretePowderBlock extends FallingBlock {
-    public static final MapCodec<ConcretePowderBlock> CODEC = RecordCodecBuilder.mapCodec(
-        i -> i.group(BuiltInRegistries.BLOCK.byNameCodec().fieldOf("concrete").forGetter(b -> b.concrete), propertiesCodec())
-            .apply(i, ConcretePowderBlock::new)
-    );
     private final Block concrete;
-
-    @Override
-    public MapCodec<ConcretePowderBlock> codec() {
-        return CODEC;
-    }
 
     public ConcretePowderBlock(final Block concrete, final BlockBehaviour.Properties properties) {
         super(properties);
@@ -46,23 +34,20 @@ public class ConcretePowderBlock extends FallingBlock {
         BlockPos pos = context.getClickedPos();
         BlockState replacedBlock = level.getBlockState(pos);
         // CraftBukkit start
-        if (!ConcretePowderBlock.shouldSolidify(level, pos, replacedBlock)) {
-            return super.getStateForPlacement(context);
+        if (shouldSolidify(level, pos, replacedBlock)) {
+            // TODO: An event factory call for methods like this
+            org.bukkit.craftbukkit.block.CraftBlockState snapshot = org.bukkit.craftbukkit.block.CraftBlockStates.getBlockState(level, pos);
+            snapshot.setBlock(this.concrete.defaultBlockState());
+
+            org.bukkit.event.block.BlockFormEvent event = new org.bukkit.event.block.BlockFormEvent(snapshot.getBlock(), snapshot);
+            event.callEvent();
+
+            if (!event.isCancelled()) {
+                return snapshot.getHandle();
+            }
         }
-
-        // TODO: An event factory call for methods like this
-        org.bukkit.craftbukkit.block.CraftBlockState snapshot = org.bukkit.craftbukkit.block.CraftBlockStates.getBlockState(level, pos);
-        snapshot.setBlock(this.concrete.defaultBlockState());
-
-        org.bukkit.event.block.BlockFormEvent event = new org.bukkit.event.block.BlockFormEvent(snapshot.getBlock(), snapshot);
-        event.callEvent();
-
-        if (!event.isCancelled()) {
-            return snapshot.getHandle();
-        }
-
-        return super.getStateForPlacement(context);
         // CraftBukkit end
+        return super.getStateForPlacement(context);
     }
 
     private static boolean shouldSolidify(final BlockGetter level, final BlockPos pos, final BlockState replacedBlock) {
@@ -104,7 +89,7 @@ public class ConcretePowderBlock extends FallingBlock {
         final RandomSource random
     ) {
         // CraftBukkit start
-        if (ConcretePowderBlock.touchesLiquid(level, pos)) {
+        if (touchesLiquid(level, pos)) {
             // Suppress during worldgen
             if (!(level instanceof Level world1)) {
                 return this.concrete.defaultBlockState();

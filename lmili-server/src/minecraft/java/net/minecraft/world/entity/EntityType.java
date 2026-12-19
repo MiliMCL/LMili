@@ -57,6 +57,7 @@ public class EntityType<T extends Entity> implements EntityTypeTest<Entity, T>, 
     private final Holder.Reference<EntityType<?>> builtInRegistryHolder = BuiltInRegistries.ENTITY_TYPE.createIntrusiveHolder(this);
     public static final Codec<EntityType<?>> CODEC = BuiltInRegistries.ENTITY_TYPE.byNameCodec();
     public static final StreamCodec<RegistryFriendlyByteBuf, EntityType<?>> STREAM_CODEC = ByteBufCodecs.registry(Registries.ENTITY_TYPE);
+    public static final int NO_UPDATE_INTERVAL = Integer.MAX_VALUE;
     private final EntityType.EntityFactory<T> factory;
     private final MobCategory category;
     private final TagKey<Block> immuneTo;
@@ -73,6 +74,7 @@ public class EntityType<T extends Entity> implements EntityTypeTest<Entity, T>, 
     private final float spawnDimensionsScale;
     private final FeatureFlagSet requiredFeatures;
     private final boolean allowedInPeaceful;
+    private final boolean trackDeltas;
     public volatile dev.kaiijumc.kaiiju.KaiijuEntityLimits.EntityLimit entityLimit;
 
     public static Identifier getKey(final EntityType<?> type) {
@@ -101,7 +103,8 @@ public class EntityType<T extends Entity> implements EntityTypeTest<Entity, T>, 
         final String descriptionId,
         final Optional<ResourceKey<LootTable>> lootTable,
         final FeatureFlagSet requiredFeatures,
-        final boolean allowedInPeaceful, String id // Folia - profiler
+        final boolean allowedInPeaceful,
+        final boolean trackDeltas, String id // Folia - profiler
     ) {
         // Folia start - profiler
         this.tickTimerId = ca.spottedleaf.leafprofiler.LProfilerRegistry.GLOBAL_REGISTRY.getOrCreateTimer("Entity Tick: " + id);
@@ -124,6 +127,7 @@ public class EntityType<T extends Entity> implements EntityTypeTest<Entity, T>, 
         this.lootTable = lootTable;
         this.requiredFeatures = requiredFeatures;
         this.allowedInPeaceful = allowedInPeaceful;
+        this.trackDeltas = trackDeltas;
     }
 
     public @Nullable T spawn(
@@ -153,7 +157,14 @@ public class EntityType<T extends Entity> implements EntityTypeTest<Entity, T>, 
         // CraftBukkit end
         PostSpawnProcessor<T> postSpawnConfig;
         if (itemStack != null) {
-            postSpawnConfig = createDefaultStackConfig(level, itemStack, user);
+            // Paper start - Override spawnReason with createSpawnReason if not Paper.SpawnReason it's used to avoid bad fallback reason behavior
+            TypedEntityData<EntityType<?>> typedEntityData = itemStack.get(DataComponents.ENTITY_DATA);
+            if (typedEntityData != null && !typedEntityData.contains("Paper.SpawnReason")) {
+                postSpawnConfig = appendCustomEntityStackConfig(appendComponentsConfig(entity -> entity.spawnReason = createSpawnReason, itemStack), level, itemStack, user);
+            } else {
+                postSpawnConfig = createDefaultStackConfig(level, itemStack, user);
+            }
+            // Paper end - Override spawnReason with createSpawnReason if not Paper.SpawnReason it's used to avoid bad fallback reason behavior
         } else {
             postSpawnConfig = PostSpawnProcessor.nop();
         }
@@ -426,6 +437,10 @@ public class EntityType<T extends Entity> implements EntityTypeTest<Entity, T>, 
         return entity;
     }
 
+    public AABB getSpawnAABB(final Vec3 at) {
+        return this.getSpawnAABB(at.x, at.y, at.z);
+    }
+
     public AABB getSpawnAABB(final double x, final double y, final double z) {
         float halfWidth = this.spawnDimensionsScale * this.getWidth() / 2.0F;
         float height = this.spawnDimensionsScale * this.getHeight();
@@ -548,17 +563,12 @@ public class EntityType<T extends Entity> implements EntityTypeTest<Entity, T>, 
         return this.updateInterval;
     }
 
+    public boolean hasUpdateInterval() {
+        return this.updateInterval != Integer.MAX_VALUE;
+    }
+
     public boolean trackDeltas() {
-        return this != EntityTypes.PLAYER
-            && this != EntityTypes.LLAMA_SPIT
-            && this != EntityTypes.WITHER
-            && this != EntityTypes.BAT
-            && this != EntityTypes.ITEM_FRAME
-            && this != EntityTypes.GLOW_ITEM_FRAME
-            && this != EntityTypes.LEASH_KNOT
-            && this != EntityTypes.PAINTING
-            && this != EntityTypes.END_CRYSTAL
-            && this != EntityTypes.EVOKER_FANGS;
+        return this.trackDeltas;
     }
 
     @Override
@@ -603,6 +613,7 @@ public class EntityType<T extends Entity> implements EntityTypeTest<Entity, T>, 
         );
         private final DependantName<EntityType<?>, String> descriptionId = id -> Util.makeDescriptionId("entity", id.identifier());
         private boolean allowedInPeaceful = true;
+        private boolean trackDeltas = true;
 
         private Builder(final EntityType.EntityFactory<T> factory, final MobCategory category) {
             this.factory = factory;
@@ -706,6 +717,10 @@ public class EntityType<T extends Entity> implements EntityTypeTest<Entity, T>, 
             return this;
         }
 
+        public EntityType.Builder<T> noUpdateInterval() {
+            return this.updateInterval(Integer.MAX_VALUE);
+        }
+
         public EntityType.Builder<T> requiredFeatures(final FeatureFlag... flags) {
             this.requiredFeatures = FeatureFlags.REGISTRY.subset(flags);
             return this;
@@ -718,6 +733,11 @@ public class EntityType<T extends Entity> implements EntityTypeTest<Entity, T>, 
 
         public EntityType.Builder<T> notInPeaceful() {
             this.allowedInPeaceful = false;
+            return this;
+        }
+
+        public EntityType.Builder<T> dontTrackDeltas() {
+            this.trackDeltas = false;
             return this;
         }
 
@@ -741,7 +761,8 @@ public class EntityType<T extends Entity> implements EntityTypeTest<Entity, T>, 
                 this.descriptionId.get(name),
                 this.lootTable.get(name),
                 this.requiredFeatures,
-                this.allowedInPeaceful, name.toString() // Folia - profiler
+                this.allowedInPeaceful,
+                this.trackDeltas, name.toString() // Folia - profiler
             );
         }
     }

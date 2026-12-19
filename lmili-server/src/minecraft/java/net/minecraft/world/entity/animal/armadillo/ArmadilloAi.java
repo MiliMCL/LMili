@@ -179,7 +179,7 @@ public class ArmadilloAi {
 
         @Override
         protected boolean checkExtraStartConditions(final ServerLevel level, final Armadillo body) {
-            return body.onGround();
+            return body.onGround() && !body.isInLiquid();
         }
 
         @Override

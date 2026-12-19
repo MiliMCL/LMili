@@ -30,7 +30,7 @@ public class MeleeAttack {
                             && body.isWithinMeleeAttackRange(target)
                             && i.<NearestVisibleLivingEntities>get(nearestEntities).contains(target)) {
                             lookTarget.set(new EntityTracker(target, true));
-                            body.swing(InteractionHand.MAIN_HAND);
+                            body.swingForAttack(InteractionHand.MAIN_HAND);
                             body.doHurtTarget(level, target);
                             attackCoolingDown.setWithExpiry(true, cooldownBetweenAttacks);
                             return true;

@@ -3,10 +3,12 @@ package net.minecraft.server.level;
 import com.mojang.logging.LogUtils;
 import java.util.List;
 import java.util.Objects;
+import net.minecraft.ChatFormatting;
 import net.minecraft.SharedConstants;
 import net.minecraft.advancements.triggers.CriteriaTriggers;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerInfoUpdatePacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
@@ -23,8 +25,11 @@ import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.GameMasterBlock;
+import net.minecraft.world.level.block.LevelEvent;
+import net.minecraft.world.level.block.Portal;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.portal.TeleportTransition;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.VoxelShape;
@@ -41,6 +46,7 @@ public class ServerPlayerGameMode {
     private boolean isDestroyingBlock;
     private int destroyProgressStart;
     private BlockPos destroyPos = BlockPos.ZERO;
+    private Direction destroyDirection = Direction.DOWN;
     private int gameTicks;
     public boolean hasDelayedDestroy;
     private BlockPos delayedDestroyPos = BlockPos.ZERO;
@@ -52,6 +58,7 @@ public class ServerPlayerGameMode {
     public ServerPlayerGameMode(final ServerPlayer player) {
         this.player = player;
         this.level = player.level();
+        this.gameTicks = (int)((System.nanoTime() - net.minecraft.server.MinecraftServer.SERVER_INIT) / io.papermc.paper.threadedregions.TickRegionScheduler.TIME_BETWEEN_TICKS); // Paper - lag compensate eating; start in the same clock as tick() // Folia - region threading - player construction runs on the global region, use the same clock without accessing region data
     }
 
     @Deprecated @io.papermc.paper.annotation.DoNotUse // Paper
@@ -132,7 +139,7 @@ public class ServerPlayerGameMode {
             if (blockState == null || blockState.isAir()) { // Paper - Don't allow digging into unloaded chunks
                 this.hasDelayedDestroy = false;
             } else {
-                float destroyProgress = this.incrementDestroyProgress(blockState, this.delayedDestroyPos, this.delayedTickStart);
+                float destroyProgress = this.incrementDestroyProgress(blockState, this.delayedDestroyPos, this.gameTicks - this.delayedTickStart); // Paper - fix delayed destroy using the start tick as ticks spent destroying
                 if (destroyProgress >= 1.0F) {
                     this.hasDelayedDestroy = false;
                     this.destroyBlock(this.delayedDestroyPos);
@@ -151,13 +158,21 @@ public class ServerPlayerGameMode {
                 this.lastSentState = -1;
                 this.isDestroyingBlock = false;
             } else {
-                this.incrementDestroyProgress(blockState, this.destroyPos, this.destroyProgressStart);
+                int ticksSpentDestroying = this.gameTicks - this.destroyProgressStart;
+                int event;
+                if (ticksSpentDestroying % 4 == 0) {
+                    event = 2020;
+                } else {
+                    event = LevelEvent.PARTICLES_DESTROY_PROGRESS;
+                }
+
+                this.incrementDestroyProgress(blockState, this.destroyPos, ticksSpentDestroying);
+                this.level.levelEvent(null, event, this.destroyPos, this.destroyDirection.ordinal());
             }
         }
     }
 
-    private float incrementDestroyProgress(final BlockState blockState, final BlockPos delayedDestroyPos, final int destroyStartTick) {
-        int ticksSpentDestroying = this.gameTicks - destroyStartTick;
+    private float incrementDestroyProgress(final BlockState blockState, final BlockPos delayedDestroyPos, final int ticksSpentDestroying) {
         float destroyProgress = blockState.getDestroyProgress(this.player, this.player.level(), delayedDestroyPos) * (ticksSpentDestroying + 1);
         int state = (int)(destroyProgress * 10.0F);
         if (state != this.lastSentState) {
@@ -178,7 +193,11 @@ public class ServerPlayerGameMode {
         final BlockPos pos, final ServerboundPlayerActionPacket.Action action, final Direction direction, final int maxY, final int sequence
     ) {
         if (!this.player.isWithinBlockInteractionRange(pos, 1.0)) {
-            if (true) return; // Paper - Don't allow digging into unloaded chunks; Don't notify if unreasonably far away
+            if (this.player.distanceToSqr(pos.getX(), pos.getY(), pos.getZ()) >= Level.SHORT_PARTICLE_CLIP_RANGE * Level.SHORT_PARTICLE_CLIP_RANGE) return; // Paper - Don't allow digging into unloaded chunks; Don't notify if unreasonably far away
+            if (this.isDestroyingBlock && action == ServerboundPlayerActionPacket.Action.ABORT_DESTROY_BLOCK) {
+                this.abortDestroyBlock(pos, sequence);
+            }
+
             this.debugLogging(pos, false, sequence, "too far");
         } else if (pos.getY() > maxY) {
             this.player.connection.send(new ClientboundBlockUpdatePacket(pos, this.level.getBlockState(pos)));
@@ -272,11 +291,14 @@ public class ServerPlayerGameMode {
 
                     this.isDestroyingBlock = true;
                     this.destroyPos = pos.immutable();
+                    this.destroyDirection = direction;
                     int state = (int)(progress * 10.0F);
                     this.level.destroyBlockProgress(this.player.getId(), pos, state);
                     this.debugLogging(pos, true, sequence, "actual start of destroying");
                     this.lastSentState = state;
                 }
+            } else if (action == ServerboundPlayerActionPacket.Action.CHANGE_DESTROY_DIRECTION) {
+                this.destroyDirection = direction;
             } else if (action == ServerboundPlayerActionPacket.Action.STOP_DESTROY_BLOCK) {
                 if (pos.equals(this.destroyPos)) {
                     int ticksSpentDestroying = this.gameTicks - this.destroyProgressStart;
@@ -301,26 +323,30 @@ public class ServerPlayerGameMode {
 
                 this.debugLogging(pos, true, sequence, "stopped destroying");
             } else if (action == ServerboundPlayerActionPacket.Action.ABORT_DESTROY_BLOCK) {
-                this.isDestroyingBlock = false;
-                // Paper start - Don't allow digging into unloaded chunks
-                if (!Objects.equals(this.destroyPos, pos) && !BlockPos.ZERO.equals(this.destroyPos)) { // Paper
-                    ServerPlayerGameMode.LOGGER.debug("Mismatch in destroy block pos: {} {}", this.destroyPos, pos); // CraftBukkit - SPIGOT-5457 sent by client when interact event cancelled
-                    BlockState destroyState = this.level.getBlockStateIfLoaded(this.destroyPos); // Don't load unloaded chunks for stale records here
-                    if (destroyState != null) {
-                    this.level.destroyBlockProgress(this.player.getId(), this.destroyPos, -1);
-                    this.debugLogging(pos, true, sequence, "aborted mismatched destroying");
-                    }
-                    this.destroyPos = BlockPos.ZERO;
-                    // Paper end - Don't allow digging into unloaded chunks
-                }
-
-                this.level.destroyBlockProgress(this.player.getId(), pos, -1);
-                this.debugLogging(pos, true, sequence, "aborted destroying");
-
-                org.bukkit.craftbukkit.event.CraftEventFactory.callBlockDamageAbortEvent(this.player, pos, this.player.getInventory().getSelectedItem()); // CraftBukkit
+                this.abortDestroyBlock(pos, sequence);
             }
         }
         this.level.chunkPacketBlockController.onPlayerLeftClickBlock(this.level, pos, action, direction, maxY, sequence); // Paper - Anti-Xray
+    }
+
+    private void abortDestroyBlock(final BlockPos pos, final int sequence) {
+        this.isDestroyingBlock = false;
+        // Paper start - Don't allow digging into unloaded chunks
+        if (!Objects.equals(this.destroyPos, pos) && !BlockPos.ZERO.equals(this.destroyPos)) { // Paper
+            ServerPlayerGameMode.LOGGER.debug("Mismatch in destroy block pos: {} {}", this.destroyPos, pos); // CraftBukkit - SPIGOT-5457 sent by client when interact event cancelled
+            BlockState destroyState = this.level.getBlockStateIfLoaded(this.destroyPos); // Don't load unloaded chunks for stale records here
+            if (destroyState != null) {
+            this.level.destroyBlockProgress(this.player.getId(), this.destroyPos, -1);
+            this.debugLogging(pos, true, sequence, "aborted mismatched destroying");
+            }
+            this.destroyPos = BlockPos.ZERO;
+            // Paper end - Don't allow digging into unloaded chunks
+        }
+
+        this.level.destroyBlockProgress(this.player.getId(), pos, -1);
+        this.debugLogging(pos, true, sequence, "aborted destroying");
+
+        org.bukkit.craftbukkit.event.CraftEventFactory.callBlockDamageAbortEvent(this.player, pos, this.player.getInventory().getSelectedItem()); // CraftBukkit
     }
 
     public void destroyAndAck(final BlockPos pos, final int sequence, final String exitId) {
@@ -338,6 +364,11 @@ public class ServerPlayerGameMode {
         org.bukkit.block.Block bblock = org.bukkit.craftbukkit.block.CraftBlock.at(this.level, pos);
         org.bukkit.event.block.BlockBreakEvent event = null;
         if (this.player instanceof ServerPlayer) {
+            // Paper start - Ensure BlockBreakEvent only fires for valid adventure breaks - moved up from below
+            if (this.player.blockActionRestricted(this.level, pos, this.gameModeForPlayer)) {
+                return false;
+            }
+            // Paper end - Ensure BlockBreakEvent only fires for valid adventure breaks
             // Sword + Creative mode pre-cancel
             boolean canAttackBlock = !this.player.getMainHandItem().canDestroyBlock(state, this.level, pos, this.player);
             event = new org.bukkit.event.block.BlockBreakEvent(bblock, this.player.getBukkitEntity());
@@ -385,7 +416,7 @@ public class ServerPlayerGameMode {
             return false;
         }
 
-        if (this.player.blockActionRestricted(this.level, pos, this.gameModeForPlayer)) {
+        if (false && this.player.blockActionRestricted(this.level, pos, this.gameModeForPlayer)) { // Paper - Ensure BlockBreakEvent only fires for valid adventure breaks - moved up
             return false;
         }
 
@@ -511,7 +542,7 @@ public class ServerPlayerGameMode {
 
         if (this.gameModeForPlayer == GameType.SPECTATOR) {
             MenuProvider menuProvider = state.getMenuProvider(level, pos);
-            cancelledBlock = menuProvider == null;
+            cancelledBlock = menuProvider == null && !(state.getBlock() instanceof Portal);
         }
 
         if (player.getCooldowns().isOnCooldown(itemStack)) {
@@ -544,6 +575,29 @@ public class ServerPlayerGameMode {
             MenuProvider menuProvider = state.getMenuProvider(level, pos);
             if (menuProvider != null && player.openMenu(menuProvider).isPresent()) { // Paper - Fix InventoryOpenEvent cancellation
                 return InteractionResult.CONSUME;
+            }
+
+            if (state.getBlock() instanceof Portal portal) {
+                ServerLevel serverLevel = player.level();
+                // Folia start - region threading
+                // Schedule to allow interaction logic to finish before changing dimensions
+                player.getBukkitEntity().taskScheduler.schedule((final ServerPlayer newPlayer) -> {
+                    if (newPlayer.level() != serverLevel || !ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(serverLevel, pos)) {
+                        // Player changed dimensions or left the region
+                        return;
+                    }
+                    if (newPlayer.getCamera() != newPlayer) {
+                        newPlayer.setCamera(newPlayer);
+                    }
+                    if (!portal.portalAsync(serverLevel, newPlayer, pos)) {
+                        // "the other side is not generated yet" - this message is not applicable on Folia. Our portalAsync will generate chunks.
+                        // False means region ownership mismatch, denied by game rules, etc.
+                        // player.sendOverlayMessage(Component.translatable("spectator.cannot_teleport").withStyle(ChatFormatting.RED));
+                    }
+                }, null, 1L);
+                // Folia end - region threading
+
+                return InteractionResult.CONSUME;
             } else {
                 return InteractionResult.PASS;
             }
@@ -569,20 +623,26 @@ public class ServerPlayerGameMode {
 
             if (!itemStack.isEmpty() && !this.interactResult) { // Spigot -  add !this.interactResult SPIGOT-764
                 UseOnContext context = new UseOnContext(player, hand, hitResult);
-                InteractionResult success;
+                InteractionResult result;
                 if (player.hasInfiniteMaterials()) {
                     int count = itemStack.getCount();
-                    success = itemStack.useOn(context);
+                    result = itemStack.useOn(context);
                     itemStack.setCount(count);
                 } else {
-                    success = itemStack.useOn(context);
+                    result = itemStack.useOn(context);
+                    if (result instanceof InteractionResult.Success success) {
+                        ItemStack resultItemStack = Objects.requireNonNullElseGet(success.heldItemTransformedTo(), () -> player.getItemInHand(hand));
+                        if (resultItemStack != itemStack) {
+                            player.setItemInHand(hand, resultItemStack);
+                        }
+                    }
                 }
 
-                if (success.consumesAction()) {
+                if (result.consumesAction()) {
                     CriteriaTriggers.ITEM_USED_ON_BLOCK.trigger(player, pos, usedItemStack);
                 }
 
-                return success;
+                return result;
             } else {
                 // Paper start - Properly cancel usable items; Cancel only if cancelled + if the interact result is different from default response
                 if (this.interactResult && this.interactResult != cancelledItem) {

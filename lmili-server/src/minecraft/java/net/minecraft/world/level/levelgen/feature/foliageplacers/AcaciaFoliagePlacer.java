@@ -6,7 +6,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.util.RandomSource;
 import net.minecraft.util.valueproviders.IntProvider;
 import net.minecraft.world.level.WorldGenLevel;
-import net.minecraft.world.level.levelgen.feature.configurations.TreeConfiguration;
+import net.minecraft.world.level.levelgen.feature.TreeFeature;
 
 public class AcaciaFoliagePlacer extends FoliagePlacer {
     public static final MapCodec<AcaciaFoliagePlacer> CODEC = RecordCodecBuilder.mapCodec(i -> foliagePlacerParts(i).apply(i, AcaciaFoliagePlacer::new));
@@ -25,7 +25,7 @@ public class AcaciaFoliagePlacer extends FoliagePlacer {
         final WorldGenLevel level,
         final FoliagePlacer.FoliageSetter foliageSetter,
         final RandomSource random,
-        final TreeConfiguration config,
+        final TreeFeature tree,
         final int treeHeight,
         final FoliagePlacer.FoliageAttachment foliageAttachment,
         final int foliageHeight,
@@ -34,13 +34,16 @@ public class AcaciaFoliagePlacer extends FoliagePlacer {
     ) {
         boolean doubleTrunk = foliageAttachment.doubleTrunk();
         BlockPos foliagePos = foliageAttachment.pos().above(offset);
-        this.placeLeavesRow(level, foliageSetter, random, config, foliagePos, leafRadius + foliageAttachment.radiusOffset(), -1 - foliageHeight, doubleTrunk);
-        this.placeLeavesRow(level, foliageSetter, random, config, foliagePos, leafRadius - 1, -foliageHeight, doubleTrunk);
-        this.placeLeavesRow(level, foliageSetter, random, config, foliagePos, leafRadius + foliageAttachment.radiusOffset() - 1, 0, doubleTrunk);
+        int foliageHeightWithOffset = foliageHeight + foliageAttachment.foliageHeightOffset();
+        this.placeLeavesRow(
+            level, foliageSetter, random, tree, foliagePos, leafRadius + foliageAttachment.radiusOffsetXZ(), -1 - foliageHeightWithOffset, doubleTrunk
+        );
+        this.placeLeavesRow(level, foliageSetter, random, tree, foliagePos, leafRadius - 1, -foliageHeightWithOffset, doubleTrunk);
+        this.placeLeavesRow(level, foliageSetter, random, tree, foliagePos, leafRadius + foliageAttachment.radiusOffsetXZ() - 1, 0, doubleTrunk);
     }
 
     @Override
-    public int foliageHeight(final RandomSource random, final int treeHeight, final TreeConfiguration config) {
+    public int foliageHeight(final RandomSource random, final int treeHeight, final TreeFeature tree) {
         return 0;
     }
 

@@ -56,7 +56,7 @@ public class ThrownSplashPotion extends AbstractThrownPotion {
                     if (dist < 16.0) {
                         double scale = 1.0 - Math.sqrt(dist) / 4.0; // Paper - diff on change, used when calling the splash event for water splash potions
                         // CraftBukkit start
-                        affected.put(entity.getBukkitLivingEntity(), scale);
+                        affected.put(entity.getBukkitEntity(), scale);
                     }
                 }
             }

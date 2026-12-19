@@ -23,6 +23,31 @@ import net.minecraft.network.protocol.game.ClientboundSetTitlesAnimationPacket;
 import net.minecraft.server.level.ServerPlayer;
 
 public class TitleCommand {
+    private static final CommandResponseTracker.Messages<ServerPlayer> RESPONSE_CLEAR_TITLE = CommandResponseTracker.messages(
+        (player, var1) -> Component.translatable("commands.title.cleared.single", player.getDisplayName()),
+        (playerCount, var1) -> Component.translatable("commands.title.cleared.multiple", playerCount)
+    );
+    private static final CommandResponseTracker.Messages<ServerPlayer> RESPONSE_RESET_TITLE = CommandResponseTracker.messages(
+        (player, var1) -> Component.translatable("commands.title.reset.single", player.getDisplayName()),
+        (playerCount, var1) -> Component.translatable("commands.title.reset.multiple", playerCount)
+    );
+    private static final CommandResponseTracker.Messages<ServerPlayer> RESPONSE_SHOW_TITLE = CommandResponseTracker.messages(
+        (player, var1) -> Component.translatable("commands.title.show.title.single", player.getDisplayName()),
+        (playerCount, var1) -> Component.translatable("commands.title.show.title.multiple", playerCount)
+    );
+    private static final CommandResponseTracker.Messages<ServerPlayer> RESPONSE_SHOW_ACTIONBAR = CommandResponseTracker.messages(
+        (player, var1) -> Component.translatable("commands.title.show.actionbar.single", player.getDisplayName()),
+        (playerCount, var1) -> Component.translatable("commands.title.show.actionbar.multiple", playerCount)
+    );
+    private static final CommandResponseTracker.Messages<ServerPlayer> RESPONSE_SHOW_SUBTITLE = CommandResponseTracker.messages(
+        (player, var1) -> Component.translatable("commands.title.show.subtitle.single", player.getDisplayName()),
+        (playerCount, var1) -> Component.translatable("commands.title.show.subtitle.multiple", playerCount)
+    );
+    private static final CommandResponseTracker.Messages<ServerPlayer> RESPONSE_SET_TIMES = CommandResponseTracker.messages(
+        (player, var1) -> Component.translatable("commands.title.times.single", player.getDisplayName()),
+        (playerCount, var1) -> Component.translatable("commands.title.times.multiple", playerCount)
+    );
+
     public static void register(final CommandDispatcher<CommandSourceStack> dispatcher, final CommandBuildContext context) {
         dispatcher.register(
             Commands.literal("title")
@@ -40,7 +65,7 @@ public class TitleCommand {
                                                 c.getSource(),
                                                 EntityArgument.getPlayers(c, "targets"),
                                                 ComponentArgument.getRawComponent(c, "title"),
-                                                "title",
+                                                RESPONSE_SHOW_TITLE,
                                                 ClientboundSetTitleTextPacket::new
                                             )
                                         )
@@ -55,7 +80,7 @@ public class TitleCommand {
                                                 c.getSource(),
                                                 EntityArgument.getPlayers(c, "targets"),
                                                 ComponentArgument.getRawComponent(c, "title"),
-                                                "subtitle",
+                                                RESPONSE_SHOW_SUBTITLE,
                                                 ClientboundSetSubtitleTextPacket::new
                                             )
                                         )
@@ -70,7 +95,7 @@ public class TitleCommand {
                                                 c.getSource(),
                                                 EntityArgument.getPlayers(c, "targets"),
                                                 ComponentArgument.getRawComponent(c, "title"),
-                                                "actionbar",
+                                                RESPONSE_SHOW_ACTIONBAR,
                                                 ClientboundSetActionBarTextPacket::new
                                             )
                                         )
@@ -101,72 +126,49 @@ public class TitleCommand {
         );
     }
 
-    private static int clearTitle(final CommandSourceStack source, final Collection<ServerPlayer> targets) {
-        ClientboundClearTitlesPacket packet = new ClientboundClearTitlesPacket(false);
+    private static int sendPacketToPlayers(
+        final CommandSourceStack source,
+        final Collection<ServerPlayer> targets,
+        final Packet<?> packet,
+        final CommandResponseTracker.Messages<ServerPlayer> messages
+    ) throws CommandSyntaxException {
+        CommandResponseTracker<ServerPlayer> tracker = CommandResponseTracker.create();
 
         for (ServerPlayer player : targets) {
             player.connection.send(packet);
+            tracker.track(player);
         }
 
-        if (targets.size() == 1) {
-            source.sendSuccess(() -> Component.translatable("commands.title.cleared.single", targets.iterator().next().getDisplayName()), true);
-        } else {
-            source.sendSuccess(() -> Component.translatable("commands.title.cleared.multiple", targets.size()), true);
-        }
-
-        return targets.size();
+        return tracker.sendFeedback(source, true, messages);
     }
 
-    private static int resetTitle(final CommandSourceStack source, final Collection<ServerPlayer> targets) {
-        ClientboundClearTitlesPacket packet = new ClientboundClearTitlesPacket(true);
+    private static int clearTitle(final CommandSourceStack source, final Collection<ServerPlayer> targets) throws CommandSyntaxException {
+        return sendPacketToPlayers(source, targets, new ClientboundClearTitlesPacket(false), RESPONSE_CLEAR_TITLE);
+    }
 
-        for (ServerPlayer player : targets) {
-            player.connection.send(packet);
-        }
-
-        if (targets.size() == 1) {
-            source.sendSuccess(() -> Component.translatable("commands.title.reset.single", targets.iterator().next().getDisplayName()), true);
-        } else {
-            source.sendSuccess(() -> Component.translatable("commands.title.reset.multiple", targets.size()), true);
-        }
-
-        return targets.size();
+    private static int resetTitle(final CommandSourceStack source, final Collection<ServerPlayer> targets) throws CommandSyntaxException {
+        return sendPacketToPlayers(source, targets, new ClientboundClearTitlesPacket(true), RESPONSE_RESET_TITLE);
     }
 
     private static int showTitle(
         final CommandSourceStack source,
         final Collection<ServerPlayer> targets,
         final Component title,
-        final String type,
+        final CommandResponseTracker.Messages<ServerPlayer> messages,
         final Function<Component, Packet<?>> factory
     ) throws CommandSyntaxException {
+        CommandResponseTracker<ServerPlayer> tracker = CommandResponseTracker.create();
+
         for (ServerPlayer player : targets) {
             player.connection
                 .send(factory.apply(ComponentUtils.resolve(ResolutionContext.builder().withSource(source).withEntityOverride(player).build(), title)));
+            tracker.track(player);
         }
 
-        if (targets.size() == 1) {
-            source.sendSuccess(() -> Component.translatable("commands.title.show." + type + ".single", targets.iterator().next().getDisplayName()), true);
-        } else {
-            source.sendSuccess(() -> Component.translatable("commands.title.show." + type + ".multiple", targets.size()), true);
-        }
-
-        return targets.size();
+        return tracker.sendFeedback(source, true, messages);
     }
 
-    private static int setTimes(final CommandSourceStack source, final Collection<ServerPlayer> targets, final int fadeIn, final int stay, final int fadeOut) {
-        ClientboundSetTitlesAnimationPacket packet = new ClientboundSetTitlesAnimationPacket(fadeIn, stay, fadeOut);
-
-        for (ServerPlayer player : targets) {
-            player.connection.send(packet);
-        }
-
-        if (targets.size() == 1) {
-            source.sendSuccess(() -> Component.translatable("commands.title.times.single", targets.iterator().next().getDisplayName()), true);
-        } else {
-            source.sendSuccess(() -> Component.translatable("commands.title.times.multiple", targets.size()), true);
-        }
-
-        return targets.size();
+    private static int setTimes(final CommandSourceStack source, final Collection<ServerPlayer> targets, final int fadeIn, final int stay, final int fadeOut) throws CommandSyntaxException {
+        return sendPacketToPlayers(source, targets, new ClientboundSetTitlesAnimationPacket(fadeIn, stay, fadeOut), RESPONSE_SET_TIMES);
     }
 }

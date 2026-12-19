@@ -40,6 +40,7 @@ public abstract class AbstractMountInventoryMenu extends AbstractContainerMenu {
 
     @Override
     public boolean stillValid(final Player player) {
+        if (!this.checkReachable) return true; // CraftBukkit
         return !this.hasInventoryChanged(this.mountContainer)
             && this.mountContainer.stillValid(player)
             && this.mount.isAlive()

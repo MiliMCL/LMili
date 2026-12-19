@@ -29,6 +29,9 @@ public class SuggestionProviders {
             EntityType::getDescription
         )
     );
+    public static final SuggestionProvider<SharedSuggestionProvider> POST_EFFECTS = register(
+        Identifier.withDefaultNamespace("post_effects"), (c, p) -> SharedSuggestionProvider.suggestResource(c.getSource().getAvailablePostEffects(), p)
+    );
 
     public static <S extends SharedSuggestionProvider> SuggestionProvider<S> register(
         final Identifier name, final SuggestionProvider<SharedSuggestionProvider> provider

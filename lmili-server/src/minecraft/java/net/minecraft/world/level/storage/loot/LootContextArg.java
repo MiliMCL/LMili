@@ -24,6 +24,10 @@ public interface LootContextArg<R> {
         return (LootContextArg<U>)original;
     }
 
+    static <R> LootContextArg<R> of(final ContextKey<? extends R> contextParam) {
+        return (LootContextArg.SimpleGetter<R>)() -> contextParam;
+    }
+
     static <R> Codec<LootContextArg<R>> createArgCodec(final UnaryOperator<LootContextArg.ArgCodecBuilder<R>> consumer) {
         return consumer.apply(new LootContextArg.ArgCodecBuilder<>()).build();
     }
@@ -66,6 +70,11 @@ public interface LootContextArg<R> {
             return this.anyOf(LootContext.ItemStackTarget.values(), target -> function.apply(target.contextParam()));
         }
 
+        public LootContextArg.ArgCodecBuilder<R> or(final String name, final LootContextArg<R> arg) {
+            this.sources.put(name, arg);
+            return this;
+        }
+
         private Codec<LootContextArg<R>> build() {
             return this.sources.codec(Codec.STRING);
         }
@@ -79,7 +88,7 @@ public interface LootContextArg<R> {
 
         @Override
         default @Nullable R get(final LootContext context) {
-            T value = context.getOptionalParameter((ContextKey<T>)this.contextParam());
+            T value = context.getOptional((ContextKey<T>)this.contextParam());
             return value != null ? this.get(value) : null;
         }
     }
@@ -90,7 +99,7 @@ public interface LootContextArg<R> {
 
         @Override
         default @Nullable T get(final LootContext context) {
-            return context.getOptionalParameter((ContextKey<T>)this.contextParam());
+            return context.getOptional((ContextKey<T>)this.contextParam());
         }
     }
 }

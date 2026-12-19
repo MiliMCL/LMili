@@ -40,7 +40,7 @@ import org.slf4j.Logger;
 
 public class SavedDataStorage implements AutoCloseable {
     private static final Logger LOGGER = LogUtils.getLogger();
-    public final Map<SavedDataType<?>, Optional<SavedData>> cache = new java.util.concurrent.ConcurrentHashMap<>(); // Folia - region threading
+    public final Map<SavedDataType<?>, Optional<SavedData>> cache = new java.util.concurrent.ConcurrentHashMap<>(); // Paper - Unload unused map data; changing a MapView can load its map, so a plugin unsafely doing that off the main thread must not corrupt the cache // Folia - region threading
     private final DataFixer fixerUpper;
     private final HolderLookup.Provider registries;
     private final Path dataFolder;
@@ -61,24 +61,6 @@ public class SavedDataStorage implements AutoCloseable {
             return path;
         }
     }
-
-    // Folia start - region threading
-    public <T extends SavedData> @Nullable T read(SavedDataType<T> type, java.util.function.@Nullable Consumer<@Nullable T> onRead) {
-        // try lockless read first
-        Optional<SavedData> immediate = this.cache.get(type);
-        if (immediate != null) {
-            return (T)immediate.orElse(null);
-        } // else: fall back to slow path
-
-        return (T)this.cache.computeIfAbsent(type, (SavedDataType<?> key) -> {
-            SavedData onDisk = SavedDataStorage.this.readSavedData(key);
-            if (onRead != null) {
-                onRead.accept((T)onDisk);
-            }
-            return Optional.ofNullable(onDisk);
-        }).orElse(null);
-    }
-    // Folia end - region threading
 
     public <T extends SavedData> T computeIfAbsent(final SavedDataType<T> type) {
         // Folia start - region threading
@@ -155,7 +137,7 @@ public class SavedDataStorage implements AutoCloseable {
                 tag = NbtIo.readCompressed(inputStream, NbtAccounter.unlimitedHeap());
             } else {
                 try (DataInputStream dis = new DataInputStream(inputStream)) {
-                    tag = NbtIo.read(dis);
+                    tag = ca.spottedleaf.moonrise.patches.nbt_rw.FastNBTParser.nbtIoRead(dis); // Paper - Optimize NBT reading/writing
                 }
             }
 
@@ -290,6 +272,12 @@ public class SavedDataStorage implements AutoCloseable {
             LOGGER.error("Could not save data to {}", path.getFileName(), e);
         }
     }
+
+    // Paper start - Unload unused map data
+    public boolean hasPendingWrites() {
+        return !this.pendingWriteFuture.isDone();
+    }
+    // Paper end - Unload unused map data
 
     public void saveAndJoin() {
         this.scheduleSave().join();

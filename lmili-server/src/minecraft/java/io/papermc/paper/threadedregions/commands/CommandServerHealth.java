@@ -302,7 +302,7 @@ public final class CommandServerHealth extends Command {
                     .append(formatRegionStats(region.getData().getRegionStats(), (i + 1) != len))
                     .build()
 
-                    .clickEvent(ClickEvent.clickEvent(ClickEvent.Action.RUN_COMMAND, Payload.string("/minecraft:execute as @s in " + world.getWorld().getKey().toString() + " run tp " + centerBlockX + ".5 " + yLoc + " " + centerBlockZ + ".5")))
+                    .clickEvent(ClickEvent.clickEvent(ClickEvent.Action.RUN_COMMAND, Payload.string("/minecraft:execute as @s in " + world.getWorld().getKey().toString() + " run minecraft:tp " + centerBlockX + ".5 " + yLoc + " " + centerBlockZ + ".5")))
                     .hoverEvent(HoverEvent.hoverEvent(HoverEvent.Action.SHOW_TEXT, Component.text(I18nManager.get("tps.server.click.to.teleport") + " " + location, SECONDARY)));
 
             lowestRegionsBuilder.append(line);

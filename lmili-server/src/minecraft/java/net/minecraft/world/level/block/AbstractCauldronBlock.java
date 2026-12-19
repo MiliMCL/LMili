@@ -1,6 +1,5 @@
 package net.minecraft.world.level.block;
 
-import com.mojang.serialization.MapCodec;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.cauldron.CauldronInteraction;
 import net.minecraft.server.level.ServerLevel;
@@ -39,9 +38,6 @@ public abstract class AbstractCauldronBlock extends Block {
         }
     );
     protected final CauldronInteraction.Dispatcher interactions;
-
-    @Override
-    protected abstract MapCodec<? extends AbstractCauldronBlock> codec();
 
     public AbstractCauldronBlock(final BlockBehaviour.Properties properties, final CauldronInteraction.Dispatcher interactions) {
         super(properties);

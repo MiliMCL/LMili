@@ -6,7 +6,10 @@ import java.util.function.Function;
 import net.minecraft.world.level.dimension.DimensionType;
 
 public interface VerticalAnchor {
-    Codec<VerticalAnchor> CODEC = Codec.xor(VerticalAnchor.Absolute.CODEC, Codec.xor(VerticalAnchor.AboveBottom.CODEC, VerticalAnchor.BelowTop.CODEC))
+    Codec<VerticalAnchor> CODEC = Codec.xor(
+            VerticalAnchor.Absolute.CODEC,
+            Codec.xor(VerticalAnchor.AboveBottom.CODEC, Codec.xor(VerticalAnchor.BelowTop.CODEC, VerticalAnchor.RelativeToSeaLevel.CODEC))
+        )
         .xmap(VerticalAnchor::merge, VerticalAnchor::split);
     VerticalAnchor BOTTOM = aboveBottom(0);
     VerticalAnchor TOP = belowTop(0);
@@ -31,14 +34,32 @@ public interface VerticalAnchor {
         return TOP;
     }
 
-    private static VerticalAnchor merge(final Either<VerticalAnchor.Absolute, Either<VerticalAnchor.AboveBottom, VerticalAnchor.BelowTop>> either) {
-        return either.map(Function.identity(), Either::unwrap);
+    static VerticalAnchor relativeToSeaLevel(final int offset) {
+        return new VerticalAnchor.RelativeToSeaLevel(offset);
     }
 
-    private static Either<VerticalAnchor.Absolute, Either<VerticalAnchor.AboveBottom, VerticalAnchor.BelowTop>> split(final VerticalAnchor anchor) {
-        return anchor instanceof VerticalAnchor.Absolute absolute
-            ? Either.left(absolute)
-            : Either.right(anchor instanceof VerticalAnchor.AboveBottom aboveBottom ? Either.left(aboveBottom) : Either.right((VerticalAnchor.BelowTop)anchor));
+    static VerticalAnchor seaLevel() {
+        return relativeToSeaLevel(0);
+    }
+
+    private static VerticalAnchor merge(
+        final Either<VerticalAnchor.Absolute, Either<VerticalAnchor.AboveBottom, Either<VerticalAnchor.BelowTop, VerticalAnchor.RelativeToSeaLevel>>> either
+    ) {
+        return either.map(Function.identity(), e -> e.map(Function.identity(), Either::unwrap));
+    }
+
+    private static Either<VerticalAnchor.Absolute, Either<VerticalAnchor.AboveBottom, Either<VerticalAnchor.BelowTop, VerticalAnchor.RelativeToSeaLevel>>> split(
+        final VerticalAnchor anchor
+    ) {
+        if (anchor instanceof VerticalAnchor.Absolute absolute) {
+            return Either.left(absolute);
+        } else if (anchor instanceof VerticalAnchor.AboveBottom aboveBottom) {
+            return Either.right(Either.left(aboveBottom));
+        } else {
+            return anchor instanceof VerticalAnchor.BelowTop belowTop
+                ? Either.right(Either.right(Either.left(belowTop)))
+                : Either.right(Either.right(Either.right((VerticalAnchor.RelativeToSeaLevel)anchor)));
+        }
     }
 
     int resolveY(final WorldGenerationContext heightAccessor);
@@ -91,6 +112,23 @@ public interface VerticalAnchor {
         @Override
         public String toString() {
             return this.offset + " below top";
+        }
+    }
+
+    record RelativeToSeaLevel(int offset) implements VerticalAnchor {
+        public static final Codec<VerticalAnchor.RelativeToSeaLevel> CODEC = Codec.intRange(DimensionType.MIN_Y, DimensionType.MAX_Y)
+            .fieldOf("relative_to_sea_level")
+            .xmap(VerticalAnchor.RelativeToSeaLevel::new, VerticalAnchor.RelativeToSeaLevel::offset)
+            .codec();
+
+        @Override
+        public int resolveY(final WorldGenerationContext heightAccessor) {
+            return heightAccessor.seaLevel() + this.offset;
+        }
+
+        @Override
+        public String toString() {
+            return this.offset + " relative to sea level";
         }
     }
 }

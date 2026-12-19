@@ -126,8 +126,6 @@ public class MinecartCommandBlock extends AbstractMinecart {
                 MinecartCommandBlock.this.getRotationVector(),
                 level,
                 LevelBasedPermissionSet.forLevel(net.minecraft.server.permissions.PermissionLevel.byId(level.paperConfig().commandBlocks.permissionsLevel)), // Paper - configurable command block perm level
-                this.getName().getString(),
-                MinecartCommandBlock.this.getDisplayName(),
                 level.getServer(),
                 MinecartCommandBlock.this
             );

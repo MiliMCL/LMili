@@ -38,8 +38,9 @@ paperweight fork 链：Folia → LMili(paper-server) → lmili-api(paper-api)
 
 ## 3. 已经接通的（可验证）
 
-- **调度注册时机**：`MinecraftServer.initPostWorld()` 提前调用 `RegionizedServer.init()`，
-  保证 POSTWORLD 插件启用前公共调度器已就绪（补丁 `34-ensure-region-scheduler-before-postworld`）。
+- **调度注册时机**：`DedicatedServer.loadPlugins()` 之前调用 `RegionizedServer.init()`，
+  保证任何加载阶段（含 STARTUP）的插件启用时公共调度器已就绪；`initPostWorld` 的二次调用被
+  幂等短路。启动顺序由 `lmili-server/src/minecraft/java` 下的源码承载（无 merged-v3 补丁）。
 - **身份门槛**：`PluginIdentityBootstrap` 接线 `PluginEnableEvent/PluginDisableEvent`；
   无 `lmili.json` 或委托值不符 → 强制禁用并打印原因。
 - **先激活后建上下文**：`buildContext()` 内先 `setStatus(ACTIVE)` 再

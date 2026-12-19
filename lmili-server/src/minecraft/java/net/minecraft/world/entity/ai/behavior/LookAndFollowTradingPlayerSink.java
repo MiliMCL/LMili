@@ -20,7 +20,7 @@ public class LookAndFollowTradingPlayerSink extends Behavior<Villager> {
     @Override
     protected boolean checkExtraStartConditions(final ServerLevel level, final Villager body) {
         Player tradingPlayer = body.getTradingPlayer();
-        return body.isAlive() && tradingPlayer != null && !body.isInWater() && !body.hurtMarked && body.distanceToSqr(tradingPlayer) <= 16.0;
+        return body.isAlive() && tradingPlayer != null && !body.isInWater() && !body.wasHurtRecently() && body.distanceToSqr(tradingPlayer) <= 16.0;
     }
 
     @Override

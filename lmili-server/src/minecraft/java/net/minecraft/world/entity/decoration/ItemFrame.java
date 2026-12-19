@@ -102,6 +102,13 @@ public class ItemFrame extends HangingEntity {
         this.syncPacketPositionCodec(this.getX(), this.getY(), this.getZ());
     }
 
+    // Paper start - MC-311788 workaround
+    @Override
+    public boolean getRequiresPrecisePosition() {
+        return true; // Fix client bug that applies stale position data on relative moves by forcing absolute positions
+    }
+    // Paper end - MC-311788 workaround
+
     @Override
     protected AABB calculateBoundingBox(final BlockPos blockPos, final Direction direction) {
         return this.createBoundingBox(blockPos, direction, this.hasFramedMap());
@@ -158,9 +165,9 @@ public class ItemFrame extends HangingEntity {
     }
 
     @Override
-    public void kill(final ServerLevel level) {
+    public void kill(final ServerLevel level) { // Paper - Backport MC-311924 fix
         this.removeFramedMap(this.getItem());
-        super.kill(level);
+        super.kill(level); // Paper - Backport MC-311924 fix
     }
 
     private boolean shouldDamageDropItem(final DamageSource source) {
@@ -189,9 +196,9 @@ public class ItemFrame extends HangingEntity {
                 // CraftBukkit end
                 // Paper start - Add PlayerItemFrameChangeEvent
                 if (source.getEntity() instanceof Player player) {
-                    var event = new io.papermc.paper.event.player.PlayerItemFrameChangeEvent((org.bukkit.entity.Player) player.getBukkitEntity(), (org.bukkit.entity.ItemFrame) this.getBukkitEntity(), this.getItem().asBukkitCopy(), io.papermc.paper.event.player.PlayerItemFrameChangeEvent.ItemFrameChangeAction.REMOVE);
+                    var event = new io.papermc.paper.event.player.PlayerItemFrameChangeEvent((org.bukkit.entity.Player) player.getBukkitEntity(), (org.bukkit.entity.ItemFrame) this.getBukkitEntity(), org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitCopy(this.getItem()), io.papermc.paper.event.player.PlayerItemFrameChangeEvent.ItemFrameChangeAction.REMOVE);
                     if (!event.callEvent()) return true; // return true here because you aren't cancelling the damage, just the change
-                    this.setItem(ItemStack.fromBukkitCopy(event.getItemStack()), false);
+                    this.setItem(org.bukkit.craftbukkit.inventory.CraftItemStack.asNMSCopy(event.getItemStack()), false);
                 }
                 // Paper end - Add PlayerItemFrameChangeEvent
                 this.dropItem(level, source.getEntity(), false);
@@ -249,7 +256,7 @@ public class ItemFrame extends HangingEntity {
                 this.removeFramedMap(itemStack);
             } else {
                 if (withFrame) {
-                    this.spawnAtLocation(level, this.getFrameItemStack());
+                    this.spawnAtLocation(level, this.getFrameItemStackWithData());
                 }
 
                 if (!itemStack.isEmpty()) {
@@ -407,11 +414,11 @@ public class ItemFrame extends HangingEntity {
                     }
 
                     // Paper start - Add PlayerItemFrameChangeEvent
-                    io.papermc.paper.event.player.PlayerItemFrameChangeEvent event = new io.papermc.paper.event.player.PlayerItemFrameChangeEvent((org.bukkit.entity.Player) player.getBukkitEntity(), (org.bukkit.entity.ItemFrame) this.getBukkitEntity(), itemStack.asBukkitCopy(), io.papermc.paper.event.player.PlayerItemFrameChangeEvent.ItemFrameChangeAction.PLACE);
+                    io.papermc.paper.event.player.PlayerItemFrameChangeEvent event = new io.papermc.paper.event.player.PlayerItemFrameChangeEvent((org.bukkit.entity.Player) player.getBukkitEntity(), (org.bukkit.entity.ItemFrame) this.getBukkitEntity(), org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitCopy(itemStack), io.papermc.paper.event.player.PlayerItemFrameChangeEvent.ItemFrameChangeAction.PLACE);
                     if (!event.callEvent()) {
                         return InteractionResult.FAIL;
                     }
-                    this.setItem(ItemStack.fromBukkitCopy(event.getItemStack()));
+                    this.setItem(org.bukkit.craftbukkit.inventory.CraftItemStack.asNMSCopy(event.getItemStack()));
                     // Paper end - Add PlayerItemFrameChangeEvent
                     this.gameEvent(GameEvent.BLOCK_CHANGE, player);
                     itemStack.consume(1, player);
@@ -421,11 +428,11 @@ public class ItemFrame extends HangingEntity {
                 }
             } else {
                 // Paper start - Add PlayerItemFrameChangeEvent
-                io.papermc.paper.event.player.PlayerItemFrameChangeEvent event = new io.papermc.paper.event.player.PlayerItemFrameChangeEvent((org.bukkit.entity.Player) player.getBukkitEntity(), (org.bukkit.entity.ItemFrame) this.getBukkitEntity(), this.getItem().asBukkitCopy(), io.papermc.paper.event.player.PlayerItemFrameChangeEvent.ItemFrameChangeAction.ROTATE);
+                io.papermc.paper.event.player.PlayerItemFrameChangeEvent event = new io.papermc.paper.event.player.PlayerItemFrameChangeEvent((org.bukkit.entity.Player) player.getBukkitEntity(), (org.bukkit.entity.ItemFrame) this.getBukkitEntity(), org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitCopy(this.getItem()), io.papermc.paper.event.player.PlayerItemFrameChangeEvent.ItemFrameChangeAction.ROTATE);
                 if (!event.callEvent()) {
                     return InteractionResult.FAIL;
                 }
-                setItem(ItemStack.fromBukkitCopy(event.getItemStack()), false, false);
+                setItem(org.bukkit.craftbukkit.inventory.CraftItemStack.asNMSCopy(event.getItemStack()), false, false);
                 // Paper end - Add PlayerItemFrameChangeEvent
                 this.playSound(this.getRotateItemSound(), 1.0F, 1.0F);
                 this.setRotation(this.getRotation() + 1);
@@ -459,11 +466,17 @@ public class ItemFrame extends HangingEntity {
     @Override
     public ItemStack getPickResult() {
         ItemStack framedStack = this.getItem();
-        return framedStack.isEmpty() ? this.getFrameItemStack() : framedStack.copy();
+        return framedStack.isEmpty() ? this.getFrameItemStackWithData() : framedStack.copy();
     }
 
     protected ItemStack getFrameItemStack() {
         return new ItemStack(Items.ITEM_FRAME);
+    }
+
+    private ItemStack getFrameItemStackWithData() {
+        ItemStack itemStack = this.getFrameItemStack();
+        itemStack.set(DataComponents.CUSTOM_NAME, this.getCustomName());
+        return itemStack;
     }
 
     @Override

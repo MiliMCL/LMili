@@ -2,7 +2,6 @@ package net.minecraft.server.packs.resources;
 
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Lists;
-import com.google.common.collect.Maps;
 import com.mojang.logging.LogUtils;
 import it.unimi.dsi.fastutil.objects.Object2ObjectArrayMap;
 import java.io.FilterInputStream;
@@ -18,8 +17,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.SortedMap;
 import java.util.TreeMap;
-import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 import net.minecraft.resources.Identifier;
@@ -30,7 +29,7 @@ import org.slf4j.Logger;
 
 public class FallbackResourceManager implements ResourceManager {
     private static final Logger LOGGER = LogUtils.getLogger();
-    protected final List<FallbackResourceManager.PackEntry> fallbacks = Lists.newArrayList();
+    private final List<FallbackResourceManager.PackEntry> fallbacks = new ArrayList<>();
     private final PackType type;
     private final String namespace;
 
@@ -43,15 +42,15 @@ public class FallbackResourceManager implements ResourceManager {
         this.pushInternal(pack.packId(), pack, null);
     }
 
-    public void push(final PackResources pack, final Predicate<Identifier> filter) {
+    public void push(final PackResources pack, final PackResources.Filter filter) {
         this.pushInternal(pack.packId(), pack, filter);
     }
 
-    public void pushFilterOnly(final String name, final Predicate<Identifier> filter) {
+    public void pushFilterOnly(final String name, final PackResources.Filter filter) {
         this.pushInternal(name, null, filter);
     }
 
-    private void pushInternal(final String name, final @Nullable PackResources pack, final @Nullable Predicate<Identifier> contentFilter) {
+    private void pushInternal(final String name, final @Nullable PackResources pack, final PackResources.@Nullable Filter contentFilter) {
         this.fallbacks.add(new FallbackResourceManager.PackEntry(name, pack, contentFilter));
     }
 
@@ -152,7 +151,7 @@ public class FallbackResourceManager implements ResourceManager {
     }
 
     @Override
-    public Map<Identifier, Resource> listResources(final String directory, final Predicate<Identifier> filter) {
+    public Map<Identifier, Resource> listResources(final String directory, final ResourceManager.Selector selector) {
         record ResourceWithSourceAndIndex(PackResources packResources, IoSupplier<InputStream> resource, int packIndex) {
         }
 
@@ -169,17 +168,17 @@ public class FallbackResourceManager implements ResourceManager {
                 int packIndex = i;
                 packResources.listResources(this.type, this.namespace, directory, (resource, streamSupplier) -> {
                     if (isMetadata(resource)) {
-                        if (filter.test(getIdentifierFromMetadata(resource))) {
+                        if (selector.isIncluded(getIdentifierFromMetadata(resource))) {
                             topResourceForMetaLocation.put(resource, new ResourceWithSourceAndIndex(packResources, streamSupplier, packIndex));
                         }
-                    } else if (filter.test(resource)) {
+                    } else if (selector.isIncluded(resource)) {
                         topResourceForFileLocation.put(resource, new ResourceWithSourceAndIndex(packResources, streamSupplier, packIndex));
                     }
                 });
             }
         }
 
-        Map<Identifier, Resource> result = Maps.newTreeMap();
+        Map<Identifier, Resource> result = new TreeMap<>();
         topResourceForFileLocation.forEach((location, resource) -> {
             Identifier metadataLocation = getMetadataLocation(location);
             ResourceWithSourceAndIndex metaResource = topResourceForMetaLocation.get(metadataLocation);
@@ -243,7 +242,7 @@ public class FallbackResourceManager implements ResourceManager {
     private void listPackResources(
         final FallbackResourceManager.PackEntry entry,
         final String directory,
-        final Predicate<Identifier> filter,
+        final ResourceManager.Selector selector,
         final Map<Identifier, FallbackResourceManager.EntryStack> foundResources
     ) {
         PackResources pack = entry.resources;
@@ -255,13 +254,13 @@ public class FallbackResourceManager implements ResourceManager {
                 (id, resource) -> {
                     if (isMetadata(id)) {
                         Identifier actualId = getIdentifierFromMetadata(id);
-                        if (!filter.test(actualId)) {
+                        if (!selector.isIncluded(actualId)) {
                             return;
                         }
 
                         foundResources.computeIfAbsent(actualId, FallbackResourceManager.EntryStack::new).metaSources.put(pack, resource);
                     } else {
-                        if (!filter.test(id)) {
+                        if (!selector.isIncluded(id)) {
                             return;
                         }
 
@@ -275,15 +274,15 @@ public class FallbackResourceManager implements ResourceManager {
     }
 
     @Override
-    public Map<Identifier, List<Resource>> listResourceStacks(final String directory, final Predicate<Identifier> filter) {
-        Map<Identifier, FallbackResourceManager.EntryStack> foundResources = Maps.newHashMap();
+    public Map<Identifier, List<Resource>> listResourceStacks(final String directory, final ResourceManager.Selector selector) {
+        Map<Identifier, FallbackResourceManager.EntryStack> foundResources = new HashMap<>();
 
         for (FallbackResourceManager.PackEntry entry : this.fallbacks) {
             applyPackFiltersToExistingResources(entry, foundResources);
-            this.listPackResources(entry, directory, filter, foundResources);
+            this.listPackResources(entry, directory, selector, foundResources);
         }
 
-        TreeMap<Identifier, List<Resource>> result = Maps.newTreeMap();
+        SortedMap<Identifier, List<Resource>> result = new TreeMap<>();
 
         for (FallbackResourceManager.EntryStack entry : foundResources.values()) {
             if (!entry.fileSources.isEmpty()) {
@@ -349,15 +348,15 @@ public class FallbackResourceManager implements ResourceManager {
         }
     }
 
-    private record PackEntry(String name, @Nullable PackResources resources, @Nullable Predicate<Identifier> filter) {
+    private record PackEntry(String name, @Nullable PackResources resources, PackResources.@Nullable Filter filter) {
         public void filterAll(final Collection<Identifier> collection) {
             if (this.filter != null) {
-                collection.removeIf(this.filter);
+                collection.removeIf(this.filter::isFiltered);
             }
         }
 
         public boolean isFiltered(final Identifier location) {
-            return this.filter != null && this.filter.test(location);
+            return this.filter != null && this.filter.isFiltered(location);
         }
     }
 

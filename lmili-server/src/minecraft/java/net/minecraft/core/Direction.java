@@ -29,7 +29,7 @@ import org.joml.Vector3f;
 import org.joml.Vector3fc;
 import org.jspecify.annotations.Nullable;
 
-public enum Direction implements StringRepresentable, ca.spottedleaf.moonrise.patches.collisions.util.CollisionDirection { // Paper - optimise collisions
+public enum Direction implements Directional, StringRepresentable, ca.spottedleaf.moonrise.patches.collisions.util.CollisionDirection { // Paper - optimise collisions
     DOWN(0, 1, -1, "down", Direction.AxisDirection.NEGATIVE, Direction.Axis.Y, new Vec3i(0, -1, 0)),
     UP(1, 0, -1, "up", Direction.AxisDirection.POSITIVE, Direction.Axis.Y, new Vec3i(0, 1, 0)),
     NORTH(2, 3, 2, "north", Direction.AxisDirection.NEGATIVE, Direction.Axis.Z, new Vec3i(0, 0, -1)),
@@ -302,16 +302,24 @@ public enum Direction implements StringRepresentable, ca.spottedleaf.moonrise.pa
         };
     }
 
+    @Override
     public int getStepX() {
         return this.adjX; // Paper - Perf: Inline shift direction fields
     }
 
+    @Override
     public int getStepY() {
         return this.adjY; // Paper - Perf: Inline shift direction fields
     }
 
+    @Override
     public int getStepZ() {
         return this.adjZ; // Paper - Perf: Inline shift direction fields
+    }
+
+    @Override
+    public Vec3i getStep() {
+        return this.getUnitVec3i();
     }
 
     public Vector3f step() {
@@ -450,84 +458,9 @@ public enum Direction implements StringRepresentable, ca.spottedleaf.moonrise.pa
     }
 
     public enum Axis implements Predicate<Direction>, StringRepresentable {
-        X("x") {
-            @Override
-            public int choose(final int x, final int y, final int z) {
-                return x;
-            }
-
-            @Override
-            public boolean choose(final boolean x, final boolean y, final boolean z) {
-                return x;
-            }
-
-            @Override
-            public double choose(final double x, final double y, final double z) {
-                return x;
-            }
-
-            @Override
-            public Direction getPositive() {
-                return Direction.EAST;
-            }
-
-            @Override
-            public Direction getNegative() {
-                return Direction.WEST;
-            }
-        },
-        Y("y") {
-            @Override
-            public int choose(final int x, final int y, final int z) {
-                return y;
-            }
-
-            @Override
-            public double choose(final double x, final double y, final double z) {
-                return y;
-            }
-
-            @Override
-            public boolean choose(final boolean x, final boolean y, final boolean z) {
-                return y;
-            }
-
-            @Override
-            public Direction getPositive() {
-                return Direction.UP;
-            }
-
-            @Override
-            public Direction getNegative() {
-                return Direction.DOWN;
-            }
-        },
-        Z("z") {
-            @Override
-            public int choose(final int x, final int y, final int z) {
-                return z;
-            }
-
-            @Override
-            public double choose(final double x, final double y, final double z) {
-                return z;
-            }
-
-            @Override
-            public boolean choose(final boolean x, final boolean y, final boolean z) {
-                return z;
-            }
-
-            @Override
-            public Direction getPositive() {
-                return Direction.SOUTH;
-            }
-
-            @Override
-            public Direction getNegative() {
-                return Direction.NORTH;
-            }
-        };
+        X("x"),
+        Y("y"),
+        Z("z");
 
         public static final Direction.Axis[] VALUES = values();
         public static final StringRepresentable.EnumCodec<Direction.Axis> CODEC = StringRepresentable.fromEnum(Direction.Axis::values);
@@ -553,9 +486,21 @@ public enum Direction implements StringRepresentable, ca.spottedleaf.moonrise.pa
             return this == X || this == Z;
         }
 
-        public abstract Direction getPositive();
+        public Direction getPositive() {
+            return switch (this) {
+                case X -> Direction.EAST;
+                case Y -> Direction.UP;
+                case Z -> Direction.SOUTH;
+            };
+        }
 
-        public abstract Direction getNegative();
+        public Direction getNegative() {
+            return switch (this) {
+                case X -> Direction.WEST;
+                case Y -> Direction.DOWN;
+                case Z -> Direction.NORTH;
+            };
+        }
 
         public Direction[] getDirections() {
             return new Direction[]{this.getPositive(), this.getNegative()};
@@ -587,11 +532,29 @@ public enum Direction implements StringRepresentable, ca.spottedleaf.moonrise.pa
             return this.name;
         }
 
-        public abstract int choose(final int x, final int y, final int z);
+        public int choose(final int x, final int y, final int z) {
+            return switch (this) {
+                case X -> x;
+                case Y -> y;
+                case Z -> z;
+            };
+        }
 
-        public abstract double choose(final double x, final double y, final double z);
+        public double choose(final double x, final double y, final double z) {
+            return switch (this) {
+                case X -> x;
+                case Y -> y;
+                case Z -> z;
+            };
+        }
 
-        public abstract boolean choose(final boolean x, final boolean y, final boolean z);
+        public boolean choose(final boolean x, final boolean y, final boolean z) {
+            return switch (this) {
+                case X -> x;
+                case Y -> y;
+                case Z -> z;
+            };
+        }
     }
 
     public enum AxisDirection {

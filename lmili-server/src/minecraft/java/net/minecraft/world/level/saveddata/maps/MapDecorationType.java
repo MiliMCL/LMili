@@ -9,14 +9,9 @@ import net.minecraft.network.codec.ByteBufCodecs;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.resources.Identifier;
 
-public record MapDecorationType(Identifier assetId, boolean showOnItemFrame, int mapColor, boolean explorationMapElement, boolean trackCount) {
-    public static final int NO_MAP_COLOR = -1;
+public record MapDecorationType(Identifier assetId, boolean showOnItemFrame, boolean trackCount) {
     public static final Codec<Holder<MapDecorationType>> CODEC = BuiltInRegistries.MAP_DECORATION_TYPE.holderByNameCodec();
     public static final StreamCodec<RegistryFriendlyByteBuf, Holder<MapDecorationType>> STREAM_CODEC = ByteBufCodecs.holderRegistry(
         Registries.MAP_DECORATION_TYPE
     );
-
-    public boolean hasMapColor() {
-        return this.mapColor != NO_MAP_COLOR;
-    }
 }

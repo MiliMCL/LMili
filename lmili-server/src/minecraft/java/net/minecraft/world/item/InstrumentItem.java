@@ -34,7 +34,16 @@ public class InstrumentItem extends Item {
             Instrument instrument = instrumentHolder.get().value();
             player.startUsingItem(hand);
             play(level, player, instrument);
-            player.getCooldowns().addCooldown(itemStack, Mth.floor(instrument.useDuration() * 20.0F));
+            int durabilityDamage = instrument.durabilityDamage();
+            if (durabilityDamage > 0) {
+                itemStack.hurtAndBreak(durabilityDamage, player, hand.asEquipmentSlot());
+            }
+
+            float instrumentCooldown = instrument.useDuration();
+            if (instrumentCooldown > 0.0F) {
+                player.getCooldowns().addCooldown(itemStack, Mth.floor(instrumentCooldown * 20.0F));
+            }
+
             player.awardStat(Stats.ITEM_USED.get(this));
             return InteractionResult.CONSUME;
         } else {

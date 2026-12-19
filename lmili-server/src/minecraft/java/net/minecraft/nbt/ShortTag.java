@@ -5,7 +5,27 @@ import java.io.DataOutput;
 import java.io.IOException;
 
 public record ShortTag(short value) implements NumericTag {
-    private static final int SELF_SIZE_IN_BYTES = 10;
+    // Paper start - Optimize NBT reading/writing
+    @Override
+    public final void moonrise$writeWithId(final ca.spottedleaf.ioutil.stream.AbstractBufferOutputStream out, final boolean stringFallback) throws IOException {
+        out.writeByte(ca.spottedleaf.moonrise.patches.nbt_rw.NBTConstants.NBT_TAG_SHORT);
+        this.moonrise$writeWithoutId(out, stringFallback);
+    }
+
+    @Override
+    public final void moonrise$writeWithIdAndName(final ca.spottedleaf.ioutil.stream.AbstractBufferOutputStream out, final String name, final boolean stringFallback) throws IOException {
+        out.writeByte(ca.spottedleaf.moonrise.patches.nbt_rw.NBTConstants.NBT_TAG_SHORT);
+        ca.spottedleaf.moonrise.patches.nbt_rw.FastNBTSerialiser.writeUTF(name, out, stringFallback);
+        this.moonrise$writeWithoutId(out, stringFallback);
+    }
+
+    @Override
+    public final void moonrise$writeWithoutId(final ca.spottedleaf.ioutil.stream.AbstractBufferOutputStream out, final boolean stringFallback) throws IOException {
+        out.writeShort((int)this.value);
+    }
+    // Paper end - Optimize NBT reading/writing
+
+    public static final int SELF_SIZE_IN_BYTES = 10; // Paper - Optimize NBT reading/writing
     public static final TagType<ShortTag> TYPE = new TagType.StaticSize<ShortTag>() {
         @Override
         public ShortTag load(final DataInput input, final NbtAccounter accounter) throws IOException {

@@ -1,5 +1,6 @@
 package ca.spottedleaf.moonrise.patches.chunk_system.scheduling;
 
+import ca.spottedleaf.common.util.DecimalFormats;
 import ca.spottedleaf.concurrentutil.collection.MultiThreadedQueue;
 import ca.spottedleaf.concurrentutil.lock.ReentrantAreaLock;
 import ca.spottedleaf.concurrentutil.map.concurrent.longs.ConcurrentChainedLong2LongHashTable;
@@ -21,6 +22,7 @@ import ca.spottedleaf.moonrise.patches.chunk_system.ticket.ChunkSystemTicket;
 import ca.spottedleaf.moonrise.patches.chunk_system.ticket.ChunkSystemTicketType;
 import ca.spottedleaf.moonrise.patches.chunk_system.util.ChunkSystemSortedArraySet;
 import ca.spottedleaf.moonrise.patches.chunk_system.util.stream.TicketSet;
+import ca.spottedleaf.moonrise.patches.chunk_system.world.ChunkSystemServerChunkCache;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.mojang.logging.LogUtils;
@@ -83,11 +85,11 @@ public final class ChunkHolderManager {
     private static final long NO_TIMEOUT_MARKER = Long.MIN_VALUE;
     public final ReentrantAreaLock ticketLockArea;
 
-    private final ConcurrentChainedLong2ReferenceHashTable<TicketSet> tickets = new ConcurrentChainedLong2ReferenceHashTable<>();
+    private final ConcurrentChainedLong2ReferenceHashTable<TicketSet> tickets = ConcurrentChainedLong2ReferenceHashTable.createWithCapacity(ConcurrentChainedLong2ReferenceHashTable.defaultCapacity(), 0.25f);
     private final ConcurrentChainedLong2ReferenceHashTable<Long2IntOpenHashMap> sectionToChunkToExpireCount = new ConcurrentChainedLong2ReferenceHashTable<>();
     final ChunkUnloadQueue unloadQueue;
 
-    private final ConcurrentChainedLong2ReferenceHashTable<NewChunkHolder> chunkHolders = ConcurrentChainedLong2ReferenceHashTable.createWithCapacity(16384, 0.25f);
+    private final ConcurrentChainedLong2ReferenceHashTable<NewChunkHolder> chunkHolders = ConcurrentChainedLong2ReferenceHashTable.createWithCapacity(ConcurrentChainedLong2ReferenceHashTable.defaultCapacity(), 0.25f);
     private final ServerLevel world;
     private final ChunkTaskScheduler taskScheduler;
     // Folia start - region threading
@@ -169,7 +171,7 @@ public final class ChunkHolderManager {
 
 
     // mapping of counter id -> (mapping of pos->count)
-    private final ConcurrentChainedLong2ReferenceHashTable<ConcurrentChainedLong2LongHashTable> ticketCounters = new ConcurrentChainedLong2ReferenceHashTable<>();
+    private final ConcurrentChainedLong2ReferenceHashTable<ConcurrentChainedLong2LongHashTable> ticketCounters = ConcurrentChainedLong2ReferenceHashTable.createWithCapacity(ConcurrentChainedLong2ReferenceHashTable.defaultCapacity(), 0.5f);
 
     public ChunkHolderManager(final ServerLevel world, final ChunkTaskScheduler taskScheduler) {
         this.world = world;
@@ -380,7 +382,7 @@ public final class ChunkHolderManager {
             }
         }
 
-        final DecimalFormat format = new DecimalFormat("#0.00");
+        final DecimalFormat format = DecimalFormats.TWO_DECIMAL_PLACES_NO_COMMA.get();
 
         int saved = 0;
 
@@ -839,19 +841,32 @@ public final class ChunkHolderManager {
     // atomic with respect to all add/remove/addandremove ticket calls for the given chunk
     public <T, V> void addAndRemoveTickets(final long chunk, final TicketType addType, final int addLevel, final T addIdentifier,
                                            final TicketType removeType, final int removeLevel, final V removeIdentifier) {
-        final ReentrantAreaLock.Node ticketLock = this.ticketLockArea.lock(CoordinateUtils.getChunkX(chunk), CoordinateUtils.getChunkZ(chunk));
+        this.addAndRemoveTickets(chunk, addType, addLevel, addIdentifier, removeType, removeLevel, removeIdentifier, true);
+    }
+
+    private <T, V> void addAndRemoveTickets(final long chunk, final TicketType addType, final int addLevel, final T addIdentifier,
+                                           final TicketType removeType, final int removeLevel, final V removeIdentifier, final boolean lock) {
+        final ReentrantAreaLock.Node ticketLock = !lock ? null : this.ticketLockArea.lock(CoordinateUtils.getChunkX(chunk), CoordinateUtils.getChunkZ(chunk));
         try {
             this.addTicketAtLevel(addType, chunk, addLevel, addIdentifier, false);
             this.removeTicketAtLevel(removeType, chunk, removeLevel, removeIdentifier, false);
         } finally {
-            this.ticketLockArea.unlock(ticketLock);
+            if (ticketLock != null) {
+                this.ticketLockArea.unlock(ticketLock);
+            }
         }
     }
 
     // atomic with respect to all add/remove/addandremove ticket calls for the given chunk
     public <T, V> boolean addIfRemovedTicket(final long chunk, final TicketType addType, final int addLevel, final T addIdentifier,
                                              final TicketType removeType, final int removeLevel, final V removeIdentifier) {
-        final ReentrantAreaLock.Node ticketLock = this.ticketLockArea.lock(CoordinateUtils.getChunkX(chunk), CoordinateUtils.getChunkZ(chunk));
+        return this.addIfRemovedTicket(chunk, addType, addLevel, addIdentifier, removeType, removeLevel, removeIdentifier, true);
+    }
+
+    private <T, V> boolean addIfRemovedTicket(final long chunk, final TicketType addType, final int addLevel, final T addIdentifier,
+                                              final TicketType removeType, final int removeLevel, final V removeIdentifier,
+                                              final boolean lock) {
+        final ReentrantAreaLock.Node ticketLock = !lock ? null : this.ticketLockArea.lock(CoordinateUtils.getChunkX(chunk), CoordinateUtils.getChunkZ(chunk));
         try {
             if (this.removeTicketAtLevel(removeType, chunk, removeLevel, removeIdentifier, false)) {
                 this.addTicketAtLevel(addType, chunk, addLevel, addIdentifier, false);
@@ -859,7 +874,9 @@ public final class ChunkHolderManager {
             }
             return false;
         } finally {
-            this.ticketLockArea.unlock(ticketLock);
+            if (ticketLock != null) {
+                this.ticketLockArea.unlock(ticketLock);
+            }
         }
     }
 
@@ -1092,6 +1109,29 @@ public final class ChunkHolderManager {
         return current;
     }
 
+    // note: only call from the ChunkFullTask
+    // this allows us to avoid checking if the entity NBT is loaded which avoids entering the ticket/scheduling lock
+    public ChunkEntitySlices fullTaskLoadEntityChunk(final int chunkX, final int chunkZ) {
+        TickThread.ensureTickThread(this.world, chunkX, chunkZ, "Cannot create entity chunk off-main");
+        ChunkEntitySlices ret;
+
+        NewChunkHolder current = this.getChunkHolder(chunkX, chunkZ);
+
+        if (current != null && (ret = current.getEntityChunk()) != null && !ret.isTransient()) {
+            LOGGER.error("Unexpected non-transient entity chunk at "  + new ChunkPos(chunkX, chunkZ));
+            return ret;
+        }
+
+        if (current == null || !current.isEntityChunkNBTLoaded()) {
+            LOGGER.error("NBT for entity chunk is unexpectedly not loaded at "  + new ChunkPos(chunkX, chunkZ));
+            return this.getOrCreateEntityChunk(chunkX, chunkZ, false);
+        }
+
+        ret = current.loadInEntityChunk(false);
+
+        return ret;
+    }
+
     public ChunkEntitySlices getOrCreateEntityChunk(final int chunkX, final int chunkZ, final boolean transientChunk) {
         TickThread.ensureTickThread(this.world, chunkX, chunkZ, "Cannot create entity chunk off-main");
         ChunkEntitySlices ret;
@@ -1291,6 +1331,7 @@ public final class ChunkHolderManager {
     private void removeChunkHolder(final NewChunkHolder holder) {
         holder.onUnload();
         this.getCurrentRegionData().autoSaveQueue.remove(holder); // Folia - region threading
+        ((ChunkSystemServerChunkCache)this.world.getChunkSource()).moonrise$chunkHolderUnload(holder);
         PlatformHooks.get().onChunkHolderDelete(this.world, holder.vanillaChunkHolder);
         this.chunkHolders.remove(CoordinateUtils.getChunkKey(holder.chunkX, holder.chunkZ));
     }
@@ -1509,42 +1550,67 @@ public final class ChunkHolderManager {
         }
     }
 
-    private <T, V> boolean processTicketOp(TicketOperation<T, V> operation) {
-        boolean ret = false;
+    private <T, V> boolean processTicketOp(final TicketOperation<T, V> operation, final boolean lock) {
         switch (operation.op) {
             case ADD: {
-                ret |= this.addTicketAtLevel(operation.ticketType, operation.chunkCoord, operation.ticketLevel, operation.identifier);
-                break;
+                return this.addTicketAtLevel(operation.ticketType, operation.chunkCoord, operation.ticketLevel, operation.identifier, lock);
             }
             case REMOVE: {
-                ret |= this.removeTicketAtLevel(operation.ticketType, operation.chunkCoord, operation.ticketLevel, operation.identifier);
-                break;
+                return this.removeTicketAtLevel(operation.ticketType, operation.chunkCoord, operation.ticketLevel, operation.identifier, lock);
             }
             case ADD_IF_REMOVED: {
-                ret |= this.addIfRemovedTicket(
+                return this.addIfRemovedTicket(
                     operation.chunkCoord,
                     operation.ticketType, operation.ticketLevel, operation.identifier,
-                    operation.ticketType2, operation.ticketLevel2, operation.identifier2
+                    operation.ticketType2, operation.ticketLevel2, operation.identifier2,
+                    lock
                 );
-                break;
             }
             case ADD_AND_REMOVE: {
-                ret = true;
                 this.addAndRemoveTickets(
                     operation.chunkCoord,
                     operation.ticketType, operation.ticketLevel, operation.identifier,
-                    operation.ticketType2, operation.ticketLevel2, operation.identifier2
+                    operation.ticketType2, operation.ticketLevel2, operation.identifier2,
+                    lock
                 );
-                break;
+                return true;
+            }
+            default: {
+                throw new IllegalStateException("Unknown operation: " + operation.op);
             }
         }
-
-        return ret;
     }
 
     public void performTicketUpdates(final Collection<TicketOperation<?, ?>> operations) {
+        final Long2ObjectOpenHashMap<List<TicketOperation<?, ?>>> operationsBySection = new Long2ObjectOpenHashMap<>();
+        final int sectionShift = this.ticketLockArea.coordinateShift;
+
         for (final TicketOperation<?, ?> operation : operations) {
-            this.processTicketOp(operation);
+            final int sectionX = CoordinateUtils.getChunkX(operation.chunkCoord) >> sectionShift;
+            final int sectionZ = CoordinateUtils.getChunkZ(operation.chunkCoord) >> sectionShift;
+
+            final long key = CoordinateUtils.getChunkKey(sectionX, sectionZ);
+
+            operationsBySection.computeIfAbsent(key, (k) -> new ArrayList<>())
+                .add(operation);
+        }
+
+        for (final Iterator<Long2ObjectMap.Entry<List<TicketOperation<?, ?>>>> iterator = operationsBySection.long2ObjectEntrySet().fastIterator(); iterator.hasNext();) {
+            final Long2ObjectMap.Entry<List<TicketOperation<?, ?>>> entry = iterator.next();
+
+            final long key = entry.getLongKey();
+            final List<TicketOperation<?, ?>> sectionOps = entry.getValue();
+
+            final ReentrantAreaLock.Node ticketLock = this.ticketLockArea.lock(
+                CoordinateUtils.getChunkX(key) << sectionShift, CoordinateUtils.getChunkZ(key) << sectionShift
+            );
+            try {
+                for (final TicketOperation<?, ?> operation : sectionOps) {
+                    this.processTicketOp(operation, false);
+                }
+            } finally {
+                this.ticketLockArea.unlock(ticketLock);
+            }
         }
     }
 
@@ -1569,7 +1635,7 @@ public final class ChunkHolderManager {
         }
         final boolean isTickThread = TickThread.isTickThread();
 
-        if (!PlatformHooks.get().allowAsyncTicketUpdates() && isTickThread) {
+        if (!PlatformHooks.get().allowAsyncTicketUpdates() && !isTickThread) {
             TickThread.ensureTickThread("Cannot asynchronously process ticket updates");
         }
 

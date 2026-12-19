@@ -40,7 +40,7 @@ import net.minecraft.world.level.NaturalSpawner;
 import net.minecraft.world.level.ServerExplosion;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.block.RedStoneWireBlock;
+import net.minecraft.world.level.block.RedstoneWireBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.TickingBlockEntity;
 import net.minecraft.world.level.chunk.LevelChunk;
@@ -506,7 +506,7 @@ public final class RegionizedWorldData {
         this.neighborUpdater = new CollectingNeighborUpdater(world, world.neighbourUpdateMax);
         this.nearbyPlayers = new NearbyPlayers(world);
         this.wireHandler = new alternate.current.wire.WireHandler(world);
-        this.turbo = new io.papermc.paper.redstone.RedstoneWireTurbo((RedStoneWireBlock)Blocks.REDSTONE_WIRE);
+        this.turbo = new io.papermc.paper.redstone.RedstoneWireTurbo((RedstoneWireBlock)Blocks.REDSTONE_WIRE);
         this.regionData = regionData;
 
         // Mili start - Global Entities Counter
@@ -794,7 +794,7 @@ public final class RegionizedWorldData {
     }
 
     public void setTickingBlockEntities(final boolean to) {
-        this.tickingBlockEntities = true;
+        this.tickingBlockEntities = to;
     }
 
     public List<TickingBlockEntity> getBlockEntityTickers() {

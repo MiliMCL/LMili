@@ -76,7 +76,7 @@ public class CampfireBlockEntity extends BlockEntity implements Clearable {
                     // Paper end - add recipe to cook events
                     if (result.isItemEnabled(level.enabledFeatures())) {
                         // CraftBukkit start - fire BlockCookEvent
-                        org.bukkit.craftbukkit.inventory.CraftItemStack source = org.bukkit.craftbukkit.inventory.CraftItemStack.asCraftMirror(itemStack);
+                        org.bukkit.inventory.ItemStack source = org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitMirror(itemStack);
                         org.bukkit.inventory.ItemStack apiResult = org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitCopy(result);
 
                         org.bukkit.event.block.BlockCookEvent blockCookEvent = new org.bukkit.event.block.BlockCookEvent(
@@ -227,7 +227,7 @@ public class CampfireBlockEntity extends BlockEntity implements Clearable {
                 // CraftBukkit start
                 org.bukkit.event.block.CampfireStartEvent event = new org.bukkit.event.block.CampfireStartEvent(
                     org.bukkit.craftbukkit.block.CraftBlock.at(this.level, this.worldPosition),
-                    org.bukkit.craftbukkit.inventory.CraftItemStack.asCraftMirror(placeItem),
+                    org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitMirror(placeItem),
                     (org.bukkit.inventory.CampfireRecipe) recipe.get().toBukkitRecipe()
                 );
                 event.callEvent();

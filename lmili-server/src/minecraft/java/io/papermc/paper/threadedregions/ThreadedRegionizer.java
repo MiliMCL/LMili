@@ -755,8 +755,8 @@ public final class ThreadedRegionizer<R extends ThreadedRegionizer.ThreadedRegio
                 final int x1 = CoordinateUtils.getChunkX(k1);
                 final int x2 = CoordinateUtils.getChunkX(k2);
 
-                final int z1 = CoordinateUtils.getChunkZ(x1);
-                final int z2 = CoordinateUtils.getChunkZ(x2);
+                final int z1 = CoordinateUtils.getChunkZ(k1);
+                final int z2 = CoordinateUtils.getChunkZ(k2);
 
                 final int zCompare = Integer.compare(z1, z2);
                 if (zCompare != 0) {

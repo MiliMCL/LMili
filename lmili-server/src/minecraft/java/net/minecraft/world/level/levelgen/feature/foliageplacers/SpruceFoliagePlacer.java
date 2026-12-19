@@ -7,7 +7,7 @@ import net.minecraft.util.RandomSource;
 import net.minecraft.util.valueproviders.IntProvider;
 import net.minecraft.util.valueproviders.IntProviders;
 import net.minecraft.world.level.WorldGenLevel;
-import net.minecraft.world.level.levelgen.feature.configurations.TreeConfiguration;
+import net.minecraft.world.level.levelgen.feature.TreeFeature;
 
 public class SpruceFoliagePlacer extends FoliagePlacer {
     public static final MapCodec<SpruceFoliagePlacer> CODEC = RecordCodecBuilder.mapCodec(
@@ -30,7 +30,7 @@ public class SpruceFoliagePlacer extends FoliagePlacer {
         final WorldGenLevel level,
         final FoliagePlacer.FoliageSetter foliageSetter,
         final RandomSource random,
-        final TreeConfiguration config,
+        final TreeFeature tree,
         final int treeHeight,
         final FoliagePlacer.FoliageAttachment foliageAttachment,
         final int foliageHeight,
@@ -41,13 +41,14 @@ public class SpruceFoliagePlacer extends FoliagePlacer {
         int currentRadius = random.nextInt(2);
         int maxRadius = 1;
         int minRadius = 0;
+        int foliageHeightWithOffset = foliageHeight + foliageAttachment.foliageHeightOffset();
 
-        for (int yo = offset; yo >= -foliageHeight; yo--) {
-            this.placeLeavesRow(level, foliageSetter, random, config, foliagePos, currentRadius, yo, foliageAttachment.doubleTrunk());
+        for (int yo = offset; yo >= -foliageHeightWithOffset; yo--) {
+            this.placeLeavesRow(level, foliageSetter, random, tree, foliagePos, currentRadius, yo, foliageAttachment.doubleTrunk());
             if (currentRadius >= maxRadius) {
                 currentRadius = minRadius;
                 minRadius = 1;
-                maxRadius = Math.min(maxRadius + 1, leafRadius + foliageAttachment.radiusOffset());
+                maxRadius = Math.min(maxRadius + 1, leafRadius + foliageAttachment.radiusOffsetXZ());
             } else {
                 currentRadius++;
             }
@@ -55,7 +56,7 @@ public class SpruceFoliagePlacer extends FoliagePlacer {
     }
 
     @Override
-    public int foliageHeight(final RandomSource random, final int treeHeight, final TreeConfiguration config) {
+    public int foliageHeight(final RandomSource random, final int treeHeight, final TreeFeature tree) {
         return Math.max(4, treeHeight - this.trunkHeight.sample(random));
     }
 

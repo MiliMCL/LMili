@@ -1,7 +1,5 @@
 package net.minecraft.world.level.block;
 
-import com.mojang.serialization.MapCodec;
-import com.mojang.serialization.codecs.RecordCodecBuilder;
 import java.util.Map;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -23,16 +21,8 @@ import net.minecraft.world.phys.shapes.VoxelShape;
 import org.jspecify.annotations.Nullable;
 
 public class WallTorchBlock extends TorchBlock {
-    public static final MapCodec<WallTorchBlock> CODEC = RecordCodecBuilder.mapCodec(
-        i -> i.group(PARTICLE_OPTIONS_FIELD.forGetter(b -> b.flameParticle), propertiesCodec()).apply(i, WallTorchBlock::new)
-    );
     public static final EnumProperty<Direction> FACING = HorizontalDirectionalBlock.FACING;
     private static final Map<Direction, VoxelShape> SHAPES = Shapes.rotateHorizontal(Block.boxZ(5.0, 3.0, 13.0, 11.0, 16.0));
-
-    @Override
-    public MapCodec<WallTorchBlock> codec() {
-        return CODEC;
-    }
 
     protected WallTorchBlock(final SimpleParticleType flameParticle, final BlockBehaviour.Properties properties) {
         super(flameParticle, properties);

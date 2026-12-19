@@ -28,7 +28,7 @@ public record ContextScoreboardNameProvider(LootContext.EntityTarget target) imp
 
     @Override
     public @Nullable ScoreHolder getScoreHolder(final LootContext context) {
-        return context.getOptionalParameter(this.target.contextParam());
+        return context.getOptional(this.target.contextParam());
     }
 
     @Override

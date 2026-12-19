@@ -2,13 +2,14 @@ package net.minecraft.util;
 
 import java.util.Locale;
 import java.util.function.Consumer;
+import org.jspecify.annotations.Nullable;
 
 public class StaticCache2D<T> {
     private final int minX;
     private final int minZ;
     private final int sizeX;
     private final int sizeZ;
-    private final Object[] cache;
+    private final @Nullable Object[] cache;
 
     public static <T> StaticCache2D<T> create(final int centerX, final int centerZ, final int range, final StaticCache2D.Initializer<T> initializer) {
         int minX = centerX - range;
@@ -29,6 +30,10 @@ public class StaticCache2D<T> {
                 this.cache[this.getIndex(x, z)] = initializer.get(x, z);
             }
         }
+    }
+
+    public <U> StaticCache2D<U> map(final StaticCache2D.MappingFunction<T, U> function) {
+        return new StaticCache2D(this.minX, this.minZ, this.sizeX, this.sizeZ, (x, z) -> (T)function.apply(this.get(x, z), x, z));
     }
 
     public void forEach(final Consumer<T> consumer) {
@@ -65,5 +70,10 @@ public class StaticCache2D<T> {
     @FunctionalInterface
     public interface Initializer<T> {
         T get(int x, int z);
+    }
+
+    @FunctionalInterface
+    public interface MappingFunction<T, U> {
+        U apply(T value, int x, int z);
     }
 }

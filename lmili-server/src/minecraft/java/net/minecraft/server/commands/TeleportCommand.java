@@ -33,6 +33,18 @@ public class TeleportCommand {
     private static final SimpleCommandExceptionType INVALID_POSITION = new SimpleCommandExceptionType(
         Component.translatable("commands.teleport.invalidPosition")
     );
+    private static final CommandResponseTracker.MessagesWithArg<Entity, Entity> RESPONSE_TELEPORT_TO_ENTITY = CommandResponseTracker.messages(
+        (entity, var1, destination) -> Component.translatable("commands.teleport.success.entity.single", entity.getDisplayName(), destination.getDisplayName()),
+        (elementCount, var1, destination) -> Component.translatable("commands.teleport.success.entity.multiple", elementCount, destination.getDisplayName())
+    );
+    private static final CommandResponseTracker.MessagesWithArg<Entity, Vec3> RESPONSE_TELEPORT_TO_POS = CommandResponseTracker.messages(
+        (entity, var1, pos) -> Component.translatable(
+            "commands.teleport.success.location.single", entity.getDisplayName(), formatDouble(pos.x), formatDouble(pos.y), formatDouble(pos.z)
+        ),
+        (elementCount, var1, pos) -> Component.translatable(
+            "commands.teleport.success.location.multiple", elementCount, formatDouble(pos.x), formatDouble(pos.y), formatDouble(pos.z)
+        )
+    );
 
     public static void register(final CommandDispatcher<CommandSourceStack> dispatcher) {
         LiteralCommandNode<CommandSourceStack> teleport = dispatcher.register(
@@ -149,22 +161,14 @@ public class TeleportCommand {
     }
 
     private static int teleportToEntity(final CommandSourceStack source, final Collection<? extends Entity> entities, final Entity destination) throws CommandSyntaxException {
+        CommandResponseTracker<Entity> tracker = CommandResponseTracker.create();
+
         for (Entity entity : entities) {
             io.papermc.paper.threadedregions.TeleportUtils.teleport(entity, false, destination, Float.valueOf(destination.getYRot()), Float.valueOf(destination.getXRot()), Entity.TELEPORT_FLAG_LOAD_CHUNK, org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.COMMAND, null); // Folia - region threading
+            tracker.track(entity);
         }
 
-        if (entities.size() == 1) {
-            source.sendSuccess(
-                () -> Component.translatable(
-                    "commands.teleport.success.entity.single", entities.iterator().next().getDisplayName(), destination.getDisplayName()
-                ),
-                true
-            );
-        } else {
-            source.sendSuccess(() -> Component.translatable("commands.teleport.success.entity.multiple", entities.size(), destination.getDisplayName()), true);
-        }
-
-        return entities.size();
+        return tracker.sendFeedback(source, true, RESPONSE_TELEPORT_TO_ENTITY, destination);
     }
 
     private static int teleportToPos(
@@ -175,6 +179,7 @@ public class TeleportCommand {
         final @Nullable Coordinates rotation,
         final @Nullable LookAt lookAt
     ) throws CommandSyntaxException {
+        CommandResponseTracker<Entity> tracker = CommandResponseTracker.create();
         Vec3 pos = destination.getPosition(source);
         Vec2 rot = rotation == null ? null : rotation.getRotation(source);
 
@@ -185,29 +190,11 @@ public class TeleportCommand {
             } else {
                 performTeleport(source, entity, level, pos.x, pos.y, pos.z, relatives, rot.y, rot.x, lookAt);
             }
+
+            tracker.track(entity);
         }
 
-        if (entities.size() == 1) {
-            source.sendSuccess(
-                () -> Component.translatable(
-                    "commands.teleport.success.location.single",
-                    entities.iterator().next().getDisplayName(),
-                    formatDouble(pos.x),
-                    formatDouble(pos.y),
-                    formatDouble(pos.z)
-                ),
-                true
-            );
-        } else {
-            source.sendSuccess(
-                () -> Component.translatable(
-                    "commands.teleport.success.location.multiple", entities.size(), formatDouble(pos.x), formatDouble(pos.y), formatDouble(pos.z)
-                ),
-                true
-            );
-        }
-
-        return entities.size();
+        return tracker.sendFeedback(source, true, RESPONSE_TELEPORT_TO_POS, pos);
     }
 
     private static Set<Relative> getRelatives(final Coordinates destination, final @Nullable Coordinates rotation, final boolean sameDimension) {

@@ -51,6 +51,7 @@ import net.minecraft.network.chat.OutgoingChatMessage;
 import net.minecraft.network.chat.RemoteChatSession;
 import net.minecraft.network.chat.ResolutionContext;
 import net.minecraft.network.protocol.Packet;
+import net.minecraft.network.protocol.common.ClientboundPostEffectsPacket;
 import net.minecraft.network.protocol.common.ClientboundShowDialogPacket;
 import net.minecraft.network.protocol.game.ClientboundAnimatePacket;
 import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
@@ -90,10 +91,12 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.PlayerAdvancements;
+import net.minecraft.server.dedicated.DedicatedServer;
 import net.minecraft.server.dialog.Dialog;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
 import net.minecraft.server.network.TextFilter;
 import net.minecraft.server.permissions.PermissionSet;
+import net.minecraft.server.permissions.Permissions;
 import net.minecraft.server.players.PlayerList;
 import net.minecraft.server.waypoints.ServerWaypointManager;
 import net.minecraft.stats.ServerRecipeBook;
@@ -103,6 +106,7 @@ import net.minecraft.stats.Stats;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.util.HashOps;
 import net.minecraft.util.Mth;
+import net.minecraft.util.Prediction;
 import net.minecraft.util.ProblemReporter;
 import net.minecraft.util.Unit;
 import net.minecraft.util.Util;
@@ -114,7 +118,6 @@ import net.minecraft.world.Difficulty;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.MenuProvider;
 import net.minecraft.world.attribute.BedRule;
-import net.minecraft.world.attribute.EnvironmentAttributes;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.damagesource.DamageTypes;
 import net.minecraft.world.effect.MobEffectInstance;
@@ -162,11 +165,11 @@ import net.minecraft.world.inventory.NautilusInventoryMenu;
 import net.minecraft.world.inventory.RemoteSlot;
 import net.minecraft.world.inventory.ResultSlot;
 import net.minecraft.world.inventory.Slot;
-import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemCooldowns;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.MapItem;
 import net.minecraft.world.item.ServerItemCooldowns;
+import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.item.component.WrittenBookContent;
 import net.minecraft.world.item.crafting.Recipe;
 import net.minecraft.world.item.crafting.RecipeHolder;
@@ -176,13 +179,14 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.biome.BiomeManager;
-import net.minecraft.world.level.block.BedBlock;
+import net.minecraft.world.level.block.AbstractBedBlock;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.HorizontalDirectionalBlock;
 import net.minecraft.world.level.block.RespawnAnchorBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.CommandBlockEntity;
 import net.minecraft.world.level.block.entity.SignBlockEntity;
+import net.minecraft.world.level.block.entity.SignTextSlot;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.gameevent.GameEvent;
 import net.minecraft.world.level.gamerules.GameRules;
@@ -208,7 +212,7 @@ import org.slf4j.Logger;
 
 public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patches.chunk_system.player.ChunkSystemServerPlayer { // Paper - rewrite chunk system
     private static final Logger LOGGER = LogUtils.getLogger();
-    public static final long LAST_SAVE_ABSENT = Long.MIN_VALUE; public long lastSave = LAST_SAVE_ABSENT; // Paper // Folia - threaded regions - changed to nanoTime
+    public long lastSave = System.nanoTime(); // Paper // Folia - threaded regions - changed to nanoTime
     private static final int NEUTRAL_MOB_DEATH_NOTIFICATION_RADII_XZ = 32;
     private static final int NEUTRAL_MOB_DEATH_NOTIFICATION_RADII_Y = 10;
     private static final int FLY_STAT_RECORDING_SPEED = 25;
@@ -276,6 +280,7 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
     private Vec3 lastKnownClientMovement = Vec3.ZERO;
     private Input lastClientInput = Input.EMPTY;
     private final Set<ThrownEnderpearl> enderPearls = new HashSet<>();
+    private boolean postEffectsDirty = true;
     private long timeEntitySatOnShoulder;
     private CompoundTag shoulderEntityLeft = new CompoundTag();
     private CompoundTag shoulderEntityRight = new CompoundTag();
@@ -499,6 +504,9 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
     private static BlockPos getRandomSpawn(ServerLevel world, net.minecraft.util.RandomSource random) {
         BlockPos spawn = world.getLevelData().getRespawnData().pos();
         double radius = Math.max(0.0, world.getGameRules().get(GameRules.RESPAWN_RADIUS).doubleValue());
+        if (radius <= 0.0) {
+            return spawn;
+        }
 
         double spawnX = (double)spawn.getX() + 0.5;
         double spawnZ = (double)spawn.getZ() + 0.5;
@@ -674,6 +682,7 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
         this.spawnExtraParticlesOnFall = input.getBooleanOr("spawn_extra_particles_on_fall", false);
         this.raidOmenPosition = input.read("raid_omen_position", BlockPos.CODEC).orElse(null);
         this.loadGameTypes(input); // Paper - Expand PlayerGameModeChangeEvent
+        input.read("post_effects", Codec.list(Identifier.CODEC)).ifPresent(this.postEffects::addAll);
         this.setShoulderEntityLeft(input.read("ShoulderEntityLeft", CompoundTag.CODEC).orElseGet(CompoundTag::new));
         this.setShoulderEntityRight(input.read("ShoulderEntityRight", CompoundTag.CODEC).orElseGet(CompoundTag::new));
     }
@@ -708,6 +717,7 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
         output.putBoolean("spawn_extra_particles_on_fall", this.spawnExtraParticlesOnFall);
         output.storeNullable("raid_omen_position", BlockPos.CODEC, this.raidOmenPosition);
         this.saveEnderPearls(output);
+        output.store("post_effects", Codec.list(Identifier.CODEC), this.postEffects);
         if (!this.getShoulderEntityLeft().isEmpty()) {
             output.store("ShoulderEntityLeft", CompoundTag.CODEC, this.getShoulderEntityLeft());
         }
@@ -902,8 +912,8 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
         this.connection.tickClientLoadTimeout();
         this.gameMode.tick();
         this.wardenSpawnTracker.tick();
-        if (this.invulnerableTime > 0) {
-            this.invulnerableTime--;
+        if (this.damageCooldownTime > 0) {
+            this.damageCooldownTime--;
         }
 
         // Paper start - Configurable container update tick rate
@@ -954,6 +964,9 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
         this.trackEnteredOrExitedLavaOnVehicle();
         this.updatePlayerAttributes();
         this.advancements.flushDirty(this, true);
+        if (this.postEffectsDirty) {
+            this.sendPostEffects();
+        }
 
         // KioCG start - ChunkHot
         if (this.tickCount % 20 == 0){
@@ -1035,6 +1048,10 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
                 if (!this.isSleeping()) {
                     this.awardStat(Stats.TIME_SINCE_REST);
                 }
+            // Paper start - Rework map holder tracking - spectators touching unloaded chunks are not ticked, still keep their map holders up to date
+            } else if (this.valid) {
+                this.tickInventoryMapsWithoutInventoryTick();
+            // Paper end - Rework map holder tracking
             }
 
             for (int i = 0; i < this.getInventory().getContainerSize(); i++) {
@@ -1305,7 +1322,7 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
             return false;
         }
 
-        final org.bukkit.inventory.ItemStack bukkitStack = item.getBukkitStack();
+        final org.bukkit.inventory.ItemStack bukkitStack = org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitMirror(item);
         final java.util.Iterator<org.bukkit.inventory.ItemStack> iterator = itemsToKeep.iterator();
         while (iterator.hasNext()) {
             final org.bukkit.inventory.ItemStack itemStack = iterator.next();
@@ -1318,6 +1335,7 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
         return false;
     }
     // Paper end - PlayerDeathEvent#getItemsToKeep
+
     // Paper start - Expand PlayerDeathEvent API
     private void sendClientboundPlayerCombatKillPacket(boolean displayMessage, Component deathMessage) {
         if (displayMessage && deathMessage != CommonComponents.EMPTY) {
@@ -1356,7 +1374,7 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
         if (!keepInventory) {
             for (ItemStack item : this.getInventory().getContents()) {
                 if (!item.isEmpty() && !EnchantmentHelper.has(item, net.minecraft.world.item.enchantment.EnchantmentEffectComponents.PREVENT_EQUIPMENT_DROP)) {
-                    loot.add(new DefaultDrop(item, stack -> this.drop(stack, true, false, false, null))); // Paper - Restore vanilla drops behavior; drop function taken from Inventory#dropAll (don't fire drop event)
+                    loot.add(new DefaultDrop(item, stack -> this.drop(stack, false, net.minecraft.util.Prediction.PREDICTED, true, false, null))); // Paper - Restore vanilla drops behavior; drop function taken from Inventory#dropAll (don't fire drop event)
                 }
             }
         }
@@ -1643,6 +1661,57 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
         super.onAttributeUpdated(attribute);
     }
 
+    public void sendPostEffects() {
+        this.postEffectsDirty = false;
+        this.connection.send(new ClientboundPostEffectsPacket(List.copyOf(this.postEffects))); // Paper - Prevent CME race conditions
+    }
+
+    // Paper start - Post effects API
+    public boolean setPostEffects(final Collection<Identifier> postEffects) {
+        if (com.google.common.collect.Iterables.elementsEqual(this.postEffects, postEffects)) {
+            return false;
+        }
+
+        this.postEffects.clear();
+        this.postEffects.addAll(postEffects);
+        this.postEffectsDirty = true;
+        return true;
+    }
+    // Paper end - Post effects API
+
+    public boolean addPostEffect(final Identifier postEffect) {
+        if (this.postEffects.contains(postEffect)) {
+            return false;
+        }
+
+        this.postEffects.add(postEffect);
+        this.postEffectsDirty = true;
+        return true;
+    }
+
+    public boolean clearPostEffects() {
+        if (this.postEffects.isEmpty()) {
+            return false;
+        }
+
+        this.postEffects.clear();
+        this.postEffectsDirty = true;
+        return true;
+    }
+
+    public List<Identifier> getPostEffects() {
+        return this.postEffects;
+    }
+
+    public boolean removePostEffect(final Identifier postEffect) {
+        if (this.postEffects.remove(postEffect)) {
+            this.postEffectsDirty = true;
+            return true;
+        } else {
+            return false;
+        }
+    }
+
     public static Optional<ServerPlayer.RespawnPosAngle> findRespawnAndUseSpawnBlock(
         final ServerLevel level, final ServerPlayer.RespawnConfig respawnConfig, final boolean consumeSpawnBlock
     ) {
@@ -1659,17 +1728,15 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
             Runnable consumeAnchorCharge = null; // Paper - Fix SPIGOT-5989 (don't use charge until after respawn event)
             Optional<Vec3> standUpPosition = RespawnAnchorBlock.findStandUpPosition(EntityTypes.PLAYER, level, pos);
             if (!forced && consumeSpawnBlock && standUpPosition.isPresent()) {
-                consumeAnchorCharge = () -> level.setBlock(pos, blockState.setValue(RespawnAnchorBlock.CHARGE, blockState.getValue(RespawnAnchorBlock.CHARGE) - 1), Block.UPDATE_ALL); // Paper - Fix SPIGOT-5989 (don't use charge until after respawn event)
+                consumeAnchorCharge = () -> level.setBlockAndUpdate(pos, blockState.setValue(RespawnAnchorBlock.CHARGE, blockState.getValue(RespawnAnchorBlock.CHARGE) - 1)); // Paper - Fix SPIGOT-5989 (don't use charge until after respawn event)
             }
             final Runnable finalConsumeAnchorCharge = consumeAnchorCharge; // Paper - Fix SPIGOT-5989
 
             return standUpPosition.map(p -> ServerPlayer.RespawnPosAngle.of(p, pos, 0.0F, false, true, finalConsumeAnchorCharge)); // Paper - Fix SPIGOT-5989 (don't use charge until after respawn event)
+        } else if (block instanceof AbstractBedBlock abstractBedBlock && abstractBedBlock.getBedRule(level, pos).canSetSpawn(level)) {
+            return AbstractBedBlock.findStandUpPosition(EntityTypes.PLAYER, level, pos, blockState.getValue(AbstractBedBlock.FACING), yaw)
+                .map(p -> ServerPlayer.RespawnPosAngle.of(p, pos, 0.0F, true, false, null)); // Paper - Fix SPIGOT-5989
         } else {
-            if (block instanceof BedBlock && level.environmentAttributes().getValue(EnvironmentAttributes.BED_RULE, pos).canSetSpawn(level)) {
-                return BedBlock.findStandUpPosition(EntityTypes.PLAYER, level, pos, blockState.getValue(BedBlock.FACING), yaw)
-                    .map(p -> ServerPlayer.RespawnPosAngle.of(p, pos, 0.0F, true, false, null)); // Paper - Fix SPIGOT-5989
-            }
-
             if (!forced) {
                 return Optional.empty();
             }
@@ -1907,6 +1974,9 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
             // pre-add logic
             PlayerList playerlist = this.server.getPlayerList();
             net.minecraft.world.level.storage.LevelData worlddata = destination.getLevelData();
+            if ((teleportFlags & TELEPORT_FLAGS_PLAYER_RESPAWN) == 0L) {
+                this.connection.restartClientLoadTimerAfterRespawn();
+            }
             this.connection.send(
                 new ClientboundRespawnPacket(
                     this.createCommonSpawnInfo(destination),
@@ -1930,6 +2000,7 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
             ));
 
             playerlist.sendActivePlayerEffects(this);
+            this.sendPostEffects();
             playerlist.sendLevelInfo(this, destination);
             playerlist.sendPlayerPermissionLevel(this);
 
@@ -2035,7 +2106,7 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
         final org.bukkit.event.player.PlayerTeleportEvent tpEvent;
         // Paper start - gateway-specific teleport event
         if (this.portalProcess != null && this.portalProcess.isSamePortal(((net.minecraft.world.level.block.EndGatewayBlock) net.minecraft.world.level.block.Blocks.END_GATEWAY)) && this.level().getBlockEntity(this.portalProcess.getEntryPosition()) instanceof net.minecraft.world.level.block.entity.TheEndGatewayBlockEntity theEndGatewayBlockEntity) {
-            tpEvent = new com.destroystokyo.paper.event.player.PlayerTeleportEndGatewayEvent(this.getBukkitEntity(), enter, exit.clone(), new org.bukkit.craftbukkit.block.CraftEndGateway(this.level().getWorld(), theEndGatewayBlockEntity));
+            tpEvent = new com.destroystokyo.paper.event.player.PlayerTeleportEndGatewayEvent(this.getBukkitEntity(), enter, exit.clone(), new org.bukkit.craftbukkit.block.CraftEndGateway(this.level().getWorld(), theEndGatewayBlockEntity, true));
         } else {
             tpEvent = new org.bukkit.event.player.PlayerTeleportEvent(this.getBukkitEntity(), enter, exit.clone(), transition.cause());
         }
@@ -2055,7 +2126,7 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
         }
 
         if (newLevel.dimension() == lastDimension) {
-            this.connection.internalTeleport(PositionMoveRotation.of(transition), transition.relatives()); // CraftBukkit  
+            this.connection.internalTeleport(PositionMoveRotation.of(transition), transition.relatives()); // CraftBukkit
             this.connection.resetPosition();
             transition.postTeleportTransition().onTransition(this);
             return this;
@@ -2063,6 +2134,7 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
 
         this.isChangingDimension = true;
         LevelData levelData = newLevel.getLevelData();
+        this.connection.restartClientLoadTimerAfterRespawn(); // Paper - reset client world load status on cross-dimension teleport
         this.connection.send(new ClientboundRespawnPacket(this.createCommonSpawnInfo(newLevel), ClientboundRespawnPacket.KEEP_ALL_DATA));
         this.connection.send(new ClientboundChangeDifficultyPacket(levelData.getDifficulty(), levelData.isDifficultyLocked()));
         PlayerList playerList = this.server.getPlayerList();
@@ -2089,6 +2161,7 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
         playerList.sendLevelInfo(this, newLevel);
         playerList.sendAllPlayerInfo(this);
         playerList.sendActivePlayerEffects(this);
+        this.sendPostEffects();
         transition.postTeleportTransition().onTransition(this);
         this.lastSentExp = -1;
         this.lastSentHealth = -1.0F;
@@ -2152,17 +2225,12 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
     }
 
     // CraftBukkit start - moved bed result checks from below into separate method
-    private Either<Player.BedSleepingProblem, Unit> getBedResult(final BlockPos pos, final Direction direction) {
-        BedRule bedRule = this.level().environmentAttributes().getValue(EnvironmentAttributes.BED_RULE, pos);
-        if (bedRule.explodes()) return Either.left(Player.BedSleepingProblem.EXPLOSION);
+    private Either<Player.BedSleepingProblem, Unit> getBedResult(final BlockPos pos, final Direction direction, final BedRule rule) {
+        if (rule.destroyOnUse()) return Either.left(Player.BedSleepingProblem.EXPLOSION);
+        // CraftBukkit end - moved bed result checks from below into separate method
         if (!this.isSleeping() && this.isAlive()) {
-            BedRule rule = this.level().environmentAttributes().getValue(EnvironmentAttributes.BED_RULE, pos);
             boolean canSleep = rule.canSleep(this.level());
             boolean canSetSpawn = rule.canSetSpawn(this.level());
-            if (!canSetSpawn && !canSleep) {
-                return Either.left(rule.asProblem());
-            }
-
             if (!this.bedInRange(pos, direction)) {
                 return Either.left(Player.BedSleepingProblem.TOO_FAR_AWAY);
             }
@@ -2204,9 +2272,12 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
     }
 
     @Override
-    public Either<net.minecraft.world.entity.player.Player.BedSleepingProblem, Unit> startSleepInBed(BlockPos pos, boolean force) {
-        Direction direction = this.level().getBlockState(pos).getValue(HorizontalDirectionalBlock.FACING);
-        Either<net.minecraft.world.entity.player.Player.BedSleepingProblem, Unit> bedResult = this.getBedResult(pos, direction);
+    public Either<Player.BedSleepingProblem, Unit> startSleepInBed(
+        final AbstractBedBlock bedBlock, final BlockState bedBlockState, final BedRule rule, final BlockPos pos, final boolean force // CraftBukkit - add force boolean
+    ) {
+        Direction direction = bedBlockState.getValue(HorizontalDirectionalBlock.FACING);
+        Either<net.minecraft.world.entity.player.Player.BedSleepingProblem, Unit> bedResult = this.getBedResult(pos, direction, rule);
+        boolean canSetSpawn = rule.canSetSpawn(this.level());
 
         if (bedResult.left().orElse(null) == net.minecraft.world.entity.player.Player.BedSleepingProblem.OTHER_PROBLEM) {
             return bedResult; // return immediately if the result is not bypassable by plugins
@@ -2216,15 +2287,17 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
             bedResult = Either.right(Unit.INSTANCE);
         }
 
-        bedResult = org.bukkit.craftbukkit.event.CraftEventFactory.callPlayerBedEnterEvent(this, pos, bedResult);
+        bedResult = org.bukkit.craftbukkit.event.CraftEventFactory.callPlayerBedEnterEvent(this, pos, rule, bedResult);
         if (bedResult.left().isPresent()) {
             return bedResult;
         }
         {
-            Either<Player.BedSleepingProblem, Unit> result = super.startSleepInBed(pos, force).ifRight(unit -> {
+            Either<Player.BedSleepingProblem, Unit> result = super.startSleepInBed(bedBlock, bedBlockState, rule, pos, force).ifRight(unit -> {
                 // CraftBukkit end
-                this.awardStat(Stats.SLEEP_IN_BED);
-                CriteriaTriggers.SLEPT_IN_BED.trigger(this);
+                this.awardStat(bedBlock.getSleptInBedStatType());
+                if (canSetSpawn) {
+                    CriteriaTriggers.SLEPT_IN_BED.trigger(this);
+                }
             });
             if (!this.level().canSleepThroughNights()) {
                 this.sendOverlayMessage(Component.translatable("sleep.not_possible"));
@@ -2236,9 +2309,17 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
     }
 
     @Override
-    public void startSleeping(final BlockPos bedPosition) {
+    public boolean startSleeping(final BlockPos bedPosition) {
+        if (!super.startSleeping(bedPosition)) {
+            return false;
+        }
+
         this.resetStat(Stats.CUSTOM.get(Stats.TIME_SINCE_REST));
-        super.startSleeping(bedPosition);
+        if (this.connection != null) {
+            this.connection.teleport(this.getX(), this.getY(), this.getZ(), this.getYRot(), this.getXRot());
+        }
+
+        return true;
     }
 
     private boolean bedInRange(final BlockPos pos, final Direction direction) {
@@ -2321,9 +2402,9 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
     }
 
     @Override
-    public void openTextEdit(final SignBlockEntity sign, final boolean isFrontText) {
+    public void openTextEdit(final SignBlockEntity sign, final SignTextSlot slot) {
         this.connection.send(new ClientboundBlockUpdatePacket(this.level(), sign.getBlockPos()));
-        this.connection.send(new ClientboundOpenSignEditorPacket(sign.getBlockPos(), isFrontText));
+        this.connection.send(new ClientboundOpenSignEditorPacket(sign.getBlockPos(), slot));
     }
 
     @Override
@@ -2610,7 +2691,6 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
         CriteriaTriggers.RECIPE_CRAFTED.trigger(this, recipe.id(), itemStacks);
     }
 
-    @Override
     public void awardRecipesByKey(final List<ResourceKey<Recipe<?>>> recipeIds) {
         List<RecipeHolder<?>> recipes = recipeIds.stream()
             .flatMap(id -> this.server.getRecipeManager().byKey((ResourceKey<Recipe<?>>)id).stream())
@@ -2618,7 +2698,6 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
         this.awardRecipes(recipes);
     }
 
-    @Override
     public int resetRecipes(final Collection<RecipeHolder<?>> recipe) {
         return this.recipeBook.removeRecipes(recipe, this);
     }
@@ -2890,17 +2969,7 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
     }
 
     public CommandSourceStack createCommandSourceStack() {
-        return new CommandSourceStack(
-            this.commandSource(),
-            this.position(),
-            this.getRotationVector(),
-            this.level(),
-            this.permissions(),
-            this.getPlainTextName(),
-            this.getDisplayName(),
-            this.server,
-            this
-        );
+        return new CommandSourceStack(this.commandSource(), this.position(), this.getRotationVector(), this.level(), this.permissions(), this.server, this);
     }
 
     @Override
@@ -3155,12 +3224,6 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
         return this.listOrder; // CraftBukkit
     }
 
-    @Override
-    public void swing(final InteractionHand hand) {
-        super.swing(hand);
-        this.resetAttackStrengthTicker();
-    }
-
     public boolean isChangingDimension() {
         return this.isChangingDimension;
     }
@@ -3255,23 +3318,15 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
     }
 
     @Override
-    public ItemEntity drop(final ItemStack itemStack, final boolean randomly, final boolean thrownFromHand, final boolean callEvent, final java.util.function.@Nullable Consumer<org.bukkit.entity.Item> entityOperation) { // Paper - Extend dropItem API
-        ItemEntity entity = super.drop(itemStack, randomly, thrownFromHand, callEvent, entityOperation); // Paper - Extend dropItem API
-        ItemStack droppedItemStack = entity != null ? entity.getItem() : ItemStack.EMPTY; // Paper - move up
+    public @Nullable ItemEntity drop(final ItemStack itemStack, final boolean thrownFromHand, final Prediction prediction, final boolean callEvent, final java.util.function.@Nullable Consumer<org.bukkit.entity.Item> entityOperation) { // Paper - Extend dropItem API
+        ItemEntity entity = super.drop(itemStack, thrownFromHand, prediction, callEvent, entityOperation); // Paper - Extend dropItem API
         if (thrownFromHand) {
+            ItemStack droppedItemStack = entity != null ? entity.getItem() : ItemStack.EMPTY;
             if (!droppedItemStack.isEmpty()) {
                 this.awardStat(Stats.ITEM_DROPPED.get(droppedItemStack.getItem()), droppedItemStack.getCount()); // Paper - use size from dropped item
                 this.awardStat(Stats.DROP);
             }
         }
-        // Paper start - remove player from map on drop
-        if (droppedItemStack.is(net.minecraft.world.item.Items.FILLED_MAP)) {
-            final MapItemSavedData mapData = MapItem.getSavedData(droppedItemStack, this.level());
-            if (mapData != null) {
-                mapData.tickCarriedBy(this, droppedItemStack, null);
-            }
-        }
-        // Paper end - remove player from map on drop
         return entity;
     }
 
@@ -3290,10 +3345,11 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
 
     private GameType calculateGameModeForNewPlayer(final @Nullable GameType loadedGameType) {
         GameType forcedGameType = this.server.getForcedGameType();
-        if (forcedGameType != null) {
-            return forcedGameType;
-        } else {
+        if (forcedGameType == null
+            || !(this.server instanceof DedicatedServer) && this.server.getProfilePermissions(this.nameAndId()).hasPermission(Permissions.COMMANDS_GAMEMASTER)) {
             return loadedGameType != null ? loadedGameType : this.server.getDefaultGameType();
+        } else {
+            return forcedGameType;
         }
     }
 
@@ -3333,13 +3389,15 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
             this.stopUsingItem();
         }
 
-        return this.drop(removed, false, true) != null; // Paper - add back success return
+        boolean result = this.drop(removed, true, Prediction.PREDICTED) != null; // Paper - add back success return
+        this.resetAttackStrengthTicker();
+        return result; // Paper - return, keep order
     }
 
     @Override
     public void handleExtraItemsCreatedOnUse(final ItemStack extraItems) {
         if (!this.getInventory().add(extraItems)) {
-            this.drop(extraItems, false);
+            this.drop(extraItems, false, Prediction.PREDICTED);
         }
     }
 
@@ -3347,9 +3405,8 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
         return this.allowsListing;
     }
 
-    @Override
-    public Optional<WardenSpawnTracker> getWardenSpawnTracker() {
-        return Optional.of(this.wardenSpawnTracker);
+    public WardenSpawnTracker getWardenSpawnTracker() {
+        return this.wardenSpawnTracker;
     }
 
     public void setSpawnExtraParticlesOnFall(final boolean toggle) {
@@ -3416,7 +3473,7 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
             level.dimension(),
             BiomeManager.obfuscateSeed(level.getSeed()),
             this.gameMode.getGameModeForPlayer(),
-            this.gameMode.getPreviousGameModeForPlayer(),
+            Optional.ofNullable(this.gameMode.getPreviousGameModeForPlayer()),
             level.isDebug(),
             level.isFlat(),
             this.getLastDeathLocation(),
@@ -3459,9 +3516,9 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
     }
 
     @Override
-    public void onEquippedItemBroken(final Item brokenItem, final EquipmentSlot inSlot) {
+    public void onEquippedItemBroken(final ItemStack brokenItem, final EquipmentSlot inSlot) {
         super.onEquippedItemBroken(brokenItem, inSlot);
-        this.awardStat(Stats.ITEM_BROKEN.get(brokenItem));
+        this.awardStat(Stats.ITEM_BROKEN.get(brokenItem.getItem()));
     }
 
     public Input getLastClientInput() {
@@ -3531,6 +3588,13 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
     public Set<DebugSubscription<?>> debugSubscriptions() {
         // return !this.server.debugSubscribers().hasRequiredPermissions(this) ? Set.of() : this.requestedDebugSubscriptions; // Lmili - Do not enable any debug subscriptions
         return Set.of(); // Lmili - Do not enable any debug subscriptions
+    }
+
+    @Override
+    public void swingAndResetAttackStrength(final InteractionHand hand, final SwingAnimation animation, final boolean sendToSwingingEntity) {
+        if (this.swing(hand, animation, sendToSwingingEntity)) {
+            this.resetAttackStrengthTicker();
+        }
     }
 
     public record RespawnConfig(LevelData.RespawnData respawnData, boolean forced) {

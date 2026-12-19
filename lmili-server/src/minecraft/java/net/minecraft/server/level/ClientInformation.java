@@ -22,26 +22,26 @@ public record ClientInformation(
         this(
             input.readUtf(16),
             input.readByte(),
-            input.readEnum(ChatVisiblity.class),
+            ChatVisiblity.STREAM_CODEC.decode(input),
             input.readBoolean(),
             input.readUnsignedByte(),
-            input.readEnum(HumanoidArm.class),
+            HumanoidArm.STREAM_CODEC.decode(input),
             input.readBoolean(),
             input.readBoolean(),
-            input.readEnum(ParticleStatus.class)
+            ParticleStatus.STREAM_CODEC.decode(input)
         );
     }
 
     public void write(final FriendlyByteBuf output) {
         output.writeUtf(this.language);
         output.writeByte(this.viewDistance);
-        output.writeEnum(this.chatVisibility);
+        ChatVisiblity.STREAM_CODEC.encode(output, this.chatVisibility);
         output.writeBoolean(this.chatColors);
         output.writeByte(this.modelCustomisation);
-        output.writeEnum(this.mainHand);
+        HumanoidArm.STREAM_CODEC.encode(output, this.mainHand);
         output.writeBoolean(this.textFilteringEnabled);
         output.writeBoolean(this.allowsListing);
-        output.writeEnum(this.particleStatus);
+        ParticleStatus.STREAM_CODEC.encode(output, this.particleStatus);
     }
 
     public static ClientInformation createDefault() {

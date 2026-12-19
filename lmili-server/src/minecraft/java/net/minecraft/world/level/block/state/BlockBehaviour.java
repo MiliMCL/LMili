@@ -1,8 +1,5 @@
 package net.minecraft.world.level.block.state;
 
-import com.mojang.serialization.Codec;
-import com.mojang.serialization.MapCodec;
-import com.mojang.serialization.codecs.RecordCodecBuilder;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -22,6 +19,7 @@ import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.DependantName;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.tags.TagKey;
 import net.minecraft.util.Mth;
@@ -54,6 +52,7 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.Mirror;
+import net.minecraft.world.level.block.Portal;
 import net.minecraft.world.level.block.RenderShape;
 import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.block.SoundType;
@@ -95,6 +94,7 @@ public abstract class BlockBehaviour implements FeatureElement {
     protected final float speedFactor;
     protected final float jumpFactor;
     protected final float bounceRestitution;
+    protected final float fallDistanceReduction;
     protected final boolean dynamicShape;
     protected final FeatureFlagSet requiredFeatures;
     protected final BlockBehaviour.Properties properties;
@@ -112,6 +112,7 @@ public abstract class BlockBehaviour implements FeatureElement {
         this.speedFactor = properties.speedFactor;
         this.jumpFactor = properties.jumpFactor;
         this.bounceRestitution = properties.bounceRestitution;
+        this.fallDistanceReduction = properties.fallDistanceReduction;
         this.dynamicShape = properties.dynamicShape;
         this.requiredFeatures = properties.requiredFeatures;
         this.properties = properties;
@@ -119,16 +120,6 @@ public abstract class BlockBehaviour implements FeatureElement {
 
     public BlockBehaviour.Properties properties() {
         return this.properties;
-    }
-
-    protected abstract MapCodec<? extends Block> codec();
-
-    protected static <B extends Block> RecordCodecBuilder<B, BlockBehaviour.Properties> propertiesCodec() {
-        return BlockBehaviour.Properties.CODEC.fieldOf("properties").forGetter(BlockBehaviour::properties);
-    }
-
-    public static <B extends Block> MapCodec<B> simpleCodec(final Function<BlockBehaviour.Properties, B> constructor) {
-        return RecordCodecBuilder.mapCodec(i -> i.group(propertiesCodec()).apply(i, constructor));
     }
 
     protected void updateIndirectNeighbourShapes(
@@ -203,7 +194,7 @@ public abstract class BlockBehaviour implements FeatureElement {
                 state.getDrops(params).forEach(stack -> onHit.accept(stack, pos));
             }
 
-            level.setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL);
+            level.setBlockAndUpdate(pos, Blocks.AIR.defaultBlockState());
             block.wasExploded(level, pos, explosion);
         }
     }
@@ -224,6 +215,10 @@ public abstract class BlockBehaviour implements FeatureElement {
         final BlockHitResult hitResult
     ) {
         return InteractionResult.TRY_WITH_EMPTY_HAND;
+    }
+
+    protected boolean showAsInteractableInSpectatorMode(final BlockState state, final Level level, final BlockPos pos, final BlockHitResult hitResult) {
+        return state.getMenuProvider(level, pos) != null || state.getBlock() instanceof Portal;
     }
 
     protected boolean triggerEvent(final BlockState state, final Level level, final BlockPos pos, final int b0, final int b1) {
@@ -376,6 +371,10 @@ public abstract class BlockBehaviour implements FeatureElement {
         return false;
     }
 
+    protected boolean shouldRedstoneWireConnectTo(final BlockState state, final BlockGetter level, final BlockPos pos, final @Nullable Direction direction) {
+        return state.isSignalSource() && direction != null;
+    }
+
     protected int getSignal(final BlockState state, final BlockGetter level, final BlockPos pos, final Direction direction) {
         return this.ownSignal(state, level, pos);
     }
@@ -456,7 +455,7 @@ public abstract class BlockBehaviour implements FeatureElement {
         private final boolean canOcclude;
         private final BlockBehaviour.StatePredicate isRedstoneConductor;
         private final BlockBehaviour.StatePredicate isSuffocating;
-        private final BlockBehaviour.StatePredicate isViewBlocking;
+        private final BlockBehaviour.StateArgumentPredicate<AABB> isViewBlocking;
         private final BlockBehaviour.PostProcess postProcess;
         private final Predicate<BlockState> emissiveRendering;
         private final BlockBehaviour.@Nullable OffsetFunction offsetFunction;
@@ -490,6 +489,12 @@ public abstract class BlockBehaviour implements FeatureElement {
         private boolean emptyCollisionShape;
         private boolean emptyConstantCollisionShape;
         private VoxelShape constantCollisionShape;
+        private boolean isSpecialCollidingBlock;
+
+        private static boolean isSpecialCollidingBlock(final net.minecraft.world.level.block.state.BlockBehaviour.BlockStateBase block) {
+            // note: cannot reference Blocks here, as Blocks#<clinit> initialises the state caches in parallel
+            return block.hasLargeCollisionShape() || block.getBlock() instanceof net.minecraft.world.level.block.piston.MovingPistonBlock;
+        }
 
         private static void initCaches(final VoxelShape shape, final boolean neighbours) {
             ((ca.spottedleaf.moonrise.patches.collisions.shape.CollisionVoxelShape)shape).moonrise$isFullBlock();
@@ -540,10 +545,24 @@ public abstract class BlockBehaviour implements FeatureElement {
         public final VoxelShape moonrise$getConstantContextCollisionShape() {
             return this.constantCollisionShape;
         }
+
+        @Override
+        public final boolean moonrise$isSpecialCollidingBlock() {
+            return this.isSpecialCollidingBlock;
+        }
         // Paper end - optimise collisions
+
+        // Paper start - optimise TypedInstance
+        private final Block blockOwner;
+        private final Holder.Reference<Block> reference;
+        // Paper end - optimise TypedInstance
 
         protected BlockStateBase(final Block owner, final Property<?>[] propertyKeys, final Comparable<?>[] propertyValues) {
             super(owner, propertyKeys, propertyValues);
+            // Paper start - optimise TypedInstance
+            this.blockOwner = owner;
+            this.reference = owner.builtInRegistryHolder();
+            // Paper end - optimise TypedInstance
             BlockBehaviour.Properties properties = owner.properties;
             this.lightEmission = properties.lightEmission.applyAsInt(this.asState());
             this.useShapeForLightOcclusion = owner.useShapeForLightOcclusion(this.asState());
@@ -565,6 +584,7 @@ public abstract class BlockBehaviour implements FeatureElement {
             this.instrument = properties.instrument;
             this.replaceable = properties.replaceable;
         }
+
         // Paper start - Perf: impl cached craft block data, lazy load to fix issue with loading at the wrong time
         private org.bukkit.craftbukkit.block.data.@Nullable CraftBlockData cachedBlockData;
 
@@ -574,27 +594,28 @@ public abstract class BlockBehaviour implements FeatureElement {
         }
         // Paper end - Perf: impl cached craft block data, lazy load to fix issue with loading at the wrong time
 
-
         private boolean calculateSolid() {
             if (this.owner.properties.forceSolidOn) {
-                return true;
+                return SolidDebugger.logAndGet(this.typeHolder(), SolidDebugger.Reason.FORCE_SOLID_ON);
+            } else if (this.owner.properties.forceSolidOff) {
+                return SolidDebugger.logAndGet(this.typeHolder(), SolidDebugger.Reason.FORCE_SOLID_OFF);
+            } else if (this.cache == null) {
+                return SolidDebugger.logAndGet(this.typeHolder(), SolidDebugger.Reason.NULL_CACHE);
+            } else {
+                VoxelShape shape = this.cache.collisionShape;
+                if (shape.isEmpty()) {
+                    return SolidDebugger.logAndGet(this.typeHolder(), SolidDebugger.Reason.EMPTY_COLLISION_SHAPE);
+                } else {
+                    AABB bounds = shape.bounds();
+                    if (bounds.getSize() >= 0.7291666666666666) {
+                        return SolidDebugger.logAndGet(this.typeHolder(), SolidDebugger.Reason.LARGE_ENOUGH_COLLISION_SHAPE);
+                    } else {
+                        return bounds.getYsize() >= 1.0
+                            ? SolidDebugger.logAndGet(this.typeHolder(), SolidDebugger.Reason.HIGH_ENOUGH_COLLISION_SHAPE)
+                            : SolidDebugger.logAndGet(this.typeHolder(), SolidDebugger.Reason.FALLTHROUGH);
+                    }
+                }
             }
-
-            if (this.owner.properties.forceSolidOff) {
-                return false;
-            }
-
-            if (this.cache == null) {
-                return false;
-            }
-
-            VoxelShape shape = this.cache.collisionShape;
-            if (shape.isEmpty()) {
-                return false;
-            }
-
-            AABB bounds = shape.bounds();
-            return bounds.getSize() >= 0.7291666666666666 || bounds.getYsize() >= 1.0;
         }
 
         protected boolean shapeExceedsCube = true; // Paper - moved from actual method to here
@@ -627,6 +648,7 @@ public abstract class BlockBehaviour implements FeatureElement {
             this.isConditionallyFullOpaque = this.canOcclude & this.useShapeForLightOcclusion;
             // Paper end - rewrite chunk system
             // Paper start - optimise collisions
+            this.isSpecialCollidingBlock = isSpecialCollidingBlock(this);
             if (this.cache != null) {
                 final VoxelShape collisionShape = this.cache.collisionShape;
                 if (this.isAir()) {
@@ -661,19 +683,45 @@ public abstract class BlockBehaviour implements FeatureElement {
         }
 
         public Block getBlock() {
-            return this.owner;
+            return this.blockOwner; // Paper - optimise TypedInstance
         }
 
         @Override
         public Holder<Block> typeHolder() {
-            return this.getBlock().builtInRegistryHolder();
+            return this.reference; // Paper - optimise TypedInstance
         }
 
-        @Deprecated
-        public boolean blocksMotion() {
-            Block block = this.getBlock();
-            return block != Blocks.COBWEB && block != Blocks.BAMBOO_SAPLING && this.isSolid();
+        // Paper start - optimise TypedInstance
+        @Override
+        public final java.util.stream.Stream<net.minecraft.tags.TagKey<Block>> tags() {
+            return this.reference.tags();
         }
+
+        @Override
+        public final boolean is(final net.minecraft.tags.TagKey<Block> tag) {
+            return this.reference.is(tag);
+        }
+
+        @Override
+        public final boolean is(final net.minecraft.core.HolderSet<Block> set) {
+            return set.contains(this.reference);
+        }
+
+        @Override
+        public final boolean is(final Block rawType) {
+            return this.blockOwner == rawType;
+        }
+
+        @Override
+        public final boolean is(final Holder<Block> type) {
+            return this.reference == type;
+        }
+
+        @Override
+        public final boolean is(final net.minecraft.resources.ResourceKey<Block> type) {
+            return this.reference.is(type);
+        }
+        // Paper end - optimise TypedInstance
 
         @Deprecated
         public boolean isSolid() {
@@ -763,6 +811,10 @@ public abstract class BlockBehaviour implements FeatureElement {
             return this.getBlock().isSignalSource(this.asState());
         }
 
+        public boolean shouldRedstoneWireConnectTo(final BlockGetter level, final BlockPos pos, final @Nullable Direction direction) {
+            return this.getBlock().shouldRedstoneWireConnectTo(this.asState(), level, pos, direction);
+        }
+
         public int getOwnSignal(final BlockGetter level, final BlockPos pos) {
             return this.getBlock().ownSignal(this.asState(), level, pos);
         }
@@ -792,7 +844,7 @@ public abstract class BlockBehaviour implements FeatureElement {
         }
 
         public PushReaction getPistonPushReaction() {
-            return !this.isDestroyable() ? PushReaction.BLOCK : this.pushReaction; // Paper - Protect Bedrock and End Portal/Frames from being destroyed // Mili - reset push reaction (getResetPushReaction unavailable in this MC version)
+            return !this.isDestroyable() ? PushReaction.IMMOVEABLE : this.pushReaction; // Paper - Protect Bedrock and End Portal/Frames from being destroyed // Mili - reset push reaction (getResetPushReaction unavailable in this MC version)
         }
 
         public boolean isSolidRender() {
@@ -940,6 +992,10 @@ public abstract class BlockBehaviour implements FeatureElement {
             return this.getBlock().useWithoutItem(this.asState(), level, hitResult.getBlockPos(), player, hitResult);
         }
 
+        public boolean showAsInteractableInSpectatorMode(final Level level, final BlockPos pos, final BlockHitResult hitResult) {
+            return this.getBlock().showAsInteractableInSpectatorMode(this.asState(), level, pos, hitResult);
+        }
+
         public void attack(final Level level, final BlockPos pos, final Player player) {
             this.getBlock().attack(this.asState(), level, pos, player);
         }
@@ -948,8 +1004,12 @@ public abstract class BlockBehaviour implements FeatureElement {
             return this.isSuffocating.test(this.asState(), level, pos);
         }
 
-        public boolean isViewBlocking(final BlockGetter level, final BlockPos pos) {
-            return this.isViewBlocking.test(this.asState(), level, pos);
+        public boolean isLightPermeable() {
+            return !this.solidRender || this.getLightDampening() == 0;
+        }
+
+        public boolean isViewBlocking(final BlockGetter level, final BlockPos blockPos, final AABB nearPlaneBox) {
+            return this.isViewBlocking.test(this.asState(), level, blockPos, nearPlaneBox);
         }
 
         public BlockState updateShape(
@@ -1054,6 +1114,20 @@ public abstract class BlockBehaviour implements FeatureElement {
             return this.spawnTerrainParticles;
         }
 
+        public BlockState withPropertiesOf(final BlockState source) {
+            BlockState result = this.asState();
+
+            for (Property<?> property : source.getBlock().getStateDefinition().getProperties()) {
+                result = copyProperty(source, result, property);
+            }
+
+            return result;
+        }
+
+        public static <T extends Comparable<T>> BlockState copyProperty(final BlockState from, final BlockState to, final Property<T> property) {
+            return to.trySetValue(property, from.getValue(property));
+        }
+
         public NoteBlockInstrument instrument() {
             return this.instrument;
         }
@@ -1125,7 +1199,6 @@ public abstract class BlockBehaviour implements FeatureElement {
     }
 
     public static class Properties {
-        public static final Codec<BlockBehaviour.Properties> CODEC = MapCodec.unitCodec(() -> of());
         private Function<BlockState, MapColor> mapColor = state -> MapColor.NONE;
         private boolean hasCollision = true;
         private SoundType soundType = SoundType.STONE;
@@ -1151,7 +1224,7 @@ public abstract class BlockBehaviour implements FeatureElement {
         @Deprecated
         private boolean forceSolidOff;
         private boolean forceSolidOn;
-        private PushReaction pushReaction = PushReaction.NORMAL;
+        private PushReaction pushReaction = PushReaction.PUSH_PULL;
         private boolean spawnTerrainParticles = true;
         private NoteBlockInstrument instrument = NoteBlockInstrument.HARP;
         private boolean replaceable;
@@ -1160,13 +1233,15 @@ public abstract class BlockBehaviour implements FeatureElement {
             )
             && state.getLightEmission() < 14;
         private BlockBehaviour.StatePredicate isRedstoneConductor = BlockBehaviour.BlockStateBase::isCollisionShapeFullBlock;
-        private BlockBehaviour.StatePredicate isSuffocating = (state, level, pos) -> state.blocksMotion() && state.isCollisionShapeFullBlock(level, pos);
-        private BlockBehaviour.StatePredicate isViewBlocking = this.isSuffocating;
+        private BlockBehaviour.StatePredicate isSuffocating = (state, level, pos) -> state.is(BlockTags.CAUSES_SUFFOCATION)
+            && state.isCollisionShapeFullBlock(level, pos);
+        private BlockBehaviour.StateArgumentPredicate<AABB> isViewBlocking = (state, level, pos, var4) -> this.isSuffocating.test(state, level, pos);
         private BlockBehaviour.PostProcess postProcess = (state, level, pos) -> null;
         private Predicate<BlockState> emissiveRendering = var0 -> false;
         private boolean dynamicShape;
         private FeatureFlagSet requiredFeatures = FeatureFlags.VANILLA_SET;
         private BlockBehaviour.@Nullable OffsetFunction offsetFunction;
+        private float fallDistanceReduction;
 
         private Properties() {
         }
@@ -1267,6 +1342,11 @@ public abstract class BlockBehaviour implements FeatureElement {
             return this;
         }
 
+        public BlockBehaviour.Properties fallDistanceReduction(final float fallDistanceReduction) {
+            this.fallDistanceReduction = fallDistanceReduction;
+            return this;
+        }
+
         public BlockBehaviour.Properties sound(final SoundType soundType) {
             this.soundType = soundType;
             return this;
@@ -1360,7 +1440,7 @@ public abstract class BlockBehaviour implements FeatureElement {
             return this;
         }
 
-        public BlockBehaviour.Properties isViewBlocking(final BlockBehaviour.StatePredicate isViewBlocking) {
+        public BlockBehaviour.Properties isViewBlocking(final BlockBehaviour.StateArgumentPredicate<AABB> isViewBlocking) {
             this.isViewBlocking = isViewBlocking;
             return this;
         }

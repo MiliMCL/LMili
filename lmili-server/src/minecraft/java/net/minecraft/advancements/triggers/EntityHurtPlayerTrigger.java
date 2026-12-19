@@ -3,11 +3,11 @@ package net.minecraft.advancements.triggers;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import java.util.Optional;
-import net.minecraft.advancements.predicates.ContextAwarePredicate;
 import net.minecraft.advancements.predicates.DamagePredicate;
-import net.minecraft.advancements.predicates.entity.EntityPredicate;
+import net.minecraft.core.Holder;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.level.storage.loot.predicates.LootItemCondition;
 
 public class EntityHurtPlayerTrigger extends SimpleCriterionTrigger<EntityHurtPlayerTrigger.TriggerInstance> {
     @Override
@@ -19,11 +19,11 @@ public class EntityHurtPlayerTrigger extends SimpleCriterionTrigger<EntityHurtPl
         this.trigger(player, t -> t.matches(player, source, originalDamage, actualDamage, blocked));
     }
 
-    public record TriggerInstance(@Override Optional<ContextAwarePredicate> player, Optional<DamagePredicate> damage)
+    public record TriggerInstance(@Override Optional<Holder<LootItemCondition>> player, Optional<DamagePredicate> damage)
         implements SimpleCriterionTrigger.SimpleInstance {
         public static final Codec<EntityHurtPlayerTrigger.TriggerInstance> CODEC = RecordCodecBuilder.create(
             i -> i.group(
-                    EntityPredicate.ADVANCEMENT_CODEC.optionalFieldOf("player").forGetter(EntityHurtPlayerTrigger.TriggerInstance::player),
+                    LootItemCondition.CODEC.optionalFieldOf("player").forGetter(EntityHurtPlayerTrigger.TriggerInstance::player),
                     DamagePredicate.CODEC.optionalFieldOf("damage").forGetter(EntityHurtPlayerTrigger.TriggerInstance::damage)
                 )
                 .apply(i, EntityHurtPlayerTrigger.TriggerInstance::new)

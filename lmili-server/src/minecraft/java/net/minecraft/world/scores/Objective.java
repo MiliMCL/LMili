@@ -18,7 +18,7 @@ public class Objective {
     private final String name;
     private final ObjectiveCriteria criteria;
     private Component displayName;
-    private Component formattedDisplayName;
+    private @Nullable Component lazyFormattedDisplayName; // Paper - Lazy initialization because only used internally by commands
     private ObjectiveCriteria.RenderType renderType;
     private boolean displayAutoUpdate;
     private @Nullable NumberFormat numberFormat;
@@ -36,7 +36,6 @@ public class Objective {
         this.name = name;
         this.criteria = criteria;
         this.displayName = displayName;
-        this.formattedDisplayName = this.createFormattedDisplayName();
         this.renderType = renderType;
         this.displayAutoUpdate = displayAutoUpdate;
         this.numberFormat = numberFormat;
@@ -81,12 +80,12 @@ public class Objective {
     }
 
     public Component getFormattedDisplayName() {
-        return this.formattedDisplayName;
+        return this.lazyFormattedDisplayName != null ? this.lazyFormattedDisplayName : (this.lazyFormattedDisplayName = this.createFormattedDisplayName()); // Paper - Lazy initialization because only used internally by commands
     }
 
     public void setDisplayName(final Component name) {
         this.displayName = name;
-        this.formattedDisplayName = this.createFormattedDisplayName();
+        this.lazyFormattedDisplayName = null; // Paper - Lazy initialization because only used internally by commands
         this.scoreboard.onObjectiveChanged(this);
     }
 

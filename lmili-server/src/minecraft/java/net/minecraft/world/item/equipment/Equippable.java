@@ -6,9 +6,9 @@ import java.util.Optional;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderGetter;
 import net.minecraft.core.HolderSet;
-import net.minecraft.core.RegistryCodecs;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.core.registries.codec.RegistryCodecs;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.ByteBufCodecs;
 import net.minecraft.network.codec.StreamCodec;
@@ -18,6 +18,7 @@ import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.stats.Stats;
 import net.minecraft.tags.EntityTypeTags;
+import net.minecraft.util.Prediction;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EntityTypes;
@@ -49,7 +50,7 @@ public record Equippable(
                 SoundEvent.CODEC.optionalFieldOf("equip_sound", SoundEvents.ARMOR_EQUIP_GENERIC).forGetter(Equippable::equipSound),
                 ResourceKey.codec(EquipmentAssets.ROOT_ID).optionalFieldOf("asset_id").forGetter(Equippable::assetId),
                 Identifier.CODEC.optionalFieldOf("camera_overlay").forGetter(Equippable::cameraOverlay),
-                RegistryCodecs.homogeneousList(Registries.ENTITY_TYPE).optionalFieldOf("allowed_entities").forGetter(Equippable::allowedEntities),
+                RegistryCodecs.holderSet(Registries.ENTITY_TYPE).optionalFieldOf("allowed_entities").forGetter(Equippable::allowedEntities),
                 Codec.BOOL.optionalFieldOf("dispensable", true).forGetter(Equippable::dispensable),
                 Codec.BOOL.optionalFieldOf("swappable", true).forGetter(Equippable::swappable),
                 Codec.BOOL.optionalFieldOf("damage_on_hurt", true).forGetter(Equippable::damageOnHurt),
@@ -158,7 +159,7 @@ public record Equippable(
                 ItemStack swappedToEquipment = inHand.consumeAndReturn(1, player);
                 player.setItemSlot(this.slot, swappedToEquipment);
                 if (!player.getInventory().add(swappedToInventory)) {
-                    player.drop(swappedToInventory, false);
+                    player.drop(swappedToInventory, false, Prediction.PREDICTED);
                 }
 
                 return InteractionResult.SUCCESS.heldItemTransformedTo(inHand);

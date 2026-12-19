@@ -335,7 +335,7 @@ public class VaultBlockEntity extends BlockEntity {
             );
             if (!event.callEvent()) return;
             // Paper end - Vault API
-            serverLevel.setBlock(pos, newBlockState, Block.UPDATE_ALL);
+            serverLevel.setBlockAndUpdate(pos, newBlockState);
             currentVaultState.onTransition(serverLevel, pos, newVaultState, config, sharedData, newBlockState.getValue(VaultBlock.OMINOUS));
         }
 

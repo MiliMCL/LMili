@@ -62,7 +62,7 @@ public class SystemReport {
             return free + " bytes (" + freeMb + " MiB) / " + total + " bytes (" + totalMb + " MiB) up to " + max + " bytes (" + maxMb + " MiB)";
         });
         this.setDetail("Memory (heap)", () -> printMemoryUsage(ManagementFactory.getMemoryMXBean().getHeapMemoryUsage()));
-        this.setDetail("Memory (non-head)", () -> printMemoryUsage(ManagementFactory.getMemoryMXBean().getNonHeapMemoryUsage()));
+        this.setDetail("Memory (non-heap)", () -> printMemoryUsage(ManagementFactory.getMemoryMXBean().getNonHeapMemoryUsage()));
         this.setDetail("CPUs", () -> String.valueOf(Runtime.getRuntime().availableProcessors()));
         this.ignoreErrors("hardware", () -> this.putHardware(new SystemInfo()));
         this.ignoreErrors("software", () -> this.putSoftware(new SystemInfo()));

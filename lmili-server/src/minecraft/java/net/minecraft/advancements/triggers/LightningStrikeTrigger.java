@@ -5,14 +5,15 @@ import com.mojang.serialization.codecs.RecordCodecBuilder;
 import java.util.List;
 import java.util.Optional;
 import java.util.stream.Collectors;
-import net.minecraft.advancements.predicates.ContextAwarePredicate;
 import net.minecraft.advancements.predicates.entity.EntityPredicate;
+import net.minecraft.core.Holder;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LightningBolt;
 import net.minecraft.world.level.storage.loot.LootContext;
 import net.minecraft.world.level.storage.loot.Validatable;
 import net.minecraft.world.level.storage.loot.ValidationContextSource;
+import net.minecraft.world.level.storage.loot.predicates.LootItemCondition;
 
 public class LightningStrikeTrigger extends SimpleCriterionTrigger<LightningStrikeTrigger.TriggerInstance> {
     @Override
@@ -27,13 +28,13 @@ public class LightningStrikeTrigger extends SimpleCriterionTrigger<LightningStri
     }
 
     public record TriggerInstance(
-        @Override Optional<ContextAwarePredicate> player, Optional<ContextAwarePredicate> lightning, Optional<ContextAwarePredicate> bystander
+        @Override Optional<Holder<LootItemCondition>> player, Optional<Holder<LootItemCondition>> lightning, Optional<Holder<LootItemCondition>> bystander
     ) implements SimpleCriterionTrigger.SimpleInstance {
         public static final Codec<LightningStrikeTrigger.TriggerInstance> CODEC = RecordCodecBuilder.create(
             i -> i.group(
-                    EntityPredicate.ADVANCEMENT_CODEC.optionalFieldOf("player").forGetter(LightningStrikeTrigger.TriggerInstance::player),
-                    EntityPredicate.ADVANCEMENT_CODEC.optionalFieldOf("lightning").forGetter(LightningStrikeTrigger.TriggerInstance::lightning),
-                    EntityPredicate.ADVANCEMENT_CODEC.optionalFieldOf("bystander").forGetter(LightningStrikeTrigger.TriggerInstance::bystander)
+                    LootItemCondition.CODEC.optionalFieldOf("player").forGetter(LightningStrikeTrigger.TriggerInstance::player),
+                    LootItemCondition.CODEC.optionalFieldOf("lightning").forGetter(LightningStrikeTrigger.TriggerInstance::lightning),
+                    LootItemCondition.CODEC.optionalFieldOf("bystander").forGetter(LightningStrikeTrigger.TriggerInstance::bystander)
                 )
                 .apply(i, LightningStrikeTrigger.TriggerInstance::new)
         );
@@ -46,15 +47,15 @@ public class LightningStrikeTrigger extends SimpleCriterionTrigger<LightningStri
         }
 
         public boolean matches(final LootContext bolt, final List<LootContext> entitiesAround) {
-            return (!this.lightning.isPresent() || this.lightning.get().matches(bolt))
-                && (!this.bystander.isPresent() || !entitiesAround.stream().noneMatch(this.bystander.get()::matches));
+            return (!this.lightning.isPresent() || this.lightning.get().value().test(bolt))
+                && (!this.bystander.isPresent() || !entitiesAround.stream().noneMatch(this.bystander.get().value()));
         }
 
         @Override
         public void validate(final ValidationContextSource validator) {
             SimpleCriterionTrigger.SimpleInstance.super.validate(validator);
-            Validatable.validate(validator.entityContext(), "lightning", this.lightning);
-            Validatable.validate(validator.entityContext(), "bystander", this.bystander);
+            Validatable.validateHolder(validator.entityContext(), "lightning", this.lightning);
+            Validatable.validateHolder(validator.entityContext(), "bystander", this.bystander);
         }
     }
 }

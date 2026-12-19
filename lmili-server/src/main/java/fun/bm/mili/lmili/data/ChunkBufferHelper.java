@@ -43,9 +43,9 @@ public class ChunkBufferHelper extends ByteArrayOutputStream
 
     @Override
     public void moonrise$write(final IRegionFile regionFile) throws IOException {
-        // The owning OptimizedLinearRegionFile is always the region file passed by finishWrite
-        // (one instance per region), so writing through `this.file` is correct and preserves the
-        // package-private write path.
+        // Mili - the callback parameter is typed by the 26.3 upstream abstraction, but the actual
+        // owner of this buffer is the o_linear file (`this.file`). Write through it to preserve the
+        // package-private write path; the parameter is intentionally unused.
         this.writeData();
     }
 

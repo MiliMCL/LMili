@@ -101,8 +101,8 @@ public final class BelowZeroRetrogen {
         }
 
         Predicate<ResourceKey<Biome>> retainedBiomes = RETAINED_RETROGEN_BIOMES::contains;
-        return (quartX, quartY, quartZ, sampler) -> {
-            Holder<Biome> noiseBiome = biomeResolver.getNoiseBiome(quartX, quartY, quartZ, sampler);
+        return (quartX, quartY, quartZ) -> {
+            Holder<Biome> noiseBiome = biomeResolver.getNoiseBiome(quartX, quartY, quartZ);
             return noiseBiome.is(retainedBiomes) ? noiseBiome : protoChunk.getNoiseBiome(quartX, 0, quartZ);
         };
     }

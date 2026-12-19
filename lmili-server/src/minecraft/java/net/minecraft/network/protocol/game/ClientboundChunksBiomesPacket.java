@@ -4,6 +4,7 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import java.util.List;
 import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.network.codec.ByteBufCodecs;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.PacketType;
@@ -12,21 +13,15 @@ import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 
 public record ClientboundChunksBiomesPacket(List<ClientboundChunksBiomesPacket.ChunkBiomeData> chunkBiomeData) implements Packet<ClientGamePacketListener> {
-    public static final StreamCodec<FriendlyByteBuf, ClientboundChunksBiomesPacket> STREAM_CODEC = Packet.codec(
-        ClientboundChunksBiomesPacket::write, ClientboundChunksBiomesPacket::new
+    public static final StreamCodec<ByteBuf, ClientboundChunksBiomesPacket> STREAM_CODEC = StreamCodec.composite(
+        ClientboundChunksBiomesPacket.ChunkBiomeData.STREAM_CODEC.apply(ByteBufCodecs.list()),
+        ClientboundChunksBiomesPacket::chunkBiomeData,
+        ClientboundChunksBiomesPacket::new
     );
     private static final int TWO_MEGABYTES = 2097152;
 
-    private ClientboundChunksBiomesPacket(final FriendlyByteBuf input) {
-        this(input.readList(ClientboundChunksBiomesPacket.ChunkBiomeData::new));
-    }
-
     public static ClientboundChunksBiomesPacket forChunks(final List<LevelChunk> chunks) {
         return new ClientboundChunksBiomesPacket(chunks.stream().map(ClientboundChunksBiomesPacket.ChunkBiomeData::new).toList());
-    }
-
-    private void write(final FriendlyByteBuf output) {
-        output.writeCollection(this.chunkBiomeData, (o, c) -> c.write(o));
     }
 
     @Override
@@ -40,13 +35,17 @@ public record ClientboundChunksBiomesPacket(List<ClientboundChunksBiomesPacket.C
     }
 
     public record ChunkBiomeData(ChunkPos pos, byte[] buffer) {
+        public static final StreamCodec<ByteBuf, ClientboundChunksBiomesPacket.ChunkBiomeData> STREAM_CODEC = StreamCodec.composite(
+            ChunkPos.STREAM_CODEC,
+            ClientboundChunksBiomesPacket.ChunkBiomeData::pos,
+            ByteBufCodecs.byteArray(ClientboundChunksBiomesPacket.TWO_MEGABYTES),
+            ClientboundChunksBiomesPacket.ChunkBiomeData::buffer,
+            ClientboundChunksBiomesPacket.ChunkBiomeData::new
+        );
+
         public ChunkBiomeData(final LevelChunk chunk) {
             this(chunk.getPos(), new byte[calculateChunkSize(chunk)]);
             extractChunkData(new FriendlyByteBuf(this.getWriteBuffer()), chunk);
-        }
-
-        public ChunkBiomeData(final FriendlyByteBuf input) {
-            this(input.readChunkPos(), input.readByteArray(ClientboundChunksBiomesPacket.TWO_MEGABYTES));
         }
 
         private static int calculateChunkSize(final LevelChunk chunk) {
@@ -79,11 +78,6 @@ public record ClientboundChunksBiomesPacket(List<ClientboundChunksBiomesPacket.C
             if (buffer.writerIndex() != buffer.capacity()) {
                 throw new IllegalStateException("Didn't fill biome buffer: expected " + buffer.capacity() + " bytes, got " + buffer.writerIndex());
             }
-        }
-
-        public void write(final FriendlyByteBuf output) {
-            output.writeChunkPos(this.pos);
-            output.writeByteArray(this.buffer);
         }
     }
 }

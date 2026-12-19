@@ -1,11 +1,13 @@
 package net.minecraft.world.level.block.entity;
 
 import java.util.Arrays;
+import java.util.Optional;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.NonNullList;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.chat.Component;
-import net.minecraft.tags.ItemTags;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.ContainerHelper;
 import net.minecraft.world.Containers;
 import net.minecraft.world.WorldlyContainer;
@@ -17,8 +19,15 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.ItemStackTemplate;
 import net.minecraft.world.item.Items;
-import net.minecraft.world.item.alchemy.PotionBrewing;
-import net.minecraft.world.level.Level;
+import net.minecraft.world.item.component.BrewingFuel;
+import net.minecraft.world.item.crafting.BrewingInput;
+import net.minecraft.world.item.crafting.BrewingRecipe;
+import net.minecraft.world.item.crafting.PotionIngredient;
+import net.minecraft.world.item.crafting.RecipeAccess;
+import net.minecraft.world.item.crafting.RecipeHolder;
+import net.minecraft.world.item.crafting.RecipeManager;
+import net.minecraft.world.item.crafting.RecipePropertySet;
+import net.minecraft.world.item.crafting.RecipeType;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.BrewingStandBlock;
 import net.minecraft.world.level.block.LevelEvent;
@@ -33,26 +42,33 @@ public class BrewingStandBlockEntity extends BaseContainerBlockEntity implements
     private static final int[] SLOTS_FOR_UP = new int[]{3};
     private static final int[] SLOTS_FOR_DOWN = new int[]{0, 1, 2, 3};
     private static final int[] SLOTS_FOR_SIDES = new int[]{0, 1, 2, 4};
-    public static final int FUEL_USES = 20;
     public static final int DATA_BREW_TIME = 0;
     public static final int DATA_FUEL_USES = 1;
-    public static final int NUM_DATA_VALUES = 2;
-    private static final short DEFAULT_BREW_TIME = 0;
-    private static final byte DEFAULT_FUEL = 0;
+    public static final int DATA_TOTAL_BREW_TIME = 2;
+    public static final int DATA_TOTAL_FUEL_USES = 3;
+    public static final int NUM_DATA_VALUES = 4;
+    private static final int DEFAULT_BREW_TIME = 0;
+    public static final int BREWING_TIME_SECONDS = 20;
+    private static final int DEFAULT_FUEL = 0;
+    private static final float DEFAULT_SPEED_MULTIPLIER = 1.0F;
+    private static final int DEFAULT_FUEL_USES = 20;
     private static final Component DEFAULT_NAME = Component.translatable("container.brewing");
     private NonNullList<ItemStack> items = NonNullList.withSize(5, ItemStack.EMPTY);
     public int brewTime;
-    public int recipeBrewTime = 400; // Paper - Add recipeBrewTime
+    public int totalBrewTime;
     private boolean[] lastPotionCount;
     private Item ingredient;
     public int fuel;
+    private int totalFuel;
+    private float speedMultiplier = 1.0F;
     protected final ContainerData dataAccess = new ContainerData() {
         @Override
         public int get(final int dataId) {
             return switch (dataId) {
                 case 0 -> BrewingStandBlockEntity.this.brewTime;
                 case 1 -> BrewingStandBlockEntity.this.fuel;
-                case 2 -> BrewingStandBlockEntity.this.recipeBrewTime; // Paper - Add recipeBrewTime
+                case 2 -> BrewingStandBlockEntity.this.totalBrewTime;
+                case 3 -> BrewingStandBlockEntity.this.totalFuel;
                 default -> 0;
             };
         }
@@ -65,18 +81,18 @@ public class BrewingStandBlockEntity extends BaseContainerBlockEntity implements
                     break;
                 case 1:
                     BrewingStandBlockEntity.this.fuel = value;
-                    // Paper start - Add recipeBrewTime
                     break;
                 case 2:
-                    BrewingStandBlockEntity.this.recipeBrewTime = value;
+                    BrewingStandBlockEntity.this.totalBrewTime = value;
                     break;
-                    // Paper end - Add recipeBrewTime
+                case 3:
+                    BrewingStandBlockEntity.this.totalFuel = value;
             }
         }
 
         @Override
         public int getCount() {
-            return 3; // Paper - Add recipeBrewTime
+            return 4;
         }
     };
     // CraftBukkit start - add fields and methods
@@ -113,6 +129,7 @@ public class BrewingStandBlockEntity extends BaseContainerBlockEntity implements
         this.maxStack = size;
     }
     // CraftBukkit end
+    private final RecipeManager.CachedCheck<BrewingInput, BrewingRecipe> quickCheck = RecipeManager.createCheck(RecipeType.BREWING);
 
     public BrewingStandBlockEntity(final BlockPos worldPosition, final BlockState blockState) {
         super(BlockEntityTypes.BREWING_STAND, worldPosition, blockState);
@@ -138,50 +155,75 @@ public class BrewingStandBlockEntity extends BaseContainerBlockEntity implements
         this.items = items;
     }
 
-    public static void serverTick(final Level level, final BlockPos pos, final BlockState selfState, final BrewingStandBlockEntity entity) {
-        ItemStack fuel = entity.items.get(4);
-        if (entity.fuel <= 0 && fuel.is(ItemTags.BREWING_FUEL)) {
-            // CraftBukkit start
+    protected int getUses(final ServerLevel level, final BrewingFuel brewingFuel) {
+        return brewingFuel.uses().get(this.getLootContext(level), 0);
+    }
+
+    protected float getSpeedMultiplier(final ServerLevel level, final BrewingFuel brewingFuel) {
+        return brewingFuel.speedMultiplier().get(this.getLootContext(level), 1.0F);
+    }
+
+    public static void serverTick(final ServerLevel level, final BlockPos pos, final BlockState selfState, final BrewingStandBlockEntity entity) {
+        NonNullList<ItemStack> items = entity.getItems();
+        ItemStack fuel = items.get(4);
+        BrewingFuel brewingFuel = fuel.get(DataComponents.BREWING_FUEL);
+        if (entity.fuel <= 0 && brewingFuel != null) {
+            // Paper start - call BrewingStandFuelEvent
             org.bukkit.event.inventory.BrewingStandFuelEvent event = new org.bukkit.event.inventory.BrewingStandFuelEvent(
                 org.bukkit.craftbukkit.block.CraftBlock.at(level, pos),
-                org.bukkit.craftbukkit.inventory.CraftItemStack.asCraftMirror(fuel),
-                20
+                org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitMirror(fuel),
+                entity.getUses(level, brewingFuel)
             );
             if (!event.callEvent()) {
                 return;
             }
-
             entity.fuel = event.getFuelPower();
-            if (entity.fuel > 0 && event.isConsuming()) {
-                fuel.shrink(1);
+            // Paper end - call BrewingStandFuelEvent
+            entity.totalFuel = entity.fuel;
+            entity.speedMultiplier = entity.getSpeedMultiplier(level, brewingFuel);
+            ItemStackTemplate fuelRemainder = fuel.getItem().getCraftingRemainder();
+            ItemStack newFuel = fuel;
+            if (entity.fuel > 0 && event.isConsuming()) { // Paper - call BrewingStandFuelEvent
+            fuel.shrink(1);
+            if (fuelRemainder != null) {
+                if (fuel.isEmpty()) {
+                    newFuel = fuelRemainder.create();
+                } else {
+                    Containers.dropItemStack(level, pos.getX(), pos.getY(), pos.getZ(), fuelRemainder.create());
+                }
             }
-            // CraftBukkit end
+            } // Paper - call BrewingStandFuelEvent
+
+            items.set(4, newFuel);
             setChanged(level, pos, selfState);
         }
 
-        boolean brewable = isBrewable(level.potionBrewing(), entity.items);
+        boolean brewable = isBrewable(level, entity);
         boolean isBrewing = entity.brewTime > 0;
         ItemStack ingredient = entity.items.get(3);
         if (isBrewing) {
             entity.brewTime--;
             boolean isDoneBrewing = entity.brewTime == 0;
             if (isDoneBrewing && brewable) {
-                doBrew(level, pos, entity.items, entity); // CraftBukkit
+                doBrew(level, pos, entity);
             } else if (!brewable || !ingredient.is(entity.ingredient)) {
                 entity.brewTime = 0;
             }
 
             setChanged(level, pos, selfState);
         } else if (brewable && entity.fuel > 0) {
+            float speedMutliplier = entity.speedMultiplier > 0.0F ? entity.speedMultiplier : 1.0F;
             entity.fuel--;
-            // CraftBukkit start
+            // Paper start - call BrewingStartEvent
             org.bukkit.event.block.BrewingStartEvent event = new org.bukkit.event.block.BrewingStartEvent(
                 org.bukkit.craftbukkit.block.CraftBlock.at(level, pos),
-                org.bukkit.craftbukkit.inventory.CraftItemStack.asCraftMirror(ingredient), 400);
+                org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitMirror(ingredient),
+                (int)Math.ceil(400.0F / speedMutliplier)
+            );
             event.callEvent();
-            entity.recipeBrewTime = event.getRecipeBrewTime(); // Paper - use recipe brew time from event
-            entity.brewTime = event.getBrewingTime(); // 400 -> event.getTotalBrewTime() // Paper - use brewing time from event
-            // CraftBukkit end
+            entity.brewTime = event.getBrewingTime();
+            entity.totalBrewTime = event.getRecipeBrewTime();
+            // Paper end - call BrewingStartEvent
             entity.ingredient = ingredient.getItem();
             setChanged(level, pos, selfState);
         }
@@ -214,37 +256,47 @@ public class BrewingStandBlockEntity extends BaseContainerBlockEntity implements
         return result;
     }
 
-    private static boolean isBrewable(final PotionBrewing potionBrewing, final NonNullList<ItemStack> items) {
+    private static boolean isBrewable(final ServerLevel serverLevel, final BrewingStandBlockEntity entity) {
+        NonNullList<ItemStack> items = entity.getItems();
         ItemStack ingredient = items.get(3);
         if (ingredient.isEmpty()) {
             return false;
         }
 
-        if (!potionBrewing.isIngredient(ingredient)) {
+        RecipeManager recipeManager = serverLevel.recipeAccess();
+        if (!recipeManager.propertySet(RecipePropertySet.BREWING_REAGENTS).test(ingredient)) {
             return false;
         }
 
         for (int dest = 0; dest < 3; dest++) {
             ItemStack itemStack = items.get(dest);
-            if (!itemStack.isEmpty() && potionBrewing.hasMix(itemStack, ingredient)) {
-                return true;
+            if (!itemStack.isEmpty()) {
+                Optional<RecipeHolder<BrewingRecipe>> recipe = entity.quickCheck.getRecipeFor(new BrewingInput(itemStack, ingredient), serverLevel);
+                if (recipe.isPresent()) {
+                    return true;
+                }
             }
         }
 
         return false;
     }
 
-    private static void doBrew(final Level level, final BlockPos pos, final NonNullList<ItemStack> items, final BrewingStandBlockEntity entity) { // CraftBukkit
+    private static void doBrew(final ServerLevel level, final BlockPos pos, final BrewingStandBlockEntity entity) {
+        NonNullList<ItemStack> items = entity.getItems();
         ItemStack ingredient = items.get(3);
-        PotionBrewing potionBrewing = level.potionBrewing();
 
-        // CraftBukkit start
+        // Paper start - call BrewEvent
         org.bukkit.inventory.InventoryHolder owner = entity.getOwner();
         java.util.List<org.bukkit.inventory.ItemStack> brewResults = new java.util.ArrayList<>(3);
+        // Paper end - call BrewEvent
         for (int dest = 0; dest < 3; dest++) {
-            brewResults.add(dest, org.bukkit.craftbukkit.inventory.CraftItemStack.asCraftMirror(potionBrewing.mix(ingredient, items.get(dest))));
+            ItemStack container = items.get(dest);
+            BrewingInput input = new BrewingInput(container, ingredient);
+            Optional<RecipeHolder<BrewingRecipe>> recipe = entity.quickCheck.getRecipeFor(input, level);
+            brewResults.add(dest, org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitMirror(recipe.isPresent() ? recipe.get().value().assemble(input) : container)); // Paper - call BrewEvent - store results in map first.
         }
 
+        // Paper start - call BrewEvent
         if (owner != null) {
             org.bukkit.event.inventory.BrewEvent event = new org.bukkit.event.inventory.BrewEvent(
                 org.bukkit.craftbukkit.block.CraftBlock.at(level, pos),
@@ -264,10 +316,10 @@ public class BrewingStandBlockEntity extends BaseContainerBlockEntity implements
                 }
             }
         }
-        // CraftBukkit end
+        // Paper end - call BrewEvent
 
-        ingredient.shrink(1);
         ItemStackTemplate remainder = ingredient.getItem().getCraftingRemainder();
+        ingredient.shrink(1);
         if (remainder != null) {
             if (ingredient.isEmpty()) {
                 ingredient = remainder.create();
@@ -285,33 +337,42 @@ public class BrewingStandBlockEntity extends BaseContainerBlockEntity implements
         super.loadAdditional(input);
         this.items = NonNullList.withSize(this.getContainerSize(), ItemStack.EMPTY);
         ContainerHelper.loadAllItems(input, this.items);
-        this.brewTime = input.getShortOr("BrewTime", (short)0);
+        this.brewTime = input.getIntOr("BrewTime", 0);
+        this.totalBrewTime = input.getIntOr("total_brew_time", 400);
         if (this.brewTime > 0) {
             this.ingredient = this.items.get(3).getItem();
         }
 
-        this.fuel = input.getByteOr("Fuel", (byte)0);
+        this.fuel = input.getIntOr("Fuel", 0);
+        this.totalFuel = input.getIntOr("total_fuel", 20);
+        this.speedMultiplier = input.getFloatOr("speed_multiplier", 1.0F);
     }
 
     @Override
     protected void saveAdditional(final ValueOutput output) {
         super.saveAdditional(output);
-        output.putShort("BrewTime", (short)this.brewTime);
+        output.putInt("BrewTime", this.brewTime);
+        output.putInt("total_brew_time", this.totalBrewTime);
         ContainerHelper.saveAllItems(output, this.items);
-        output.putByte("Fuel", (byte)this.fuel);
+        output.putInt("Fuel", this.fuel);
+        output.putInt("total_fuel", this.totalFuel);
+        output.putFloat("speed_multiplier", this.speedMultiplier);
     }
 
     @Override
     public boolean canPlaceItem(final int slot, final ItemStack itemStack) {
-        PotionBrewing potionBrewing = this.level != null ? this.level.potionBrewing() : PotionBrewing.EMPTY; // Paper - move up
-        if (slot == 3) {
-            return potionBrewing.isIngredient(itemStack);
-        } else {
-            return slot == 4
-                ? itemStack.is(ItemTags.BREWING_FUEL)
-                : (itemStack.is(Items.POTION) || itemStack.is(Items.SPLASH_POTION) || itemStack.is(Items.LINGERING_POTION) || itemStack.is(Items.GLASS_BOTTLE) || potionBrewing.isCustomInput(itemStack)) // Paper - Custom Potion Mixes
-                    && this.getItem(slot).isEmpty();
+        if (slot == 4) {
+            return itemStack.has(DataComponents.BREWING_FUEL);
         }
+
+        if (this.level == null) {
+            return false;
+        }
+
+        RecipeAccess recipeAccess = this.level.recipeAccess();
+        return slot == 3
+            ? recipeAccess.propertySet(RecipePropertySet.BREWING_REAGENTS).test(itemStack)
+            : PotionIngredient.isPotionInput(itemStack, recipeAccess) && this.getItem(slot).isEmpty();
     }
 
     @Override

@@ -274,7 +274,7 @@ MiliWorlds.getRegisteredWorlds(); MiliWorlds.isSupported(); MiliWorlds.version()
 
 - 自建 `Thread` / `Executors` / `ScheduledExecutorService`（除 `Threading` 系列）。
 - 在插件禁用前不保存 `CancellableTask`，或依赖 `Thread.sleep` 实现延迟。
-- 在 `load: STARTUP` 插件的 `onEnable` 里提交任务。
+- 在 `load: STARTUP` 插件的 `onEnable` 里提交任务。（已解除：LMili 调度器先于所有插件启用就绪，见 [WIKI.md](WIKI.md) 启动顺序时间线）
 - 用 `runSync` 做 IO 或跨 region 访问。
-- 假设 `Mili.scheduler()` 一定非 Noop（启动早期会静默丢弃）。
+- 假设 `Mili.scheduler()` 一定非 Noop（标准启动路径下不会；非标准路径下会静默丢弃）。
 - 用 `runDelayed` 的返回值（void）做取消——请改用 `runDelayedCancellable`。

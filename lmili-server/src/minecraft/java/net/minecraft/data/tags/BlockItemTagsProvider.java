@@ -59,6 +59,14 @@ public abstract class BlockItemTagsProvider {
 
         BlockItemTagsProvider.CombinedAppender addTag(BlockItemTagId id);
 
+        default BlockItemTagsProvider.CombinedAppender addTag(final BlockItemTagId... ids) {
+            for (BlockItemTagId id : ids) {
+                this.addTag(id);
+            }
+
+            return this;
+        }
+
         default BlockItemTagsProvider.CombinedAppender add(final BlockItemId... ids) {
             this.addAll(Arrays.stream(ids));
             return this;

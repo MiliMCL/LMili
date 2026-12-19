@@ -67,7 +67,7 @@ public interface HolderLookup<T> extends HolderGetter<T> {
         }
     }
 
-    interface RegistryLookup<T> extends HolderLookup<T>, HolderOwner<T> {
+    interface RegistryLookup<T> extends HolderLookup<T> {
         Optional<T> getValueForCopying(ResourceKey<T> resourceKey); // Paper - add method to get the value for pre-filling builders in the reg mod API
 
         ResourceKey<? extends Registry<? extends T>> key();
@@ -142,6 +142,11 @@ public interface HolderLookup<T> extends HolderGetter<T> {
             @Override
             default Stream<HolderSet.Named<T>> listTags() {
                 return this.parent().listTags();
+            }
+
+            @Override
+            default boolean canSerialize(final HolderOwner<T> owner) {
+                return this.parent().canSerialize(owner);
             }
         }
     }

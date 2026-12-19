@@ -77,11 +77,13 @@ public class Raids extends SavedData {
     // Folia start - make raids thread-safe
     public void globalTick() {
         this.tick++;
+        if (this.tick % 200 == 0) {
+            this.setDirty();
+        }
     }
 
     public void tick(final ServerLevel level) {
         // Folia end - make raids thread-safe
-        this.tick++;
         Iterator<Raid> raidIterator = this.raidMap.values().iterator();
 
         while (raidIterator.hasNext()) {

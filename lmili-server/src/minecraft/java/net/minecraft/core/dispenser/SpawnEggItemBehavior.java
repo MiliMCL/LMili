@@ -22,7 +22,7 @@ public class SpawnEggItemBehavior extends DefaultDispenseItemBehavior {
 
         // Paper start - block dispense event
         ItemStack singleDispensed = dispensed.copyWithCount(1);
-        final org.bukkit.craftbukkit.inventory.CraftItemStack eventItemCopy = org.bukkit.craftbukkit.inventory.CraftItemStack.asCraftMirror(singleDispensed);
+        final org.bukkit.inventory.ItemStack eventItemCopy = org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitMirror(singleDispensed);
         final org.bukkit.event.block.BlockDispenseEvent event = new org.bukkit.event.block.BlockDispenseEvent(
             org.bukkit.craftbukkit.block.CraftBlock.at(source.level(), source.pos()),
             eventItemCopy,

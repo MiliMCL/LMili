@@ -87,7 +87,7 @@ public class TridentItem extends Item implements ProjectileItem {
                             ThrownTrident::new, serverLevel, thrownItemStack, player, 0.0F, 2.5F, 1.0F
                         );
                         // Paper start - PlayerLaunchProjectileEvent
-                        com.destroystokyo.paper.event.player.PlayerLaunchProjectileEvent event = new com.destroystokyo.paper.event.player.PlayerLaunchProjectileEvent((org.bukkit.entity.Player) player.getBukkitEntity(), org.bukkit.craftbukkit.inventory.CraftItemStack.asCraftMirror(itemStack), (org.bukkit.entity.Projectile) tridentDelayed.projectile().getBukkitEntity());
+                        com.destroystokyo.paper.event.player.PlayerLaunchProjectileEvent event = new com.destroystokyo.paper.event.player.PlayerLaunchProjectileEvent((org.bukkit.entity.Player) player.getBukkitEntity(), org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitMirror(itemStack), (org.bukkit.entity.Projectile) tridentDelayed.projectile().getBukkitEntity());
                         if (!event.callEvent() || !tridentDelayed.attemptSpawn()) {
                             // CraftBukkit start
                             // Paper end - PlayerLaunchProjectileEvent

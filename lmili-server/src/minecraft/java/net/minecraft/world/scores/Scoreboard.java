@@ -267,6 +267,7 @@ public class Scoreboard {
         }
 
         this.onTeamRemoved(team);
+        team.getPlayers().clear(); // Paper - Clear scoreboard team entries on unregister
     }
 
     public boolean addPlayerToTeam(final String player, final PlayerTeam team) {

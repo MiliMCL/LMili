@@ -2,7 +2,6 @@ package net.minecraft.world.level.block;
 
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Maps;
-import com.mojang.serialization.MapCodec;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.function.Function;
@@ -42,8 +41,7 @@ import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import org.jspecify.annotations.Nullable;
 
-public class RedStoneWireBlock extends Block {
-    public static final MapCodec<RedStoneWireBlock> CODEC = simpleCodec(RedStoneWireBlock::new);
+public class RedstoneWireBlock extends Block {
     public static final EnumProperty<RedstoneSide> NORTH = BlockStateProperties.NORTH_REDSTONE;
     public static final EnumProperty<RedstoneSide> EAST = BlockStateProperties.EAST_REDSTONE;
     public static final EnumProperty<RedstoneSide> SOUTH = BlockStateProperties.SOUTH_REDSTONE;
@@ -67,12 +65,7 @@ public class RedStoneWireBlock extends Block {
     private final RedstoneWireEvaluator evaluator = new DefaultRedstoneWireEvaluator(this);
     //public boolean shouldSignal = true; // Folia - region threading - move to regionised world data
 
-    @Override
-    public MapCodec<RedStoneWireBlock> codec() {
-        return CODEC;
-    }
-
-    public RedStoneWireBlock(final BlockBehaviour.Properties properties) {
+    public RedstoneWireBlock(final BlockBehaviour.Properties properties) {
         super(properties);
         this.registerDefaultState(
             this.stateDefinition
@@ -263,7 +256,7 @@ public class RedStoneWireBlock extends Block {
         BlockState relativeState = level.getBlockState(relativePos);
         if (canConnectUp) {
             boolean isPlaceableAbove = relativeState.getBlock() instanceof TrapDoorBlock || this.canSurviveOn(level, relativePos, relativeState);
-            if (isPlaceableAbove && shouldConnectTo(level.getBlockState(relativePos.above()))) {
+            if (isPlaceableAbove && shouldConnectTo(level, relativePos.above())) {
                 if (relativeState.isFaceSturdy(level, relativePos, direction.getOpposite())) {
                     return RedstoneSide.UP;
                 }
@@ -272,8 +265,8 @@ public class RedStoneWireBlock extends Block {
             }
         }
 
-        return !shouldConnectTo(relativeState, direction)
-                && (relativeState.isRedstoneConductor(level, relativePos) || !shouldConnectTo(level.getBlockState(relativePos.below())))
+        return !shouldConnectTo(relativeState, level, relativePos, direction)
+                && (relativeState.isRedstoneConductor(level, relativePos) || !shouldConnectTo(level, relativePos.below()))
             ? RedstoneSide.NONE
             : RedstoneSide.SIDE;
     }
@@ -479,19 +472,17 @@ public class RedStoneWireBlock extends Block {
         return state.getValue(POWER);
     }
 
-    protected static boolean shouldConnectTo(final BlockState blockState) {
-        return shouldConnectTo(blockState, null);
+    @Override
+    protected boolean shouldRedstoneWireConnectTo(final BlockState state, final BlockGetter level, final BlockPos pos, final @Nullable Direction direction) {
+        return true;
     }
 
-    protected static boolean shouldConnectTo(final BlockState blockState, final @Nullable Direction direction) {
-        if (blockState.is(Blocks.REDSTONE_WIRE)) {
-            return true;
-        } else if (blockState.is(Blocks.REPEATER)) {
-            Direction repeaterDirection = blockState.getValue(RepeaterBlock.FACING);
-            return repeaterDirection == direction || repeaterDirection.getOpposite() == direction;
-        } else {
-            return blockState.is(Blocks.OBSERVER) ? direction == blockState.getValue(ObserverBlock.FACING) : blockState.isSignalSource() && direction != null;
-        }
+    protected static boolean shouldConnectTo(final BlockGetter level, final BlockPos pos) {
+        return shouldConnectTo(level.getBlockState(pos), level, pos, null);
+    }
+
+    protected static boolean shouldConnectTo(final BlockState state, final BlockGetter level, final BlockPos pos, final @Nullable Direction direction) {
+        return state.shouldRedstoneWireConnectTo(level, pos, direction);
     }
 
     @Override
@@ -596,7 +587,7 @@ public class RedStoneWireBlock extends Block {
             newState = newState.setValue(POWER, state.getValue(POWER));
             newState = this.getConnectionState(level, newState, pos);
             if (newState != state) {
-                level.setBlock(pos, newState, Block.UPDATE_ALL);
+                level.setBlockAndUpdate(pos, newState);
                 this.updatesOnShapeChange(level, pos, state, newState);
                 return InteractionResult.SUCCESS;
             }

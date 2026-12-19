@@ -1,24 +1,26 @@
 package net.minecraft.world.level.storage.loot.functions;
 
+import com.mojang.datafixers.util.Either;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.MapCodec;
-import java.util.List;
-import java.util.function.BiFunction;
 import net.minecraft.core.Holder;
+import net.minecraft.core.HolderSet;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
-import net.minecraft.resources.RegistryFileCodec;
-import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.storage.loot.LootContext;
+import net.minecraft.core.registries.codec.RegistryCodecs;
 
 public class LootItemFunctions {
-    public static final BiFunction<ItemStack, LootContext, ItemStack> IDENTITY = (stack, context) -> stack;
-    public static final Codec<LootItemFunction> TYPED_CODEC = BuiltInRegistries.LOOT_FUNCTION_TYPE
-        .byNameCodec()
-        .dispatch("function", LootItemFunction::codec, c -> c);
-    public static final Codec<LootItemFunction> ROOT_CODEC = Codec.lazyInitialized(() -> Codec.withAlternative(TYPED_CODEC, SequenceFunction.INLINE_CODEC));
-    public static final Codec<Holder<LootItemFunction>> CODEC = RegistryFileCodec.create(Registries.ITEM_MODIFIER, ROOT_CODEC);
+    public static final Codec<LootItemFunction> TYPED_CODEC = BuiltInRegistries.LOOT_FUNCTION_TYPE.byNameCodec().dispatch(LootItemFunction::codec, c -> c);
+    public static final Codec<LootItemFunction> DIRECT_CODEC = Codec.lazyInitialized(
+        () -> Codec.either(TYPED_CODEC, SequenceFunction.INLINE_CODEC)
+            .xmap(
+                typedOrList -> typedOrList.map(f -> (LootItemFunction)f, f -> (LootItemFunction)f),
+                function -> function instanceof SequenceFunction sequence && sequence.canUseInlineCodec() ? Either.right(sequence) : Either.left(function)
+            )
+    );
+    public static final Codec<Holder<LootItemFunction>> CODEC = RegistryCodecs.holder(Registries.ITEM_MODIFIER, DIRECT_CODEC);
+    public static final Codec<HolderSet<LootItemFunction>> LIST_CODEC = RegistryCodecs.holderSet(Registries.ITEM_MODIFIER, TYPED_CODEC);
 
     public static MapCodec<? extends LootItemFunction> bootstrap(final Registry<MapCodec<? extends LootItemFunction>> registry) {
         Registry.register(registry, "set_count", SetItemCountFunction.MAP_CODEC);
@@ -52,7 +54,6 @@ public class LootItemFunctions {
         Registry.register(registry, "set_random_dyes", SetRandomDyesFunction.MAP_CODEC);
         Registry.register(registry, "set_random_potion", SetRandomPotionFunction.MAP_CODEC);
         Registry.register(registry, "set_instrument", SetInstrumentFunction.MAP_CODEC);
-        Registry.register(registry, "reference", FunctionReference.MAP_CODEC);
         Registry.register(registry, "sequence", SequenceFunction.MAP_CODEC);
         Registry.register(registry, "copy_components", CopyComponentsFunction.MAP_CODEC);
         Registry.register(registry, "set_fireworks", SetFireworksFunction.MAP_CODEC);
@@ -64,26 +65,5 @@ public class LootItemFunctions {
         Registry.register(registry, "set_ominous_bottle_amplifier", SetOminousBottleAmplifierFunction.MAP_CODEC);
         Registry.register(registry, "set_custom_model_data", SetCustomModelDataFunction.MAP_CODEC);
         return Registry.register(registry, "discard", DiscardItem.MAP_CODEC);
-    }
-
-    public static BiFunction<ItemStack, LootContext, ItemStack> compose(final List<? extends BiFunction<ItemStack, LootContext, ItemStack>> functions) {
-        List<BiFunction<ItemStack, LootContext, ItemStack>> terms = List.copyOf(functions);
-
-        return switch (terms.size()) {
-            case 0 -> IDENTITY;
-            case 1 -> (BiFunction)terms.get(0);
-            case 2 -> {
-                BiFunction<ItemStack, LootContext, ItemStack> first = terms.get(0);
-                BiFunction<ItemStack, LootContext, ItemStack> second = terms.get(1);
-                yield (itemStack, context) -> second.apply(first.apply(itemStack, context), context);
-            }
-            default -> (itemStack, context) -> {
-                for (BiFunction<ItemStack, LootContext, ItemStack> function : terms) {
-                    itemStack = function.apply(itemStack, context);
-                }
-
-                return itemStack;
-            };
-        };
     }
 }

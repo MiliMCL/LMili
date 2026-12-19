@@ -34,7 +34,6 @@ public class SimpleRegionStorage implements ca.spottedleaf.moonrise.patches.chun
     public SimpleRegionStorage(
         final RegionStorageInfo info, final Path folder, final DataFixer fixerUpper, final boolean syncWrites, final DataFixTypes dataFixType
     ) {
-        info.dfuType()[0] = dataFixType; // Paper - crazy hack to indicate what type the region file is
         this.fixerUpper = fixerUpper;
         this.dataFixType = dataFixType;
         this.storage = new IOWorker(info, folder, syncWrites).storage; // Paper - rewrite chunk system
@@ -70,7 +69,7 @@ public class SimpleRegionStorage implements ca.spottedleaf.moonrise.patches.chun
             }
             return nbt;
         };
-        // Paper - rewrite chunk system
+        // Paper start - rewrite chunk system
         try {
             this.storage.write(pos, guardedPosCheck.get());
             return CompletableFuture.completedFuture(null);
@@ -101,7 +100,7 @@ public class SimpleRegionStorage implements ca.spottedleaf.moonrise.patches.chun
             }
             // Spigot end
             injectDatafixingContext(chunkTag, dataFixContextTag);
-            chunkTag = ca.spottedleaf.dataconverter.minecraft.MCDataConverter.convertTag(this.getDataConverterType(), chunkTag, version, targetVersion); // Paper - rewrite dataconverter system
+            chunkTag = ca.spottedleaf.dataconverter.minecraft.MCDataConverter.convertTag(this.getDataConverterType(), this.dataFixType, chunkTag, version, targetVersion); // Paper - rewrite dataconverter system
             // Spigot start
             if (stopBelowZero) {
                 chunkTag.putString("Status", net.minecraft.core.registries.BuiltInRegistries.CHUNK_STATUS.getKey(net.minecraft.world.level.chunk.status.ChunkStatus.SPAWN).toString());

@@ -308,7 +308,7 @@ public class HappyGhast extends Animal {
     @Override
     protected void addPassenger(final Entity passenger) {
         if (!this.isVehicle()) {
-            this.playSound(SoundEvents.HARNESS_GOGGLES_DOWN, 1.0F, 1.0F); // Paper - don't play sound if silenced (Fixes MC-297169)
+            this.playSound(SoundEvents.HARNESS_GOGGLES_DOWN);
         }
 
         super.addPassenger(passenger);
@@ -322,21 +322,21 @@ public class HappyGhast extends Animal {
     }
 
     @Override
-    // Paper start - cancellable passengers
+    // Paper start - Force entity dismount during teleportation
     protected boolean removePassenger(final Entity passenger, final boolean suppressCancellation) {
         if (!super.removePassenger(passenger, suppressCancellation)) {
             return false;
         }
-        // Paper end - cancellable passengers
+        // Paper end - Force entity dismount during teleportation
         if (!this.level().isClientSide()) {
             this.setServerStillTimeout(10);
         }
 
         if (!this.isVehicle()) {
             this.clearHome();
-            this.playSound(SoundEvents.HARNESS_GOGGLES_UP, 1.0F, 1.0F); // Paper - don't play sound if silenced (Fixes MC-297169)
+            this.playSound(SoundEvents.HARNESS_GOGGLES_UP);
         }
-        return true; // Paper - cancellable passengers
+        return true; // Paper
     }
 
     @Override

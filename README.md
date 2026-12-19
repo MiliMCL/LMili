@@ -4,11 +4,11 @@
 
   # LMili（米粒）
 
-  **基于 Folia 区域线程模型的 Minecraft 26.2 服务端核心**——统一的调度权威、可核验的插件身份、可观测可干预的运行时。
+  **基于 Folia 区域线程模型的 Minecraft 26.3 服务端核心**——统一的调度权威、可核验的插件身份、可观测可干预的运行时。
 
   [中文](README.md) · [English](README_EN.md)
 
-  <img src="https://img.shields.io/badge/Minecraft-26.2-4CAF50?style=flat-square" alt="Minecraft 26.2">
+  <img src="https://img.shields.io/badge/Minecraft-26.3-4CAF50?style=flat-square" alt="Minecraft 26.3">
   <img src="https://img.shields.io/badge/JDK-25+-FF9800?style=flat-square" alt="JDK 25+">
   <img src="https://img.shields.io/badge/Folia--Ref-57f643f-9C27B0?style=flat-square" alt="foliaRef">
   <img src="https://img.shields.io/badge/License-GPL--3.0-2196F3?style=flat-square" alt="GPL-3.0">
@@ -35,7 +35,7 @@ LMili 的应对是四层，层层收敛到同一个目标：**让区域线程模
 | **04** | **中央协调器** | TPS 采样、IO 反馈环、自适应切片、策略广播按依赖拓扑序装配，经 `/control` 暴露给运维，插件侧通过 `Coordinator` 接口受限访问。 |
 
 > **上游链**：Minecraft → Paper → Folia → **LMili** 
-> **包名** `fun.bm.mili` ｜ **仓库** [MiliMCL/LMili](https://github.com/MiliMCL/LMili)（分支 `ver/26.2`）｜ **坐标** `io.github.xucy10:lmili-api`
+> **包名** `fun.bm.mili` ｜ **仓库** [MiliMCL/LMili](https://github.com/MiliMCL/LMili)（分支 `ver/26.3`）｜ **坐标** `io.github.xucy10:lmili-api`
 
 ---
 
@@ -70,7 +70,7 @@ LMili 的应对是四层，层层收敛到同一个目标：**让区域线程模
 ./gradlew :lmili-api:test
 ```
 
-产物名形如 `lmili-paperclip-26.2-R0.1.jar`。构建使用 paperweight（fork 为 `hyacinthusweight`）+
+产物名形如 `lmili-paperclip-26.3-R0.1.jar`。构建使用 paperweight（fork 为 `hyacinthusweight`）+
 paperclip（`hyacinthusclip`）。
 
 > 低配机器建议追加 `--offline --no-daemon -Dorg.gradle.jvmargs="-Xmx1400m -XX:+UseG1GC"`。

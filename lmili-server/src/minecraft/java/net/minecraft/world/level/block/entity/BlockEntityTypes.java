@@ -56,7 +56,9 @@ public class BlockEntityTypes {
         Blocks.MANGROVE_SIGN,
         Blocks.MANGROVE_WALL_SIGN,
         Blocks.BAMBOO_SIGN,
-        Blocks.BAMBOO_WALL_SIGN
+        Blocks.BAMBOO_WALL_SIGN,
+        Blocks.POPLAR_SIGN,
+        Blocks.POPLAR_WALL_SIGN
     );
     public static final BlockEntityType<HangingSignBlockEntity> HANGING_SIGN = register(
         BlockEntityTypeIds.HANGING_SIGN,
@@ -84,7 +86,9 @@ public class BlockEntityTypes {
         Blocks.CRIMSON_WALL_HANGING_SIGN,
         Blocks.WARPED_WALL_HANGING_SIGN,
         Blocks.MANGROVE_WALL_HANGING_SIGN,
-        Blocks.BAMBOO_WALL_HANGING_SIGN
+        Blocks.BAMBOO_WALL_HANGING_SIGN,
+        Blocks.POPLAR_HANGING_SIGN,
+        Blocks.POPLAR_WALL_HANGING_SIGN
     );
     public static final BlockEntityType<SpawnerBlockEntity> MOB_SPAWNER = register(BlockEntityTypeIds.MOB_SPAWNER, SpawnerBlockEntity::new, Blocks.SPAWNER);
     public static final BlockEntityType<CreakingHeartBlockEntity> CREAKING_HEART = register(
@@ -187,7 +191,8 @@ public class BlockEntityTypes {
         Blocks.OAK_SHELF,
         Blocks.PALE_OAK_SHELF,
         Blocks.SPRUCE_SHELF,
-        Blocks.WARPED_SHELF
+        Blocks.WARPED_SHELF,
+        Blocks.POPLAR_SHELF
     );
     public static final BlockEntityType<BrushableBlockEntity> BRUSHABLE_BLOCK = register(
         BlockEntityTypeIds.BRUSHABLE_BLOCK, BrushableBlockEntity::new, Blocks.SUSPICIOUS_SAND, Blocks.SUSPICIOUS_GRAVEL

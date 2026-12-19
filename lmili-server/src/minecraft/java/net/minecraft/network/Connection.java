@@ -26,7 +26,6 @@ import java.net.SocketAddress;
 import java.nio.channels.ClosedChannelException;
 import java.util.Objects;
 import java.util.Queue;
-import java.util.UUID;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Consumer;
 import javax.crypto.Cipher;
@@ -85,7 +84,6 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
     private boolean handlingFault;
     private volatile @Nullable DisconnectionDetails delayedDisconnect;
     private @Nullable BandwidthDebugMonitor bandwidthDebugMonitor;
-    private @Nullable UUID intendedProfileId;
     public String hostname = ""; // CraftBukkit - add field
     public boolean handleConnectionDisconnectOnNextTick = false; // Paper - Force kill connection ticking
     // Paper start - NetworkClient implementation
@@ -203,6 +201,19 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
         }
         // Paper end - Handle large packets disconnecting client
         if (cause instanceof SkipPacketException) {
+            // Paper start - packet limiter
+            if (cause instanceof SkipPacketDecoderException && !this.stopReadingPackets) {
+                this.receivedPackets++;
+                if (this.allPacketCounts != null) {
+                    synchronized (this.PACKET_LIMIT_LOCK) {
+                        this.allPacketCounts.updateAndAdd(1, System.nanoTime());
+                        if (this.allPacketCounts.getRate() >= io.papermc.paper.configuration.GlobalConfiguration.get().packetLimiter.allPackets.maxPacketRate()) {
+                            this.killForPacketSpam();
+                        }
+                    }
+                }
+            }
+            // Paper end - packet limiter
             LOGGER.debug("Skipping packet due to errors", cause.getCause());
         } else {
             boolean isFirstFault = !this.handlingFault;
@@ -478,6 +489,47 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
         }
     }
 
+    // Paper start - Add netty task scheduling helper
+    /**
+     * Schedules a task on the channel's event loop after all currently queued packets have been submitted for writing.
+     * This allows the compression packet to be written and compression to be enabled in the same event-loop task.
+     * Vanilla enables compression from a write-future listener, which may run after another packet has already been
+     * queued without compression.
+     *
+     * @see <a href="https://mojira.dev/MC-308621">MC-308621</a>
+     */
+    private void scheduleNettyTask(final Runnable task) {
+        final boolean connected = this.isConnected();
+        if (!connected && !this.preparing) {
+            return;
+        }
+
+        if (false && connected && this.pendingActions.isEmpty()) { // Folia - region threading - connection fixes
+            this.channel.eventLoop().execute(task);
+        } else {
+            this.pendingActions.add(new WrappedConsumer(connection -> connection.channel.eventLoop().execute(task)));
+            this.flushQueue();
+        }
+    }
+
+    /**
+     * Schedules a task on the channel's event loop after all currently queued packets have been submitted for writing.
+     * This allows the compression packet to be written and compression to be enabled in the same event-loop task.
+     * Vanilla enables compression from a write-future listener, which may run after another packet has already been
+     * queued without compression.
+     *
+     * @see <a href="https://mojira.dev/MC-308621">MC-308621</a>
+     */
+    public void sendPacketAndScheduleNettyTask(final Packet<?> packet, final boolean flush, final Runnable after) {
+        this.scheduleNettyTask(() -> {
+            Connection.this.sendPacket(packet, null, flush);
+            if (after != null) {
+                after.run();
+            }
+        });
+    }
+    // Paper end - Add netty task scheduling helper
+
     private void sendPacket(final Packet<?> packet, final @Nullable ChannelFutureListener listener, final boolean flush) {
         this.sentPackets++;
         if (this.channel.eventLoop().inEventLoop()) {
@@ -562,9 +614,9 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
         }
 
         while (this.canWritePackets()) {
-            final boolean set = this.flushingQueue.getAndSet(true);
+            final boolean set = false == this.flushingQueue.get() && false == this.flushingQueue.compareAndExchange(false, true);
             try {
-                if (set) {
+                if (!set) {
                     // we didn't acquire the lock, break
                     return false;
                 }
@@ -585,7 +637,7 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
                 }
 
             } finally {
-                if (!set) {
+                if (set) {
                     this.flushingQueue.set(false);
                 }
             }
@@ -868,7 +920,22 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
 
     public void setupCompression(final int threshold, final boolean validateDecompressed) {
         if (threshold >= 0) {
-            com.velocitypowered.natives.compression.VelocityCompressor compressor = com.velocitypowered.natives.util.Natives.compress.get().create(io.papermc.paper.configuration.GlobalConfiguration.get().misc.compressionLevel.or(-1)); // Paper - Use Velocity cipher
+            // Mili start - perf: 网络优化器启用时，用 LMili 的 packet-compression-level 覆盖 Paper 默认级别，
+            // 让这个旋钮真正生效（此前从未接线）。未启用该模块时保持 Paper 行为不变。
+            int compressionLevel = io.papermc.paper.configuration.GlobalConfiguration.get().misc.compressionLevel.or(-1);
+            if (fun.bm.mili.config.modules.optimizations.NetworkOptimizerConfig.enabled) {
+                // Mili start - perf: 优先用优化器推荐级别（TPS 压力大时会自动降档，0=建议不压缩）。
+                // 0 不能直接交给压缩器（语义非法），退化为最小压缩级别。
+                final int recommended =
+                        fun.bm.mili.utils.network.NetworkOptimizer.getRecommendedCompressionLevel();
+                if (recommended >= 1 && recommended <= 22) {
+                    compressionLevel = recommended;
+                } else if (recommended == 0) {
+                    compressionLevel = 1;
+                }
+            }
+            com.velocitypowered.natives.compression.VelocityCompressor compressor = com.velocitypowered.natives.util.Natives.compress.get().create(compressionLevel); // Paper - Use Velocity cipher
+            // Mili end
             if (this.channel.pipeline().get(HandlerNames.DECOMPRESS) instanceof CompressionDecoder compressionDecoder) {
                 compressionDecoder.setThreshold(compressor, threshold, validateDecompressed); // Paper - Use Velocity cipher
             } else {
@@ -913,7 +980,7 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
                     /* Player was logged in, either game listener or configuration listener */
                     final com.mojang.authlib.GameProfile profile = commonPacketListener.getOwner();
                     new com.destroystokyo.paper.event.player.PlayerConnectionCloseEvent(profile.id(),
-                        profile.name(), ((InetSocketAddress) this.address).getAddress(), false).callEvent();
+                        profile.name(), this.address, false).callEvent();
                 } else if (packetListener instanceof net.minecraft.server.network.ServerLoginPacketListenerImpl loginListener) {
                     /* Player is login stage */
                     switch (loginListener.state) {
@@ -923,7 +990,7 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
                         case ACCEPTED:
                             final com.mojang.authlib.GameProfile profile = loginListener.authenticatedProfile; /* Should be non-null at this stage */
                             new com.destroystokyo.paper.event.player.PlayerConnectionCloseEvent(profile.id(), profile.name(),
-                                ((InetSocketAddress) this.address).getAddress(), false).callEvent();
+                                this.address, false).callEvent();
                     }
                 }
                 // Paper end - Add PlayerConnectionCloseEvent
@@ -956,14 +1023,6 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
 
     public void setBandwidthLogger(final LocalSampleLogger bandwidthLogger) {
         this.bandwidthDebugMonitor = new BandwidthDebugMonitor(bandwidthLogger);
-    }
-
-    public void setIntendedProfileId(final UUID profileId) {
-        this.intendedProfileId = profileId;
-    }
-
-    public @Nullable UUID getIntendedProfileId() {
-        return this.intendedProfileId;
     }
 
     // Paper start - Optimize network

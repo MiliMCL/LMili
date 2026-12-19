@@ -192,7 +192,7 @@ public class PortalForcer {
             for (int height = -1; height < 4; height++) {
                 if (width == -1 || width == 2 || height == -1 || height == 3) {
                     mutable.setWithOffset(closestFullPosition, width * direction.getStepX(), height, width * direction.getStepZ());
-                    blockList.setBlock(mutable, Blocks.OBSIDIAN.defaultBlockState(), Block.UPDATE_ALL); // CraftBukkit
+                    blockList.setBlockAndUpdate(mutable, Blocks.OBSIDIAN.defaultBlockState()); // CraftBukkit
                 }
             }
         }

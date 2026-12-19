@@ -24,7 +24,9 @@ import java.net.SocketAddress;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Queue;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
 import net.minecraft.CrashReport;
 import net.minecraft.ReportedException;
@@ -41,30 +43,19 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 
 public class ServerConnectionListener {
+    private static final boolean disableFlushConsolidation = Boolean.getBoolean("Paper.disableFlushConsolidate"); // Paper - Optimize network
     private static final Logger LOGGER = LogUtils.getLogger();
     private final MinecraftServer server;
     public volatile boolean running;
     private volatile @Nullable UUID sessionId;
     private final List<ChannelFuture> channels = Collections.synchronizedList(Lists.newArrayList());
     private final List<Connection> connections = Collections.synchronizedList(Lists.newArrayList());
+    private final Queue<Connection> pendingConnections = new ConcurrentLinkedQueue<>();
 
     public ServerConnectionListener(final MinecraftServer server) {
         this.server = server;
         this.running = true;
     }
-
-    // Paper start - prevent blocking on adding a new connection while the server is ticking
-    private final java.util.Queue<Connection> pending = new java.util.concurrent.ConcurrentLinkedQueue<>();
-    private static final boolean disableFlushConsolidation = Boolean.getBoolean("Paper.disableFlushConsolidate"); // Paper - Optimize network
-
-    private final void addPending() {
-        Connection connection;
-        while ((connection = this.pending.poll()) != null) {
-            this.connections.add(connection);
-            connection.isPending = false; // Paper - Optimize network
-        }
-    }
-    // Paper end - prevent blocking on adding a new connection while the server is ticking
 
     public void startTcpServerListener(final @Nullable InetAddress address, final int port) throws IOException {
         // Paper start - Unix domain socket support
@@ -88,6 +79,7 @@ public class ServerConnectionListener {
                 .add(
                     new ServerBootstrap()
                         .channel(eventLoopGroupHolder.serverChannelCls())
+                        .childAttr(io.papermc.paper.adventure.PaperAdventure.LOCALE_ATTRIBUTE, java.util.Locale.US) // Paper - adventure
                         .childHandler(
                             new ChannelInitializer<Channel>() {
                                 @Override
@@ -96,6 +88,24 @@ public class ServerConnectionListener {
                                         channel.config().setOption(ChannelOption.TCP_NODELAY, true);
                                     } catch (ChannelException var5) {
                                     }
+                                    // Mili start - network-optimizer: 写缓冲水位（背压），仅启用优化器时生效。
+                                    // 区块/实体包突发时避免无界堆积内存，同时给发送侧一个反压信号。
+                                    if (fun.bm.mili.config.modules.optimizations.NetworkOptimizerConfig.enabled) {
+                                        try {
+                                            if (fun.bm.mili.config.modules.optimizations.NetworkOptimizerConfig.writeBufferLowWaterMark > 0) {
+                                                channel.config().setOption(
+                                                        ChannelOption.WRITE_BUFFER_LOW_WATER_MARK,
+                                                        fun.bm.mili.config.modules.optimizations.NetworkOptimizerConfig.writeBufferLowWaterMark);
+                                            }
+                                            if (fun.bm.mili.config.modules.optimizations.NetworkOptimizerConfig.writeBufferHighWaterMark > 0) {
+                                                channel.config().setOption(
+                                                        ChannelOption.WRITE_BUFFER_HIGH_WATER_MARK,
+                                                        fun.bm.mili.config.modules.optimizations.NetworkOptimizerConfig.writeBufferHighWaterMark);
+                                            }
+                                        } catch (ChannelException var6) {
+                                        }
+                                    }
+                                    // Mili end
 
                                     if (!disableFlushConsolidation) channel.pipeline().addFirst(new io.netty.handler.flush.FlushConsolidationHandler()); // Paper - Optimize network
                                     ChannelPipeline pipeline = channel.pipeline().addLast(HandlerNames.TIMEOUT, new ReadTimeoutHandler(30));
@@ -137,8 +147,7 @@ public class ServerConnectionListener {
                                         });
                                     }
                                     // Paper end - Add support for proxy protocol
-                                    // ServerConnectionListener.this.connections.add(connection); // Paper - prevent blocking on adding a new connection while the server is ticking
-                                    //ServerConnectionListener.this.pending.add(connection); // Paper - prevent blocking on adding a new connection while the server is ticking // Folia - connection fixes - move down
+                                    //ServerConnectionListener.this.pendingConnections.add(connection); // Folia - connection fixes - move down
                                     connection.configurePacketHandler(pipeline);
                                     connection.setListenerForServerboundHandshake(
                                         new ServerHandshakePacketListenerImpl(ServerConnectionListener.this.server, connection)
@@ -153,6 +162,11 @@ public class ServerConnectionListener {
                         .group(eventLoopGroupHolder.eventLoopGroup())
                         .localAddress(address) // Paper - Unix domain socket support
                         .option(ChannelOption.AUTO_READ, false) // CraftBukkit
+                        // Mili start - network-optimizer: SO_REUSEADDR（快速重启友好）
+                        .option(ChannelOption.SO_REUSEADDR,
+                                fun.bm.mili.config.modules.optimizations.NetworkOptimizerConfig.enabled
+                                        && fun.bm.mili.config.modules.optimizations.NetworkOptimizerConfig.reuseAddress)
+                        // Mili end
                         .bind()
                         .syncUninterruptibly()
                 );
@@ -206,34 +220,29 @@ public class ServerConnectionListener {
         return newChannel.channel().localAddress();
     }
 
-    public void acceptChannel(final Channel channel, final UUID profileId) {
-        channel.pipeline()
-            .addLast(
-                new ChannelInitializer<Channel>() {
-                    @Override
-                    protected void initChannel(final Channel ch) {
-                        int rateLimitPacketsPerSecond = ServerConnectionListener.this.server.getRateLimitPacketsPerSecond();
-                        Connection connection = rateLimitPacketsPerSecond > 0
-                            ? new RateKickingConnection(rateLimitPacketsPerSecond)
-                            : new Connection(PacketFlow.SERVERBOUND);
-                        ChannelPipeline pipeline = ch.pipeline().addLast(HandlerNames.TIMEOUT, new ReadTimeoutHandler(30));
-                        Connection.configureSerialization(pipeline, PacketFlow.SERVERBOUND, false, null);
-                        connection.configurePacketHandler(pipeline);
-                        connection.setListenerForServerboundHandshake(new ServerHandshakePacketListenerImpl(ServerConnectionListener.this.server, connection));
-                        connection.setIntendedProfileId(profileId);
-                        ServerConnectionListener.this.connections.add(connection);
-                    }
-                }
-            );
-        EventLoopGroupHolder.local().eventLoopGroup().register(channel).syncUninterruptibly();
-    }
-
     public void stop() {
         this.running = false;
 
+        // Paper start - Add maximum time to wait for channels to close
+        for (final ChannelFuture channel : this.channels) {
+            channel.channel().close();
+        }
+
+        final long startTime = System.nanoTime();
+        // Paper end - Add maximum time to wait for channels to close
         for (ChannelFuture channel : this.channels) {
             try {
-                channel.channel().close().sync();
+                // Paper start - Add maximum time to wait for channels to close
+                final ChannelFuture closeFuture = channel.channel().closeFuture();
+                if (!closeFuture.await(TimeUnit.SECONDS.toNanos(30) - (System.nanoTime() - startTime), TimeUnit.NANOSECONDS)) {
+                    LOGGER.error("Timed out whilst waiting for channel to close");
+                }
+
+                // Need to manually throw to match how ChannelFuture#sync throws
+                if (closeFuture.state() == ChannelFuture.State.FAILED) {
+                    com.destroystokyo.paper.util.SneakyThrow.sneaky(closeFuture.exceptionNow());
+                }
+                // Paper end - Add maximum time to wait for channels to close
             } catch (InterruptedException ignored) {
                 LOGGER.error("Interrupted whilst closing channel");
             }
@@ -261,8 +270,8 @@ public class ServerConnectionListener {
 
     public void tick() {
         synchronized (this.connections) {
+            this.addPendingConnections();
             // Spigot start
-            this.addPending(); // Paper - prevent blocking on adding a new connection while the server is ticking
             // This prevents players from 'gaming' the server, and strategically relogging to increase their position in the tick order
             if (org.spigotmc.SpigotConfig.playerShuffle > 0 && 0 % org.spigotmc.SpigotConfig.playerShuffle == 0) { // Folia - region threading
                 Collections.shuffle(this.connections);
@@ -311,16 +320,36 @@ public class ServerConnectionListener {
     // Paper start
     public void handleAllDisconnections() {
         synchronized (this.connections) {
+            // Paper start - Add maximum time to wait for channels to close
             for (final Connection connection : this.connections) {
-                connection.channel.close().awaitUninterruptibly();
-                connection.handleDisconnection();
+                connection.channel.close();
             }
+
+            final long startTime = System.nanoTime();
+            for (final Connection connection : this.connections) {
+                final ChannelFuture closeFuture = connection.channel.closeFuture();
+
+                if (closeFuture.awaitUninterruptibly(TimeUnit.SECONDS.toNanos(30) - (System.nanoTime() - startTime), TimeUnit.NANOSECONDS)) {
+                    connection.handleDisconnection();
+                } else {
+                    LOGGER.error("Timed out whilst waiting for player connection channel to close");
+                }
+            }
+            // Paper end - Add maximum time to wait for channels to close
         }
     }
     // Paper end
 
     public MinecraftServer getServer() {
         return this.server;
+    }
+
+    private void addPendingConnections() {
+        Connection connection;
+        while ((connection = this.pendingConnections.poll()) != null) {
+            this.connections.add(connection);
+            connection.isPending = false; // Paper - Optimize network
+        }
     }
 
     public List<Connection> getConnections() {

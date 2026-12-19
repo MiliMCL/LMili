@@ -39,12 +39,16 @@ public final class RegionizedServer {
 
     public final RegionizedTaskQueue taskQueue = new RegionizedTaskQueue();
 
+    private long lastMapAutoSave = System.nanoTime();
     private final CopyOnWriteArrayList<ServerLevel> worlds = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<Connection> connections = new CopyOnWriteArrayList<>();
 
     private final MultiThreadedQueue<Runnable> globalTickQueue = new MultiThreadedQueue<>();
 
     private final GlobalTickTickHandle tickHandle = new GlobalTickTickHandle(this);
+
+    /** init() 幂等标志：调度器引导在插件启用前就完成，后续启动路径不得重复初始化。 */
+    private boolean initialised;
 
     public final PacketProcessor packetProcessor = new PacketProcessor(null);
 
@@ -65,6 +69,13 @@ public final class RegionizedServer {
     }
 
     public void init() {
+        // Lmili start - 幂等：启动早期（插件启用前）已经引导过调度器时直接返回，
+        // 防止 initPostWorld 再次调用造成 global handle 双重排期 / TickRegions 重复启动。
+        if (this.initialised) {
+            return;
+        }
+        this.initialised = true;
+        // Lmili end
         // call init event _before_ scheduling anything
         new RegionizedServerInitEvent().callEvent();
 
@@ -294,6 +305,8 @@ public final class RegionizedServer {
             this.globalTick(world, tickCount);
         }
 
+        this.autoSaveMaps();
+
         // tick connections
         this.tickConnections();
 
@@ -402,6 +415,7 @@ public final class RegionizedServer {
 
         // tick environment attribute system
         world.environmentAttributes().invalidateTickCache();
+        world.getChunkSource().randomState().garbageCollect();
 
         // Typically, we expect there to be a running region to drain a world's global chunk tasks. However,
         // this may not be the case - and thus, only the global tick thread can do anything.
@@ -428,8 +442,6 @@ public final class RegionizedServer {
         world.updateTickData();
 
         world.moonrise$getChunkTaskScheduler().chunkHolderManager.processTicketUpdates(); // required to eventually process ticket updates
-
-        this.autoSaveMaps(world);
     }
 
     private void updateRaids(final ServerLevel world) {
@@ -470,12 +482,14 @@ public final class RegionizedServer {
         }
     }
 
-    private void autoSaveMaps(final ServerLevel world) {
-        final int autoSavePeriod = net.minecraft.server.MinecraftServer.getServer().autosavePeriod;
+    private void autoSaveMaps() {
+        final MinecraftServer server = MinecraftServer.getServer();
+        final int autoSavePeriod = server.autosavePeriod;
         final long currTime = System.nanoTime();
-        if (autoSavePeriod > 0 && (currTime - world.lastMapAutoSave) > (java.util.concurrent.TimeUnit.SECONDS.toNanos((long)autoSavePeriod) / 20L)) {
-            world.lastMapAutoSave = currTime;
-            world.getDataStorage().saveMaps();
+        if (autoSavePeriod > 0 && (currTime - this.lastMapAutoSave) > (java.util.concurrent.TimeUnit.SECONDS.toNanos((long)autoSavePeriod) / 20L)) {
+            this.lastMapAutoSave = currTime;
+            server.mapDataCache.unloadUnused();
+            server.getDataStorage().saveMaps();
         }
     }
 

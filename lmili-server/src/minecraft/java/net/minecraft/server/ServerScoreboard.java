@@ -74,7 +74,10 @@ public class ServerScoreboard extends Scoreboard {
     @Override
     public void onPlayerRemoved(final ScoreHolder player) {
         super.onPlayerRemoved(player);
-        this.broadcastAll(new ClientboundResetScorePacket(player.getScoreboardName(), null)); // CraftBukkit
+        if (!this.trackedObjectives.isEmpty()) {
+            this.broadcastAll(new ClientboundResetScorePacket(player.getScoreboardName(), null)); // CraftBukkit
+        }
+
         this.setDirty();
     }
 

@@ -1,7 +1,6 @@
 package net.minecraft.world.level.block;
 
 import com.google.common.annotations.VisibleForTesting;
-import com.mojang.serialization.MapCodec;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.particles.DustColorTransitionOptions;
@@ -44,7 +43,6 @@ import net.minecraft.world.phys.shapes.VoxelShape;
 import org.jspecify.annotations.Nullable;
 
 public class SculkSensorBlock extends BaseEntityBlock implements SimpleWaterloggedBlock {
-    public static final MapCodec<SculkSensorBlock> CODEC = simpleCodec(SculkSensorBlock::new);
     public static final int ACTIVE_TICKS = 30;
     public static final int COOLDOWN_TICKS = 10;
     public static final EnumProperty<SculkSensorPhase> PHASE = BlockStateProperties.SCULK_SENSOR_PHASE;
@@ -58,11 +56,6 @@ public class SculkSensorBlock extends BaseEntityBlock implements SimpleWaterlogg
             arr[i] = NoteBlock.getPitchFromNote(toneMap[i]);
         }
     });
-
-    @Override
-    public MapCodec<? extends SculkSensorBlock> codec() {
-        return CODEC;
-    }
 
     public SculkSensorBlock(final BlockBehaviour.Properties properties) {
         super(properties);
@@ -85,7 +78,7 @@ public class SculkSensorBlock extends BaseEntityBlock implements SimpleWaterlogg
     protected void tick(final BlockState state, final ServerLevel level, final BlockPos pos, final RandomSource random) {
         if (getPhase(state) != SculkSensorPhase.ACTIVE) {
             if (getPhase(state) == SculkSensorPhase.COOLDOWN) {
-                level.setBlock(pos, state.setValue(PHASE, SculkSensorPhase.INACTIVE), Block.UPDATE_ALL);
+                level.setBlockAndUpdate(pos, state.setValue(PHASE, SculkSensorPhase.INACTIVE));
                 if (!state.getValue(WATERLOGGED)) {
                     level.playSound(null, pos, SoundEvents.SCULK_CLICKING_STOP, SoundSource.BLOCKS, 1.0F, level.getRandom().nextFloat() * 0.2F + 0.8F);
                 }
@@ -213,7 +206,7 @@ public class SculkSensorBlock extends BaseEntityBlock implements SimpleWaterlogg
             return;
         }
         // Paper end - Call BlockRedstoneEvent
-        level.setBlock(pos, state.setValue(PHASE, SculkSensorPhase.COOLDOWN).setValue(POWER, 0), Block.UPDATE_ALL);
+        level.setBlockAndUpdate(pos, state.setValue(PHASE, SculkSensorPhase.COOLDOWN).setValue(POWER, 0));
         level.scheduleTick(pos, state.getBlock(), 10);
         updateNeighbours(level, pos, state);
     }
@@ -237,7 +230,7 @@ public class SculkSensorBlock extends BaseEntityBlock implements SimpleWaterlogg
             return;
         }
         // Paper end - Call BlockRedstoneEvent
-        level.setBlock(pos, state.setValue(PHASE, SculkSensorPhase.ACTIVE).setValue(POWER, calculatedPower), Block.UPDATE_ALL);
+        level.setBlockAndUpdate(pos, state.setValue(PHASE, SculkSensorPhase.ACTIVE).setValue(POWER, calculatedPower));
         level.scheduleTick(pos, state.getBlock(), this.getActiveTicks());
         updateNeighbours(level, pos, state);
         tryResonateVibration(sourceEntity, level, pos, vibrationFrequency);

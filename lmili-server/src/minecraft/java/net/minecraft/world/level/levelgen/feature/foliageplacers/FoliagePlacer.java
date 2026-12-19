@@ -14,7 +14,6 @@ import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.levelgen.feature.TreeFeature;
-import net.minecraft.world.level.levelgen.feature.configurations.TreeConfiguration;
 import net.minecraft.world.level.material.Fluids;
 
 public abstract class FoliagePlacer {
@@ -41,20 +40,20 @@ public abstract class FoliagePlacer {
         final WorldGenLevel level,
         final FoliagePlacer.FoliageSetter foliageSetter,
         final RandomSource random,
-        final TreeConfiguration config,
+        final TreeFeature tree,
         final int treeHeight,
         final FoliagePlacer.FoliageAttachment foliageAttachment,
         final int foliageHeight,
         final int leafRadius
     ) {
-        this.createFoliage(level, foliageSetter, random, config, treeHeight, foliageAttachment, foliageHeight, leafRadius, this.offset(random));
+        this.createFoliage(level, foliageSetter, random, tree, treeHeight, foliageAttachment, foliageHeight, leafRadius, this.offset(random));
     }
 
     protected abstract void createFoliage(
         final WorldGenLevel level,
         final FoliagePlacer.FoliageSetter foliageSetter,
         final RandomSource random,
-        final TreeConfiguration config,
+        final TreeFeature tree,
         final int treeHeight,
         final FoliagePlacer.FoliageAttachment foliageAttachment,
         final int foliageHeight,
@@ -62,7 +61,7 @@ public abstract class FoliagePlacer {
         final int offset
     );
 
-    public abstract int foliageHeight(final RandomSource random, final int treeHeight, final TreeConfiguration config);
+    public abstract int foliageHeight(final RandomSource random, final int treeHeight, final TreeFeature tree);
 
     public int foliageRadius(final RandomSource random, final int trunkHeight) {
         return this.radius.sample(random);
@@ -96,7 +95,7 @@ public abstract class FoliagePlacer {
         final WorldGenLevel level,
         final FoliagePlacer.FoliageSetter foliageSetter,
         final RandomSource random,
-        final TreeConfiguration config,
+        final TreeFeature tree,
         final BlockPos origin,
         final int currentRadius,
         final int y,
@@ -109,7 +108,7 @@ public abstract class FoliagePlacer {
             for (int dz = -currentRadius; dz <= currentRadius + offset; dz++) {
                 if (!this.shouldSkipLocationSigned(random, dx, y, dz, currentRadius, doubleTrunk)) {
                     pos.setWithOffset(origin, dx, y, dz);
-                    tryPlaceLeaf(level, foliageSetter, random, config, pos);
+                    tryPlaceLeaf(level, foliageSetter, random, tree, pos);
                 }
             }
         }
@@ -119,7 +118,7 @@ public abstract class FoliagePlacer {
         final WorldGenLevel level,
         final FoliagePlacer.FoliageSetter foliageSetter,
         final RandomSource random,
-        final TreeConfiguration config,
+        final TreeFeature tree,
         final BlockPos origin,
         final int currentRadius,
         final int y,
@@ -127,7 +126,7 @@ public abstract class FoliagePlacer {
         final float hangingLeavesChance,
         final float hangingLeavesExtensionChance
     ) {
-        this.placeLeavesRow(level, foliageSetter, random, config, origin, currentRadius, y, doubleTrunk);
+        this.placeLeavesRow(level, foliageSetter, random, tree, origin, currentRadius, y, doubleTrunk);
         int offset = doubleTrunk ? 1 : 0;
         BlockPos logPos = origin.below();
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
@@ -141,9 +140,9 @@ public abstract class FoliagePlacer {
             while (offsetAlongEdge < currentRadius + offset) {
                 boolean leavesAbove = foliageSetter.isSet(pos.move(Direction.UP));
                 pos.move(Direction.DOWN);
-                if (leavesAbove && tryPlaceExtension(level, foliageSetter, random, config, hangingLeavesChance, logPos, pos)) {
+                if (leavesAbove && tryPlaceExtension(level, foliageSetter, random, tree, hangingLeavesChance, logPos, pos)) {
                     pos.move(Direction.DOWN);
-                    tryPlaceExtension(level, foliageSetter, random, config, hangingLeavesExtensionChance, logPos, pos);
+                    tryPlaceExtension(level, foliageSetter, random, tree, hangingLeavesExtensionChance, logPos, pos);
                     pos.move(Direction.UP);
                 }
 
@@ -157,24 +156,20 @@ public abstract class FoliagePlacer {
         final WorldGenLevel level,
         final FoliagePlacer.FoliageSetter foliageSetter,
         final RandomSource random,
-        final TreeConfiguration config,
+        final TreeFeature tree,
         final float chance,
         final BlockPos logPos,
         final BlockPos.MutableBlockPos pos
     ) {
-        return pos.distManhattan(logPos) < 7 && !(random.nextFloat() > chance) && tryPlaceLeaf(level, foliageSetter, random, config, pos);
+        return pos.distManhattan(logPos) < 7 && !(random.nextFloat() > chance) && tryPlaceLeaf(level, foliageSetter, random, tree, pos);
     }
 
     protected static boolean tryPlaceLeaf(
-        final WorldGenLevel level,
-        final FoliagePlacer.FoliageSetter foliageSetter,
-        final RandomSource random,
-        final TreeConfiguration config,
-        final BlockPos pos
+        final WorldGenLevel level, final FoliagePlacer.FoliageSetter foliageSetter, final RandomSource random, final TreeFeature tree, final BlockPos pos
     ) {
         boolean isPersistent = level.isStateAtPosition(pos, state -> state.getValueOrElse(BlockStateProperties.PERSISTENT, false));
         if (!isPersistent && TreeFeature.validTreePos(level, pos)) {
-            BlockState foliageState = config.foliageProvider.getState(level, random, pos);
+            BlockState foliageState = tree.foliageProvider().value().getState(level, random, pos);
             if (foliageState.hasProperty(BlockStateProperties.WATERLOGGED)) {
                 foliageState = foliageState.setValue(
                     BlockStateProperties.WATERLOGGED, level.isFluidAtPosition(pos, fluidState -> fluidState.isSourceOfType(Fluids.WATER))
@@ -188,27 +183,18 @@ public abstract class FoliagePlacer {
         }
     }
 
-    public static final class FoliageAttachment {
-        private final BlockPos pos;
-        private final int radiusOffset;
-        private final boolean doubleTrunk;
-
-        public FoliageAttachment(final BlockPos pos, final int radiusOffset, final boolean doubleTrunk) {
-            this.pos = pos;
-            this.radiusOffset = radiusOffset;
-            this.doubleTrunk = doubleTrunk;
+    public record FoliageAttachment(BlockPos pos, int radiusOffsetXZ, int foliageHeightOffset, int sizeX, int sizeZ) {
+        public FoliageAttachment(final BlockPos pos, final int radiusOffsetXZ, final boolean doubleTrunk) {
+            int sizeXZ = doubleTrunk ? 2 : 1;
+            this(pos, radiusOffsetXZ, sizeXZ, sizeXZ);
         }
 
-        public BlockPos pos() {
-            return this.pos;
-        }
-
-        public int radiusOffset() {
-            return this.radiusOffset;
+        public FoliageAttachment(final BlockPos pos, final int radiusOffsetXZ, final int sizeX, final int sizeZ) {
+            this(pos, radiusOffsetXZ, 0, sizeX, sizeZ);
         }
 
         public boolean doubleTrunk() {
-            return this.doubleTrunk;
+            return this.sizeX == 2 && this.sizeZ == 2;
         }
     }
 

@@ -61,8 +61,8 @@ public class BreakDoorGoal extends DoorInteractGoal {
         super.tick();
         if (this.mob.getRandom().nextInt(20) == 0) {
             this.mob.level().levelEvent(LevelEvent.SOUND_ZOMBIE_WOODEN_DOOR, this.doorPos, 0);
-            if (!this.mob.swinging) {
-                this.mob.swing(this.mob.getUsedItemHand());
+            if (!this.mob.isSwinging()) {
+                this.mob.swingForAttack(this.mob.getUsedItemHand());
             }
         }
 
@@ -83,7 +83,7 @@ public class BreakDoorGoal extends DoorInteractGoal {
             final net.minecraft.world.level.block.state.BlockState oldState = this.mob.level().getBlockState(this.doorPos); // Paper - fix MC-263999
             this.mob.level().removeBlock(this.doorPos, false);
             this.mob.level().levelEvent(LevelEvent.SOUND_ZOMBIE_DOOR_CRASH, this.doorPos, 0);
-            this.mob.level().levelEvent(LevelEvent.PARTICLES_DESTROY_BLOCK, this.doorPos, Block.getId(oldState)); // Paper - fix MC-263999
+            this.mob.level().levelEvent(LevelEvent.PARTICLES_AND_SOUND_DESTROY_BLOCK, this.doorPos, Block.getId(oldState)); // Paper - fix MC-263999
         }
     }
 

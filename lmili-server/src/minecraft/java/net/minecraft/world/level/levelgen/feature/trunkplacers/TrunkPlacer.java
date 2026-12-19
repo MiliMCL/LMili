@@ -14,7 +14,6 @@ import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.feature.TreeFeature;
-import net.minecraft.world.level.levelgen.feature.configurations.TreeConfiguration;
 import net.minecraft.world.level.levelgen.feature.foliageplacers.FoliagePlacer;
 
 public abstract class TrunkPlacer {
@@ -48,7 +47,7 @@ public abstract class TrunkPlacer {
         final RandomSource random,
         final int treeHeight,
         final BlockPos origin,
-        final TreeConfiguration config
+        final TreeFeature tree
     );
 
     public int getBaseHeight() {
@@ -60,26 +59,18 @@ public abstract class TrunkPlacer {
     }
 
     protected static void placeBelowTrunkBlock(
-        final WorldGenLevel level,
-        final BiConsumer<BlockPos, BlockState> trunkSetter,
-        final RandomSource random,
-        final BlockPos pos,
-        final TreeConfiguration config
+        final WorldGenLevel level, final BiConsumer<BlockPos, BlockState> trunkSetter, final RandomSource random, final BlockPos pos, final TreeFeature tree
     ) {
-        BlockState blockBelowTrunk = config.belowTrunkProvider.getOptionalState(level, random, pos);
+        BlockState blockBelowTrunk = tree.belowTrunkProvider().value().getOptionalState(level, random, pos);
         if (blockBelowTrunk != null) {
             trunkSetter.accept(pos, blockBelowTrunk);
         }
     }
 
     protected boolean placeLog(
-        final WorldGenLevel level,
-        final BiConsumer<BlockPos, BlockState> trunkSetter,
-        final RandomSource random,
-        final BlockPos pos,
-        final TreeConfiguration config
+        final WorldGenLevel level, final BiConsumer<BlockPos, BlockState> trunkSetter, final RandomSource random, final BlockPos pos, final TreeFeature tree
     ) {
-        return this.placeLog(level, trunkSetter, random, pos, config, Function.identity());
+        return this.placeLog(level, trunkSetter, random, pos, tree, Function.identity());
     }
 
     protected boolean placeLog(
@@ -87,11 +78,11 @@ public abstract class TrunkPlacer {
         final BiConsumer<BlockPos, BlockState> trunkSetter,
         final RandomSource random,
         final BlockPos pos,
-        final TreeConfiguration config,
+        final TreeFeature tree,
         final Function<BlockState, BlockState> stateModifier
     ) {
         if (this.validTreePos(level, pos)) {
-            trunkSetter.accept(pos, stateModifier.apply(config.trunkProvider.getState(level, random, pos)));
+            trunkSetter.accept(pos, stateModifier.apply(tree.trunkProvider().value().getState(level, random, pos)));
             return true;
         } else {
             return false;
@@ -103,10 +94,10 @@ public abstract class TrunkPlacer {
         final BiConsumer<BlockPos, BlockState> trunkSetter,
         final RandomSource random,
         final BlockPos.MutableBlockPos pos,
-        final TreeConfiguration config
+        final TreeFeature tree
     ) {
         if (this.isFree(level, pos)) {
-            this.placeLog(level, trunkSetter, random, pos, config);
+            this.placeLog(level, trunkSetter, random, pos, tree);
         }
     }
 

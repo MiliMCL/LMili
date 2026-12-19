@@ -4,9 +4,9 @@ import com.mojang.serialization.Codec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import java.util.Collection;
 import java.util.Optional;
-import net.minecraft.advancements.predicates.ContextAwarePredicate;
 import net.minecraft.advancements.predicates.ItemPredicate;
 import net.minecraft.advancements.predicates.entity.EntityPredicate;
+import net.minecraft.core.Holder;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.item.ItemEntity;
@@ -16,6 +16,7 @@ import net.minecraft.world.level.storage.loot.LootContext;
 import net.minecraft.world.level.storage.loot.Validatable;
 import net.minecraft.world.level.storage.loot.ValidationContextSource;
 import net.minecraft.world.level.storage.loot.parameters.LootContextParams;
+import net.minecraft.world.level.storage.loot.predicates.LootItemCondition;
 
 public class FishingRodHookedTrigger extends SimpleCriterionTrigger<FishingRodHookedTrigger.TriggerInstance> {
     @Override
@@ -29,13 +30,16 @@ public class FishingRodHookedTrigger extends SimpleCriterionTrigger<FishingRodHo
     }
 
     public record TriggerInstance(
-        @Override Optional<ContextAwarePredicate> player, Optional<ItemPredicate> rod, Optional<ContextAwarePredicate> entity, Optional<ItemPredicate> item
+        @Override Optional<Holder<LootItemCondition>> player,
+        Optional<ItemPredicate> rod,
+        Optional<Holder<LootItemCondition>> entity,
+        Optional<ItemPredicate> item
     ) implements SimpleCriterionTrigger.SimpleInstance {
         public static final Codec<FishingRodHookedTrigger.TriggerInstance> CODEC = RecordCodecBuilder.create(
             i -> i.group(
-                    EntityPredicate.ADVANCEMENT_CODEC.optionalFieldOf("player").forGetter(FishingRodHookedTrigger.TriggerInstance::player),
+                    LootItemCondition.CODEC.optionalFieldOf("player").forGetter(FishingRodHookedTrigger.TriggerInstance::player),
                     ItemPredicate.CODEC.optionalFieldOf("rod").forGetter(FishingRodHookedTrigger.TriggerInstance::rod),
-                    EntityPredicate.ADVANCEMENT_CODEC.optionalFieldOf("entity").forGetter(FishingRodHookedTrigger.TriggerInstance::entity),
+                    LootItemCondition.CODEC.optionalFieldOf("entity").forGetter(FishingRodHookedTrigger.TriggerInstance::entity),
                     ItemPredicate.CODEC.optionalFieldOf("item").forGetter(FishingRodHookedTrigger.TriggerInstance::item)
                 )
                 .apply(i, FishingRodHookedTrigger.TriggerInstance::new)
@@ -53,13 +57,13 @@ public class FishingRodHookedTrigger extends SimpleCriterionTrigger<FishingRodHo
                 return false;
             }
 
-            if (this.entity.isPresent() && !this.entity.get().matches(hookedIn)) {
+            if (this.entity.isPresent() && !this.entity.get().value().test(hookedIn)) {
                 return false;
             }
 
             if (this.item.isPresent()) {
                 boolean matched = false;
-                Entity hookedInEntity = hookedIn.getOptionalParameter(LootContextParams.THIS_ENTITY);
+                Entity hookedInEntity = hookedIn.getOptional(LootContextParams.THIS_ENTITY);
                 if (hookedInEntity instanceof ItemEntity item && this.item.get().test(item.getItem())) {
                     matched = true;
                 }
@@ -82,7 +86,7 @@ public class FishingRodHookedTrigger extends SimpleCriterionTrigger<FishingRodHo
         @Override
         public void validate(final ValidationContextSource validator) {
             SimpleCriterionTrigger.SimpleInstance.super.validate(validator);
-            Validatable.validate(validator.entityContext(), "entity", this.entity);
+            Validatable.validateHolder(validator.entityContext(), "entity", this.entity);
         }
     }
 }

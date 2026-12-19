@@ -113,7 +113,7 @@ public abstract class TemplateStructurePiece extends StructurePiece {
                         LOGGER.error("Error while parsing blockstate {} in jigsaw block @ {}", stateString, jigsawBlock.pos());
                     }
 
-                    level.setBlock(jigsawBlock.pos(), targetState, Block.UPDATE_ALL);
+                    level.setBlockAndUpdate(jigsawBlock.pos(), targetState);
                 }
             }
         }

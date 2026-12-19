@@ -15,12 +15,10 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.stream.Collectors;
-import net.minecraft.core.BlockPos;
 import net.minecraft.core.QuartPos;
 import net.minecraft.util.ExtraCodecs;
 import net.minecraft.util.Mth;
-import net.minecraft.world.level.levelgen.DensityFunction;
-import net.minecraft.world.level.levelgen.DensityFunctions;
+import net.minecraft.world.level.levelgen.densityfunction.DensitySampler;
 import org.jspecify.annotations.Nullable;
 
 public class Climate {
@@ -82,15 +80,6 @@ public class Climate {
         return (float)coord / 10000.0F;
     }
 
-    public static Climate.Sampler empty() {
-        DensityFunction zero = DensityFunctions.zero();
-        return new Climate.Sampler(zero, zero, zero, zero, zero, zero, List.of());
-    }
-
-    public static BlockPos findSpawnPosition(final List<Climate.ParameterPoint> targetClimates, final Climate.Sampler sampler) {
-        return (new Climate.SpawnFinder(targetClimates, sampler)).result.location();
-    }
-
     @VisibleForTesting
     interface DistanceMetric<T> {
         long distance(Climate.RTree.Node<T> node, long[] target);
@@ -139,12 +128,6 @@ public class Climate {
             return above > 0L ? above : Math.max(below, 0L);
         }
 
-        public long distance(final Climate.Parameter target) {
-            long above = target.min() - this.max;
-            long below = this.min - target.max();
-            return above > 0L ? above : Math.max(below, 0L);
-        }
-
         public Climate.Parameter span(final Climate.@Nullable Parameter other) {
             return other == null ? this : new Climate.Parameter(Math.min(this.min, other.min()), Math.max(this.max, other.max()));
         }
@@ -166,16 +149,39 @@ public class Climate {
         }
 
         public ParameterList(final List<Pair<Climate.ParameterPoint, T>> values) {
+            this(values, 19);
+        }
+
+        private ParameterList(final List<Pair<Climate.ParameterPoint, T>> values, final int childrenPerNode) {
             this.values = values;
-            this.index = Climate.RTree.create(values);
+            this.index = Climate.RTree.create(values, childrenPerNode);
+        }
+
+        @VisibleForTesting
+        public Climate.ParameterList<T> rebuildWithChildrenPerNode(final int childrenPerNode) {
+            return new Climate.ParameterList<>(this.values, childrenPerNode);
         }
 
         public List<Pair<Climate.ParameterPoint, T>> values() {
             return this.values;
         }
 
+        // Paper start - optimise chunk generation
+        private static final boolean DEBUG_PARAM_LOOKUP = false;
+        // Paper end - optimise chunk generation
+
         public T findValue(final Climate.TargetPoint target) {
-            return this.findValueIndex(target);
+            // Paper start - optimise chunk generation
+            final T moonrise = ((ca.spottedleaf.moonrise.patches.chunk_gen.climate_rtree.ChunkGenRTree<T>)this.index).moonrise$findNearest(target);
+            if (!DEBUG_PARAM_LOOKUP) {
+                return moonrise;
+            }
+            final T vanilla = this.findValueIndex(target);
+            if (vanilla != moonrise) {
+                throw new IllegalStateException();
+            }
+            return vanilla;
+            // Paper end - optimise chunk generation
         }
 
         @VisibleForTesting
@@ -228,7 +234,7 @@ public class Climate {
                 .apply(i, Climate.ParameterPoint::new)
         );
 
-        private long fitness(final Climate.TargetPoint target) {
+        public long fitness(final Climate.TargetPoint target) {
             return Mth.square(this.temperature.distance(target.temperature))
                 + Mth.square(this.humidity.distance(target.humidity))
                 + Mth.square(this.continentalness.distance(target.continentalness))
@@ -251,16 +257,75 @@ public class Climate {
         }
     }
 
-    protected static final class RTree<T> {
-        private static final int CHILDREN_PER_NODE = 6;
+    public static final class RTree<T> implements ca.spottedleaf.moonrise.patches.chunk_gen.climate_rtree.ChunkGenRTree<T> { // Paper - optimise chunk generation - public
+        private static final int CHILDREN_PER_NODE = 19;
         private final Climate.RTree.Node<T> root;
         private final ThreadLocal<Climate.RTree.@Nullable Leaf<T>> lastResult = new ThreadLocal<>();
+
+        // Paper start - optimise chunk generation
+        private final ThreadLocal<ca.spottedleaf.moonrise.patches.chunk_gen.climate_rtree.RTreeLeafDistance<T>> lastReturned = ThreadLocal.withInitial(() -> {
+            return new ca.spottedleaf.moonrise.patches.chunk_gen.climate_rtree.RTreeLeafDistance<>(null, Long.MAX_VALUE);
+        });
+
+        private void findNearest0(final long[] params, final ca.spottedleaf.moonrise.patches.chunk_gen.climate_rtree.RTreeLeafDistance<T> suggested, final Climate.RTree.SubTree<T> node) {
+            for (final Climate.RTree.Node<T> child : node.children) {
+                final long childDist = child.distance(params);
+                if (childDist >= suggested.distance) {
+                    continue;
+                }
+                if (child instanceof Climate.RTree.Leaf<T> leaf) {
+                    suggested.leaf = leaf;
+                    suggested.distance = childDist;
+                    continue;
+                } else {
+                    this.findNearest0(params, suggested, (Climate.RTree.SubTree<T>)child);
+                    continue;
+                }
+            }
+        }
+
+        private static void toParameterArray(final Climate.TargetPoint target, final long[] params) {
+            params[0] = target.temperature();
+            params[1] = target.humidity();
+            params[2] = target.continentalness();
+            params[3] = target.erosion();
+            params[4] = target.depth();
+            params[5] = target.weirdness();
+            params[6] = 0L;
+        }
+
+        @Override
+        public final T moonrise$findNearest(final Climate.TargetPoint target) {
+            if (this.root == null) {
+                return null;
+            }
+
+            if (this.root instanceof Climate.RTree.Leaf<T> ret) {
+                return ret.value;
+            }
+
+            final ca.spottedleaf.moonrise.patches.chunk_gen.climate_rtree.RTreeLeafDistance<T> ret = this.lastReturned.get();
+            final long[] params = ret.parameterArray;
+            toParameterArray(target, params);
+            if (ret.leaf != null) {
+                ret.distance = ret.leaf.distance(params);
+            }
+
+            this.findNearest0(params, ret, ((Climate.RTree.SubTree<T>)this.root));
+
+            return ret.leaf.value;
+        }
+        // Paper end - optimise chunk generation
 
         private RTree(final Climate.RTree.Node<T> root) {
             this.root = root;
         }
 
         public static <T> Climate.RTree<T> create(final List<Pair<Climate.ParameterPoint, T>> values) {
+            return create(values, 19);
+        }
+
+        public static <T> Climate.RTree<T> create(final List<Pair<Climate.ParameterPoint, T>> values, final int childrenPerNode) {
             if (values.isEmpty()) {
                 throw new IllegalArgumentException("Need at least one value to build the search tree.");
             }
@@ -273,10 +338,10 @@ public class Climate {
             List<Climate.RTree.Leaf<T>> leaves = values.stream()
                 .map(p -> new Climate.RTree.Leaf<>(p.getFirst(), p.getSecond()))
                 .collect(Collectors.toCollection(ArrayList::new));
-            return new Climate.RTree<>(build(dimensions, leaves));
+            return new Climate.RTree<>(build(dimensions, leaves, childrenPerNode));
         }
 
-        private static <T> Climate.RTree.Node<T> build(final int dimensions, final List<? extends Climate.RTree.Node<T>> children) {
+        private static <T> Climate.RTree.Node<T> build(final int dimensions, final List<? extends Climate.RTree.Node<T>> children, final int childrenPerNode) {
             if (children.isEmpty()) {
                 throw new IllegalStateException("Need at least one child to build a node");
             }
@@ -285,7 +350,7 @@ public class Climate {
                 return (Climate.RTree.Node<T>)children.get(0);
             }
 
-            if (children.size() <= 6) {
+            if (children.size() <= childrenPerNode) {
                 children.sort(Comparator.comparingLong(leaf -> {
                     long totalMagnitude = 0L;
 
@@ -305,7 +370,7 @@ public class Climate {
 
             for (int d = 0; d < dimensions; d++) {
                 sort(children, dimensions, d, false);
-                List<Climate.RTree.SubTree<T>> buckets = bucketize(children);
+                List<Climate.RTree.SubTree<T>> buckets = bucketize(children, childrenPerNode);
                 long totalCost = 0L;
 
                 for (Climate.RTree.SubTree<T> bucket : buckets) {
@@ -320,7 +385,9 @@ public class Climate {
             }
 
             sort(minBuckets, dimensions, minDimension, true);
-            return new Climate.RTree.SubTree<>(minBuckets.stream().map(b -> build(dimensions, Arrays.asList(b.children))).collect(Collectors.toList()));
+            return new Climate.RTree.SubTree<>(
+                minBuckets.stream().map(b -> build(dimensions, Arrays.asList(b.children), childrenPerNode)).collect(Collectors.toList())
+            );
         }
 
         private static <T> void sort(final List<? extends Climate.RTree.Node<T>> children, final int dimensions, final int dimension, final boolean absolute) {
@@ -341,10 +408,10 @@ public class Climate {
             });
         }
 
-        private static <T> List<Climate.RTree.SubTree<T>> bucketize(final List<? extends Climate.RTree.Node<T>> nodes) {
+        private static <T> List<Climate.RTree.SubTree<T>> bucketize(final List<? extends Climate.RTree.Node<T>> nodes, final int childrenPerNode) {
             List<Climate.RTree.SubTree<T>> buckets = Lists.newArrayList();
             List<Climate.RTree.Node<T>> children = Lists.newArrayList();
-            int expectedChildrenCount = (int)Math.pow(6.0, Math.floor(Math.log(nodes.size() - 0.01) / Math.log(6.0)));
+            int expectedChildrenCount = (int)Math.pow(childrenPerNode, Math.floor(Math.log(nodes.size() - 0.01) / Math.log(childrenPerNode)));
 
             for (Climate.RTree.Node<T> child : nodes) {
                 children.add(child);
@@ -399,7 +466,7 @@ public class Climate {
             return leaf.value;
         }
 
-        private static final class Leaf<T> extends Climate.RTree.Node<T> {
+        public static final class Leaf<T> extends Climate.RTree.Node<T> { // Paper - optimise chunk generation - public
             private final T value;
 
             private Leaf(final Climate.ParameterPoint parameterPoint, final T value) {
@@ -428,13 +495,21 @@ public class Climate {
             );
 
             protected long distance(final long[] target) {
+                // Paper start - optimise chunk generation
+                final Climate.Parameter[] params = this.parameterSpace;
+
+                if (params.length < 7 || target.length < 7) {
+                    throw new IndexOutOfBoundsException();
+                }
+
                 long distance = 0L;
 
-                for (int i = 0; i < 7; i++) {
-                    distance += Mth.square(this.parameterSpace[i].distance(target[i]));
+                for (int i = 0; i < 7; ++i) {
+                    distance += Mth.square(params[i].distance(target[i]));
                 }
 
                 return distance;
+                // Paper end - optimise chunk generation
             }
 
             @Override
@@ -480,86 +555,25 @@ public class Climate {
     }
 
     public record Sampler(
-        DensityFunction temperature,
-        DensityFunction humidity,
-        DensityFunction continentalness,
-        DensityFunction erosion,
-        DensityFunction depth,
-        DensityFunction weirdness,
-        List<Climate.ParameterPoint> spawnTarget
+        DensitySampler.Bound temperature,
+        DensitySampler.Bound humidity,
+        DensitySampler.Bound continentalness,
+        DensitySampler.Bound erosion,
+        DensitySampler.Bound depth,
+        DensitySampler.Bound weirdness
     ) {
         public Climate.TargetPoint sample(final int quartX, final int quartY, final int quartZ) {
             int blockX = QuartPos.toBlock(quartX);
             int blockY = QuartPos.toBlock(quartY);
             int blockZ = QuartPos.toBlock(quartZ);
-            DensityFunction.SinglePointContext context = new DensityFunction.SinglePointContext(blockX, blockY, blockZ);
             return Climate.target(
-                (float)this.temperature.compute(context),
-                (float)this.humidity.compute(context),
-                (float)this.continentalness.compute(context),
-                (float)this.erosion.compute(context),
-                (float)this.depth.compute(context),
-                (float)this.weirdness.compute(context)
+                this.temperature.sampleValue(blockX, blockY, blockZ),
+                this.humidity.sampleValue(blockX, blockY, blockZ),
+                this.continentalness.sampleValue(blockX, blockY, blockZ),
+                this.erosion.sampleValue(blockX, blockY, blockZ),
+                this.depth.sampleValue(blockX, blockY, blockZ),
+                this.weirdness.sampleValue(blockX, blockY, blockZ)
             );
-        }
-
-        public BlockPos findSpawnPosition() {
-            return this.spawnTarget.isEmpty() ? BlockPos.ZERO : Climate.findSpawnPosition(this.spawnTarget, this);
-        }
-    }
-
-    private static class SpawnFinder {
-        private static final long MAX_RADIUS = 2048L;
-        private Climate.SpawnFinder.Result result;
-
-        private SpawnFinder(final List<Climate.ParameterPoint> targetClimates, final Climate.Sampler sampler) {
-            this.result = getSpawnPositionAndFitness(targetClimates, sampler, 0, 0);
-            this.radialSearch(targetClimates, sampler, 2048.0F, 512.0F);
-            this.radialSearch(targetClimates, sampler, 512.0F, 32.0F);
-        }
-
-        private void radialSearch(
-            final List<Climate.ParameterPoint> targetClimates, final Climate.Sampler sampler, final float maxRadius, final float radiusIncrement
-        ) {
-            float angle = 0.0F;
-            float radius = radiusIncrement;
-            BlockPos searchOrigin = this.result.location();
-
-            while (radius <= maxRadius) {
-                int x = searchOrigin.getX() + (int)(Math.sin(angle) * radius);
-                int z = searchOrigin.getZ() + (int)(Math.cos(angle) * radius);
-                Climate.SpawnFinder.Result candidate = getSpawnPositionAndFitness(targetClimates, sampler, x, z);
-                if (candidate.fitness() < this.result.fitness()) {
-                    this.result = candidate;
-                }
-
-                angle += radiusIncrement / radius;
-                if (angle > Math.PI * 2) {
-                    angle = 0.0F;
-                    radius += radiusIncrement;
-                }
-            }
-        }
-
-        private static Climate.SpawnFinder.Result getSpawnPositionAndFitness(
-            final List<Climate.ParameterPoint> targetClimates, final Climate.Sampler sampler, final int blockX, final int blockZ
-        ) {
-            Climate.TargetPoint targetPoint = sampler.sample(QuartPos.fromBlock(blockX), 0, QuartPos.fromBlock(blockZ));
-            Climate.TargetPoint zeroDepthTargetPoint = new Climate.TargetPoint(
-                targetPoint.temperature(), targetPoint.humidity(), targetPoint.continentalness(), targetPoint.erosion(), 0L, targetPoint.weirdness()
-            );
-            long minFitness = Long.MAX_VALUE;
-
-            for (Climate.ParameterPoint point : targetClimates) {
-                minFitness = Math.min(minFitness, point.fitness(zeroDepthTargetPoint));
-            }
-
-            long distanceBiasToWorldOrigin = Mth.square((long)blockX) + Mth.square((long)blockZ);
-            long fitnessWithDistance = minFitness * Mth.square(2048L) + distanceBiasToWorldOrigin;
-            return new Climate.SpawnFinder.Result(new BlockPos(blockX, 0, blockZ), fitnessWithDistance);
-        }
-
-        private record Result(BlockPos location, long fitness) {
         }
     }
 

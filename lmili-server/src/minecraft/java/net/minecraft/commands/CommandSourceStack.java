@@ -15,18 +15,18 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BinaryOperator;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 import net.minecraft.ChatFormatting;
-import net.minecraft.advancements.AdvancementHolder;
 import net.minecraft.commands.arguments.EntityAnchorArgument;
 import net.minecraft.commands.execution.TraceCallbacks;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.Registry;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.ChatType;
+import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.ComponentUtils;
 import net.minecraft.network.chat.OutgoingChatMessage;
@@ -55,8 +55,7 @@ public class CommandSourceStack implements SharedSuggestionProvider, ExecutionCo
     private final Vec3 worldPosition;
     private final ServerLevel level;
     private final PermissionSet permissions;
-    private final String textName;
-    private final Component displayName;
+    private final CommandSourceStack.NamesProvider namesProvider;
     private final MinecraftServer server;
     private final boolean silent;
     private final @Nullable Entity entity;
@@ -73,8 +72,31 @@ public class CommandSourceStack implements SharedSuggestionProvider, ExecutionCo
         final Vec2 rotation,
         final ServerLevel level,
         final PermissionSet permissions,
-        final String textName,
-        final Component displayName,
+        final MinecraftServer server,
+        final Entity entity
+    ) {
+        this(source, position, rotation, level, permissions, CommandSourceStack.NamesProvider.FOR_ENTITY, server, entity);
+    }
+
+    public CommandSourceStack(
+        final CommandSource source,
+        final Vec3 position,
+        final Vec2 rotation,
+        final ServerLevel level,
+        final PermissionSet permissions,
+        final Component name,
+        final MinecraftServer server
+    ) {
+        this(source, position, rotation, level, permissions, CommandSourceStack.NamesProvider.constant(name), server, null);
+    }
+
+    private CommandSourceStack(
+        final CommandSource source,
+        final Vec3 position,
+        final Vec2 rotation,
+        final ServerLevel level,
+        final PermissionSet permissions,
+        final CommandSourceStack.NamesProvider namesProvider,
         final MinecraftServer server,
         final @Nullable Entity entity
     ) {
@@ -84,8 +106,7 @@ public class CommandSourceStack implements SharedSuggestionProvider, ExecutionCo
             rotation,
             level,
             permissions,
-            textName,
-            displayName,
+            namesProvider,
             server,
             entity,
             false,
@@ -102,8 +123,7 @@ public class CommandSourceStack implements SharedSuggestionProvider, ExecutionCo
         final Vec2 rotation,
         final ServerLevel level,
         final PermissionSet permissions,
-        final String textName,
-        final Component displayName,
+        final CommandSourceStack.NamesProvider namesProvider,
         final MinecraftServer server,
         final @Nullable Entity entity,
         final boolean silent,
@@ -118,8 +138,7 @@ public class CommandSourceStack implements SharedSuggestionProvider, ExecutionCo
         this.silent = silent;
         this.entity = entity;
         this.permissions = permissions;
-        this.textName = textName;
-        this.displayName = displayName;
+        this.namesProvider = namesProvider;
         this.server = server;
         this.resultCallback = resultCallback;
         this.anchor = anchor;
@@ -137,8 +156,7 @@ public class CommandSourceStack implements SharedSuggestionProvider, ExecutionCo
                 this.rotation,
                 this.level,
                 this.permissions,
-                this.textName,
-                this.displayName,
+                this.namesProvider,
                 this.server,
                 this.entity,
                 this.silent,
@@ -158,8 +176,7 @@ public class CommandSourceStack implements SharedSuggestionProvider, ExecutionCo
                 this.rotation,
                 this.level,
                 this.permissions,
-                entity.getPlainTextName(),
-                entity.getDisplayName(),
+                CommandSourceStack.NamesProvider.FOR_ENTITY,
                 this.server,
                 entity,
                 this.silent,
@@ -179,8 +196,7 @@ public class CommandSourceStack implements SharedSuggestionProvider, ExecutionCo
                 this.rotation,
                 this.level,
                 this.permissions,
-                this.textName,
-                this.displayName,
+                this.namesProvider,
                 this.server,
                 this.entity,
                 this.silent,
@@ -202,8 +218,7 @@ public class CommandSourceStack implements SharedSuggestionProvider, ExecutionCo
             new Vec2(location.getPitch(), location.getYaw()),
             ((org.bukkit.craftbukkit.CraftWorld) location.getWorld()).getHandle(),
             this.permissions,
-            this.textName,
-            this.displayName,
+            this.namesProvider,
             this.server,
             this.entity,
             this.silent,
@@ -224,8 +239,7 @@ public class CommandSourceStack implements SharedSuggestionProvider, ExecutionCo
                 rotation,
                 this.level,
                 this.permissions,
-                this.textName,
-                this.displayName,
+                this.namesProvider,
                 this.server,
                 this.entity,
                 this.silent,
@@ -246,8 +260,7 @@ public class CommandSourceStack implements SharedSuggestionProvider, ExecutionCo
                 this.rotation,
                 this.level,
                 this.permissions,
-                this.textName,
-                this.displayName,
+                this.namesProvider,
                 this.server,
                 this.entity,
                 this.silent,
@@ -271,8 +284,7 @@ public class CommandSourceStack implements SharedSuggestionProvider, ExecutionCo
                 this.rotation,
                 this.level,
                 this.permissions,
-                this.textName,
-                this.displayName,
+                this.namesProvider,
                 this.server,
                 this.entity,
                 true,
@@ -293,8 +305,7 @@ public class CommandSourceStack implements SharedSuggestionProvider, ExecutionCo
                 this.rotation,
                 this.level,
                 permissions,
-                this.textName,
-                this.displayName,
+                this.namesProvider,
                 this.server,
                 this.entity,
                 this.silent,
@@ -318,8 +329,7 @@ public class CommandSourceStack implements SharedSuggestionProvider, ExecutionCo
                 this.rotation,
                 this.level,
                 this.permissions,
-                this.textName,
-                this.displayName,
+                this.namesProvider,
                 this.server,
                 this.entity,
                 this.silent,
@@ -343,8 +353,7 @@ public class CommandSourceStack implements SharedSuggestionProvider, ExecutionCo
             this.rotation,
             level,
             this.permissions,
-            this.textName,
-            this.displayName,
+            this.namesProvider,
             this.server,
             this.entity,
             this.silent,
@@ -379,8 +388,7 @@ public class CommandSourceStack implements SharedSuggestionProvider, ExecutionCo
                 this.rotation,
                 this.level,
                 this.permissions,
-                this.textName,
-                this.displayName,
+                this.namesProvider,
                 this.server,
                 this.entity,
                 this.silent,
@@ -392,11 +400,11 @@ public class CommandSourceStack implements SharedSuggestionProvider, ExecutionCo
     }
 
     public Component getDisplayName() {
-        return this.displayName;
+        return this.namesProvider.displayName(this.entity);
     }
 
     public String getTextName() {
-        return this.textName;
+        return this.namesProvider.textName(this.entity);
     }
 
     @Override
@@ -576,32 +584,31 @@ public class CommandSourceStack implements SharedSuggestionProvider, ExecutionCo
     }
 
     @Override
+    public Stream<Identifier> getAvailablePostEffects() {
+        return Stream.empty();
+    }
+
+    @Override
     public CompletableFuture<Suggestions> customSuggestion(final CommandContext<?> context) {
         return Suggestions.empty();
     }
 
     @Override
-    public CompletableFuture<Suggestions> suggestRegistryElements(
-        final ResourceKey<? extends Registry<?>> key,
+    public <E> CompletableFuture<Suggestions> suggestRegistryElements(
+        final ResourceKey<? extends Registry<E>> key,
         final SharedSuggestionProvider.ElementSuggestionType elements,
         final SuggestionsBuilder builder,
-        final CommandContext<?> context
+        final CommandContext<?> context,
+        final Predicate<E> filter
     ) {
-        if (key == Registries.RECIPE) {
-            return SharedSuggestionProvider.suggestResource(this.server.getRecipeManager().getRecipes().stream().map(e -> e.id().identifier()), builder);
-        } else if (key == Registries.ADVANCEMENT) {
-            Collection<AdvancementHolder> advancements = this.server.getAdvancements().getAllAdvancements();
-            return SharedSuggestionProvider.suggestResource(advancements.stream().map(AdvancementHolder::id), builder);
-        } else {
-            return this.getLookup(key).map(registry -> {
-                this.suggestRegistryElements((HolderLookup<?>)registry, elements, builder);
-                return builder.buildFuture();
-            }).orElseGet(Suggestions::empty);
-        }
+        return this.getLookup(key).map(registry -> {
+            this.suggestRegistryElements((HolderLookup<E>)registry, elements, builder, filter);
+            return builder.buildFuture();
+        }).orElseGet(Suggestions::empty);
     }
 
-    private Optional<? extends HolderLookup<?>> getLookup(final ResourceKey<? extends Registry<?>> key) {
-        Optional<? extends Registry<?>> lookup = this.registryAccess().lookup(key);
+    private <E> Optional<? extends HolderLookup<E>> getLookup(final ResourceKey<? extends Registry<E>> key) {
+        Optional<? extends Registry<E>> lookup = this.registryAccess().lookup(key);
         return lookup.isPresent() ? lookup : this.server.reloadableRegistries().lookup().lookup(key);
     }
 
@@ -639,6 +646,38 @@ public class CommandSourceStack implements SharedSuggestionProvider, ExecutionCo
     @Override
     public boolean isSilent() {
         return this.silent;
+    }
+
+    public interface NamesProvider {
+        CommandSourceStack.NamesProvider FOR_ENTITY = new CommandSourceStack.NamesProvider() {
+            @Override
+            public Component displayName(final @Nullable Entity entity) {
+                return entity != null ? entity.getDisplayName() : CommonComponents.EMPTY;
+            }
+
+            @Override
+            public String textName(final @Nullable Entity entity) {
+                return entity != null ? entity.getPlainTextName() : "";
+            }
+        };
+
+        Component displayName(@Nullable Entity entity);
+
+        String textName(@Nullable Entity entity);
+
+        static CommandSourceStack.NamesProvider constant(final Component value) {
+            return new CommandSourceStack.NamesProvider() {
+                @Override
+                public Component displayName(final @Nullable Entity entity) {
+                    return value;
+                }
+
+                @Override
+                public String textName(final @Nullable Entity entity) {
+                    return value.getString();
+                }
+            };
+        }
     }
 
     // Paper start

@@ -9,14 +9,6 @@ import net.minecraft.world.level.Level;
 public abstract class Goal {
     private final ca.spottedleaf.moonrise.common.set.OptimizedSmallEnumSet<net.minecraft.world.entity.ai.goal.Goal.Flag> goalTypes = new ca.spottedleaf.moonrise.common.set.OptimizedSmallEnumSet<>(Goal.Flag.class); // Paper - remove streams from GoalSelector
 
-    // Paper start - remove streams from GoalSelector; make sure types are not empty
-    protected Goal() {
-        if (this.goalTypes.size() == 0) {
-            this.goalTypes.addUnchecked(Flag.UNKNOWN_BEHAVIOR);
-        }
-    }
-    // Paper end - remove streams from GoalSelector
-
     public abstract boolean canUse();
 
     public boolean canContinueToUse() {
@@ -44,9 +36,6 @@ public abstract class Goal {
         // Paper start - remove streams from GoalSelector
         this.goalTypes.clear();
         this.goalTypes.addAllUnchecked(requiredControlFlags);
-        if (this.goalTypes.size() == 0) {
-            this.goalTypes.addUnchecked(Flag.UNKNOWN_BEHAVIOR);
-        }
         // Paper end - remove streams from GoalSelector
     }
 
@@ -100,7 +89,6 @@ public abstract class Goal {
     // Paper end - Mob goal api
 
     public enum Flag {
-        UNKNOWN_BEHAVIOR, // Paper - add UNKNOWN_BEHAVIOR
         MOVE,
         LOOK,
         JUMP,

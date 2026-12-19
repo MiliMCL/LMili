@@ -6,13 +6,14 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Optional;
-import net.minecraft.advancements.predicates.ContextAwarePredicate;
 import net.minecraft.advancements.predicates.ItemPredicate;
-import net.minecraft.advancements.predicates.entity.EntityPredicate;
+import net.minecraft.core.Holder;
+import net.minecraft.core.HolderSet;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.Recipe;
+import net.minecraft.world.level.storage.loot.predicates.LootItemCondition;
 
 public class RecipeCraftedTrigger extends SimpleCriterionTrigger<RecipeCraftedTrigger.TriggerInstance> {
     @Override
@@ -24,19 +25,19 @@ public class RecipeCraftedTrigger extends SimpleCriterionTrigger<RecipeCraftedTr
         this.trigger(player, t -> t.matches(id, usedIngredients));
     }
 
-    public record TriggerInstance(@Override Optional<ContextAwarePredicate> player, ResourceKey<Recipe<?>> recipeId, List<ItemPredicate> ingredients)
+    public record TriggerInstance(@Override Optional<Holder<LootItemCondition>> player, HolderSet<Recipe<?>> recipes, List<ItemPredicate> ingredients)
         implements SimpleCriterionTrigger.SimpleInstance {
         public static final Codec<RecipeCraftedTrigger.TriggerInstance> CODEC = RecordCodecBuilder.create(
             i -> i.group(
-                    EntityPredicate.ADVANCEMENT_CODEC.optionalFieldOf("player").forGetter(RecipeCraftedTrigger.TriggerInstance::player),
-                    Recipe.KEY_CODEC.fieldOf("recipe_id").forGetter(RecipeCraftedTrigger.TriggerInstance::recipeId),
+                    LootItemCondition.CODEC.optionalFieldOf("player").forGetter(RecipeCraftedTrigger.TriggerInstance::player),
+                    Recipe.LIST_CODEC.fieldOf("recipes").forGetter(RecipeCraftedTrigger.TriggerInstance::recipes),
                     ItemPredicate.CODEC.listOf().optionalFieldOf("ingredients", List.of()).forGetter(RecipeCraftedTrigger.TriggerInstance::ingredients)
                 )
                 .apply(i, RecipeCraftedTrigger.TriggerInstance::new)
         );
 
         public static Criterion<RecipeCraftedTrigger.TriggerInstance> craftedItem(
-            final ResourceKey<Recipe<?>> recipeId, final List<ItemPredicate.Builder> predicates
+            final HolderSet<Recipe<?>> recipeId, final List<ItemPredicate.Builder> predicates
         ) {
             return CriteriaTriggers.RECIPE_CRAFTED
                 .createCriterion(
@@ -44,16 +45,16 @@ public class RecipeCraftedTrigger extends SimpleCriterionTrigger<RecipeCraftedTr
                 );
         }
 
-        public static Criterion<RecipeCraftedTrigger.TriggerInstance> craftedItem(final ResourceKey<Recipe<?>> recipeId) {
+        public static Criterion<RecipeCraftedTrigger.TriggerInstance> craftedItem(final HolderSet<Recipe<?>> recipeId) {
             return CriteriaTriggers.RECIPE_CRAFTED.createCriterion(new RecipeCraftedTrigger.TriggerInstance(Optional.empty(), recipeId, List.of()));
         }
 
-        public static Criterion<RecipeCraftedTrigger.TriggerInstance> crafterCraftedItem(final ResourceKey<Recipe<?>> recipeId) {
+        public static Criterion<RecipeCraftedTrigger.TriggerInstance> crafterCraftedItem(final HolderSet<Recipe<?>> recipeId) {
             return CriteriaTriggers.CRAFTER_RECIPE_CRAFTED.createCriterion(new RecipeCraftedTrigger.TriggerInstance(Optional.empty(), recipeId, List.of()));
         }
 
         private boolean matches(final ResourceKey<Recipe<?>> id, final List<ItemStack> usedIngredients) {
-            if (id != this.recipeId) {
+            if (this.recipes.stream().noneMatch(holder -> holder.is(id))) {
                 return false;
             }
 

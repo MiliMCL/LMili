@@ -2,7 +2,7 @@
 
 ## 承载方式
 
-频道标识固定为 `lmili:nexus`，使用原版 `custom_payload` 数据包与自有载体 `fun.bm.mili.nexus.protocol.NexusPayload`（`CustomPacketPayload.codec` 直接读写字节数组），不注册任何 Paper 插件消息通道。26.2 官方 `Clientbound/ServerboundCustomPayloadPacket` 的静态类型表只登记 `BrandPayload`，自定义数据会被静默丢弃，因此两端各自补了一次类型登记：服务端在核心补丁 `net/minecraft/network/protocol/common/custom/CustomPacketPayload.java` 的 `codec(fallback, types)` 中把 `NexusPayload.TYPE/CODEC` 合入返回的类型表；客户端在 Mod 初始化时调用 `PayloadTypeRegistry.clientboundPlay()/serverboundPlay().register(...)`，由 fabric-networking-api-v1 的 mixin 动态注入类型表。两处都只影响 `lmili:nexus` 一个频道，不改动其他负载行为。协议当前为主版本 2、次版本 2（2.1 新增 CHUNK_POSITION；2.2 新增事件/通知/资源包/透传四类消息与四个能力位，帧布局未变）；策略是 Exact Protocol Lock：主版本不等即拒绝，次版本差异仍按同一帧布局解析，不做前向兼容猜测，未知线类型 id 一律视为协议错误。
+频道标识固定为 `lmili:nexus`，使用原版 `custom_payload` 数据包与自有载体 `fun.bm.mili.nexus.protocol.NexusPayload`（`CustomPacketPayload.codec` 直接读写字节数组），不注册任何 Paper 插件消息通道。26.2 官方 `Clientbound/ServerboundCustomPayloadPacket` 的静态类型表只登记 `BrandPayload`，自定义数据会被静默丢弃，因此两端各自补了一次类型登记：服务端在核心补丁 `net/minecraft/network/protocol/common/custom/CustomPacketPayload.java` 的 `codec(fallback, types)` 中把 `NexusPayload.TYPE/CODEC` 合入返回的类型表；客户端在 Mod 初始化时调用 `PayloadTypeRegistry.clientboundPlay()/serverboundPlay().register(...)`，由 fabric-networking-api-v1 的 mixin 动态注入类型表。两处都只影响 `lmili:nexus` 一个频道，不改动其他负载行为。协议当前为主版本 2、次版本 3（2.1 新增 CHUNK_POSITION；2.2 新增事件/通知/资源包/透传四类消息与四个能力位；2.3 新增内容注册表下发与渲染预加载三条消息与 `render` 能力位，帧布局未变）；策略是 Exact Protocol Lock：主版本不等即拒绝，次版本差异仍按同一帧布局解析，不做前向兼容猜测，未知线类型 id 一律视为协议错误。
 
 ## 常量
 
@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | `CHANNEL_ID` | `lmili:nexus` | 自定义负载频道 |
 | `PROTOCOL_MAJOR` | 2 | 协议主版本；帧布局或语义不兼容变更必须 +1 |
-| `PROTOCOL_MINOR` | 2 | 协议次版本；仅在不改变帧布局的扩展上递增（2.1 位置上报；2.2 事件/通知/资源包/透传） |
+| `PROTOCOL_MINOR` | 3 | 协议次版本；仅在不改变帧布局的扩展上递增（2.1 位置上报；2.2 事件/通知/资源包/透传；2.3 内容注册表/渲染预加载） |
 | `PROTOCOL_VERSION` | 2 | 帧头与帧校验使用的主版本别名（等于 `PROTOCOL_MAJOR`） |
 | `MAGIC` | `0x4E585301` | 帧头魔数 `'N','X','S',0x01` |
 | `MAX_FRAME_PAYLOAD` | 16384 | 单帧最大载荷 |
@@ -71,6 +71,9 @@ offset  size  field
 | 0x51 | RESOURCE_PACK_PROGRESS | C→S | 下载进度回报 |
 | 0x52 | RESOURCE_PACK_RESULT | C→S | 最终结果（成功/失败/拒绝/丢弃） |
 | 0x60 | PASSTHROUGH | 双向 | 插件自定义通道字节帧 |
+| 0x70 | REGISTRY_DELTA | S→C | 权威内容登记全量快照：`int revision | short count | (byte kind | utf id | utf displayName) * count`（kind：0=BLOCK，1=ITEM，2=BLOCK_ENTITY） |
+| 0x71 | RENDER_PRELOAD | S→C | 预加载请求：`int revision | short count | (utf contentId) * count` |
+| 0x72 | RENDER_ACK | C→S | 预加载回执：`byte status | int revision | utf message`（status：0=OK，1=FAILED，2=UNSUPPORTED） |
 
 ## 编码约定
 
@@ -84,7 +87,7 @@ offset  size  field
 
 ## 能力协商
 
-`CapabilitySet` 位定义：bit0 `compute`、bit1 `chunk_intelligence`、bit2 `media`、bit3 `fragmentation`、bit4 `event`、bit5 `notify`、bit6 `resource_pack`、bit7 `passthrough`。交集即生效：客户端声明了服务端不具备的能力不会导致握手失败，但对应服务不可用；`fragmentation` 仅在双方都声明时允许多分片，否则发送端强制裁剪为单帧。客户端还以粗粒度 `serviceMask` 提示服务可见性（bit0..bit6 依次对应上述八种服务，不含 fragmentation）。
+`CapabilitySet` 位定义：bit0 `compute`、bit1 `chunk_intelligence`、bit2 `media`、bit3 `fragmentation`、bit4 `event`、bit5 `notify`、bit6 `resource_pack`、bit7 `passthrough`、bit8 `render`。交集即生效：客户端声明了服务端不具备的能力不会导致握手失败，但对应服务不可用；`fragmentation` 仅在双方都声明时允许多分片，否则发送端强制裁剪为单帧。客户端还以粗粒度 `serviceMask` 提示服务可见性（bit0..bit7 依次对应上述八种服务，不含 fragmentation）。`render` 仅在服务端 `NexusConfig.render_enabled=true` 时由 RenderService 消费，关闭时服务端不发送任何渲染相关帧。
 
 ## 大小与生命周期上限
 

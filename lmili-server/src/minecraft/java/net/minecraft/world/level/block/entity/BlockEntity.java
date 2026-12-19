@@ -52,6 +52,7 @@ public abstract class BlockEntity implements DebugValueSource, TypedInstance<Blo
     protected boolean remove;
     private BlockState blockState;
     private DataComponentMap components = DataComponentMap.EMPTY;
+    public boolean real = true; // Paper - mark block entities that aren't actually in the level
 
     // Folia start - region ticking
     public void updateTicks(final long fromTickOffset, final long fromRedstoneTimeOffset) {
@@ -201,7 +202,7 @@ public abstract class BlockEntity implements DebugValueSource, TypedInstance<Blo
         try {
             entity = type.create(pos, state);
         } catch (Throwable t) {
-            LOGGER.error("Failed to create block entity {} for block {} at position {} ", type, pos, state, t);
+            LOGGER.error("Failed to create block entity {} for block {} at position {} ", type, state, pos, t);
             return null;
         }
 
@@ -209,13 +210,13 @@ public abstract class BlockEntity implements DebugValueSource, TypedInstance<Blo
             entity.loadWithComponents(TagValueInput.create(reporter, registries, tag));
             return entity;
         } catch (Throwable t) {
-            LOGGER.error("Failed to load data for block entity {} for block {} at position {}", type, pos, state, t);
+            LOGGER.error("Failed to load data for block entity {} for block {} at position {}", type, state, pos, t);
             return null;
         }
     }
 
     public void setChanged() {
-        if (this.level != null) {
+        if (this.level != null && this.real) { // Paper - don't broadcast for fake block entities
             if (IGNORE_TILE_UPDATES.get().booleanValue()) return; // Paper - Perf: Optimize Hoppers // Folia - region threading
             setChanged(this.level, this.worldPosition, this.blockState);
         }
@@ -375,7 +376,7 @@ public abstract class BlockEntity implements DebugValueSource, TypedInstance<Blo
     }
 
     public org.bukkit.inventory.@Nullable InventoryHolder getOwner(boolean useSnapshot) {
-        if (this.level == null) return null;
+        if (this.level == null || !this.real) return null; // Paper - fake block entities have no owner
         org.bukkit.block.Block block = org.bukkit.craftbukkit.block.CraftBlock.at(this.level, this.worldPosition);
         org.bukkit.block.BlockState state = block.getState(useSnapshot); // Paper
         return state instanceof final org.bukkit.inventory.InventoryHolder inventoryHolder ? inventoryHolder : null;

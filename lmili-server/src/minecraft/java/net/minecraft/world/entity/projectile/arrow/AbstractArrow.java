@@ -27,7 +27,6 @@ import net.minecraft.util.Unit;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
-import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.MoverType;
 import net.minecraft.world.entity.OminousItemSpawner;
@@ -37,7 +36,6 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.entity.projectile.ProjectileDeflection;
 import net.minecraft.world.entity.projectile.ProjectileUtil;
-import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.enchantment.EnchantmentHelper;
 import net.minecraft.world.level.ClipContext;
@@ -295,7 +293,7 @@ public abstract class AbstractArrow extends Projectile {
     }
 
     @Override
-    protected float getAirDrag() {
+    public float getAirDrag() {
         return 0.99F;
     }
 
@@ -377,7 +375,7 @@ public abstract class AbstractArrow extends Projectile {
     // Paper end - Fix cancelling ProjectileHitEvent for piercing arrows
 
     @Override
-    protected double getDefaultGravity() {
+    public double getDefaultGravity() {
         return 0.05;
     }
 
@@ -435,7 +433,7 @@ public abstract class AbstractArrow extends Projectile {
     }
 
     @Override
-    public void onItemBreak(final Item item) {
+    public void onItemBreak(final ItemStack item) {
         this.firedFromWeapon = null;
     }
 
@@ -500,9 +498,8 @@ public abstract class AbstractArrow extends Projectile {
         }
 
         if (this.isCritArrow()) damageSource = damageSource.critical(); // Paper - add critical damage API
-        boolean isEnderman = entity.is(EntityTypes.ENDERMAN);
         int remainingFireTicks = entity.getRemainingFireTicks();
-        if (this.isOnFire() && !isEnderman) {
+        if (this.isOnFire()) {
             // CraftBukkit start
             org.bukkit.event.entity.EntityCombustByEntityEvent combustEvent = new org.bukkit.event.entity.EntityCombustByEntityEvent(this.getBukkitEntity(), entity.getBukkitEntity(), 5.0F);
             if (combustEvent.callEvent()) {
@@ -512,10 +509,6 @@ public abstract class AbstractArrow extends Projectile {
         }
 
         if (entity.hurtOrSimulate(damageSource, damage)) {
-            if (isEnderman) {
-                return;
-            }
-
             if (entity instanceof LivingEntity mob) {
                 if (!this.level().isClientSide() && this.getPierceLevel() <= 0) {
                     mob.setArrowCount(mob.getArrowCount() + 1);
@@ -548,10 +541,9 @@ public abstract class AbstractArrow extends Projectile {
             if (this.getPierceLevel() <= 0) {
                 this.discard(org.bukkit.event.entity.EntityRemoveEvent.Cause.HIT); // CraftBukkit - add Bukkit remove cause
             }
-        } else {
+        } else if (entity.projectileReceivesSideEffectsOnHit(false)) {
             entity.setRemainingFireTicks(remainingFireTicks);
-            this.deflect(ProjectileDeflection.REVERSE, entity, this.owner, false);
-            this.setDeltaMovement(this.getDeltaMovement().scale(0.2));
+            this.deflect(ProjectileDeflection.REVERSE, entity, this.owner, false, 0.2);
             if (this.level() instanceof ServerLevel level && this.getDeltaMovement().lengthSqr() < 1.0E-7) {
                 if (this.pickup == AbstractArrow.Pickup.ALLOWED) {
                     this.spawnAtLocation(level, this.getPickupItem(), 0.1F);
@@ -636,7 +628,7 @@ public abstract class AbstractArrow extends Projectile {
 
     protected Collection<EntityHitResult> findHitEntities(final Vec3 from, final Vec3 to) {
         return ProjectileUtil.getManyEntityHitResult(
-            this.level(), this, from, to, this.getBoundingBox().expandTowards(this.getDeltaMovement()).inflate(1.0), this::canHitEntity, false
+            this.level(), this, from, to, this.getBoundingBox().expandTowards(this.getDeltaMovement()).inflate(1.0), this::canHitEntity, false, false
         );
     }
 

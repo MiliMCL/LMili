@@ -1,6 +1,5 @@
 package net.minecraft.world.level.block;
 
-import com.mojang.serialization.MapCodec;
 import java.util.Map;
 import java.util.function.BiConsumer;
 import net.minecraft.core.BlockPos;
@@ -43,7 +42,6 @@ import net.minecraft.world.phys.shapes.VoxelShape;
 import org.jspecify.annotations.Nullable;
 
 public class BellBlock extends BaseEntityBlock {
-    public static final MapCodec<BellBlock> CODEC = simpleCodec(BellBlock::new);
     public static final EnumProperty<Direction> FACING = HorizontalDirectionalBlock.FACING;
     public static final EnumProperty<BellAttachType> ATTACHMENT = BlockStateProperties.BELL_ATTACHMENT;
     public static final BooleanProperty POWERED = BlockStateProperties.POWERED;
@@ -55,11 +53,6 @@ public class BellBlock extends BaseEntityBlock {
     );
     private static final Map<Direction, VoxelShape> SHAPE_SINGLE_WALL = Shapes.rotateHorizontal(Shapes.or(BELL_SHAPE, Block.boxZ(2.0, 13.0, 15.0, 0.0, 13.0)));
     public static final int EVENT_BELL_RING = 1;
-
-    @Override
-    public MapCodec<BellBlock> codec() {
-        return CODEC;
-    }
 
     public BellBlock(final BlockBehaviour.Properties properties) {
         super(properties);
@@ -83,7 +76,7 @@ public class BellBlock extends BaseEntityBlock {
                 this.attemptToRing(level, pos, null);
             }
 
-            level.setBlock(pos, state.setValue(POWERED, signal), Block.UPDATE_ALL);
+            level.setBlockAndUpdate(pos, state.setValue(POWERED, signal));
         }
     }
 

@@ -69,6 +69,7 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.item.SpawnEggItem;
 import net.minecraft.world.item.component.AttackRange;
 import net.minecraft.world.item.component.ItemAttributeModifiers;
+import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.item.component.UseRemainder;
 import net.minecraft.world.item.enchantment.Enchantment;
 import net.minecraft.world.item.enchantment.EnchantmentEffectComponents;
@@ -154,6 +155,7 @@ public abstract class Mob extends LivingEntity implements Targeting, EquipmentUs
     private BlockPos homePosition = BlockPos.ZERO;
     private int homeRadius = -1;
     public boolean aware = true; // CraftBukkit
+    public net.kyori.adventure.util.TriState despawnInPeacefulOverride = net.kyori.adventure.util.TriState.NOT_SET; // Paper - allow changing despawnInPeaceful
 
     protected Mob(final EntityType<? extends Mob> type, final Level level) {
         super(type, level);
@@ -438,7 +440,7 @@ public abstract class Mob extends LivingEntity implements Targeting, EquipmentUs
     }
 
     @Override
-    public void handleEntityEvent(final byte id) {
+    public void handleEntityEvent(final @EntityEvent.Value byte id) {
         if (id == EntityEvent.SILVERFISH_MERGE_ANIM) {
             this.spawnAnim();
         } else {
@@ -496,6 +498,11 @@ public abstract class Mob extends LivingEntity implements Targeting, EquipmentUs
             output.putBoolean("NoAI", this.isNoAi());
         }
         output.putBoolean("Bukkit.Aware", this.aware); // CraftBukkit
+        // Paper start - allow changing despawnInPeaceful
+        if (this.despawnInPeacefulOverride != net.kyori.adventure.util.TriState.NOT_SET) {
+            output.putString("Paper.DespawnInPeacefulOverride", this.despawnInPeacefulOverride.name());
+        }
+        // Paper end - allow changing despawnInPeaceful
     }
 
     @Override
@@ -523,6 +530,7 @@ public abstract class Mob extends LivingEntity implements Targeting, EquipmentUs
         this.lootTableSeed = input.getLongOr("DeathLootTableSeed", 0L);
         this.setNoAi(input.getBooleanOr("NoAI", false));
         this.aware = input.getBooleanOr("Bukkit.Aware", true); // CraftBukkit
+        this.despawnInPeacefulOverride = input.read("Paper.DespawnInPeacefulOverride", io.papermc.paper.util.PaperCodecs.TRI_STATE_CODEC).orElse(net.kyori.adventure.util.TriState.NOT_SET); // Paper - allow changing despawnInPeaceful
     }
 
     @Override
@@ -610,12 +618,7 @@ public abstract class Mob extends LivingEntity implements Targeting, EquipmentUs
             ItemStack sunBlocker = this.getItemBySlot(slot);
             if (!sunBlocker.isEmpty()) {
                 if (sunBlocker.isDamageableItem()) {
-                    Item sunBlockerItem = sunBlocker.getItem();
-                    sunBlocker.setDamageValue(sunBlocker.getDamageValue() + this.random.nextInt(2));
-                    if (sunBlocker.getDamageValue() >= sunBlocker.getMaxDamage()) {
-                        this.onEquippedItemBroken(sunBlockerItem, slot);
-                        this.setItemSlot(slot, ItemStack.EMPTY);
-                    }
+                    sunBlocker.hurtAndBreak(this.random.nextInt(2), this, slot);
                 }
             } else {
                 this.igniteForSeconds(8.0F);
@@ -699,7 +702,7 @@ public abstract class Mob extends LivingEntity implements Targeting, EquipmentUs
     }
 
     protected boolean canShearEquipment(final Player player) {
-        return !this.isVehicle();
+        return !this.isVehicle() && !(this instanceof net.minecraft.world.entity.npc.villager.Villager); // Paper - Prevent shearing villager display items
     }
 
     protected boolean attemptToShearEquipment(final Player player, final InteractionHand hand, final ItemStack heldItem) {
@@ -820,9 +823,10 @@ public abstract class Mob extends LivingEntity implements Targeting, EquipmentUs
 
     @Override
     public void checkDespawn() {
-        if (this.level().getDifficulty() == Difficulty.PEACEFUL && !this.getType().isAllowedInPeaceful()) {
+        if (this.level().getDifficulty() == Difficulty.PEACEFUL && this.despawnInPeacefulOverride.toBooleanOrElse(!this.getType().isAllowedInPeaceful())) { // Paper - allow changing despawnInPeaceful
             this.discard(EntityRemoveEvent.Cause.DESPAWN); // CraftBukkit - add Bukkit remove cause
-        } else if (!this.isPersistenceRequired() && !this.requiresCustomPersistence()) {
+        } else {
+            boolean isPersistent = this.isPersistenceRequired() || this.requiresCustomPersistence();
             Entity player = this.level().findNearbyPlayer(this, -1.0, EntitySelector.PLAYER_AFFECTS_SPAWNING); // Paper - Affects Spawning API
             if (player != null) {
                 // Paper start - Configurable despawn distances
@@ -834,59 +838,62 @@ public abstract class Mob extends LivingEntity implements Targeting, EquipmentUs
                 final double dzSqr = Mth.square(player.getZ() - this.getZ());
                 final double distanceSquared = dxSqr + dzSqr + dySqr;
                 // Despawn if hard/soft limit is exceeded
-                if (despawnRangePair.hard().shouldDespawn(shape, dxSqr, dySqr, dzSqr, dy) && this.removeWhenFarAway(distanceSquared)) {
+                if (!isPersistent && despawnRangePair.hard().shouldDespawn(shape, dxSqr, dySqr, dzSqr, dy) && this.removeWhenFarAway(distanceSquared)) {
                     this.discard(EntityRemoveEvent.Cause.DESPAWN); // CraftBukkit - add Bukkit remove cause
                 }
 
                 if (despawnRangePair.soft().shouldDespawn(shape, dxSqr, dySqr, dzSqr, dy)) {
-                    if (this.noActionTime > 600 && this.random.nextInt(800) == 0 && this.removeWhenFarAway(distanceSquared)) {
+                    if (!isPersistent
+                        && this.noActionTime > 600
+                        && this.random.nextInt(800) == 0
+                        && this.removeWhenFarAway(distanceSquared)) {
                         this.discard(EntityRemoveEvent.Cause.DESPAWN); // CraftBukkit - add Bukkit remove cause
                     }
                 } else {
                     // Paper end - Configurable despawn distances
                     this.noActionTime = 0;
                 }
-            }
-        } else {
-            // Mili start - fix some bug if player is cross scheduler >> to remove monster if the region don't have any valid player
-            if (fun.bm.mili.config.modules.experiment.GlobalEntitiesCounter.enabled) {
-                List<net.minecraft.server.level.ServerPlayer> playerList = this.level().getServer().getPlayerList().getPlayers();
-                if (!playerList.isEmpty()) {
-                    double d = -1.0;
-                    Vec3 vec3 = null;
-                    for (net.minecraft.server.level.ServerPlayer player1 : playerList) {
-                        if (player1.level() != this.level()) continue;
-                        double d1 = player1.distanceToSqr(this.position());
-                        if (d == -1.0 || d1 < d) {
-                            d = d1;
-                            vec3 = player1.position();
+            } else {
+                // Mili start - fix some bug if player is cross scheduler >> to remove monster if the region don't have any valid player
+                if (fun.bm.mili.config.modules.experiment.GlobalEntitiesCounter.enabled) {
+                    List<net.minecraft.server.level.ServerPlayer> playerList = this.level().getServer().getPlayerList().getPlayers();
+                    if (!playerList.isEmpty()) {
+                        double d = -1.0;
+                        Vec3 vec3 = null;
+                        for (net.minecraft.server.level.ServerPlayer player1 : playerList) {
+                            if (player1.level() != this.level()) continue;
+                            double d1 = player1.distanceToSqr(this.position());
+                            if (d == -1.0 || d1 < d) {
+                                d = d1;
+                                vec3 = player1.position();
+                            }
                         }
-                    }
-                    if (vec3 != null) {
-                        // copy from PaperMC
-                        // Paper start - Configurable despawn distances
-                        final io.papermc.paper.configuration.WorldConfiguration.Entities.Spawning.DespawnRangePair despawnRangePair = this.level().paperConfig().entities.spawning.despawnRanges.get(this.getType().getCategory());
-                        final io.papermc.paper.configuration.type.DespawnRange.Shape shape = this.level().paperConfig().entities.spawning.despawnRangeShape;
-                        final double dy = Math.abs(vec3.y - this.getY());
-                        final double dySqr = Mth.square(dy);
-                        final double dxSqr = Mth.square(vec3.x - this.getX());
-                        final double dzSqr = Mth.square(vec3.z - this.getZ());
-                        final double distanceSquared = dxSqr + dzSqr + dySqr;
-                        // Despawn if hard/soft limit is exceeded
-                        if (despawnRangePair.hard().shouldDespawn(shape, dxSqr, dySqr, dzSqr, dy) && this.removeWhenFarAway(distanceSquared)) {
-                            this.discard(EntityRemoveEvent.Cause.DESPAWN); // CraftBukkit - add Bukkit remove cause
-                        }
-
-                        if (despawnRangePair.soft().shouldDespawn(shape, dxSqr, dySqr, dzSqr, dy)) {
-                            if (this.noActionTime > 600 && this.random.nextInt(800) == 0 && this.removeWhenFarAway(distanceSquared)) {
+                        if (vec3 != null) {
+                            // copy from PaperMC
+                            // Paper start - Configurable despawn distances
+                            final io.papermc.paper.configuration.WorldConfiguration.Entities.Spawning.DespawnRangePair despawnRangePair = this.level().paperConfig().entities.spawning.despawnRanges.get(this.getType().getCategory());
+                            final io.papermc.paper.configuration.type.DespawnRange.Shape shape = this.level().paperConfig().entities.spawning.despawnRangeShape;
+                            final double dy = Math.abs(vec3.y - this.getY());
+                            final double dySqr = Mth.square(dy);
+                            final double dxSqr = Mth.square(vec3.x - this.getX());
+                            final double dzSqr = Mth.square(vec3.z - this.getZ());
+                            final double distanceSquared = dxSqr + dzSqr + dySqr;
+                            // Despawn if hard/soft limit is exceeded
+                            if (despawnRangePair.hard().shouldDespawn(shape, dxSqr, dySqr, dzSqr, dy) && this.removeWhenFarAway(distanceSquared)) {
                                 this.discard(EntityRemoveEvent.Cause.DESPAWN); // CraftBukkit - add Bukkit remove cause
+                            }
+
+                            if (despawnRangePair.soft().shouldDespawn(shape, dxSqr, dySqr, dzSqr, dy)) {
+                                if (this.noActionTime > 600 && this.random.nextInt(800) == 0 && this.removeWhenFarAway(distanceSquared)) {
+                                    this.discard(EntityRemoveEvent.Cause.DESPAWN); // CraftBukkit - add Bukkit remove cause
+                                }
                             }
                         }
                     }
                 }
+                // Mili end
+                this.noActionTime = 0;
             }
-            // Mili end
-            this.noActionTime = 0;
         }
     }
 
@@ -952,7 +959,7 @@ public abstract class Mob extends LivingEntity implements Targeting, EquipmentUs
         return 75;
     }
 
-    protected void clampHeadRotationToBody() {
+    public void clampHeadRotationToBody() {
         float limit = this.getMaxHeadYRot();
         float headYRot = this.getYHeadRot();
         float delta = Mth.wrapDegrees(this.yBodyRot - headYRot);
@@ -1797,6 +1804,15 @@ public abstract class Mob extends LivingEntity implements Targeting, EquipmentUs
 
     public float chargeSpeedModifier() {
         return 1.0F;
+    }
+
+    public void swingForAttack(final InteractionHand hand) {
+        SwingAnimation swingAnimation = this.getItemInHand(hand).getAttackAnimation();
+        this.swing(hand, swingAnimation, false);
+    }
+
+    public void swing(final InteractionHand hand, final SwingAnimation animation) {
+        this.swing(hand, animation, false);
     }
 
     // KioCG start

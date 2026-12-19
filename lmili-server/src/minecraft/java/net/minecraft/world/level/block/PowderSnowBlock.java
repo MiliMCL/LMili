@@ -1,10 +1,10 @@
 package net.minecraft.world.level.block;
 
-import com.mojang.serialization.MapCodec;
 import java.util.Optional;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundEvents;
@@ -35,7 +35,6 @@ import net.minecraft.world.phys.shapes.VoxelShape;
 import org.jspecify.annotations.Nullable;
 
 public class PowderSnowBlock extends Block implements BucketPickup {
-    public static final MapCodec<PowderSnowBlock> CODEC = simpleCodec(PowderSnowBlock::new);
     private static final float HORIZONTAL_PARTICLE_MOMENTUM_FACTOR = 0.083333336F;
     private static final float IN_BLOCK_HORIZONTAL_SPEED_MULTIPLIER = 0.9F;
     private static final float IN_BLOCK_VERTICAL_SPEED_MULTIPLIER = 1.5F;
@@ -43,11 +42,6 @@ public class PowderSnowBlock extends Block implements BucketPickup {
     private static final VoxelShape FALLING_COLLISION_SHAPE = Shapes.box(0.0, 0.0, 0.0, 1.0, 0.9F, 1.0);
     private static final double MINIMUM_FALL_DISTANCE_FOR_SOUND = 4.0;
     private static final double MINIMUM_FALL_DISTANCE_FOR_BIG_SOUND = 7.0;
-
-    @Override
-    public MapCodec<PowderSnowBlock> codec() {
-        return CODEC;
-    }
 
     public PowderSnowBlock(final BlockBehaviour.Properties properties) {
         super(properties);
@@ -77,18 +71,24 @@ public class PowderSnowBlock extends Block implements BucketPickup {
         // Paper end - Add EntityInsideBlockEvent
         if (!(entity instanceof LivingEntity) || entity.getInBlockState().is(this)) {
             entity.makeStuckInBlock(state, new Vec3(0.9F, 1.5, 0.9F));
-            if (level.isClientSide()) {
+            if (level instanceof ServerLevel serverLevel) {
                 RandomSource random = level.getRandom();
-                boolean isMoving = entity.xOld != entity.getX() || entity.zOld != entity.getZ();
+                Vec3 knownMovement = entity.getKnownMovement();
+                boolean isMoving = knownMovement.x() != 0.0 || knownMovement.z() != 0.0;
                 if (isMoving && random.nextBoolean()) {
-                    level.addParticle(
+                    serverLevel.sendParticles(
                         ParticleTypes.SNOWFLAKE,
                         entity.getX(),
                         pos.getY() + 1,
                         entity.getZ(),
+                        1,
+                        0.0,
+                        0.0,
+                        0.0,
                         Mth.randomBetween(random, -1.0F, 1.0F) * 0.083333336F,
                         0.05F,
-                        Mth.randomBetween(random, -1.0F, 1.0F) * 0.083333336F
+                        Mth.randomBetween(random, -1.0F, 1.0F) * 0.083333336F,
+                        ClientboundLevelParticlesPacket.RandomizationType.ALTERNATIVE
                     );
                 }
             }
@@ -163,7 +163,7 @@ public class PowderSnowBlock extends Block implements BucketPickup {
     public ItemStack pickupBlock(final @Nullable LivingEntity user, final LevelAccessor level, final BlockPos pos, final BlockState state) {
         level.setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL_IMMEDIATE);
         if (!level.isClientSide()) {
-            level.levelEvent(LevelEvent.PARTICLES_DESTROY_BLOCK, pos, Block.getId(state));
+            level.levelEvent(LevelEvent.PARTICLES_AND_SOUND_DESTROY_BLOCK, pos, Block.getId(state));
         }
 
         return new ItemStack(Items.POWDER_SNOW_BUCKET);

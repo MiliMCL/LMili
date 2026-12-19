@@ -5,7 +5,7 @@ import com.mojang.serialization.codecs.RecordCodecBuilder.Instance;
 import com.mojang.serialization.codecs.RecordCodecBuilder.Mu;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Vec3i;
-import net.minecraft.world.level.WorldGenLevel;
+import net.minecraft.world.level.LevelAccessor;
 import net.minecraft.world.level.block.state.BlockState;
 
 public abstract class StateTestingPredicate implements BlockPredicate {
@@ -20,7 +20,7 @@ public abstract class StateTestingPredicate implements BlockPredicate {
     }
 
     @Override
-    public final boolean test(final WorldGenLevel level, final BlockPos origin) {
+    public final boolean test(final LevelAccessor level, final BlockPos origin) {
         return this.test(level.getBlockState(origin.offset(this.offset)));
     }
 

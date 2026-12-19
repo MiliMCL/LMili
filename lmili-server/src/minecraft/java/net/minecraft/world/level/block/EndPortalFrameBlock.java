@@ -1,7 +1,6 @@
 package net.minecraft.world.level.block;
 
 import com.google.common.base.Predicates;
-import com.mojang.serialization.MapCodec;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.item.context.BlockPlaceContext;
@@ -24,17 +23,11 @@ import net.minecraft.world.phys.shapes.VoxelShape;
 import org.jspecify.annotations.Nullable;
 
 public class EndPortalFrameBlock extends Block {
-    public static final MapCodec<EndPortalFrameBlock> CODEC = simpleCodec(EndPortalFrameBlock::new);
     public static final EnumProperty<Direction> FACING = HorizontalDirectionalBlock.FACING;
     public static final BooleanProperty HAS_EYE = BlockStateProperties.EYE;
     private static final VoxelShape SHAPE_EMPTY = Block.column(16.0, 0.0, 13.0);
     private static final VoxelShape SHAPE_FULL = Shapes.or(SHAPE_EMPTY, Block.column(8.0, 13.0, 16.0));
     private static @Nullable BlockPattern portalShape;
-
-    @Override
-    public MapCodec<EndPortalFrameBlock> codec() {
-        return CODEC;
-    }
 
     public EndPortalFrameBlock(final BlockBehaviour.Properties properties) {
         super(properties);

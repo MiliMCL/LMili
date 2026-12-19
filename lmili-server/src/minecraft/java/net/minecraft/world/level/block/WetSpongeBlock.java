@@ -1,6 +1,5 @@
 package net.minecraft.world.level.block;
 
-import com.mojang.serialization.MapCodec;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.particles.ParticleTypes;
@@ -13,13 +12,6 @@ import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.block.state.BlockState;
 
 public class WetSpongeBlock extends Block {
-    public static final MapCodec<WetSpongeBlock> CODEC = simpleCodec(WetSpongeBlock::new);
-
-    @Override
-    public MapCodec<WetSpongeBlock> codec() {
-        return CODEC;
-    }
-
     protected WetSpongeBlock(final BlockBehaviour.Properties properties) {
         super(properties);
     }
@@ -27,7 +19,7 @@ public class WetSpongeBlock extends Block {
     @Override
     protected void onPlace(final BlockState state, final Level level, final BlockPos pos, final BlockState oldState, final boolean movedByPiston) {
         if (level.environmentAttributes().getValue(EnvironmentAttributes.WATER_EVAPORATES, pos)) {
-            level.setBlock(pos, Blocks.SPONGE.defaultBlockState(), Block.UPDATE_ALL);
+            level.setBlockAndUpdate(pos, Blocks.SPONGE.defaultBlockState());
             level.levelEvent(LevelEvent.PARTICLES_WATER_EVAPORATING, pos, 0);
             level.playSound(null, pos, SoundEvents.WET_SPONGE_DRIES, SoundSource.BLOCKS, 1.0F, (1.0F + level.getRandom().nextFloat() * 0.2F) * 0.7F);
         }

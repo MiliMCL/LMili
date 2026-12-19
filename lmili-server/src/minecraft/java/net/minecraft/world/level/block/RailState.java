@@ -213,7 +213,7 @@ public class RailState {
         }
 
         this.state = this.state.setValue(this.block.getShapeProperty(), shape);
-        this.level.setBlock(this.pos, this.state, Block.UPDATE_ALL);
+        this.level.setBlockAndUpdate(this.pos, this.state);
     }
 
     private boolean hasNeighborRail(final BlockPos railPos) {
@@ -341,7 +341,7 @@ public class RailState {
         this.updateConnections(shape);
         this.state = this.state.setValue(this.block.getShapeProperty(), shape);
         if (first || this.level.getBlockState(this.pos) != this.state) {
-            this.level.setBlock(this.pos, this.state, Block.UPDATE_ALL);
+            this.level.setBlockAndUpdate(this.pos, this.state);
             // Paper start - Fix some rails connecting improperly
             if (!this.isValid()) {
                 return this;

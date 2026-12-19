@@ -31,6 +31,32 @@ public class ForceLoadCommand {
     private static final SimpleCommandExceptionType ERROR_NONE_REMOVED = new SimpleCommandExceptionType(
         Component.translatable("commands.forceload.removed.failure")
     );
+    private static final CommandResponseTracker.MessagesWithArg<ChunkPos, ForceLoadCommand.ForceLoadParams> RESPONSE_ADD = CommandResponseTracker.messages(
+        ERROR_ALL_ADDED,
+        (chunkPos, var1, params) -> Component.translatable(
+            "commands.forceload.added.single", Component.translationArg(chunkPos), Component.translationArg(params.dimension().identifier())
+        ),
+        (chunkCount, var1, params) -> Component.translatable(
+            "commands.forceload.added.multiple",
+            chunkCount,
+            Component.translationArg(params.dimension().identifier()),
+            Component.translationArg(params.min()),
+            Component.translationArg(params.max())
+        )
+    );
+    private static final CommandResponseTracker.MessagesWithArg<ChunkPos, ForceLoadCommand.ForceLoadParams> RESPONSE_REMOVE = CommandResponseTracker.messages(
+        ERROR_NONE_REMOVED,
+        (chunkPos, var1, params) -> Component.translatable(
+            "commands.forceload.removed.single", Component.translationArg(chunkPos), Component.translationArg(params.dimension().identifier())
+        ),
+        (chunkCount, var1, params) -> Component.translatable(
+            "commands.forceload.removed.multiple",
+            chunkCount,
+            Component.translationArg(params.dimension().identifier()),
+            Component.translationArg(params.min()),
+            Component.translationArg(params.max())
+        )
+    );
 
     public static void register(final CommandDispatcher<CommandSourceStack> dispatcher) {
         dispatcher.register(
@@ -128,7 +154,7 @@ public class ForceLoadCommand {
         LongSet forcedChunks = level.getForceLoadedChunks();
         int chunkCount = forcedChunks.size();
         if (chunkCount > 0) {
-            String chunkList = Joiner.on(", ").join(forcedChunks.stream().sorted().map(ChunkPos::unpack).map(ChunkPos::toString).iterator());
+            String chunkList = Joiner.on(", ").join(forcedChunks.longStream().sorted().mapToObj(ChunkPos::unpack).map(ChunkPos::toString).iterator());
             if (chunkCount == 1) {
                 source.sendSuccess(
                     () -> Component.translatable("commands.forceload.list.single", Component.translationArg(dimension.identifier()), chunkList), false
@@ -177,53 +203,19 @@ public class ForceLoadCommand {
                 throw ERROR_TOO_MANY_CHUNKS.create(256, chunkCount);
             }
 
+            CommandResponseTracker<ChunkPos> tracker = CommandResponseTracker.create();
             ServerLevel level = source.getLevel();
             ResourceKey<Level> dimension = level.dimension();
-            ChunkPos firstChanged = null;
-            int changedCount = 0;
 
             for (int x = minChunkX; x <= maxChunkX; x++) {
                 for (int z = minChunkZ; z <= maxChunkZ; z++) {
-                    boolean changed = level.setChunkForced(x, z, add);
-                    if (changed) {
-                        changedCount++;
-                        if (firstChanged == null) {
-                            firstChanged = new ChunkPos(x, z);
-                        }
-                    }
+                    tracker.track(new ChunkPos(x, z), level.setChunkForced(x, z, add));
                 }
             }
 
-            ChunkPos finalFirstChanged = firstChanged;
-            int changedChunks = changedCount;
-            if (changedChunks == 0) {
-                throw (add ? ERROR_ALL_ADDED : ERROR_NONE_REMOVED).create();
-            }
-
-            if (changedChunks == 1) {
-                source.sendSuccess(
-                    () -> Component.translatable(
-                        "commands.forceload." + (add ? "added" : "removed") + ".single",
-                        Component.translationArg(finalFirstChanged),
-                        Component.translationArg(dimension.identifier())
-                    ),
-                    true
-                );
-            } else {
-                ChunkPos min = new ChunkPos(minChunkX, minChunkZ);
-                ChunkPos max = new ChunkPos(maxChunkX, maxChunkZ);
-                source.sendSuccess(
-                    () -> Component.translatable(
-                        "commands.forceload." + (add ? "added" : "removed") + ".multiple",
-                        changedChunks,
-                        Component.translationArg(dimension.identifier()),
-                        Component.translationArg(min),
-                        Component.translationArg(max)
-                    ),
-                    true
-                );
-            }
-
+            tracker.sendFeedback( // Folia - region threading
+                source, true, add ? RESPONSE_ADD : RESPONSE_REMOVE, new ForceLoadCommand.ForceLoadParams(dimension, minChunkX, minChunkZ, maxChunkX, maxChunkZ)
+            );
             return; // Folia - region threading
         } else {
             throw BlockPosArgument.ERROR_OUT_OF_WORLD.create();
@@ -235,5 +227,15 @@ public class ForceLoadCommand {
         });
         return 1;
         // Folia end - region threading
+    }
+
+    private record ForceLoadParams(ResourceKey<Level> dimension, int minChunkX, int minChunkZ, int maxChunkX, int maxChunkZ) {
+        public ChunkPos min() {
+            return new ChunkPos(this.minChunkX, this.minChunkZ);
+        }
+
+        public ChunkPos max() {
+            return new ChunkPos(this.maxChunkX, this.maxChunkZ);
+        }
     }
 }

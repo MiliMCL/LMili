@@ -73,6 +73,11 @@ public class BlockFamily {
             return this;
         }
 
+        public BlockFamily.Builder carpet(final Block carpet) {
+            this.family.variants.put(BlockFamily.Variant.CARPET, carpet);
+            return this;
+        }
+
         public BlockFamily.Builder chiseled(final Block chiseled) {
             this.family.variants.put(BlockFamily.Variant.CHISELED, chiseled);
             return this;
@@ -229,6 +234,7 @@ public class BlockFamily {
 
     public enum Variant {
         BUTTON("button"),
+        CARPET("carpet"),
         CHISELED("chiseled") {
             @Override
             public BlockFamily.Variant getBaseVariantForCrafting() {

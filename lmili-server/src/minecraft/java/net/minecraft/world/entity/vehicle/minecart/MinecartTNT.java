@@ -154,7 +154,7 @@ public class MinecartTNT extends AbstractMinecart {
     }
 
     @Override
-    public void handleEntityEvent(final byte id) {
+    public void handleEntityEvent(final @EntityEvent.Value byte id) {
         if (id == EntityEvent.TNT_PRIME) {
             this.primeFuse(null);
         } else {

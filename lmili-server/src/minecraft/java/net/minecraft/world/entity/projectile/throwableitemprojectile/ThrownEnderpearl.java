@@ -78,7 +78,7 @@ public class ThrownEnderpearl extends ThrowableItemProjectile {
     }
 
     // Folia start - region threading
-    private static void attemptTeleport(Entity source, ServerLevel checkWorld, net.minecraft.world.phys.Vec3 to) {
+    private static void attemptTeleport(Entity source, Entity enderPearl, ServerLevel checkWorld, net.minecraft.world.phys.Vec3 to) {
         final boolean onPortalCooldown = source.isOnPortalCooldown();
         // ignore retired callback, in those cases we do not want to teleport
         source.getBukkitEntity().taskScheduler.schedule(
@@ -137,7 +137,7 @@ public class ThrownEnderpearl extends ThrowableItemProjectile {
                             // damage player
                             teleported.resetFallDistance();
                             player.resetCurrentImpulseContext();
-                            player.hurtServer(player.level(), player.damageSources().enderPearl().eventEntityDamager(player), 5.0F); // CraftBukkit // Paper - fix DamageSource API
+                            player.hurtServer(player.level(), player.damageSources().enderPearl().eventEntityDamager(enderPearl), 5.0F); // CraftBukkit // Paper - fix DamageSource API
                             playSound(teleported.level(), to);
                         } else {
                             // reset fall damage so that if the entity was falling they do not instantly die
@@ -176,9 +176,9 @@ public class ThrownEnderpearl extends ThrowableItemProjectile {
                 if (!ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(this)) {
                     throw new IllegalStateException("Must be on tick thread for ticking entity: " + this);
                 }
-                Entity entity = this.getOwnerRaw();
+                Entity entity = this.owner != null ? findOwnerIncludingDeadPlayer(level, this.owner.getUUID()) : null; // the owner may be removed from the world while teleporting
                 if (entity != null) {
-                    attemptTeleport(entity, (ServerLevel)this.level(), this.position());
+                    attemptTeleport(entity, this, (ServerLevel)this.level(), this.oldPosition());
                 }
                 this.discard(org.bukkit.event.entity.EntityRemoveEvent.Cause.HIT);
                 return;
@@ -194,7 +194,7 @@ public class ThrownEnderpearl extends ThrowableItemProjectile {
                         final double preTeleportX = player.getX(), preTeleportY = player.getY(), preTeleportZ = player.getZ();
                         final float preTeleportYRot = player.getYRot(), preTeleportXRot = player.getXRot();
                         ServerPlayer newOwner = player.teleport(new TeleportTransition(
-                            level, teleportPos, Vec3.ZERO, 0.0F, 0.0F, Relative.union(Relative.ROTATION, Relative.DELTA), TeleportTransition.DO_NOTHING).withCause(org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.ENDER_PEARL));
+                            level, teleportPos, Vec3.ZERO, 0.0F, 0.0F, Relative.ROTATION, TeleportTransition.DO_NOTHING).withCause(org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.ENDER_PEARL));
                         if (newOwner == null) {
                             this.discard(org.bukkit.event.entity.EntityRemoveEvent.Cause.HIT);
                             return;
@@ -214,9 +214,7 @@ public class ThrownEnderpearl extends ThrowableItemProjectile {
 
                         // CraftBukkit start - moved up
                         // ServerPlayer newOwner = player.teleport(
-                        //     new TeleportTransition(
-                        //         level, teleportPos, Vec3.ZERO, 0.0F, 0.0F, Relative.union(Relative.ROTATION, Relative.DELTA), TeleportTransition.DO_NOTHING
-                        //     )
+                        //    new TeleportTransition(level, teleportPos, Vec3.ZERO, 0.0F, 0.0F, Relative.ROTATION, TeleportTransition.DO_NOTHING)
                         // );
                         // CraftBukkit end - moved up
                         if (newOwner != null) {
@@ -229,7 +227,7 @@ public class ThrownEnderpearl extends ThrowableItemProjectile {
                     }
                 } else {
                     Entity newOwner = owner.teleport(
-                        new TeleportTransition(level, teleportPos, owner.getDeltaMovement(), owner.getYRot(), owner.getXRot(), TeleportTransition.DO_NOTHING)
+                        new TeleportTransition(level, teleportPos, Vec3.ZERO, owner.getYRot(), owner.getXRot(), TeleportTransition.DO_NOTHING)
                     );
                     if (newOwner != null) {
                         newOwner.resetFallDistance();
@@ -264,7 +262,8 @@ public class ThrownEnderpearl extends ThrowableItemProjectile {
             int previousChunkZ = SectionPos.blockToSectionCoord(this.position().z());
             Entity owner = this.owner != null ? findOwnerIncludingDeadPlayer(serverLevel, this.owner.getUUID()) : null;
             if (owner instanceof ServerPlayer serverPlayer
-                && serverPlayer.isDeadOrDying()
+                && !owner.isAlive()
+                && (serverPlayer.isDeadOrDying() || serverPlayer.getRemovalReason() != Entity.RemovalReason.CHANGED_DIMENSION) // Folia - region threading - owner is temporarily removed while teleporting
                 && !serverPlayer.wonGame
                 && serverPlayer.level().getGameRules().get(GameRules.ENDER_PEARLS_VANISH_ON_DEATH)) {
                 this.discard(org.bukkit.event.entity.EntityRemoveEvent.Cause.DESPAWN); // CraftBukkit - add Bukkit remove cause

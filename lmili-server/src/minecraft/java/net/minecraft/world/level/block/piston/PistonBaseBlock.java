@@ -2,9 +2,6 @@ package net.minecraft.world.level.block.piston;
 
 import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
-import com.mojang.serialization.Codec;
-import com.mojang.serialization.MapCodec;
-import com.mojang.serialization.codecs.RecordCodecBuilder;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
@@ -45,9 +42,6 @@ import net.minecraft.world.phys.shapes.VoxelShape;
 import org.jspecify.annotations.Nullable;
 
 public class PistonBaseBlock extends DirectionalBlock {
-    public static final MapCodec<PistonBaseBlock> CODEC = RecordCodecBuilder.mapCodec(
-        i -> i.group(Codec.BOOL.fieldOf("sticky").forGetter(b -> b.isSticky), propertiesCodec()).apply(i, PistonBaseBlock::new)
-    );
     public static final BooleanProperty EXTENDED = BlockStateProperties.EXTENDED;
     public static final int TRIGGER_EXTEND = 0;
     public static final int TRIGGER_CONTRACT = 1;
@@ -55,11 +49,6 @@ public class PistonBaseBlock extends DirectionalBlock {
     public static final int PLATFORM_THICKNESS = 4;
     private static final Map<Direction, VoxelShape> SHAPES = Shapes.rotateAll(Block.boxZ(16.0, 4.0, 16.0));
     private final boolean isSticky;
-
-    @Override
-    public MapCodec<PistonBaseBlock> codec() {
-        return CODEC;
-    }
 
     public PistonBaseBlock(final boolean isSticky, final BlockBehaviour.Properties properties) {
         super(properties);
@@ -218,7 +207,7 @@ public class PistonBaseBlock extends DirectionalBlock {
                     if (b0 != TRIGGER_CONTRACT
                         || movingState.isAir()
                         || !isPushable(movingState, level, twoPos, direction.getOpposite(), false, direction)
-                        || movingState.getPistonPushReaction() != PushReaction.NORMAL
+                        || movingState.getPistonPushReaction() != PushReaction.PUSH_PULL
                             && !movingState.is(Blocks.PISTON)
                             && !movingState.is(Blocks.STICKY_PISTON)) {
                         // Paper start - Fix sticky pistons and BlockPistonRetractEvent; fire BlockPistonRetractEvent for sticky pistons retracting nothing (air)
@@ -267,10 +256,6 @@ public class PistonBaseBlock extends DirectionalBlock {
             return true;
         }
 
-        if (state.is(Blocks.OBSIDIAN) || state.is(Blocks.CRYING_OBSIDIAN) || state.is(Blocks.RESPAWN_ANCHOR) || state.is(Blocks.REINFORCED_DEEPSLATE)) {
-            return false;
-        }
-
         if (direction == Direction.DOWN && pos.getY() == level.getMinY()) {
             return false;
         }
@@ -285,11 +270,11 @@ public class PistonBaseBlock extends DirectionalBlock {
             }
 
             switch (state.getPistonPushReaction()) {
-                case BLOCK:
+                case IMMOVEABLE:
                     return false;
-                case DESTROY:
+                case POPPED:
                     return allowDestroyable;
-                case PUSH_ONLY:
+                case PUSH:
                     return direction == connectionDirection;
             }
         } else if (state.getValue(EXTENDED)) {
@@ -377,7 +362,7 @@ public class PistonBaseBlock extends DirectionalBlock {
             BlockEntity blockEntity = state.hasBlockEntity() ? level.getBlockEntity(pos) : null;
             dropResources(state, level, pos, blockEntity, pistonPos); // Paper - Add BlockBreakBlockEvent
             if (!state.is(BlockTags.FIRE) && level.isClientSide()) {
-                level.levelEvent(LevelEvent.PARTICLES_DESTROY_BLOCK, pos, getId(state));
+                level.levelEvent(LevelEvent.PARTICLES_AND_SOUND_DESTROY_BLOCK, pos, getId(state));
             }
 
             level.setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE);

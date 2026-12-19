@@ -4,7 +4,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.DiodeBlock;
-import net.minecraft.world.level.block.RedStoneWireBlock;
+import net.minecraft.world.level.block.RedstoneWireBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.redstone.Redstone;
 
@@ -53,7 +53,7 @@ public interface SignalGetter extends BlockGetter {
         } else if (blockState.is(Blocks.REDSTONE_BLOCK)) {
             return Redstone.SIGNAL_MAX;
         } else if (blockState.is(Blocks.REDSTONE_WIRE)) {
-            return blockState.getValue(RedStoneWireBlock.POWER);
+            return blockState.getValue(RedstoneWireBlock.POWER);
         } else {
             return blockState.isSignalSource() ? this.getDirectSignal(pos, direction) : Redstone.SIGNAL_MIN;
         }

@@ -30,12 +30,12 @@ public class ChestBlockEntity extends RandomizableContainerBlockEntity implement
     public static final Component DEFAULT_NAME = Component.translatable("container.chest");
     private NonNullList<ItemStack> items = NonNullList.withSize(27, ItemStack.EMPTY);
     public final ContainerOpenersCounter openersCounter = new ContainerOpenersCounter() {
-        // Paper start - delay open/close callbacks
+        // Paper start - delay close callbacks
         @Override
         public boolean delayCallbacks() {
             return true;
         }
-        // Paper end - delay open/close callbacks
+        // Paper end - delay close callbacks
 
         @Override
         protected void onOpen(final Level level, final BlockPos pos, final BlockState blockState) {
@@ -170,6 +170,7 @@ public class ChestBlockEntity extends RandomizableContainerBlockEntity implement
 
     @Override
     public void startOpen(final ContainerUser containerUser) {
+        if (!this.real) return; // Paper - don't broadcast for fake block entities
         if (!this.remove && !containerUser.getLivingEntity().isSpectator()) {
             this.openersCounter
                 .incrementOpeners(
@@ -180,6 +181,7 @@ public class ChestBlockEntity extends RandomizableContainerBlockEntity implement
 
     @Override
     public void stopOpen(final ContainerUser containerUser) {
+        if (!this.real) return; // Paper - don't broadcast for fake block entities
         if (!this.remove && !containerUser.getLivingEntity().isSpectator()) {
             this.openersCounter.decrementOpeners(containerUser.getLivingEntity(), this.getLevel(), this.getBlockPos(), this.getBlockState());
         }

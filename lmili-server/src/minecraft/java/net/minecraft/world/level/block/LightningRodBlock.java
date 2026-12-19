@@ -1,6 +1,5 @@
 package net.minecraft.world.level.block;
 
-import com.mojang.serialization.MapCodec;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.particles.ParticleTypes;
@@ -25,17 +24,11 @@ import net.minecraft.world.level.redstone.ExperimentalRedstoneUtils;
 import net.minecraft.world.level.redstone.Redstone;
 
 public class LightningRodBlock extends RodBlock implements SimpleWaterloggedBlock {
-    public static final MapCodec<LightningRodBlock> CODEC = simpleCodec(LightningRodBlock::new);
     public static final BooleanProperty WATERLOGGED = BlockStateProperties.WATERLOGGED;
     public static final BooleanProperty POWERED = BlockStateProperties.POWERED;
     private static final int ACTIVATION_TICKS = 8;
     public static final int RANGE = 128;
     private static final int SPARK_CYCLE = 200;
-
-    @Override
-    public MapCodec<? extends LightningRodBlock> codec() {
-        return CODEC;
-    }
 
     public LightningRodBlock(final BlockBehaviour.Properties properties) {
         super(properties);
@@ -90,7 +83,7 @@ public class LightningRodBlock extends RodBlock implements SimpleWaterloggedBloc
             }
         }
         // Paper end - Call BlockRedstoneEvent
-        level.setBlock(pos, state.setValue(POWERED, true), Block.UPDATE_ALL);
+        level.setBlockAndUpdate(pos, state.setValue(POWERED, true));
         this.updateNeighbours(state, level, pos);
         level.scheduleTick(pos, this, 8);
         level.levelEvent(LevelEvent.PARTICLES_ELECTRIC_SPARK, pos, state.getValue(FACING).getAxis().ordinal());
@@ -110,7 +103,7 @@ public class LightningRodBlock extends RodBlock implements SimpleWaterloggedBloc
             }
         }
         // Paper end - Call BlockRedstoneEvent
-        level.setBlock(pos, state.setValue(POWERED, false), Block.UPDATE_ALL);
+        level.setBlockAndUpdate(pos, state.setValue(POWERED, false));
         this.updateNeighbours(state, level, pos);
     }
 

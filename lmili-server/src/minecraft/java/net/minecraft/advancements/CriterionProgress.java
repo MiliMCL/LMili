@@ -1,16 +1,22 @@
 package net.minecraft.advancements;
 
+import io.netty.buffer.ByteBuf;
 import java.time.Instant;
-import net.minecraft.network.FriendlyByteBuf;
+import java.util.Optional;
+import net.minecraft.network.codec.ByteBufCodecs;
+import net.minecraft.network.codec.StreamCodec;
 import org.jspecify.annotations.Nullable;
 
 public class CriterionProgress {
+    public static final StreamCodec<ByteBuf, CriterionProgress> STREAM_CODEC = ByteBufCodecs.INSTANT
+        .apply(ByteBufCodecs::optional)
+        .map(obtained -> new CriterionProgress((Instant)obtained.orElse(null)), progress -> Optional.ofNullable(progress.obtained));
     private @Nullable Instant obtained;
 
     public CriterionProgress() {
     }
 
-    public CriterionProgress(final Instant obtained) {
+    public CriterionProgress(final @Nullable Instant obtained) {
         this.obtained = obtained;
     }
 
@@ -33,15 +39,5 @@ public class CriterionProgress {
     @Override
     public String toString() {
         return "CriterionProgress{obtained=" + (this.obtained == null ? "false" : this.obtained) + "}";
-    }
-
-    public void serializeToNetwork(final FriendlyByteBuf output) {
-        output.writeNullable(this.obtained, FriendlyByteBuf::writeInstant);
-    }
-
-    public static CriterionProgress fromNetwork(final FriendlyByteBuf input) {
-        CriterionProgress result = new CriterionProgress();
-        result.obtained = input.readNullable(FriendlyByteBuf::readInstant);
-        return result;
     }
 }

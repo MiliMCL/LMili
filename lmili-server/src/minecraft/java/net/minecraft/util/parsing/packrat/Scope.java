@@ -271,7 +271,7 @@ public final class Scope {
 
     private static final Term<?> INCREASING_DEPTH_TERM = (parseState, scope, control) -> {
         if (++scope.depth > 512) {
-            parseState.errorCollector().store(parseState.mark(), new IllegalStateException("Too deep"));
+            parseState.errorCollector().store(parseState.mark(), new io.papermc.paper.brigadier.TagParseCommandSyntaxException("Too deep"));
             return false;
         }
         return true;

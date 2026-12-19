@@ -1,6 +1,5 @@
 package net.minecraft.world.level.block;
 
-import com.mojang.serialization.MapCodec;
 import java.util.Optional;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -21,6 +20,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.portal.PortalShape;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.VoxelShape;
+import org.jspecify.annotations.Nullable;
 
 public abstract class BaseFireBlock extends Block {
     private static final int SECONDS_ON_FIRE = 8;
@@ -33,9 +33,6 @@ public abstract class BaseFireBlock extends Block {
         super(properties);
         this.fireDamage = fireDamage;
     }
-
-    @Override
-    protected abstract MapCodec<? extends BaseFireBlock> codec();
 
     @Override
     public BlockState getStateForPlacement(final BlockPlaceContext context) {
@@ -137,9 +134,10 @@ public abstract class BaseFireBlock extends Block {
         final boolean isPrecise
     ) {
         if (!new io.papermc.paper.event.entity.EntityInsideBlockEvent(entity.getBukkitEntity(), org.bukkit.craftbukkit.block.CraftBlock.at(level, pos)).callEvent()) { return; } // Paper - Add EntityInsideBlockEvent
+        final BlockPos savedPos = pos.immutable(); // Paper - track fire contact
         effectApplier.apply(InsideBlockEffectType.CLEAR_FREEZE);
         effectApplier.apply(InsideBlockEffectType.FIRE_IGNITE);
-        effectApplier.runAfter(InsideBlockEffectType.FIRE_IGNITE, e -> e.hurt(e.level().damageSources().inFire(), this.fireDamage));
+        effectApplier.runAfter(InsideBlockEffectType.FIRE_IGNITE, e -> e.hurt(e.level().damageSources().inFire().eventBlockDamager(level, savedPos), this.fireDamage)); // Paper
     }
 
     public static void fireIgnite(final Entity entity, BlockPos pos) { // Paper - track position inside effect was triggered on
@@ -190,7 +188,7 @@ public abstract class BaseFireBlock extends Block {
     }
 
     @Override
-    protected void spawnDestroyParticles(final Level level, final Player player, final BlockPos pos, final BlockState state) {
+    public void spawnDestroyByEntityParticles(final Level level, final @Nullable Entity entity, final BlockPos pos, final BlockState state) {
     }
 
     @Override
@@ -213,23 +211,18 @@ public abstract class BaseFireBlock extends Block {
         }
 
         BlockPos.MutableBlockPos testPos = pos.mutable();
-        boolean hasObsidian = false;
 
         for (Direction face : Direction.values()) {
-            if (level.getBlockState(testPos.set(pos).move(face)).is(Blocks.OBSIDIAN)) {
-                hasObsidian = true;
-                break;
+            BlockState state = level.getBlockState(testPos.set(pos).move(face));
+            if (PortalShape.FRAME.test(state)) {
+                Direction.Axis preferredAxis = forwardDirection.getAxis().isHorizontal()
+                    ? forwardDirection.getCounterClockWise().getAxis()
+                    : Direction.Plane.HORIZONTAL.getRandomAxis(level.getRandom());
+                return PortalShape.findEmptyPortalShape(level, pos, preferredAxis).isPresent();
             }
         }
 
-        if (!hasObsidian) {
-            return false;
-        }
-
-        Direction.Axis preferredAxis = forwardDirection.getAxis().isHorizontal()
-            ? forwardDirection.getCounterClockWise().getAxis()
-            : Direction.Plane.HORIZONTAL.getRandomAxis(level.getRandom());
-        return PortalShape.findEmptyPortalShape(level, pos, preferredAxis).isPresent();
+        return false;
     }
 
     // CraftBukkit start

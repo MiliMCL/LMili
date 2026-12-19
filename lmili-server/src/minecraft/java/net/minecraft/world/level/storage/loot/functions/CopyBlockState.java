@@ -6,6 +6,7 @@ import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import net.minecraft.core.Holder;
@@ -35,16 +36,14 @@ public class CopyBlockState extends LootItemConditionalFunction {
     private final Holder<Block> block;
     private final Set<Property<?>> properties;
 
-    private CopyBlockState(final List<LootItemCondition> predicates, final Holder<Block> block, final Set<Property<?>> properties) {
-        super(predicates);
+    private CopyBlockState(final Optional<Holder<LootItemCondition>> condition, final Holder<Block> block, final Set<Property<?>> properties) {
+        super(condition);
         this.block = block;
         this.properties = properties;
     }
 
-    private CopyBlockState(final List<LootItemCondition> predicates, final Holder<Block> block, final List<String> propertyNames) {
-        this(
-            predicates, block, propertyNames.stream().map(block.value().getStateDefinition()::getProperty).filter(Objects::nonNull).collect(Collectors.toSet())
-        );
+    private CopyBlockState(final Optional<Holder<LootItemCondition>> condition, final Holder<Block> block, final List<String> propertyNames) {
+        this(condition, block, propertyNames.stream().map(block.value().getStateDefinition()::getProperty).filter(Objects::nonNull).collect(Collectors.toSet()));
     }
 
     @Override
@@ -59,7 +58,7 @@ public class CopyBlockState extends LootItemConditionalFunction {
 
     @Override
     protected ItemStack run(final ItemStack itemStack, final LootContext context) {
-        BlockState state = context.getOptionalParameter(LootContextParams.BLOCK_STATE);
+        BlockState state = context.getOptional(LootContextParams.BLOCK_STATE);
         if (state != null) {
             itemStack.update(DataComponents.BLOCK_STATE, BlockItemStateProperties.EMPTY, itemState -> {
                 for (Property<?> property : this.properties) {
@@ -103,7 +102,7 @@ public class CopyBlockState extends LootItemConditionalFunction {
 
         @Override
         public LootItemFunction build() {
-            return new CopyBlockState(this.getConditions(), this.block, this.properties.build());
+            return new CopyBlockState(this.getCondition(), this.block, this.properties.build());
         }
     }
 }

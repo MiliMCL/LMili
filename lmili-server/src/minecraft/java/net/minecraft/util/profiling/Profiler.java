@@ -14,6 +14,10 @@ public final class Profiler {
     }
 
     public static Profiler.Scope use(final ProfilerFiller filler) {
+        if (filler instanceof InactiveProfiler) {
+            return () -> {};
+        }
+
         startUsing(filler);
         return Profiler::stopUsing;
     }

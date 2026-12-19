@@ -24,6 +24,7 @@ public class RecipeSerializers {
         Registry.register(registry, "campfire_cooking", CampfireCookingRecipe.SERIALIZER);
         Registry.register(registry, "stonecutting", StonecutterRecipe.SERIALIZER);
         Registry.register(registry, "smithing_transform", SmithingTransformRecipe.SERIALIZER);
+        Registry.register(registry, "brewing", BrewingRecipe.SERIALIZER);
         return Registry.register(registry, "smithing_trim", SmithingTrimRecipe.SERIALIZER);
     }
 }

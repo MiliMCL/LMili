@@ -10,13 +10,13 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Map.Entry;
 import java.util.stream.Stream;
-import net.minecraft.advancements.predicates.ContextAwarePredicate;
 import net.minecraft.advancements.predicates.DataComponentMatchers;
 import net.minecraft.advancements.predicates.DistancePredicate;
 import net.minecraft.advancements.predicates.LocationPredicate;
 import net.minecraft.advancements.predicates.MobEffectsPredicate;
 import net.minecraft.advancements.predicates.NbtPredicate;
 import net.minecraft.advancements.predicates.SlotsPredicate;
+import net.minecraft.core.Holder;
 import net.minecraft.core.HolderGetter;
 import net.minecraft.core.component.DataComponentExactPredicate;
 import net.minecraft.core.component.predicates.DataComponentPredicate;
@@ -40,7 +40,6 @@ public final class EntityPredicate {
         BuiltInRegistries.ENTITY_SUB_PREDICATE_TYPE.byNameCodec(), c -> c
     );
     public static final Codec<EntityPredicate> CODEC = MAP_CODEC.xmap(EntityPredicate::new, p -> p.parts);
-    public static final Codec<ContextAwarePredicate> ADVANCEMENT_CODEC = Codec.withAlternative(ContextAwarePredicate.CODEC, CODEC, EntityPredicate::wrap);
     private static final Comparator<Entry<Codec<? extends EntitySubPredicate>, EntitySubPredicate>> PREDICATE_TYPE_ORDER = Entry.comparingByKey(
         Comparator.comparing(
             codec -> {
@@ -66,21 +65,20 @@ public final class EntityPredicate {
         this.combinedPart = combine(parts);
     }
 
-    public static ContextAwarePredicate wrap(final EntityPredicate.Builder singlePredicate) {
+    public static Holder<LootItemCondition> wrap(final EntityPredicate.Builder singlePredicate) {
         return wrap(singlePredicate.build());
     }
 
-    public static Optional<ContextAwarePredicate> wrap(final Optional<EntityPredicate> singlePredicate) {
+    public static Optional<Holder<LootItemCondition>> wrap(final Optional<EntityPredicate> singlePredicate) {
         return singlePredicate.map(EntityPredicate::wrap);
     }
 
-    public static List<ContextAwarePredicate> wrap(final EntityPredicate.Builder... predicates) {
+    public static List<Holder<LootItemCondition>> wrap(final EntityPredicate.Builder... predicates) {
         return Stream.of(predicates).map(EntityPredicate::wrap).toList();
     }
 
-    public static ContextAwarePredicate wrap(final EntityPredicate singlePredicate) {
-        LootItemCondition asCondition = LootItemEntityPropertyCondition.hasProperties(LootContext.EntityTarget.THIS, singlePredicate).build();
-        return new ContextAwarePredicate(List.of(asCondition));
+    public static Holder<LootItemCondition> wrap(final EntityPredicate singlePredicate) {
+        return Holder.direct(LootItemEntityPropertyCondition.hasProperties(LootContext.EntityTarget.THIS, singlePredicate).build());
     }
 
     public boolean matches(final ServerPlayer player, final @Nullable Entity entity) {

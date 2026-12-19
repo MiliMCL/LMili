@@ -138,8 +138,8 @@ public class PathFinder {
         Path best = null;
         boolean entryListIsEmpty = reachedTargets.isEmpty();
         Comparator<Path> comparator = entryListIsEmpty
-            ? Comparator.comparingInt(Path::getNodeCount)
-            : Comparator.comparingDouble(Path::getDistToTarget).thenComparingInt(Path::getNodeCount);
+            ? Comparator.comparingDouble(Path::getDistToTarget).thenComparingInt(Path::getNodeCount)
+            : Comparator.comparingInt(Path::getNodeCount);
         for (Map.Entry<Target, BlockPos> entry : entryListIsEmpty ? targets : reachedTargets) {
             Path path = this.reconstructPath(entry.getKey().getBestNode(), entry.getValue(), !entryListIsEmpty);
             if (best == null || comparator.compare(path, best) < 0) {
@@ -152,7 +152,7 @@ public class PathFinder {
             for(Map.Entry<Target, BlockPos> entry : targets) {
                 set.add(entry.getKey());
             }
-            best.setDebug(this.openSet.getHeap(), closedSet.toArray(Node[]::new), set);
+            best.setDebug(List.of(this.openSet.getHeap()), List.copyOf(closedSet), set);
         }
         return best;
         // Paper end - Perf: remove streams and optimize collection

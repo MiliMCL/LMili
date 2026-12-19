@@ -35,6 +35,17 @@ public class EnchantCommand {
         (level, max) -> Component.translatableEscape("commands.enchant.failed.level", level, max)
     );
     private static final SimpleCommandExceptionType ERROR_NOTHING_HAPPENED = new SimpleCommandExceptionType(Component.translatable("commands.enchant.failed"));
+    // Folia start - region threading
+    private static final CommandResponseTracker.MessagesWithArgs<Component, Holder<Enchantment>, Integer> RESPONSE_ENCHANT = CommandResponseTracker.messages(
+        ERROR_NOTHING_HAPPENED,
+        (name, var1, enchantment, level) -> Component.translatable(
+            "commands.enchant.success.single", Enchantment.getFullname(enchantment, level), name
+        ),
+        (entityCount, var1, enchantment, level) -> Component.translatable(
+            "commands.enchant.success.multiple", Enchantment.getFullname(enchantment, level), entityCount
+        )
+    );
+    // Folia end - region threading
 
     public static void register(final CommandDispatcher<CommandSourceStack> dispatcher, final CommandBuildContext context) {
         dispatcher.register(
@@ -76,9 +87,8 @@ public class EnchantCommand {
         if (level > enchantment.getMaxLevel()) {
             throw ERROR_LEVEL_TOO_HIGH.create(level, enchantment.getMaxLevel());
         } else {
-            final java.util.concurrent.atomic.AtomicInteger changed = new java.util.concurrent.atomic.AtomicInteger(0); // Folia - region threading
+            final CommandResponseTracker<Component> tracker = CommandResponseTracker.create(); // Folia - region threading
             final java.util.concurrent.atomic.AtomicInteger count = new java.util.concurrent.atomic.AtomicInteger(targets.size()); // Folia - region threading
-            final java.util.concurrent.atomic.AtomicReference<Component> possibleSingleDisplayName = new java.util.concurrent.atomic.AtomicReference<>(); // Folia - region threading
 
             for (Entity entity : targets) {
                 // Folia start - region threading
@@ -90,26 +100,27 @@ public class EnchantCommand {
                                 if (enchantment.canEnchant(item)
                                     && EnchantmentHelper.isEnchantmentCompatible(EnchantmentHelper.getEnchantmentsForCrafting(item).keySet(), enchantmentHolder)) {
                                     item.enchant(enchantmentHolder, level);
-                                    possibleSingleDisplayName.set(target.getDisplayName());
-                                    changed.incrementAndGet();
+                                    synchronized (tracker) {
+                                        tracker.track(target.getDisplayName());
+                                    }
                                 } else if (targets.size() == 1) {
                                     throw ERROR_INCOMPATIBLE.create(item.getHoverName().getString());
                                 }
                             } else if (targets.size() == 1) {
-                                throw ERROR_NO_ITEM.create(target.getName().getString());
+                                throw ERROR_NO_ITEM.create(target.getDisplayName().getString());
                             }
                         } catch (final CommandSyntaxException exception) {
                             sendMessage(source, exception);
                             return; // don't send feedback twice
                         }
-                        sendFeedback(source, enchantmentHolder, level, possibleSingleDisplayName, count, changed);
-                    }, ignored -> sendFeedback(source, enchantmentHolder, level, possibleSingleDisplayName, count, changed), 1L);
+                        sendFeedback(source, enchantmentHolder, level, count, tracker);
+                    }, ignored -> sendFeedback(source, enchantmentHolder, level, count, tracker), 1L);
                 } else if (targets.size() == 1) {
-                    throw ERROR_NOT_LIVING_ENTITY.create(entity.getName().getString());
+                    throw ERROR_NOT_LIVING_ENTITY.create(entity.getDisplayName().getString());
                 } else {
-                    sendFeedback(source, enchantmentHolder, level, possibleSingleDisplayName, count, changed);
-                    // Folia end - region threading
+                    sendFeedback(source, enchantmentHolder, level, count, tracker);
                 }
+                // Folia end - region threading
             }
             return targets.size(); // Folia - region threading
         }
@@ -117,29 +128,15 @@ public class EnchantCommand {
 
     // Folia start - region threading
     private static void sendFeedback(
-            final CommandSourceStack source, final Holder<Enchantment> enchantmentHolder, final int level,
-            final java.util.concurrent.atomic.AtomicReference<Component> possibleSingleDisplayName,
-            final java.util.concurrent.atomic.AtomicInteger count,
-            final java.util.concurrent.atomic.AtomicInteger changed
+        final CommandSourceStack source, final Holder<Enchantment> enchantmentHolder, final int level,
+        final java.util.concurrent.atomic.AtomicInteger count,
+        final CommandResponseTracker<Component> tracker
     ) {
         if (count.decrementAndGet() == 0) {
-            final int i = changed.get();
-            if (i == 0) {
-                sendMessage(source, ERROR_NOTHING_HAPPENED.create());
-            } else {
-                if (i == 1) {
-                    source.sendSuccess(
-                            () -> Component.translatable(
-                                    "commands.enchant.success.single", Enchantment.getFullname(enchantmentHolder, level), possibleSingleDisplayName.get()
-                            ),
-                            true
-                    );
-                } else {
-                    source.sendSuccess(
-                            () -> Component.translatable("commands.enchant.success.multiple", Enchantment.getFullname(enchantmentHolder, level), i),
-                            true
-                    );
-                }
+            try {
+                tracker.sendFeedback(source, true, RESPONSE_ENCHANT, enchantmentHolder, level);
+            } catch (CommandSyntaxException exception) {
+                sendMessage(source, exception);
             }
         }
     }

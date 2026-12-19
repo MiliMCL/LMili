@@ -1,6 +1,5 @@
 package net.minecraft.world.level.block;
 
-import com.mojang.serialization.MapCodec;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.particles.ParticleTypes;
@@ -36,17 +35,11 @@ import net.minecraft.world.phys.shapes.VoxelShape;
 import org.jspecify.annotations.Nullable;
 
 public class DriedGhastBlock extends HorizontalDirectionalBlock implements SimpleWaterloggedBlock {
-    public static final MapCodec<DriedGhastBlock> CODEC = simpleCodec(DriedGhastBlock::new);
     public static final int MAX_HYDRATION_LEVEL = 3;
     public static final IntegerProperty HYDRATION_LEVEL = BlockStateProperties.DRIED_GHAST_HYDRATION_LEVELS;
     public static final BooleanProperty WATERLOGGED = BlockStateProperties.WATERLOGGED;
     public static final int HYDRATION_TICK_DELAY = 5000;
     private static final VoxelShape SHAPE = Block.column(10.0, 10.0, 0.0, 10.0);
-
-    @Override
-    public MapCodec<DriedGhastBlock> codec() {
-        return CODEC;
-    }
 
     public DriedGhastBlock(final BlockBehaviour.Properties properties) {
         super(properties);
@@ -191,7 +184,7 @@ public class DriedGhastBlock extends HorizontalDirectionalBlock implements Simpl
     public boolean placeLiquid(final LevelAccessor level, final BlockPos pos, final BlockState state, final FluidState fluidState) {
         if (!state.getValue(BlockStateProperties.WATERLOGGED) && fluidState.is(Fluids.WATER)) {
             if (!level.isClientSide()) {
-                level.setBlock(pos, state.setValue(BlockStateProperties.WATERLOGGED, true), Block.UPDATE_ALL);
+                level.setBlockAndUpdate(pos, state.setValue(BlockStateProperties.WATERLOGGED, true));
                 level.scheduleTick(pos, fluidState.getType(), fluidState.getType().getTickDelay(level));
                 level.playSound(null, pos, SoundEvents.DRIED_GHAST_PLACE_IN_WATER, SoundSource.BLOCKS, 1.0F, 1.0F);
             }

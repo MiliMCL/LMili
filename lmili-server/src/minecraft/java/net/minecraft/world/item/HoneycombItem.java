@@ -15,6 +15,8 @@ import net.minecraft.advancements.triggers.CriteriaTriggers;
 import net.minecraft.core.BlockPos;
 import net.minecraft.data.recipes.RecipeCategory;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.context.UseOnContext;
@@ -26,6 +28,7 @@ import net.minecraft.world.level.block.LevelEvent;
 import net.minecraft.world.level.block.WeatheringCopperCollection;
 import net.minecraft.world.level.block.entity.SignBlockEntity;
 import net.minecraft.world.level.block.entity.SignText;
+import net.minecraft.world.level.block.entity.SignTextSlot;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.ChestType;
 import net.minecraft.world.level.gameevent.GameEvent;
@@ -85,11 +88,13 @@ public class HoneycombItem extends Item implements SignApplicator {
             itemInHand.shrink(1);
             level.setBlock(pos, waxedState, Block.UPDATE_ALL_IMMEDIATE);
             level.gameEvent(GameEvent.BLOCK_CHANGE, pos, GameEvent.Context.of(player, waxedState));
-            level.levelEvent(player, LevelEvent.PARTICLES_AND_SOUND_WAX_ON, pos, 0);
+            level.levelEvent(player, LevelEvent.PARTICLES_WAX_ON, pos, 0);
+            level.playSound(player, pos, SoundEvents.HONEYCOMB_WAX_ON, SoundSource.BLOCKS, 1.0F, 1.0F);
             if (oldState.getBlock() instanceof ChestBlock && oldState.getValue(ChestBlock.TYPE) != ChestType.SINGLE) {
                 BlockPos neighborPos = ChestBlock.getConnectedBlockPos(pos, oldState);
                 level.gameEvent(GameEvent.BLOCK_CHANGE, neighborPos, GameEvent.Context.of(player, level.getBlockState(neighborPos)));
-                level.levelEvent(player, LevelEvent.PARTICLES_AND_SOUND_WAX_ON, neighborPos, 0);
+                level.levelEvent(player, LevelEvent.PARTICLES_WAX_ON, neighborPos, 0);
+                level.playSound(player, pos, SoundEvents.HONEYCOMB_WAX_ON, SoundSource.BLOCKS, 1.0F, 1.0F);
             }
 
             return InteractionResult.SUCCESS;
@@ -101,9 +106,11 @@ public class HoneycombItem extends Item implements SignApplicator {
     }
 
     @Override
-    public boolean tryApplyToSign(final Level level, final SignBlockEntity sign, final boolean isFrontText, final ItemStack item, final Player player) {
+    public boolean tryApplyToSign(final Level level, final SignBlockEntity sign, final SignTextSlot slot, final ItemStack item, final Player player) {
         if (sign.setWaxed(true)) {
-            level.levelEvent(null, LevelEvent.PARTICLES_AND_SOUND_WAX_ON, sign.getBlockPos(), 0);
+            BlockPos blockPos = sign.getBlockPos();
+            level.levelEvent(null, LevelEvent.PARTICLES_WAX_ON, blockPos, 0);
+            level.playSound(null, blockPos, SoundEvents.HONEYCOMB_WAX_ON, SoundSource.BLOCKS, 1.0F, 1.0F);
             return true;
         } else {
             return false;

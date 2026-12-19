@@ -22,6 +22,7 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.HashedStack;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.Mth;
+import net.minecraft.util.Prediction;
 import net.minecraft.world.Container;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.SlotAccess;
@@ -39,6 +40,8 @@ import org.slf4j.Logger;
 public abstract class AbstractContainerMenu {
     private static final Logger LOGGER = LogUtils.getLogger();
     public static final int SLOT_CLICKED_OUTSIDE = -999;
+    public static final int CONTAINER_CLICK_PRIMARY = 0;
+    public static final int CONTAINER_CLICK_SECONDARY = 1;
     public static final int QUICKCRAFT_TYPE_CHARITABLE = 0;
     public static final int QUICKCRAFT_TYPE_GREEDY = 1;
     public static final int QUICKCRAFT_TYPE_CLONE = 2;
@@ -459,7 +462,7 @@ public abstract class AbstractContainerMenu {
 
                     // CraftBukkit start - InventoryDragEvent
                     org.bukkit.inventory.InventoryView view = this.getBukkitView();
-                    org.bukkit.inventory.ItemStack newCarried = org.bukkit.craftbukkit.inventory.CraftItemStack.asCraftMirror(source);
+                    org.bukkit.inventory.ItemStack newCarried = org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitMirror(source);
                     newCarried.setAmount(remaining);
                     java.util.Map<Integer, org.bukkit.inventory.ItemStack> eventMap = new java.util.HashMap<>();
                     for (it.unimi.dsi.fastutil.ints.Int2ObjectMap.Entry<net.minecraft.world.item.ItemStack> entry : draggedSlots.int2ObjectEntrySet()) {
@@ -496,18 +499,18 @@ public abstract class AbstractContainerMenu {
             }
         } else if (this.quickcraftStatus != 0) {
             this.resetQuickCraft();
-        } else if ((containerInput == ContainerInput.PICKUP || containerInput == ContainerInput.QUICK_MOVE) && (buttonNum == 0 || buttonNum == 1)) {
-            ClickAction clickAction = buttonNum == 0 ? ClickAction.PRIMARY : ClickAction.SECONDARY;
+        } else if ((containerInput == ContainerInput.PICKUP || containerInput == ContainerInput.QUICK_MOVE) && isContainerClickButton(buttonNum)) {
+            ClickAction clickAction = getClickAction(buttonNum);
             if (slotIndex == SLOT_CLICKED_OUTSIDE) {
                 if (!this.getCarried().isEmpty()) {
                     if (clickAction == ClickAction.PRIMARY) {
                         // CraftBukkit start
                         ItemStack carried = this.getCarried();
                         this.setCarried(ItemStack.EMPTY);
-                        player.drop(carried, true);
+                        player.drop(carried, true, Prediction.PREDICTED);
                         // CraftBukkit end
                     } else {
-                        player.drop(this.getCarried().split(1), true);
+                        player.drop(this.getCarried().split(1), true, Prediction.PREDICTED);
                     }
                 }
             } else if (containerInput == ContainerInput.QUICK_MOVE) {
@@ -606,7 +609,7 @@ public abstract class AbstractContainerMenu {
                         target.setByPlayer(source.split(maxStackSize));
                         target.onTake(player, targetItemStack);
                         if (!inventory.add(targetItemStack)) {
-                            player.drop(targetItemStack, true);
+                            player.drop(targetItemStack, true, Prediction.PREDICTED);
                         }
                     } else {
                         inventory.setItem(buttonNum, targetItemStack);
@@ -628,7 +631,7 @@ public abstract class AbstractContainerMenu {
             }
 
             ItemStack itemStack = slot.safeTake(amount, Integer.MAX_VALUE, player);
-            player.drop(itemStack, true);
+            player.drop(itemStack, true, Prediction.PREDICTED);
             player.handleCreativeModeItemDrop(itemStack);
             if (buttonNum == 1) {
                 while (!itemStack.isEmpty() && ItemStack.isSameItem(slot.getItem(), itemStack)) {
@@ -638,7 +641,7 @@ public abstract class AbstractContainerMenu {
 
                     itemStack = slot.safeTake(amount, Integer.MAX_VALUE, player);
                     // CraftBukkit start - SPIGOT-8010: break loop
-                    if (player.drop(itemStack, true) == null) {
+                    if (player.drop(itemStack, true, Prediction.PREDICTED) == null) {
                         break;
                     }
                     // CraftBukkit end - SPIGOT-8010: break loop
@@ -669,6 +672,18 @@ public abstract class AbstractContainerMenu {
                 }
             }
         }
+    }
+
+    private static boolean isContainerClickButton(final int buttonNum) {
+        return buttonNum == 0 || buttonNum == 1;
+    }
+
+    private static ClickAction getClickAction(final int buttonNum) {
+        return switch (buttonNum) {
+            case 0 -> ClickAction.PRIMARY;
+            case 1 -> ClickAction.SECONDARY;
+            default -> throw new IllegalArgumentException("Not a container click button: " + buttonNum);
+        };
     }
 
     private boolean tryItemClickBehaviourOverride(
@@ -710,12 +725,13 @@ public abstract class AbstractContainerMenu {
     }
 
     private static void dropOrPlaceInInventory(final Player player, final ItemStack carried) {
-        boolean playerRemovedNotChangingDimension = (player.getHealth() <= 0.0f) || (player.isRemoved() && player.getRemovalReason() != Entity.RemovalReason.CHANGED_DIMENSION); // Folia - region threading
-        boolean serverPlayerHasDisconnected = player instanceof ServerPlayer serverPlayer && serverPlayer.hasDisconnected();
-        if (playerRemovedNotChangingDimension || serverPlayerHasDisconnected) {
-            player.drop(carried, false);
-        } else if (player instanceof ServerPlayer) {
-            player.getInventory().placeItemBackInInventory(carried);
+        if (player instanceof ServerPlayer serverPlayer) {
+            boolean playerRemovedNotChangingDimension = (serverPlayer.getHealth() <= 0.0f) || (serverPlayer.isRemoved() && serverPlayer.getRemovalReason() != Entity.RemovalReason.CHANGED_DIMENSION); // Folia - region threading
+            if (!playerRemovedNotChangingDimension && !serverPlayer.hasDisconnected()) {
+                serverPlayer.getInventory().placeItemBackInInventory(carried, Prediction.SERVER_ONLY);
+            } else {
+                serverPlayer.drop(carried, false, Prediction.SERVER_ONLY);
+            }
         }
     }
 

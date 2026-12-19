@@ -1,16 +1,16 @@
 package fun.bm.mili.lmili.enums;
 
 import fun.bm.mili.config.modules.function.RegionFormatConfig;
+import fun.bm.mili.lmili.data.McaRegionFile;
 import fun.bm.mili.lmili.data.OptimizedLinearRegionFile;
 import fun.bm.mili.lmili.utils.IRegionCreateFunction;
-import net.minecraft.world.level.chunk.storage.RegionFile;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.Locale;
 import java.util.Map;
 
 public enum EnumRegionFormat {
-    MCA("mca", "mca", (info) -> new RegionFile(info.info(), info.filePath(), info.folder(), info.sync())),
+    MCA("mca", "mca", (info) -> new McaRegionFile(info.info(), info.filePath(), info.folder(), info.sync())),
     O_LINEAR("o_linear", "o_linear", (info) -> new OptimizedLinearRegionFile(info.filePath(), RegionFormatConfig.linearCompressionLevel, RegionFormatConfig.olinearFlusher));
 
     // Mili - compatibility: map legacy region-format names to the surviving formats so existing

@@ -7,7 +7,7 @@ import net.minecraft.core.registries.BuiltInRegistries;
 
 public enum RegistryLayer {
     STATIC,
-    WORLDGEN,
+    WORLD,
     DIMENSIONS,
     RELOADABLE;
 

@@ -46,353 +46,377 @@ public class RegionFile implements AutoCloseable, ca.spottedleaf.moonrise.patche
     @VisibleForTesting
     protected final RegionBitmap usedSectors = new RegionBitmap();
 
-    // Paper start - Attempt to recalculate regionfile header if it is corrupt
-    private static long roundToSectors(long bytes) {
-        long sectors = bytes >>> 12; // 4096 = 2^12
-        long remainingBytes = bytes & 4095;
-        long sign = -remainingBytes; // sign is 1 if nonzero
-        return sectors + (sign >>> 63);
+    // Paper start - rewrite chunk system
+    // the header can only store sector counts up to this value, larger chunks must be stored externally
+    private static final int MAX_INTERNAL_SECTORS = 255;
+
+    private static final net.minecraft.nbt.CompoundTag EXTERNAL_STUB_COMPOUND = new net.minecraft.nbt.CompoundTag();
+
+    private final java.util.concurrent.atomic.AtomicInteger recalculateCount = new java.util.concurrent.atomic.AtomicInteger();
+
+    private static long roundToSectors(final long bytes) {
+        return (bytes + 4095L) >>> 12;
     }
 
-    private static final net.minecraft.nbt.CompoundTag OVERSIZED_COMPOUND = new net.minecraft.nbt.CompoundTag();
+    private boolean canRecalcHeader() {
+        // only chunk data has an embedded position and timestamp we can use to locate data
+        return ca.spottedleaf.moonrise.patches.chunk_system.storage.RegionFileRecovery.isChunkStorage(this.info) && ca.spottedleaf.moonrise.patches.chunk_system.storage.RegionFileRecovery.getRegionFileCoordinates(this.path) != null;
+    }
 
-    private net.minecraft.nbt.@Nullable CompoundTag attemptRead(long sector, int chunkDataLength, long fileLength) throws IOException {
-        try {
-            if (chunkDataLength < 0) {
-                return null;
+    private int readFully(final ByteBuffer buffer, long position) throws IOException {
+        int total = 0;
+        while (buffer.hasRemaining()) {
+            final int read = this.file.read(buffer, position);
+            if (read < 0) {
+                break;
             }
-
-            long offset = sector * 4096L + 4L; // offset for chunk data
-
-            if ((offset + chunkDataLength) > fileLength) {
-                return null;
-            }
-
-            ByteBuffer chunkData = ByteBuffer.allocate(chunkDataLength);
-            if (chunkDataLength != this.file.read(chunkData, offset)) {
-                return null;
-            }
-
-            ((java.nio.Buffer)chunkData).flip();
-
-            byte compressionType = chunkData.get();
-            if (compressionType < 0) { // compressionType & 128 != 0
-                // oversized chunk
-                return OVERSIZED_COMPOUND;
-            }
-
-            RegionFileVersion compression = RegionFileVersion.fromId(compressionType);
-            if (compression == null) {
-                return null;
-            }
-
-            InputStream input = compression.wrap(new ByteArrayInputStream(chunkData.array(), chunkData.position(), chunkDataLength - chunkData.position()));
-
-            return net.minecraft.nbt.NbtIo.read(new DataInputStream(input));
-        } catch (Exception ex) {
-            return null;
+            total += read;
+            position += read;
         }
+        return total;
     }
 
-    private int getLength(long sector) throws IOException {
-        ByteBuffer length = ByteBuffer.allocate(4);
-        if (4 != this.file.read(length, sector * 4096L)) {
+    private int readLength(final long sector) throws IOException {
+        final ByteBuffer length = ByteBuffer.allocate(4);
+        if (4 != this.readFully(length, sector * 4096L)) {
             return -1;
         }
 
         return length.getInt(0);
     }
 
-    private void backupRegionFile() {
-        Path backup = this.path.getParent().resolve(this.path.getFileName() + "." + new java.util.Random().nextLong() + ".backup");
-        this.backupRegionFile(backup);
-    }
-
-    private void backupRegionFile(Path to) {
+    // returns null if the data is not valid, or EXTERNAL_STUB_COMPOUND if the data is a stub for an external chunk
+    private net.minecraft.nbt.@Nullable CompoundTag attemptRead(final long sector, final int chunkDataLength, final long fileLength) {
         try {
-            this.file.force(true);
-            LOGGER.warn("Backing up regionfile \"{}\" to {}", this.path.toAbsolutePath(), to.toAbsolutePath());
-            Files.copy(this.path, to, java.nio.file.StandardCopyOption.COPY_ATTRIBUTES);
-            LOGGER.warn("Backed up the regionfile to {}", to.toAbsolutePath());
-        } catch (IOException ex) {
-            LOGGER.error("Failed to backup to {}", to.toAbsolutePath(), ex);
+            if (chunkDataLength <= 0) {
+                return null;
+            }
+
+            final long offset = sector * 4096L + 4L; // skip length field
+
+            if ((offset + chunkDataLength) > fileLength) {
+                return null;
+            }
+
+            final ByteBuffer chunkData = ByteBuffer.allocate(chunkDataLength);
+            if (chunkDataLength != this.readFully(chunkData, offset)) {
+                return null;
+            }
+
+            chunkData.flip();
+
+            final byte compressionType = chunkData.get();
+            if (isExternalStreamChunk(compressionType)) {
+                return EXTERNAL_STUB_COMPOUND;
+            }
+
+            final RegionFileVersion compression = RegionFileVersion.fromId(compressionType);
+            if (compression == null) {
+                return null;
+            }
+
+            try (final DataInputStream input = new DataInputStream(compression.wrap(createStream(chunkData, chunkData.remaining())))) {
+                return ca.spottedleaf.moonrise.patches.nbt_rw.FastNBTParser.nbtIoRead(input);
+            }
+        } catch (final Exception ex) {
+            return null;
         }
     }
 
-    private static boolean inSameRegionfile(ChunkPos first, ChunkPos second) {
-        return (first.x() & ~31) == (second.x() & ~31) && (first.z() & ~31) == (second.z() & ~31);
+    // moves internal chunk data which is too large to be referenced by the header to its external file,
+    // returns the compression type of the data or null if the move failed
+    private @Nullable RegionFileVersion moveToExternalFile(final ChunkPos pos, final int sectorOffset, final int rawLength) {
+        final Path externalFile = this.getExternalChunkPath(pos);
+        try {
+            // skip length field
+            final ByteBuffer chunkData = ByteBuffer.allocate(rawLength - 4);
+            if (chunkData.remaining() != this.readFully(chunkData, sectorOffset * 4096L + 4L)) {
+                throw new IOException("Unexpected end of file");
+            }
+            chunkData.flip();
+
+            final RegionFileVersion compression = RegionFileVersion.fromId(chunkData.get());
+
+            final Path tmp = Files.createTempFile(this.externalFileDir, "tmp", null);
+            try {
+                try (final FileChannel out = FileChannel.open(tmp, StandardOpenOption.WRITE)) {
+                    while (chunkData.hasRemaining()) {
+                        out.write(chunkData);
+                    }
+                    out.force(true);
+                }
+                Files.move(tmp, externalFile, StandardCopyOption.REPLACE_EXISTING);
+            } finally {
+                Files.deleteIfExists(tmp);
+            }
+
+            return compression;
+        } catch (final IOException ex) {
+            LOGGER.error("Failed to move oversized chunk data for local chunk ({},{}) in regionfile {} to external file {}", pos.x() & 31, pos.z() & 31, this.path.toAbsolutePath(), externalFile.toAbsolutePath(), ex);
+            return null;
+        }
     }
 
-    // note: only call for CHUNK regionfiles
-    private final java.util.concurrent.atomic.AtomicInteger recalculateCount = new java.util.concurrent.atomic.AtomicInteger();
+    private synchronized void backupRegionFile() {
+        final Path backup = this.path.resolveSibling(this.path.getFileName() + "." + Long.toUnsignedString(java.util.concurrent.ThreadLocalRandom.current().nextLong()) + ".backup");
+        try {
+            this.file.force(true);
+            LOGGER.warn("Backing up regionfile \"{}\" to {}", this.path.toAbsolutePath(), backup.toAbsolutePath());
+            Files.copy(this.path, backup, StandardCopyOption.COPY_ATTRIBUTES);
+            LOGGER.warn("Backed up the regionfile to {}", backup.toAbsolutePath());
+        } catch (final IOException ex) {
+            LOGGER.error("Failed to backup to {}", backup.toAbsolutePath(), ex);
+        }
+    }
 
-    public int getRecalculateCount() {
+    private void setUsedSectors(final java.util.BitSet allocated) {
+        this.usedSectors.free(0, Integer.MAX_VALUE);
+        for (int start = allocated.nextSetBit(0); start >= 0;) {
+            final int end = allocated.nextClearBit(start);
+            this.usedSectors.force(start, end - start);
+            start = allocated.nextSetBit(end);
+        }
+    }
+
+    @Override
+    public final int moonrise$getRecalculateCount() {
         return this.recalculateCount.get();
     }
 
-    public boolean recalculateHeader() throws IOException { // Lmili - Configurable region file format
-        if (!this.canRecalcHeader) {
+    @Override
+    public final @Nullable Boolean moonrise$tryRecalcHeader(final int expectedRecalcCount) throws IOException {
+        if (!this.canRecalcHeader()) {
+            return Boolean.FALSE;
+        }
+
+        synchronized (this) {
+            if (this.recalculateCount.get() != expectedRecalcCount) {
+                return null;
+            }
+
+            return Boolean.valueOf(this.moonrise$recalculateHeader());
+        }
+    }
+
+    // Lmili start - Configurable region file format
+    @Override
+    public boolean recalculateHeader() throws IOException {
+        return this.moonrise$recalculateHeader();
+    }
+    // Lmili end - Configurable region file format
+
+    /*
+     * Instead of trying to relocate the chunk, which seems to never
+     * be the correct choice, so we end up duplicating or swapping chunks,
+     * we instead drop the current regionfile header and recalculate -
+     * hoping that at least then we don't swap chunks, and maybe recover
+     * them all.
+     */
+    @Override
+    public final boolean moonrise$recalculateHeader() throws IOException {
+        if (!this.canRecalcHeader()) {
             return false;
         }
-        ChunkPos ourLowerLeftPosition = RegionFileStorage.getRegionFileCoordinates(this.path);
-        if (ourLowerLeftPosition == null) {
-            LOGGER.error("Unable to get chunk location of regionfile {}, cannot recover header", this.path.toAbsolutePath());
-            return false;
-        }
+
+        final ChunkPos regionPos = ca.spottedleaf.moonrise.patches.chunk_system.storage.RegionFileRecovery.getRegionFileCoordinates(this.path);
+
         synchronized (this) {
             this.recalculateCount.getAndIncrement();
 
             LOGGER.warn("Corrupt regionfile header detected! Attempting to re-calculate header offsets for regionfile {}", this.path.toAbsolutePath(), new Throwable());
 
             // try to backup file so maybe it could be sent to us for further investigation
-
             this.backupRegionFile();
-            net.minecraft.nbt.CompoundTag[] compounds = new net.minecraft.nbt.CompoundTag[32 * 32]; // only in the regionfile (i.e exclude mojang/aikar oversized data)
-            int[] rawLengths = new int[32 * 32]; // length of chunk data including 4 byte length field, bytes
-            int[] sectorOffsets = new int[32 * 32]; // in sectors
-            boolean[] hasAikarOversized = new boolean[32 * 32];
 
-            long fileLength = this.file.size();
-            long totalSectors = roundToSectors(fileLength);
+            final boolean[] hasInternal = new boolean[32 * 32];
+            final long[] saveTimes = new long[32 * 32];
+            final int[] rawLengths = new int[32 * 32]; // length of chunk data including 4 byte length field, bytes
+            final int[] sectorOffsets = new int[32 * 32]; // in sectors
+
+            final long fileLength = this.file.size();
+            final long totalSectors = roundToSectors(fileLength);
 
             // search the regionfile from start to finish for the most up-to-date chunk data
-
             for (long i = 2, maxSector = Math.min((long)(Integer.MAX_VALUE >>> 8), totalSectors); i < maxSector; ++i) { // first two sectors are header, skip
-                int chunkDataLength = this.getLength(i);
-                net.minecraft.nbt.CompoundTag compound = this.attemptRead(i, chunkDataLength, fileLength);
-                if (compound == null || compound == OVERSIZED_COMPOUND) {
+                final int chunkDataLength = this.readLength(i);
+                final net.minecraft.nbt.CompoundTag compound = this.attemptRead(i, chunkDataLength, fileLength);
+                if (compound == null || compound == EXTERNAL_STUB_COMPOUND) {
                     continue;
                 }
 
-                ChunkPos chunkPos = SerializableChunkData.getChunkCoordinate(compound);
-                if (!inSameRegionfile(ourLowerLeftPosition, chunkPos)) {
+                // the data is valid, so skip over it for the next iteration
+                final int rawLength = chunkDataLength + 4;
+                final long sector = i;
+                i += roundToSectors(rawLength) - 1L;
+
+                final ChunkPos chunkPos = ca.spottedleaf.moonrise.patches.chunk_system.storage.RegionFileRecovery.getChunkCoordinate(compound);
+                if (!ca.spottedleaf.moonrise.patches.chunk_system.storage.RegionFileRecovery.inSameRegionFile(regionPos, chunkPos)) {
                     LOGGER.error("Ignoring absolute chunk {} in regionfile as it is not contained in the bounds of the regionfile '{}'. It should be in regionfile ({},{})", chunkPos, this.path.toAbsolutePath(), chunkPos.x() >> 5, chunkPos.z() >> 5);
                     continue;
                 }
-                int location = (chunkPos.x() & 31) | ((chunkPos.z() & 31) << 5);
 
-                net.minecraft.nbt.CompoundTag otherCompound = compounds[location];
+                final int location = (chunkPos.x() & 31) | ((chunkPos.z() & 31) << 5);
+                final long saveTime = ca.spottedleaf.moonrise.patches.chunk_system.storage.RegionFileRecovery.getLastWorldSaveTime(compound);
 
-                if (otherCompound != null && SerializableChunkData.getLastWorldSaveTime(otherCompound) > SerializableChunkData.getLastWorldSaveTime(compound)) {
-                    continue; // don't overwrite newer data.
+                if (hasInternal[location] && saveTimes[location] > saveTime) {
+                    continue; // don't overwrite newer data
                 }
 
-                // aikar oversized?
-                Path aikarOversizedFile = this.getOversizedFile(chunkPos.x(), chunkPos.z());
-                boolean isAikarOversized = false;
-                if (Files.exists(aikarOversizedFile)) {
-                    try {
-                        net.minecraft.nbt.CompoundTag aikarOversizedCompound = this.getOversizedData(chunkPos.x(), chunkPos.z());
-                        if (SerializableChunkData.getLastWorldSaveTime(compound) == SerializableChunkData.getLastWorldSaveTime(aikarOversizedCompound)) {
-                            // best we got for an id. hope it's good enough
-                            isAikarOversized = true;
-                        }
-                    } catch (Exception ex) {
-                        LOGGER.error("Failed to read aikar oversized data for absolute chunk ({},{}) in regionfile {}, oversized data for this chunk will be lost", chunkPos.x(), chunkPos.z(), this.path.toAbsolutePath(), ex);
-                        // fall through, if we can't read aikar oversized we can't risk corrupting chunk data
-                    }
-                }
-
-                hasAikarOversized[location] = isAikarOversized;
-                compounds[location] = compound;
-                rawLengths[location] = chunkDataLength + 4;
-                sectorOffsets[location] = (int)i;
-
-                int chunkSectorLength = (int)roundToSectors(rawLengths[location]);
-                i += chunkSectorLength;
-                --i; // gets incremented next iteration
+                hasInternal[location] = true;
+                saveTimes[location] = saveTime;
+                rawLengths[location] = rawLength;
+                sectorOffsets[location] = (int)sector;
             }
 
-            // forge style oversized data is already handled by the local search, and aikar data we just hope
-            // we get it right as aikar data has no identifiers we could use to try and find its corresponding
-            // local data compound
+            // now search external chunk data, which is newer if its save time is greater than the internal data
+            final boolean[] useExternal = new boolean[32 * 32];
+            final RegionFileVersion[] externalCompressionTypes = new RegionFileVersion[32 * 32];
 
-            java.nio.file.Path containingFolder = this.externalFileDir;
-            Path[] regionFiles = Files.list(containingFolder).toArray(Path[]::new);
-            boolean[] oversized = new boolean[32 * 32];
-            RegionFileVersion[] oversizedCompressionTypes = new RegionFileVersion[32 * 32];
+            // only check the external files that could belong to this regionfile, so that the work is bounded
+            // regardless of how many files are in the directory
+            for (int location = 0; location < 32 * 32; ++location) {
+                final ChunkPos externalPos = new ChunkPos(regionPos.x() | (location & 31), regionPos.z() | (location >>> 5));
+                final Path externalFile = this.getExternalChunkPath(externalPos);
+                if (!Files.isRegularFile(externalFile)) {
+                    continue;
+                }
 
-            if (regionFiles != null) {
-                int lowerXBound = ourLowerLeftPosition.x(); // inclusive
-                int lowerZBound = ourLowerLeftPosition.z(); // inclusive
-                int upperXBound = lowerXBound + 32 - 1; // inclusive
-                int upperZBound = lowerZBound + 32 - 1; // inclusive
+                final byte[] chunkData;
+                try {
+                    chunkData = Files.readAllBytes(externalFile);
+                } catch (final Exception ex) {
+                    LOGGER.error("Failed to read external chunk data in file {}, data will be lost", externalFile.toAbsolutePath(), ex);
+                    continue;
+                }
 
-                // read mojang oversized data
-                for (Path regionFile : regionFiles) {
-                    ChunkPos oversizedCoords = getOversizedChunkPair(regionFile);
-                    if (oversizedCoords == null) {
+                // the compression type is stored in the regionfile, so we need to try all of them
+                net.minecraft.nbt.CompoundTag compound = null;
+                RegionFileVersion compression = null;
+                for (final RegionFileVersion compressionType : RegionFileVersion.VERSIONS.values()) {
+                    final net.minecraft.nbt.CompoundTag read;
+                    try (final DataInputStream input = new DataInputStream(compressionType.wrap(new ByteArrayInputStream(chunkData)))) {
+                        read = ca.spottedleaf.moonrise.patches.nbt_rw.FastNBTParser.nbtIoRead(input);
+                    } catch (final Exception ex) {
                         continue;
                     }
+                    compound = read;
+                    compression = compressionType;
+                    break;
+                }
 
-                    if ((oversizedCoords.x() < lowerXBound || oversizedCoords.x() > upperXBound) || (oversizedCoords.z() < lowerZBound || oversizedCoords.z() > upperZBound)) {
-                        continue; // not in our regionfile
-                    }
+                if (compound == null) {
+                    LOGGER.error("Failed to read external chunk data in file {}, it's corrupt. Its data will be lost", externalFile.toAbsolutePath());
+                    continue;
+                }
 
-                    // ensure oversized data is valid & is newer than data in the regionfile
+                final ChunkPos storedPos = ca.spottedleaf.moonrise.patches.chunk_system.storage.RegionFileRecovery.getChunkCoordinate(compound);
+                if (!storedPos.equals(externalPos)) {
+                    LOGGER.error("Can't use external chunk stored in {}, got absolute chunkpos: {}, expected {}", externalFile.toAbsolutePath(), storedPos, externalPos);
+                    continue;
+                }
 
-                    int location = (oversizedCoords.x() & 31) | ((oversizedCoords.z() & 31) << 5);
-
-                    byte[] chunkData;
-                    try {
-                        chunkData = Files.readAllBytes(regionFile);
-                    } catch (Exception ex) {
-                        LOGGER.error("Failed to read oversized chunk data in file {}, data will be lost", regionFile.toAbsolutePath(), ex);
-                        continue;
-                    }
-
-                    net.minecraft.nbt.CompoundTag compound = null;
-
-                    // We do not know the compression type, as it's stored in the regionfile. So we need to try all of them
-                    RegionFileVersion compression = null;
-                    for (RegionFileVersion compressionType : RegionFileVersion.VERSIONS.values()) {
-                        try {
-                            DataInputStream in = new DataInputStream(compressionType.wrap(new ByteArrayInputStream(chunkData))); // typical java
-                            compound = net.minecraft.nbt.NbtIo.read((java.io.DataInput)in);
-                            compression = compressionType;
-                            break; // reaches here iff readNBT does not throw
-                        } catch (Exception ex) {
-                            continue;
-                        }
-                    }
-
-                    if (compound == null) {
-                        LOGGER.error("Failed to read oversized chunk data in file {}, it's corrupt. Its data will be lost", regionFile.toAbsolutePath());
-                        continue;
-                    }
-
-                    if (!SerializableChunkData.getChunkCoordinate(compound).equals(oversizedCoords)) {
-                        LOGGER.error("Can't use oversized chunk stored in {}, got absolute chunkpos: {}, expected {}", regionFile.toAbsolutePath(), net.minecraft.world.level.chunk.storage.SerializableChunkData.getChunkCoordinate(compound), oversizedCoords);
-                        continue;
-                    }
-
-                    if (compounds[location] == null || SerializableChunkData.getLastWorldSaveTime(compound) > SerializableChunkData.getLastWorldSaveTime(compounds[location])) {
-                        oversized[location] = true;
-                        oversizedCompressionTypes[location] = compression;
-                    }
+                if (!hasInternal[location] || ca.spottedleaf.moonrise.patches.chunk_system.storage.RegionFileRecovery.getLastWorldSaveTime(compound) > saveTimes[location]) {
+                    useExternal[location] = true;
+                    externalCompressionTypes[location] = compression;
                 }
             }
 
             // now we need to calculate a new offset header
 
-            int[] calculatedOffsets = new int[32 * 32];
-            RegionBitmap newSectorAllocations = new RegionBitmap();
-            newSectorAllocations.force(0, 2); // make space for header
+            final int[] calculatedOffsets = new int[32 * 32];
+            final java.util.BitSet newSectorAllocations = new java.util.BitSet();
+            newSectorAllocations.set(0, 2); // make space for header
 
-            // allocate sectors for normal chunks
+            // allocate sectors for internal chunks
+            for (int location = 0; location < 32 * 32; ++location) {
+                if (useExternal[location] || !hasInternal[location]) {
+                    continue;
+                }
 
-            for (int chunkX = 0; chunkX < 32; ++chunkX) {
-                for (int chunkZ = 0; chunkZ < 32; ++chunkZ) {
-                    int location = chunkX | (chunkZ << 5);
+                final int sectorOffset = sectorOffsets[location];
+                final int sectorLength = (int)roundToSectors(rawLengths[location]);
 
-                    if (oversized[location]) {
-                        continue;
-                    }
+                if (sectorLength > MAX_INTERNAL_SECTORS) {
+                    // cannot be referenced by the header, so store it externally like Vanilla would
+                    final ChunkPos pos = new ChunkPos(regionPos.x() | (location & 31), regionPos.z() | (location >>> 5));
+                    final RegionFileVersion compression = this.moveToExternalFile(pos, sectorOffset, rawLengths[location]);
+                    if (compression != null) {
+                        LOGGER.warn("Moved oversized data for local chunk ({},{}) in regionfile {} to external file", location & 31, location >>> 5, this.path.toAbsolutePath());
+                        useExternal[location] = true;
+                        externalCompressionTypes[location] = compression;
+                    } // else: chunk will be regenerated
+                    continue;
+                }
 
-                    int rawLength = rawLengths[location]; // bytes
-                    int sectorOffset = sectorOffsets[location]; // sectors
-                    int sectorLength = (int)roundToSectors(rawLength);
-
-                    if (newSectorAllocations.tryAllocate(sectorOffset, sectorLength)) {
-                        calculatedOffsets[location] = sectorOffset << 8 | (sectorLength > 255 ? 255 : sectorLength); // support forge style oversized
-                    } else {
-                        LOGGER.error("Failed to allocate space for local chunk (overlapping data??) at ({},{}) in regionfile {}, chunk will be regenerated", chunkX, chunkZ, this.path.toAbsolutePath());
-                    }
+                if (ca.spottedleaf.moonrise.patches.chunk_system.storage.RegionFileRecovery.tryAllocate(newSectorAllocations, sectorOffset, sectorLength)) {
+                    calculatedOffsets[location] = this.packSectorOffset(sectorOffset, sectorLength);
+                } else {
+                    LOGGER.error("Failed to allocate space for local chunk (overlapping data??) at ({},{}) in regionfile {}, chunk will be regenerated", location & 31, location >>> 5, this.path.toAbsolutePath());
                 }
             }
 
-            // allocate sectors for oversized chunks
-
-            for (int chunkX = 0; chunkX < 32; ++chunkX) {
-                for (int chunkZ = 0; chunkZ < 32; ++chunkZ) {
-                    int location = chunkX | (chunkZ << 5);
-
-                    if (!oversized[location]) {
-                        continue;
-                    }
-
-                    int sectorOffset = newSectorAllocations.allocate(1);
-                    int sectorLength = 1;
-
-                    try {
-                        this.file.write(this.createExternalStub(oversizedCompressionTypes[location]), sectorOffset * 4096);
-                        // only allocate in the new offsets if the write succeeds
-                        calculatedOffsets[location] = sectorOffset << 8 | (sectorLength > 255 ? 255 : sectorLength); // support forge style oversized
-                    } catch (IOException ex) {
-                        newSectorAllocations.free(sectorOffset, sectorLength);
-                        LOGGER.error("Failed to write new oversized chunk data holder, local chunk at ({},{}) in regionfile {} will be regenerated", chunkX, chunkZ, this.path.toAbsolutePath());
-                    }
+            // allocate sectors for external chunk stubs
+            for (int location = 0; location < 32 * 32; ++location) {
+                if (!useExternal[location]) {
+                    continue;
                 }
-            }
 
-            // rewrite aikar oversized data
+                final int sectorOffset = ca.spottedleaf.moonrise.patches.chunk_system.storage.RegionFileRecovery.allocate(newSectorAllocations, 1);
 
-            this.oversizedCount = 0;
-            for (int chunkX = 0; chunkX < 32; ++chunkX) {
-                for (int chunkZ = 0; chunkZ < 32; ++chunkZ) {
-                    int location = chunkX | (chunkZ << 5);
-                    int isAikarOversized = hasAikarOversized[location] ? 1 : 0;
+                final ByteBuffer stub = ByteBuffer.allocate(5);
+                stub.putInt(1);
+                stub.put((byte)(externalCompressionTypes[location].getId() | EXTERNAL_STREAM_FLAG));
+                stub.flip();
 
-                    this.oversizedCount += isAikarOversized;
-                    this.oversized[location] = (byte)isAikarOversized;
-                }
-            }
-
-            if (this.oversizedCount > 0) {
                 try {
-                    this.writeOversizedMeta();
-                } catch (Exception ex) {
-                    LOGGER.error("Failed to write aikar oversized chunk meta, all aikar style oversized chunk data will be lost for regionfile {}", this.path.toAbsolutePath(), ex);
-                    Files.deleteIfExists(this.getOversizedMetaFile());
+                    this.file.write(stub, sectorOffset * 4096L);
+                    // only allocate in the new offsets if the write succeeds
+                    calculatedOffsets[location] = this.packSectorOffset(sectorOffset, 1);
+                } catch (final IOException ex) {
+                    newSectorAllocations.clear(sectorOffset);
+                    LOGGER.error("Failed to write new external chunk stub, local chunk at ({},{}) in regionfile {} will be regenerated", location & 31, location >>> 5, this.path.toAbsolutePath(), ex);
                 }
-            } else {
-                Files.deleteIfExists(this.getOversizedMetaFile());
             }
 
-            this.usedSectors.copyFrom(newSectorAllocations);
+            this.setUsedSectors(newSectorAllocations);
 
-            // before we overwrite the old sectors, print a summary of the chunks that got changed.
+            // print a summary of the chunks that got changed
 
             LOGGER.info("Starting summary of changes for regionfile {}", this.path.toAbsolutePath());
 
-            for (int chunkX = 0; chunkX < 32; ++chunkX) {
-                for (int chunkZ = 0; chunkZ < 32; ++chunkZ) {
-                    int location = chunkX | (chunkZ << 5);
+            for (int location = 0; location < 32 * 32; ++location) {
+                final int oldOffset = this.offsets.get(location);
+                final int newOffset = calculatedOffsets[location];
 
-                    int oldOffset = this.offsets.get(location);
-                    int newOffset = calculatedOffsets[location];
+                if (oldOffset == newOffset) {
+                    continue;
+                }
 
-                    if (oldOffset == newOffset) {
-                        continue;
-                    }
+                this.offsets.put(location, newOffset); // overwrite incorrect offset
 
-                    this.offsets.put(location, newOffset); // overwrite incorrect offset
-
-                    if (oldOffset == 0) {
-                        // found lost data
-                        LOGGER.info("Found missing data for local chunk ({},{}) in regionfile {}", chunkX, chunkZ, this.path.toAbsolutePath());
-                    } else if (newOffset == 0) {
-                        LOGGER.warn("Data for local chunk ({},{}) could not be recovered in regionfile {}, it will be regenerated", chunkX, chunkZ, this.path.toAbsolutePath());
-                    } else {
-                        LOGGER.info("Local chunk ({},{}) changed to point to newer data or correct chunk in regionfile {}", chunkX, chunkZ, this.path.toAbsolutePath());
-                    }
+                if (oldOffset == 0) {
+                    LOGGER.info("Found missing data for local chunk ({},{}) in regionfile {}", location & 31, location >>> 5, this.path.toAbsolutePath());
+                } else if (newOffset == 0) {
+                    LOGGER.warn("Data for local chunk ({},{}) could not be recovered in regionfile {}, it will be regenerated", location & 31, location >>> 5, this.path.toAbsolutePath());
+                } else {
+                    LOGGER.info("Local chunk ({},{}) changed to point to newer data or correct chunk in regionfile {}", location & 31, location >>> 5, this.path.toAbsolutePath());
                 }
             }
 
             LOGGER.info("End of change summary for regionfile {}", this.path.toAbsolutePath());
 
-            // simply destroy the timestamp header, it's not used
-
-            for (int i = 0; i < 32 * 32; ++i) {
-                this.timestamps.put(i, calculatedOffsets[i] != 0 ? RegionFile.getTimestamp() : 0); // write a valid timestamp for valid chunks, I do not want to find out whatever dumb program actually checks this
+            // the timestamp header is not used, so simply write a valid timestamp for valid chunks
+            final int timestamp = getTimestamp();
+            for (int location = 0; location < 32 * 32; ++location) {
+                this.timestamps.put(location, calculatedOffsets[location] != 0 ? timestamp : 0);
             }
 
             // write new header
             try {
-                this.flush();
-                this.file.force(true); // try to ensure it goes through...
+                this.writeHeader();
+                this.file.force(true);
                 LOGGER.info("Successfully wrote new header to disk for regionfile {}", this.path.toAbsolutePath());
-            } catch (IOException ex) {
+            } catch (final IOException ex) {
                 LOGGER.error("Failed to write new header to disk for regionfile {}", this.path.toAbsolutePath(), ex);
             }
         }
@@ -400,10 +424,6 @@ public class RegionFile implements AutoCloseable, ca.spottedleaf.moonrise.patche
         return true;
     }
 
-    final boolean canRecalcHeader; // final forces compile fail on new constructor
-    // Paper end - Attempt to recalculate regionfile header if it is corrupt
-
-    // Paper start - rewrite chunk system
     @Override
     public final ca.spottedleaf.moonrise.patches.chunk_system.io.MoonriseRegionFileIO.RegionDataController.WriteData moonrise$startWrite(final net.minecraft.nbt.CompoundTag data, final ChunkPos pos) throws IOException {
         final RegionFile.ChunkBuffer buffer = ((RegionFile)(Object)this).new ChunkBuffer(pos);
@@ -426,13 +446,12 @@ public class RegionFile implements AutoCloseable, ca.spottedleaf.moonrise.patche
         this.info = info;
         this.path = path;
         this.version = version;
-        this.initOversizedState(); // Paper
+        this.initOversizedState(); // Lmili - Configurable region file format
         if (!Files.isDirectory(externalFileDir)) {
             throw new IllegalArgumentException("Expected directory, got " + externalFileDir.toAbsolutePath());
         }
 
         this.externalFileDir = externalFileDir;
-        this.canRecalcHeader = info.dfuType()[0] == net.minecraft.util.datafix.DataFixTypes.CHUNK; // Paper - add can recalc flag
         this.offsets = this.header.asIntBuffer();
         this.offsets.limit(1024);
         this.header.position(4096);
@@ -453,79 +472,91 @@ public class RegionFile implements AutoCloseable, ca.spottedleaf.moonrise.patche
 
             long size = Files.size(path);
 
-            boolean needsHeaderRecalc = false; // Paper - recalculate header on header corruption
-            boolean hasBackedUp = false; // Paper - recalculate header on header corruption
-            for (int i = 0; i < 1024; i++) { final int headerLocation = i; // Paper - diff on change, we expect this to be the header location
+            // Paper start - rewrite chunk system
+            final boolean canRecalc = this.canRecalcHeader();
+            final java.util.BitSet allocated = new java.util.BitSet();
+            allocated.set(0, 2); // header
+            boolean needsRecalc = false;
+            boolean hasBackedUp = false;
+            // Paper end - rewrite chunk system
+            for (int i = 0; i < 1024; i++) {
                 int offset = this.offsets.get(i);
                 if (offset != 0) {
-                    int sectorNumber = getSectorNumber(offset); // Paper - diff on change, we expect this to be offset in file in sectors
-                    int numSectors = getNumSectors(offset); // Paper - diff on change, we expect this to be sector length of region - watch out for reassignments
+                    int sectorNumber = getSectorNumber(offset);
+                    int numSectors = getNumSectors(offset);
                     // Spigot start
                     if (numSectors == 255) {
                         // We're maxed out, so we need to read the proper length from the section
                         ByteBuffer realLen = ByteBuffer.allocate(4);
-                        this.file.read(realLen, sectorNumber * 4096);
-                        numSectors = (realLen.getInt(0) + 4) / 4096 + 1;
+                        this.file.read(realLen, sectorNumber * 4096L);
+                        numSectors = sizeToSectors(realLen.getInt(0) + 4);
                     }
                     // Spigot end
                     if (sectorNumber < 2) {
                         LOGGER.warn("Region file {} has invalid sector at index: {}; sector {} overlaps with header", path, i, sectorNumber);
-                        //this.offsets.put(i, 0); // Paper - we catch this, but need it in the header for the summary change
+                        //this.offsets.put(i, 0); // Paper - rewrite chunk system; keep the entry in the header for the change summary
                     } else if (numSectors == 0) {
                         LOGGER.warn("Region file {} has an invalid sector at index: {}; size has to be > 0", path, i);
-                        //this.offsets.put(i, 0); // Paper - we catch this, but need it in the header for the summary change
+                        //this.offsets.put(i, 0); // Paper - rewrite chunk system; keep the entry in the header for the change summary
                     } else if (sectorNumber * 4096L > size) {
                         LOGGER.warn("Region file {} has an invalid sector at index: {}; sector {} is out of bounds", path, i, sectorNumber);
-                        //this.offsets.put(i, 0); // Paper - we catch this, but need it in the header for the summary change
+                        //this.offsets.put(i, 0); // Paper - rewrite chunk system; keep the entry in the header for the change summary
                     } else {
-                        //this.usedSectors.force(sectorNumber, numSectors); // Paper - move this down so we can check if it fails to allocate
+                        //this.usedSectors.force(sectorNumber, numSectors); // Paper - rewrite chunk system; allocated below, so that overlapping allocations can be detected
                     }
-                    // Paper start - recalculate header on header corruption
-                    if (sectorNumber < 2 || numSectors <= 0 || ((long)sectorNumber * 4096L) > size) {
-                        if (this.canRecalcHeader) {
-                            LOGGER.error("Detected invalid header for regionfile {}! Recalculating header...", this.path.toAbsolutePath());
-                            needsHeaderRecalc = true;
-                            break;
-                        } else {
-                            // location = chunkX | (chunkZ << 5);
-                            LOGGER.error("Detected invalid header for regionfile {}! Cannot recalculate, removing local chunk ({},{}) from header",
-                                this.path.toAbsolutePath(), headerLocation & 31, headerLocation >>> 5);
-                            if (!hasBackedUp) {
-                                hasBackedUp = true;
-                                this.backupRegionFile();
-                            }
-                            this.timestamps.put(headerLocation, 0); // be consistent, delete the timestamp too
-                            this.offsets.put(headerLocation, 0); // delete the entry from header
-                            continue;
-                        }
-                    }
-                    boolean failedToAllocate = !this.usedSectors.tryAllocate(sectorNumber, numSectors);
-                    if (failedToAllocate) {
-                        LOGGER.error("Overlapping allocation by local chunk ({},{}) in regionfile {}", headerLocation & 31, headerLocation >>> 5, this.path.toAbsolutePath());
-                    }
-                    if (failedToAllocate & !this.canRecalcHeader) {
-                        // location = chunkX | (chunkZ << 5);
-                        LOGGER.error("Detected invalid header for regionfile {}! Cannot recalculate, removing local chunk ({},{}) from header",
-                            this.path.toAbsolutePath(), headerLocation & 31, headerLocation >>> 5);
-                        if (!hasBackedUp) {
-                            hasBackedUp = true;
-                            this.backupRegionFile();
-                        }
-                        this.timestamps.put(headerLocation, 0); // be consistent, delete the timestamp too
-                        this.offsets.put(headerLocation, 0); // delete the entry from header
+                    // Paper start - rewrite chunk system
+                    final boolean invalid = sectorNumber < 2 || numSectors <= 0 || ((long)sectorNumber * 4096L) > size; // Paper - Spigot oversized chunk compat; <= 0 rather than == 0, as the Spigot sector count is negative for a corrupt length
+                    if (!invalid && ca.spottedleaf.moonrise.patches.chunk_system.storage.RegionFileRecovery.tryAllocate(allocated, sectorNumber, numSectors)) {
                         continue;
                     }
-                    needsHeaderRecalc |= failedToAllocate;
-                    // Paper end - recalculate header on header corruption
+
+                    if (!invalid) {
+                        LOGGER.error("Overlapping allocation by local chunk ({},{}) in regionfile {}", i & 31, i >>> 5, this.path.toAbsolutePath());
+                    } else {
+                        LOGGER.error("Invalid allocation by local chunk ({},{}) in regionfile {}: sector {}, length {} sectors, file size {} bytes", i & 31, i >>> 5, this.path.toAbsolutePath(), sectorNumber, numSectors, size);
+                    }
+
+                    if (canRecalc) {
+                        needsRecalc = true;
+                        continue;
+                    }
+
+                    LOGGER.error("Detected invalid header for regionfile {}! Cannot recalculate, removing local chunk ({},{}) from header",
+                        this.path.toAbsolutePath(), i & 31, i >>> 5);
+                    if (!hasBackedUp) {
+                        hasBackedUp = true;
+                        this.backupRegionFile();
+                    }
+                    this.timestamps.put(i, 0); // be consistent, delete the timestamp too
+                    this.offsets.put(i, 0); // delete the entry from header
+                    // Paper end - rewrite chunk system
                 }
             }
-            // Paper start - recalculate header on header corruption
-            // we move the recalc here so comparison to old header is correct when logging to console
-            if (needsHeaderRecalc) { // true if header gave us overlapping allocations or had other issues
+            // Paper start - rewrite chunk system
+            this.setUsedSectors(allocated);
+
+            if (needsRecalc) {
                 LOGGER.error("Recalculating regionfile {}, header gave erroneous offsets & locations", this.path.toAbsolutePath());
-                this.recalculateHeader();
+                try {
+                    this.moonrise$recalculateHeader();
+                } catch (final IOException | RuntimeException ex) {
+                    try {
+                        this.file.close();
+                    } catch (final IOException suppressed) {
+                        ex.addSuppressed(suppressed);
+                    }
+                    throw ex;
+                }
+            } else if (hasBackedUp) {
+                // persist removed entries, otherwise every open of the regionfile would detect and back them up again
+                try {
+                    this.writeHeader();
+                    this.file.force(true);
+                } catch (final IOException ex) {
+                    LOGGER.error("Failed to write new header to disk for regionfile {}", this.path.toAbsolutePath(), ex);
+                }
             }
-            // Paper end
+            // Paper end - rewrite chunk system
         }
     }
 
@@ -534,35 +565,24 @@ public class RegionFile implements AutoCloseable, ca.spottedleaf.moonrise.patche
     }
 
     private Path getExternalChunkPath(final ChunkPos pos) {
-        String externalFileName = "c." + pos.x() + "." + pos.z() + ".mcc"; // Paper - diff on change
+        String externalFileName = "c." + pos.x() + "." + pos.z() + ".mcc";
         return this.externalFileDir.resolve(externalFileName);
     }
 
-    // Paper start
-    private static @Nullable ChunkPos getOversizedChunkPair(Path file) {
-        String fileName = file.getFileName().toString();
-
-        if (!fileName.startsWith("c.") || !fileName.endsWith(".mcc")) {
-            return null;
-        }
-
-        String[] split = fileName.split("\\.");
-
-        if (split.length != 4) {
-            return null;
-        }
-
-        try {
-            int x = Integer.parseInt(split[1]);
-            int z = Integer.parseInt(split[2]);
-
-            return new ChunkPos(x, z);
-        } catch (NumberFormatException ex) {
-            return null;
-        }
+    // Paper start - rewrite chunk system
+    public synchronized @Nullable DataInputStream getChunkDataInputStream(final ChunkPos pos) throws IOException {
+        return this.getChunkDataInputStream(pos, true);
     }
 
-    public synchronized @Nullable DataInputStream getChunkDataInputStream(final ChunkPos pos) throws IOException {
+    private @Nullable DataInputStream recalculateAndRetry(final ChunkPos pos, final boolean allowRecalc) throws IOException {
+        if (allowRecalc && this.moonrise$recalculateHeader()) {
+            return this.getChunkDataInputStream(pos, false);
+        }
+        return null;
+    }
+    // Paper end - rewrite chunk system
+
+    private synchronized @Nullable DataInputStream getChunkDataInputStream(final ChunkPos pos, final boolean allowRecalc) throws IOException { // Paper - rewrite chunk system
         int offset = this.getOffset(pos);
         if (offset == 0) {
             return null;
@@ -573,79 +593,54 @@ public class RegionFile implements AutoCloseable, ca.spottedleaf.moonrise.patche
         // Spigot start
         if (numSectors == 255) {
             ByteBuffer realLen = ByteBuffer.allocate(4);
-            this.file.read(realLen, sectorNumber * 4096);
-            numSectors = (realLen.getInt(0) + 4) / 4096 + 1;
+            this.file.read(realLen, sectorNumber * 4096L);
+            numSectors = sizeToSectors(realLen.getInt(0) + 4);
         }
         // Spigot end
         int sectorsLength = numSectors * 4096;
         ByteBuffer buffer = ByteBuffer.allocate(sectorsLength);
-        this.file.read(buffer, sectorNumber * 4096);
+        this.file.read(buffer, sectorNumber * 4096L); // Paper - rewrite chunk system; avoid overflow
         buffer.flip();
         if (buffer.remaining() < 5) {
-            LOGGER.error("Chunk {} header is truncated: expected {} but read {}", pos, sectorsLength, buffer.remaining());
-            // Paper start - recalculate header on regionfile corruption
-            if (this.canRecalcHeader && this.recalculateHeader()) {
-                return this.getChunkDataInputStream(pos);
-            }
-            // Paper end - recalculate header on regionfile corruption
-            return null;
+            LOGGER.error("Chunk {} in {} header is truncated: expected {} but read {}", pos, this.path.toAbsolutePath(), sectorsLength, buffer.remaining()); // Paper - rewrite chunk system
+            return this.recalculateAndRetry(pos, allowRecalc); // Paper - rewrite chunk system
         }
 
         int length = buffer.getInt();
         byte versionId = buffer.get();
         if (length == 0) {
-            LOGGER.warn("Chunk {} is allocated, but stream is missing", pos);
-            // Paper start - recalculate header on regionfile corruption
-            if (this.canRecalcHeader && this.recalculateHeader()) {
-                return this.getChunkDataInputStream(pos);
-            }
-            // Paper end - recalculate header on regionfile corruption
-            return null;
+            LOGGER.warn("Chunk {} in {} is allocated, but stream is missing", pos, this.path.toAbsolutePath()); // Paper - rewrite chunk system
+            return this.recalculateAndRetry(pos, allowRecalc); // Paper - rewrite chunk system
         }
 
         int streamLength = length - 1;
         if (isExternalStreamChunk(versionId)) {
             if (streamLength != 0) {
-                LOGGER.warn("Chunk has both internal and external streams");
-                // Paper start - recalculate header on regionfile corruption
-                if (this.canRecalcHeader && this.recalculateHeader()) {
-                    return this.getChunkDataInputStream(pos);
+                LOGGER.warn("Chunk {} in {} has both internal and external streams", pos, this.path.toAbsolutePath()); // Paper - rewrite chunk system
+                // Paper start - rewrite chunk system
+                if (allowRecalc && this.moonrise$recalculateHeader()) {
+                    return this.getChunkDataInputStream(pos, false);
                 }
-                // Paper end - recalculate header on regionfile corruption
+                // Paper end - rewrite chunk system
             }
 
-            // Paper start - recalculate header on regionfile corruption
+            // Paper start - rewrite chunk system
             final DataInputStream ret = this.createExternalChunkInputStream(pos, getExternalChunkVersion(versionId));
-            if (ret == null && this.canRecalcHeader && this.recalculateHeader()) {
-                return this.getChunkDataInputStream(pos);
-            }
-            return ret;
-            // Paper end - recalculate header on regionfile corruption
+            return ret != null ? ret : this.recalculateAndRetry(pos, allowRecalc);
+            // Paper end - rewrite chunk system
         } else if (streamLength > buffer.remaining()) {
-            LOGGER.error("Chunk {} stream is truncated: expected {} but read {}", pos, streamLength, buffer.remaining());
-            // Paper start - recalculate header on regionfile corruption
-            if (this.canRecalcHeader && this.recalculateHeader()) {
-                return this.getChunkDataInputStream(pos);
-            }
-            // Paper end - recalculate header on regionfile corruption
-            return null;
+            LOGGER.error("Chunk {} in {} stream is truncated: expected {} but read {}", pos, this.path.toAbsolutePath(), streamLength, buffer.remaining()); // Paper - rewrite chunk system
+            return this.recalculateAndRetry(pos, allowRecalc); // Paper - rewrite chunk system
         } else if (streamLength < 0) {
-            LOGGER.error("Declared size {} of chunk {} is negative", length, pos);
-            // Paper start - recalculate header on regionfile corruption
-            if (this.canRecalcHeader && this.recalculateHeader()) {
-                return this.getChunkDataInputStream(pos);
-            }
-            // Paper end - recalculate header on regionfile corruption
-            return null;
+            LOGGER.error("Declared size {} of chunk {} in {} is negative", length, pos, this.path.toAbsolutePath()); // Paper - rewrite chunk system
+            return this.recalculateAndRetry(pos, allowRecalc); // Paper - rewrite chunk system
         } else {
             JvmProfiler.INSTANCE.onRegionFileRead(this.info, pos, this.version, streamLength);
-            // Paper start - recalculate header on regionfile corruption
+            // Paper start - rewrite chunk system
             final DataInputStream ret = this.createChunkInputStream(pos, versionId, createStream(buffer, streamLength));
-            if (ret == null && this.canRecalcHeader && this.recalculateHeader()) {
-                return this.getChunkDataInputStream(pos);
-            }
-            return ret;
-            // Paper end - recalculate header on regionfile corruption
+            // do not recalculate for custom compression, as the data is likely valid but unsupported
+            return ret != null || versionId == RegionFileVersion.VERSION_CUSTOM.getId() ? ret : this.recalculateAndRetry(pos, allowRecalc);
+            // Paper end - rewrite chunk system
         }
     }
 
@@ -720,7 +715,7 @@ public class RegionFile implements AutoCloseable, ca.spottedleaf.moonrise.patche
         return (size + 4096 - 1) / 4096;
     }
 
-    public boolean doesChunkExist(final ChunkPos pos) {
+    public synchronized boolean doesChunkExist(final ChunkPos pos) { // Paper - rewrite chunk system; avoid reading the header during recalculation
         int offset = this.getOffset(pos);
         if (offset == 0) {
             return false;
@@ -731,7 +726,7 @@ public class RegionFile implements AutoCloseable, ca.spottedleaf.moonrise.patche
         ByteBuffer streamHeader = ByteBuffer.allocate(5);
 
         try {
-            this.file.read(streamHeader, sectorNumber * 4096);
+            this.file.read(streamHeader, sectorNumber * 4096L); // Paper - rewrite chunk system; avoid overflow
             streamHeader.flip();
             if (streamHeader.remaining() != 5) {
                 return false;
@@ -777,7 +772,7 @@ public class RegionFile implements AutoCloseable, ca.spottedleaf.moonrise.patche
         this.file.force(true);
     }
 
-    public void clear(final ChunkPos pos) throws IOException {
+    public synchronized void clear(final ChunkPos pos) throws IOException { // Paper - rewrite chunk system; synchronize header modification
         int offsetIndex = getOffsetIndex(pos);
         int offset = this.offsets.get(offsetIndex);
         if (offset != 0) {
@@ -822,14 +817,9 @@ public class RegionFile implements AutoCloseable, ca.spottedleaf.moonrise.patche
     }
 
     private ByteBuffer createExternalStub() {
-        // Paper start - add version param
-        return this.createExternalStub(this.version);
-    }
-    private ByteBuffer createExternalStub(RegionFileVersion version) {
-        // Paper end - add version param
         ByteBuffer stub = ByteBuffer.allocate(5);
         stub.putInt(1);
-        stub.put((byte)(version.getId() | EXTERNAL_STREAM_FLAG)); // Paper - add version param
+        stub.put((byte)(this.version.getId() | EXTERNAL_STREAM_FLAG));
         stub.flip();
         return stub;
     }
@@ -859,7 +849,7 @@ public class RegionFile implements AutoCloseable, ca.spottedleaf.moonrise.patche
         return this.offsets.get(getOffsetIndex(pos));
     }
 
-    public boolean hasChunk(final ChunkPos pos) {
+    public synchronized boolean hasChunk(final ChunkPos pos) { // Paper - rewrite chunk system; avoid reading the header during recalculation
         return this.getOffset(pos) != 0;
     }
 
@@ -868,7 +858,7 @@ public class RegionFile implements AutoCloseable, ca.spottedleaf.moonrise.patche
     }
 
     @Override
-    public void close() throws IOException {
+    public synchronized void close() throws IOException { // Paper - rewrite chunk system; prevent closing the file during recalculation
         try {
             this.padToFullSector();
         } finally {

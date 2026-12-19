@@ -3,8 +3,10 @@ package net.minecraft.world.level.biome;
 import com.mojang.datafixers.util.Pair;
 import it.unimi.dsi.fastutil.floats.Float2FloatFunction;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
 import net.minecraft.SharedConstants;
+import net.minecraft.core.Holder;
 import net.minecraft.core.HolderGetter;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.RegistryAccess;
@@ -16,9 +18,12 @@ import net.minecraft.data.worldgen.TerrainProvider;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.util.CubicSpline;
 import net.minecraft.util.VisibleForDebug;
-import net.minecraft.world.level.levelgen.DensityFunction;
-import net.minecraft.world.level.levelgen.DensityFunctions;
 import net.minecraft.world.level.levelgen.NoiseRouterData;
+import net.minecraft.world.level.levelgen.OverworldFunctionSet;
+import net.minecraft.world.level.levelgen.SpawnTargetPoint;
+import net.minecraft.world.level.levelgen.densityfunction.DensityFunction;
+import net.minecraft.world.level.levelgen.densityfunction.DensityFunctions;
+import net.minecraft.world.level.levelgen.densityfunction.op.SplineFunction;
 
 public final class OverworldBiomeBuilder {
     private static final float VALLEY_SIZE = 0.05F;
@@ -82,7 +87,7 @@ public final class OverworldBiomeBuilder {
     };
     private final ResourceKey<Biome>[][] MIDDLE_BIOMES_VARIANT = new ResourceKey[][]{
         {Biomes.ICE_SPIKES, null, Biomes.SNOWY_TAIGA, null, null},
-        {null, null, null, null, Biomes.OLD_GROWTH_PINE_TAIGA},
+        {Biomes.DAPPLED_FOREST, null, null, null, Biomes.OLD_GROWTH_PINE_TAIGA},
         {Biomes.SUNFLOWER_PLAINS, null, null, Biomes.OLD_GROWTH_BIRCH_FOREST, null},
         {null, null, Biomes.PLAINS, Biomes.SPARSE_JUNGLE, Biomes.BAMBOO_JUNGLE},
         {null, null, null, null, null}
@@ -109,27 +114,37 @@ public final class OverworldBiomeBuilder {
         {null, null, null, null, null}
     };
 
-    public List<Climate.ParameterPoint> spawnTarget() {
-        Climate.Parameter surfaceDepth = Climate.Parameter.point(0.0F);
+    public List<SpawnTargetPoint> spawnTarget(final OverworldFunctionSet<Holder<DensityFunction>> functions, final Holder<DensityFunction> weirdness) {
+        Climate.Parameter inland = Climate.Parameter.span(this.inlandContinentalness, this.FULL_RANGE);
         float riverClearance = 0.16F;
         return List.of(
-            new Climate.ParameterPoint(
-                this.FULL_RANGE,
-                this.FULL_RANGE,
-                Climate.Parameter.span(this.inlandContinentalness, this.FULL_RANGE),
-                this.FULL_RANGE,
-                surfaceDepth,
-                Climate.Parameter.span(-1.0F, -0.16F),
-                0L
+            new SpawnTargetPoint(
+                Map.of(
+                    functions.temperature(),
+                    this.FULL_RANGE,
+                    functions.vegetation(),
+                    this.FULL_RANGE,
+                    functions.continents(),
+                    inland,
+                    functions.erosion(),
+                    this.FULL_RANGE,
+                    weirdness,
+                    Climate.Parameter.span(-1.0F, -0.16F)
+                )
             ),
-            new Climate.ParameterPoint(
-                this.FULL_RANGE,
-                this.FULL_RANGE,
-                Climate.Parameter.span(this.inlandContinentalness, this.FULL_RANGE),
-                this.FULL_RANGE,
-                surfaceDepth,
-                Climate.Parameter.span(0.16F, 1.0F),
-                0L
+            new SpawnTargetPoint(
+                Map.of(
+                    functions.temperature(),
+                    this.FULL_RANGE,
+                    functions.vegetation(),
+                    this.FULL_RANGE,
+                    functions.continents(),
+                    inland,
+                    functions.erosion(),
+                    this.FULL_RANGE,
+                    weirdness,
+                    Climate.Parameter.span(0.16F, 1.0F)
+                )
             )
         );
     }
@@ -150,13 +165,13 @@ public final class OverworldBiomeBuilder {
             .add(Registries.NOISE, NoiseData::bootstrap)
             .build(RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY));
         HolderGetter<DensityFunction> densityFunctions = builtIns.lookupOrThrow(Registries.DENSITY_FUNCTION);
-        DensityFunctions.Spline.Coordinate continents = new DensityFunctions.Spline.Coordinate(
-            new DensityFunctions.HolderHolder(densityFunctions.getOrThrow(NoiseRouterData.CONTINENTS))
+        SplineFunction.Coordinate continents = new SplineFunction.Coordinate(
+            new DensityFunctions.HolderHolder(densityFunctions.getOrThrow(NoiseRouterData.OVERWORLD_FUNCTIONS.continents()))
         );
-        DensityFunctions.Spline.Coordinate erosion = new DensityFunctions.Spline.Coordinate(
-            new DensityFunctions.HolderHolder(densityFunctions.getOrThrow(NoiseRouterData.EROSION))
+        SplineFunction.Coordinate erosion = new SplineFunction.Coordinate(
+            new DensityFunctions.HolderHolder(densityFunctions.getOrThrow(NoiseRouterData.OVERWORLD_FUNCTIONS.erosion()))
         );
-        DensityFunctions.Spline.Coordinate ridges = new DensityFunctions.Spline.Coordinate(
+        SplineFunction.Coordinate ridges = new SplineFunction.Coordinate(
             new DensityFunctions.HolderHolder(densityFunctions.getOrThrow(NoiseRouterData.RIDGES_FOLDED))
         );
         biomes.accept(
@@ -1041,8 +1056,10 @@ public final class OverworldBiomeBuilder {
         biomes.accept(Pair.of(Climate.parameters(temperature, humidity, continentalness, erosion, Climate.Parameter.point(1.1F), weirdness, offset), biome));
     }
 
-    public static boolean isDeepDarkRegion(final DensityFunction erosion, final DensityFunction depth, final DensityFunction.FunctionContext context) {
-        return erosion.compute(context) < -0.225F && depth.compute(context) > 0.9F;
+    public static DensityFunction deepDarkRegion(final DensityFunction erosion, final DensityFunction depth) {
+        return DensityFunctions.min(
+            DensityFunctions.sub(DensityFunctions.constant(-0.225F), erosion), DensityFunctions.max(depth.sub(0.9F), DensityFunctions.constant(0.0F))
+        );
     }
 
     public static String getDebugStringForPeaksAndValleys(final double peaksAndValleys) {

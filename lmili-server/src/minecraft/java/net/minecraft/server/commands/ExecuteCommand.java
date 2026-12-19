@@ -17,7 +17,6 @@ import com.mojang.brigadier.exceptions.SimpleCommandExceptionType;
 import com.mojang.brigadier.tree.CommandNode;
 import com.mojang.brigadier.tree.LiteralCommandNode;
 import com.mojang.logging.LogUtils;
-import it.unimi.dsi.fastutil.ints.IntList;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -48,7 +47,7 @@ import net.minecraft.commands.arguments.ResourceArgument;
 import net.minecraft.commands.arguments.ResourceOrIdArgument;
 import net.minecraft.commands.arguments.ResourceOrTagArgument;
 import net.minecraft.commands.arguments.ScoreHolderArgument;
-import net.minecraft.commands.arguments.SlotsArgument;
+import net.minecraft.commands.arguments.SlotSourceArgument;
 import net.minecraft.commands.arguments.blocks.BlockPredicateArgument;
 import net.minecraft.commands.arguments.coordinates.BlockPosArgument;
 import net.minecraft.commands.arguments.coordinates.RotationArgument;
@@ -84,11 +83,12 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.server.bossevents.CustomBossEvent;
 import net.minecraft.server.commands.data.DataAccessor;
 import net.minecraft.server.commands.data.DataCommands;
+import net.minecraft.server.commands.item.ItemAccessor;
+import net.minecraft.server.commands.item.ItemCommands;
 import net.minecraft.server.level.FullChunkStatus;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.Mth;
 import net.minecraft.util.ProblemReporter;
-import net.minecraft.world.Container;
 import net.minecraft.world.Stopwatch;
 import net.minecraft.world.Stopwatches;
 import net.minecraft.world.entity.Attackable;
@@ -96,12 +96,10 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.Leashable;
 import net.minecraft.world.entity.OwnableEntity;
-import net.minecraft.world.entity.SlotAccess;
-import net.minecraft.world.entity.SlotProvider;
 import net.minecraft.world.entity.Targeting;
 import net.minecraft.world.entity.TraceableEntity;
-import net.minecraft.world.inventory.SlotRange;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.slot.SlotCollection;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.BlockEntity;
@@ -305,7 +303,7 @@ public class ExecuteCommand {
                 )
         );
 
-        for (DataCommands.DataProvider provider : DataCommands.TARGET_PROVIDERS) {
+        for (ArgProvider<DataAccessor> provider : DataCommands.TARGET_PROVIDERS) {
             provider.wrap(
                 literal,
                 p -> p.then(
@@ -659,81 +657,6 @@ public class ExecuteCommand {
                     )
             )
             .then(
-                Commands.literal("items")
-                    .then(
-                        Commands.literal("entity")
-                            .then(
-                                Commands.argument("entities", EntityArgument.entities())
-                                    .then(
-                                        Commands.argument("slots", SlotsArgument.slots())
-                                            .then(
-                                                Commands.argument("item_predicate", ItemPredicateArgument.itemPredicate(context))
-                                                    .fork(
-                                                        execute,
-                                                        c -> expect(
-                                                            c,
-                                                            expected,
-                                                            countItems(
-                                                                    EntityArgument.getEntities(c, "entities"),
-                                                                    SlotsArgument.getSlots(c, "slots"),
-                                                                    ItemPredicateArgument.getItemPredicate(c, "item_predicate")
-                                                                )
-                                                                > 0
-                                                        )
-                                                    )
-                                                    .executes(
-                                                        createNumericConditionalHandler(
-                                                            expected,
-                                                            c -> countItems(
-                                                                EntityArgument.getEntities(c, "entities"),
-                                                                SlotsArgument.getSlots(c, "slots"),
-                                                                ItemPredicateArgument.getItemPredicate(c, "item_predicate")
-                                                            )
-                                                        )
-                                                    )
-                                            )
-                                    )
-                            )
-                    )
-                    .then(
-                        Commands.literal("block")
-                            .then(
-                                Commands.argument("pos", BlockPosArgument.blockPos())
-                                    .then(
-                                        Commands.argument("slots", SlotsArgument.slots())
-                                            .then(
-                                                Commands.argument("item_predicate", ItemPredicateArgument.itemPredicate(context))
-                                                    .fork(
-                                                        execute,
-                                                        c -> expect(
-                                                            c,
-                                                            expected,
-                                                            countItems(
-                                                                    c.getSource(),
-                                                                    BlockPosArgument.getLoadedBlockPos(c, "pos"),
-                                                                    SlotsArgument.getSlots(c, "slots"),
-                                                                    ItemPredicateArgument.getItemPredicate(c, "item_predicate")
-                                                                )
-                                                                > 0
-                                                        )
-                                                    )
-                                                    .executes(
-                                                        createNumericConditionalHandler(
-                                                            expected,
-                                                            c -> countItems(
-                                                                c.getSource(),
-                                                                BlockPosArgument.getLoadedBlockPos(c, "pos"),
-                                                                SlotsArgument.getSlots(c, "slots"),
-                                                                ItemPredicateArgument.getItemPredicate(c, "item_predicate")
-                                                            )
-                                                        )
-                                                    )
-                                            )
-                                    )
-                            )
-                    )
-            )
-            .then(
                 Commands.literal("stopwatch")
                     .then(
                         Commands.argument("id", IdentifierArgument.id())
@@ -749,7 +672,7 @@ public class ExecuteCommand {
                     )
             );
 
-        for (DataCommands.DataProvider provider : DataCommands.SOURCE_PROVIDERS) {
+        for (ArgProvider<DataAccessor> provider : DataCommands.SOURCE_PROVIDERS) {
             parent.then(
                 provider.wrap(
                     Commands.literal("data"),
@@ -762,47 +685,75 @@ public class ExecuteCommand {
             );
         }
 
+        for (ArgProvider<ItemAccessor<?>> provider : ItemCommands.SOURCE_PROVIDERS) {
+            parent.then(
+                    provider.wrap(
+                        Commands.literal("items"),
+                        p -> p.then(
+                            Commands.argument("slots", SlotSourceArgument.slotSource(context))
+                                .then(
+                                    Commands.argument("item_predicate", ItemPredicateArgument.itemPredicate(context))
+                                        .fork(
+                                            execute,
+                                            c -> expect(
+                                                c,
+                                                expected,
+                                                countItems(
+                                                        c.getSource(),
+                                                        provider.access(c),
+                                                        SlotSourceArgument.getSlotSource(c, "slots"),
+                                                        ItemPredicateArgument.getItemPredicate(c, "item_predicate")
+                                                    )
+                                                    > 0
+                                            )
+                                        )
+                                        .executes(
+                                            createNumericConditionalHandler(
+                                                expected,
+                                                c -> countItems(
+                                                    c.getSource(),
+                                                    provider.access(c),
+                                                    SlotSourceArgument.getSlotSource(c, "slots"),
+                                                    ItemPredicateArgument.getItemPredicate(c, "item_predicate")
+                                                )
+                                            )
+                                        )
+                                )
+                        )
+                    )
+                )
+                .then(
+                    provider.wrap(
+                        Commands.literal("slots"),
+                        p -> p.then(
+                            Commands.argument("slots", SlotSourceArgument.slotSource(context))
+                                .fork(
+                                    execute,
+                                    c -> expect(c, expected, countSlots(c.getSource(), provider.access(c), SlotSourceArgument.getSlotSource(c, "slots")) > 0)
+                                )
+                                .executes(
+                                    createNumericConditionalHandler(
+                                        expected, c -> countSlots(c.getSource(), provider.access(c), SlotSourceArgument.getSlotSource(c, "slots"))
+                                    )
+                                )
+                        )
+                    )
+                );
+        }
+
         return parent;
     }
 
-    private static int countItems(final Iterable<? extends SlotProvider> sources, final SlotRange slotRange, final Predicate<ItemStack> predicate) {
-        int count = 0;
-
-        for (SlotProvider slotProvider : sources) {
-            IntList slots = slotRange.slots();
-
-            for (int i = 0; i < slots.size(); i++) {
-                int slotId = slots.getInt(i);
-                SlotAccess slot = slotProvider.getSlot(slotId);
-                if (slot != null) {
-                    ItemStack contents = slot.get();
-                    if (predicate.test(contents)) {
-                        count += contents.getCount();
-                    }
-                }
-            }
-        }
-
-        return count;
+    private static int countItems(
+        final CommandSourceStack source, final ItemAccessor<?> accessor, final SlotSourceArgument.Result slotSource, final Predicate<ItemStack> predicate
+    ) throws CommandSyntaxException {
+        SlotCollection slots = accessor.getSlots(source, slotSource.value());
+        return slots.itemCopies().filter(predicate).mapToInt(ItemStack::getCount).sum();
     }
 
-    private static int countItems(final CommandSourceStack source, final BlockPos pos, final SlotRange slotRange, final Predicate<ItemStack> predicate) throws CommandSyntaxException {
-        int count = 0;
-        Container container = ItemCommands.getContainer(source, pos, ItemCommands.ERROR_SOURCE_NOT_A_CONTAINER);
-        int containerSize = container.getContainerSize();
-        IntList slots = slotRange.slots();
-
-        for (int i = 0; i < slots.size(); i++) {
-            int slotId = slots.getInt(i);
-            if (slotId >= 0 && slotId < containerSize) {
-                ItemStack contents = container.getItem(slotId);
-                if (predicate.test(contents)) {
-                    count += contents.getCount();
-                }
-            }
-        }
-
-        return count;
+    private static int countSlots(final CommandSourceStack source, final ItemAccessor<?> accessor, final SlotSourceArgument.Result slotSource) throws CommandSyntaxException {
+        SlotCollection slots = accessor.getSlots(source, slotSource.value());
+        return slots.size();
     }
 
     private static Command<CommandSourceStack> createNumericConditionalHandler(final boolean expected, final ExecuteCommand.CommandNumericPredicate condition) {

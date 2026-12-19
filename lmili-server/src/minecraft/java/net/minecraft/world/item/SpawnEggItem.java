@@ -61,7 +61,14 @@ public class SpawnEggItem extends Item {
                     return InteractionResult.FAIL;
                 } else {
                     if (level.paperConfig().entities.spawning.disableMobSpawnerSpawnEggTransformation) return InteractionResult.FAIL; // Paper - Allow disabling mob spawner spawn egg transformation
-                    spawnerHolder.setEntityId(type, level.getRandom());
+                    Player player = context.getPlayer();
+                    TypedEntityData<EntityType<?>> entityData = itemStack.get(DataComponents.ENTITY_DATA);
+                    if (player != null && entityData != null && level.getServer().getPlayerList().isOp(player.nameAndId())) {
+                        spawnerHolder.setEntityData(entityData, level.getRandom());
+                    } else {
+                        spawnerHolder.setEntityId(type, level.getRandom());
+                    }
+
                     level.sendBlockUpdated(pos, blockState, blockState, Block.UPDATE_ALL);
                     level.gameEvent(context.getPlayer(), GameEvent.BLOCK_CHANGE, pos);
                     itemStack.shrink(1);

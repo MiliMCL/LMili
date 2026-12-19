@@ -14,8 +14,10 @@ import net.minecraft.core.Holder;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.util.Mth;
 import net.minecraft.world.clock.ClockManager;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.LevelAccessor;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeManager;
 import net.minecraft.world.level.dimension.DimensionType;
@@ -59,12 +61,15 @@ public class EnvironmentAttributeSystem implements EnvironmentAttributeReader {
         return new EnvironmentAttributeSystem.Builder();
     }
 
-    private static void addDefaultLayers(final EnvironmentAttributeSystem.Builder builder, final Level level) {
+    private static void addStaticLayers(final EnvironmentAttributeSystem.Builder builder, final LevelAccessor level) {
         RegistryAccess registries = level.registryAccess();
         BiomeManager biomeManager = level.getBiomeManager();
-        ClockManager clockManager = level.clockManager();
         addDimensionLayer(builder, level.dimensionType());
         addBiomeLayer(builder, registries.lookupOrThrow(Registries.BIOME), biomeManager);
+    }
+
+    private static void addDynamicLayers(final EnvironmentAttributeSystem.Builder builder, final Level level) {
+        ClockManager clockManager = level.clockManager();
         level.dimensionType().timelines().forEach(timeline -> builder.addTimelineLayer((Holder<Timeline>)timeline, clockManager));
         if (level.canHaveWeather()) {
             WeatherAttributes.addBuiltinLayers(builder, WeatherAttributes.WeatherAccess.from(level));
@@ -85,14 +90,19 @@ public class EnvironmentAttributeSystem implements EnvironmentAttributeReader {
     private static <Value> void addBiomeLayerForAttribute(
         final EnvironmentAttributeSystem.Builder builder, final EnvironmentAttribute<Value> attribute, final BiomeManager biomeManager
     ) {
-        builder.addPositionalLayer(attribute, (baseValue, pos, biomeWeights) -> {
-            if (biomeWeights != null && attribute.isSpatiallyInterpolated()) {
-                return biomeWeights.applyAttributeLayer(attribute, baseValue);
-            }
+        builder.addPositionalLayer(
+            attribute,
+            (baseValue, pos, biomeWeights) -> {
+                if (biomeWeights != null && attribute.isSpatiallyInterpolated()) {
+                    return biomeWeights.applyAttributeLayer(attribute, baseValue);
+                }
 
-            Holder<Biome> biome = biomeManager.getNoiseBiomeAtPosition(pos.x, pos.y, pos.z);
-            return biome.value().getAttributes().applyModifier(attribute, baseValue);
-        });
+                Holder<Biome> biome = attribute.isFullResolutionBiomes()
+                    ? biomeManager.getBiome(Mth.floor(pos.x), Mth.floor(pos.y), Mth.floor(pos.z))
+                    : biomeManager.getNoiseBiomeAtPosition(pos.x, pos.y, pos.z);
+                return biome.value().getAttributes().applyModifier(attribute, baseValue);
+            }
+        );
     }
 
     // Folia start - region threading
@@ -173,7 +183,18 @@ public class EnvironmentAttributeSystem implements EnvironmentAttributeReader {
         }
 
         public EnvironmentAttributeSystem.Builder addDefaultLayers(final Level level) {
-            EnvironmentAttributeSystem.addDefaultLayers(this, level);
+            this.addStaticLayers(level);
+            this.addDynamicLayers(level);
+            return this;
+        }
+
+        public EnvironmentAttributeSystem.Builder addStaticLayers(final LevelAccessor level) {
+            EnvironmentAttributeSystem.addStaticLayers(this, level);
+            return this;
+        }
+
+        public EnvironmentAttributeSystem.Builder addDynamicLayers(final Level level) {
+            EnvironmentAttributeSystem.addDynamicLayers(this, level);
             return this;
         }
 

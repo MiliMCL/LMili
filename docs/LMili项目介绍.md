@@ -1,6 +1,6 @@
 # LMili 项目介绍
 
-> 本文只描述当前仓库（`ver/26.2` 分支，工作区现状）的事实。凡是代码与旧文档冲突的地方，一律以代码为准。
+> 本文只描述当前仓库（`ver/26.3` 分支，工作区现状）的事实。凡是代码与旧文档冲突的地方，一律以代码为准。
 
 ## 它是什么
 
@@ -72,8 +72,9 @@ Carpet 兼容、红石、更新抑制等模块；LMili 不携带这些模块，�
 
 - **统一调度**：`RegionTickBootstrap.init()` 复用 `MiliSchedulerHolder` 的共享 scheduler，
   装配 UnifiedRuntime 后调用 `Mili.registerScheduler(new PublicSchedulerAdapter(...))`；
-  该 init 由 `TickRegions.start()` 触发，并在 `MinecraftServer.initPostWorld()` 中提前到
-  POSTWORLD 插件启用之前执行（见 `34-ensure-region-scheduler-before-postworld.patch`）。
+  该 init 由 `TickRegions.start()` 触发，并由 LMili 在 `DedicatedServer.loadPlugins` 之前提前完成
+  （见 `lmili-server/src/minecraft/java/net/minecraft/server/dedicated/DedicatedServer.java`），
+  因此任何加载阶段的插件都能在 onEnable 直接使用 `Mili.scheduler()`。
 - **身份门槛**：`PluginIdentityBootstrap` 监听 `PluginEnableEvent`（MONITOR），读 `lmili.json`；
   无文件 → 禁用插件；`schedulerDelegation != LMILI_REQUIRED` → 禁用插件。
 - **兼容桥**：`BukkitSchedulerBridge` 接管 `CraftScheduler.handle`（Folia 下原本抛异常），

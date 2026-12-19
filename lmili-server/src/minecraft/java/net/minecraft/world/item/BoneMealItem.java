@@ -16,8 +16,8 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelAccessor;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.BaseCoralWallFanBlock;
-import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.BonemealSource;
 import net.minecraft.world.level.block.BonemealableBlock;
 import net.minecraft.world.level.block.LevelEvent;
 import net.minecraft.world.level.block.state.BlockState;
@@ -70,10 +70,10 @@ public class BoneMealItem extends Item {
 
     public static boolean growCrop(final ItemStack itemStack, final Level level, final BlockPos pos) {
         BlockState state = level.getBlockState(pos);
-        if (state.getBlock() instanceof BonemealableBlock block && block.isValidBonemealTarget(level, pos, state)) {
+        if (state.getBlock() instanceof BonemealableBlock block && block.isValidBonemealTarget(level, pos, state, BonemealSource.INTERACTION)) {
             if (level instanceof ServerLevel serverLevel) {
-                if (block.isBonemealSuccess(level, level.getRandom(), pos, state)) {
-                    block.performBonemeal(serverLevel, level.getRandom(), pos, state);
+                if (block.isBonemealSuccess(level, level.getRandom(), pos, state, BonemealSource.INTERACTION)) {
+                    block.performBonemeal(serverLevel, level.getRandom(), pos, state, BonemealSource.INTERACTION);
                 }
 
                 itemStack.shrink(1);
@@ -131,11 +131,11 @@ public class BoneMealItem extends Item {
                     if (stateToGrow.canSurvive(level, testPos)) {
                         BlockState testState = level.getBlockState(testPos);
                         if (testState.is(Blocks.WATER) && level.getFluidState(testPos).isFull()) {
-                            level.setBlock(testPos, stateToGrow, Block.UPDATE_ALL);
+                            level.setBlockAndUpdate(testPos, stateToGrow);
                         } else if (testState.is(Blocks.SEAGRASS)
-                            && ((BonemealableBlock)Blocks.SEAGRASS).isValidBonemealTarget(level, testPos, testState)
+                            && ((BonemealableBlock)Blocks.SEAGRASS).isValidBonemealTarget(level, testPos, testState, BonemealSource.INTERACTION)
                             && random.nextInt(10) == 0) {
-                            ((BonemealableBlock)Blocks.SEAGRASS).performBonemeal(serverLevel, random, testPos, testState);
+                            ((BonemealableBlock)Blocks.SEAGRASS).performBonemeal(serverLevel, random, testPos, testState, BonemealSource.INTERACTION);
                         }
                     }
                 }

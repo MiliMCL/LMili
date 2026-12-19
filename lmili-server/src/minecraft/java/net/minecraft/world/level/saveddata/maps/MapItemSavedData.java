@@ -32,7 +32,6 @@ import net.minecraft.world.entity.decoration.ItemFrame;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.MapDecorations;
-import net.minecraft.world.item.component.MapItemColor;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelAccessor;
@@ -76,6 +75,7 @@ public class MapItemSavedData extends SavedData {
     public final Map<String, MapDecoration> decorations = Maps.newLinkedHashMap();
     private final Map<String, MapFrame> frameMarkers = Maps.newHashMap();
     private int trackedDecorationCount;
+    private final java.util.Set<String> hiddenPlayerMarkers = new java.util.HashSet<>(); // Paper - Rework map holder tracking
 
     // CraftBukkit start
     public final org.bukkit.craftbukkit.map.CraftMapView mapView;
@@ -185,6 +185,18 @@ public class MapItemSavedData extends SavedData {
         result.bannerMarkers.putAll(this.bannerMarkers);
         result.decorations.putAll(this.decorations);
         result.trackedDecorationCount = this.trackedDecorationCount;
+        // Paper start - Don't copy player markers to locked maps
+        // Player markers are live state maintained by each holder's tick, not part of the map's content, so they are not copied
+        for (final java.util.Iterator<MapDecoration> iterator = result.decorations.values().iterator(); iterator.hasNext();) {
+            final MapDecoration decoration = iterator.next();
+            if (decoration.type().is(MapDecorationTypes.PLAYER) || decoration.type().is(MapDecorationTypes.PLAYER_OFF_MAP) || decoration.type().is(MapDecorationTypes.PLAYER_OFF_LIMITS)) {
+                iterator.remove();
+                if (decoration.type().value().trackCount()) {
+                    result.trackedDecorationCount--;
+                }
+            }
+        }
+        // Paper end - Don't copy player markers to locked maps
         System.arraycopy(this.colors, 0, result.colors, 0, this.colors.length);
         return result;
     }
@@ -198,41 +210,39 @@ public class MapItemSavedData extends SavedData {
         return stack -> stack == mapStack || stack.is(mapStack.getItem()) && Objects.equals(mapId, stack.get(DataComponents.MAP_ID));
     }
 
-    public synchronized void tickCarriedBy(final Player tickingPlayer, final ItemStack itemStack, final @Nullable ItemFrame placedInFrame) { // Folia - make map data thread-safe
+    // Paper start - Rework map holder tracking - frames use tickFrame; only update the ticking player, the map is in their inventory since it is ticked from there
+    public synchronized void tickCarriedBy(final Player tickingPlayer, final ItemStack itemStack) { // Folia - make map data thread-safe
         ca.spottedleaf.moonrise.common.util.TickThread.ensureTickThread(tickingPlayer, "Ticking map player in incorrect region"); // Folia - region threading
-        if (!this.carriedByPlayers.containsKey(tickingPlayer)) {
-            MapItemSavedData.HoldingPlayer holdingPlayer = new MapItemSavedData.HoldingPlayer(tickingPlayer);
-            this.carriedByPlayers.put(tickingPlayer, holdingPlayer);
-            this.carriedBy.add(holdingPlayer);
+        final MapItemSavedData.HoldingPlayer holdingPlayer = this.getOrCreateHolder(tickingPlayer);
+        if (!holdingPlayer.inInventory) {
+            holdingPlayer.inInventory = true;
+            tickingPlayer.inventoryMaps.add(this);
+        }
+        holdingPlayer.inventoryTicked = true;
+
+        final String name = tickingPlayer.getPlainTextName();
+        if (tickingPlayer.level().dimension() == this.dimension && this.trackingPosition) {
+            this.addDecoration(
+                MapDecorationTypes.PLAYER, tickingPlayer.level(), name, tickingPlayer.getX(), tickingPlayer.getZ(), tickingPlayer.getYRot(), null
+            );
+        } else {
+            this.removeDecoration(name);
         }
 
-        Predicate<ItemStack> mapMatcher = mapMatcher(itemStack);
-        if (!tickingPlayer.getInventory().contains(mapMatcher)) {
-            this.removeDecoration(tickingPlayer.getPlainTextName());
+        final boolean hiddenChanged = hasMapInvisibilityItemEquipped(tickingPlayer) ? this.hiddenPlayerMarkers.add(name) : this.hiddenPlayerMarkers.remove(name);
+        if (hiddenChanged) {
+            this.setDecorationsDirty();
         }
 
-        for (int i = 0; i < this.carriedBy.size(); i++) {
-            MapItemSavedData.HoldingPlayer otherHoldingPlayer = this.carriedBy.get(i);
-            Player otherPlayer = otherHoldingPlayer.player;
-            String otherPlayerName = otherPlayer.getPlainTextName();
-            if (!otherPlayer.isRemoved() && (placedInFrame != null || otherPlayer.getInventory().contains(mapMatcher))) {
-                if (placedInFrame == null && otherPlayer.level().dimension() == this.dimension && this.trackingPosition) {
-                    this.addDecoration(
-                        MapDecorationTypes.PLAYER, otherPlayer.level(), otherPlayerName, otherPlayer.getX(), otherPlayer.getZ(), otherPlayer.getYRot(), null
-                    );
-                }
-            } else {
-                this.carriedByPlayers.remove(otherPlayer);
-                this.carriedBy.remove(otherHoldingPlayer);
-                this.removeDecoration(otherPlayerName);
-            }
+        this.addStaticDecorations(tickingPlayer.level(), itemStack);
+    }
 
-            if (!otherPlayer.equals(tickingPlayer) && hasMapInvisibilityItemEquipped(otherPlayer)) {
-                this.removeDecoration(otherPlayerName);
-            }
-        }
-
-        if (placedInFrame != null && this.trackingPosition) {
+    // Frame logic split from tickCarriedBy, runs once per frame instead of once per viewer
+    public synchronized void tickFrame(final ItemFrame placedInFrame, final ItemStack itemStack) { // Folia - make map data thread-safe
+        ca.spottedleaf.moonrise.common.util.TickThread.ensureTickThread(placedInFrame, "Ticking map frame in incorrect region"); // Folia - region threading
+        final Level level = placedInFrame.level();
+        if (this.trackingPosition) {
+        // Paper end - Rework map holder tracking
             BlockPos pos = placedInFrame.getPos();
             MapFrame existingFrame = this.frameMarkers.get(MapFrame.frameId(pos));
             if (existingFrame != null && placedInFrame.getId() != existingFrame.entityId() && this.frameMarkers.containsKey(existingFrame.getId())) {
@@ -240,10 +250,10 @@ public class MapItemSavedData extends SavedData {
             }
 
             MapFrame mapFrame = new MapFrame(pos, placedInFrame.getDirection().get2DDataValue() * 90, placedInFrame.getId());
-            if (this.decorations.size() < tickingPlayer.level().paperConfig().maps.itemFrameCursorLimit) { // Paper - Limit item frame cursors on maps
+            if (this.decorations.size() < level.paperConfig().maps.itemFrameCursorLimit) { // Paper - Limit item frame cursors on maps // Paper - Rework map holder tracking
             this.addDecoration(
                 MapDecorationTypes.FRAME,
-                tickingPlayer.level(),
+                level, // Paper - Rework map holder tracking
                 getFrameKey(placedInFrame.getId()),
                 pos.getX(),
                 pos.getZ(),
@@ -257,15 +267,102 @@ public class MapItemSavedData extends SavedData {
             } // Paper - Limit item frame cursors on maps
         }
 
+        // Paper start - Rework map holder tracking
+        this.addStaticDecorations(level, itemStack);
+    }
+
+    private void addStaticDecorations(final Level level, final ItemStack itemStack) {
+        // Paper end - Rework map holder tracking
         MapDecorations staticDecorations = itemStack.getOrDefault(DataComponents.MAP_DECORATIONS, MapDecorations.EMPTY);
         if (!this.decorations.keySet().containsAll(staticDecorations.decorations().keySet())) {
             staticDecorations.decorations().forEach((id, entry) -> {
                 if (!this.decorations.containsKey(id)) {
-                    this.addDecoration(entry.type(), tickingPlayer.level(), id, entry.x(), entry.z(), entry.rotation(), null);
+                    this.addDecoration(entry.type(), level, id, entry.x(), entry.z(), entry.rotation(), null); // Paper - Rework map holder tracking
                 }
             });
         }
     }
+
+    // Paper start - Rework map holder tracking
+    // A player is a holder of (subscribed to) this map while it is in their inventory or equipment, or while a framed copy of it is tracking them.
+    // carriedBy/carriedByPlayers therefore also contain frame viewers that do not carry the map.
+    // A holder is only updated from its own player's inventory tick or from tracking of frames that player views, so no update reads another player's state.
+    private MapItemSavedData.HoldingPlayer getOrCreateHolder(final Player player) {
+        MapItemSavedData.HoldingPlayer holdingPlayer = this.carriedByPlayers.get(player);
+        if (holdingPlayer == null) {
+            holdingPlayer = new MapItemSavedData.HoldingPlayer(player);
+            this.carriedByPlayers.put(player, holdingPlayer);
+            this.carriedBy.add(holdingPlayer);
+            player.subscribedMaps.add(this);
+        }
+        return holdingPlayer;
+    }
+
+    private void removeHolderIfUnused(final MapItemSavedData.HoldingPlayer holdingPlayer) {
+        if (!holdingPlayer.inInventory && holdingPlayer.viewedFrames.isEmpty()) {
+            this.carriedByPlayers.remove(holdingPlayer.player);
+            this.carriedBy.remove(holdingPlayer);
+            holdingPlayer.player.subscribedMaps.remove(this);
+        }
+    }
+
+    // Does not update the player's inventoryMaps, the caller must
+    private void removeFromInventory(final MapItemSavedData.HoldingPlayer holdingPlayer) {
+        final String name = holdingPlayer.player.getPlainTextName();
+        holdingPlayer.inInventory = false;
+        this.removeDecoration(name);
+        this.hiddenPlayerMarkers.remove(name);
+        this.removeHolderIfUnused(holdingPlayer);
+    }
+
+    // Called for each of the player's inventoryMaps after their inventory and equipment were ticked:
+    // the map has left their inventory if it was not ticked since the last check. Returns whether it is still in their inventory.
+    public synchronized boolean checkStillInInventory(final Player player) { // Folia - make map data thread-safe
+        ca.spottedleaf.moonrise.common.util.TickThread.ensureTickThread(player, "Checking map holder in incorrect region"); // Folia - region threading
+        final MapItemSavedData.HoldingPlayer holdingPlayer = this.carriedByPlayers.get(player);
+        if (holdingPlayer == null || !holdingPlayer.inInventory) {
+            return false;
+        }
+        if (holdingPlayer.inventoryTicked) {
+            holdingPlayer.inventoryTicked = false;
+            return true;
+        }
+        this.removeFromInventory(holdingPlayer);
+        return false;
+    }
+
+    public synchronized void addFrameViewer(final Player player, final int frameId) { // Folia - make map data thread-safe
+        ca.spottedleaf.moonrise.common.util.TickThread.ensureTickThread(player, "Adding map frame viewer in incorrect region"); // Folia - region threading
+        this.getOrCreateHolder(player).viewedFrames.add(frameId);
+    }
+
+    public synchronized void removeFrameViewer(final Player player, final int frameId) { // Folia - make map data thread-safe
+        ca.spottedleaf.moonrise.common.util.TickThread.ensureTickThread(player, "Removing map frame viewer in incorrect region"); // Folia - region threading
+        final MapItemSavedData.HoldingPlayer holdingPlayer = this.carriedByPlayers.get(player);
+        if (holdingPlayer != null && holdingPlayer.viewedFrames.remove(frameId)) {
+            this.removeHolderIfUnused(holdingPlayer);
+        }
+    }
+
+    // Called when the player is removed from the world
+    public synchronized void removeHolder(final Player player) { // Folia - make map data thread-safe
+        ca.spottedleaf.moonrise.common.util.TickThread.ensureTickThread(player, "Removing map holder in incorrect region"); // Folia - region threading
+        final MapItemSavedData.HoldingPlayer holdingPlayer = this.carriedByPlayers.remove(player);
+        player.subscribedMaps.remove(this);
+        player.inventoryMaps.remove(this);
+        if (holdingPlayer != null) {
+            this.carriedBy.remove(holdingPlayer);
+            final String name = player.getPlainTextName();
+            this.removeDecoration(name);
+            this.hiddenPlayerMarkers.remove(name);
+        }
+    }
+
+    // Players wearing map invisibility equipment are hidden from every viewer but themselves
+    public synchronized boolean isMarkerHiddenFrom(final String decorationKey, final String viewerName) { // Folia - make map data thread-safe
+        return !decorationKey.equals(viewerName) && this.hiddenPlayerMarkers.contains(decorationKey);
+    }
+    // Paper end - Rework map holder tracking
 
     private static boolean hasMapInvisibilityItemEquipped(final Player player) {
         for (EquipmentSlot equipmentSlot : EquipmentSlot.values()) {
@@ -291,9 +388,6 @@ public class MapItemSavedData extends SavedData {
     public static void addTargetDecoration(final ItemStack itemStack, final BlockPos position, final String key, final Holder<MapDecorationType> decorationType) {
         MapDecorations.Entry newDecoration = new MapDecorations.Entry(decorationType, position.getX(), position.getZ(), 180.0F);
         itemStack.update(DataComponents.MAP_DECORATIONS, MapDecorations.EMPTY, decorations -> decorations.withDecoration(key, newDecoration));
-        if (decorationType.value().hasMapColor()) {
-            itemStack.set(DataComponents.MAP_COLOR, new MapItemColor(decorationType.value().mapColor()));
-        }
     }
 
     private void addDecoration(
@@ -365,7 +459,7 @@ public class MapItemSavedData extends SavedData {
         }
 
         Holder<MapDecorationType> outsideMapDecorationType = this.decorationTypeForPlayerOutsideMap(xDeltaFromCenter, yDeltaFromCenter);
-        return outsideMapDecorationType == null ? null : Pair.of(outsideMapDecorationType, (byte)0);
+        return outsideMapDecorationType == null ? null : Pair.of(outsideMapDecorationType, this.calculateRotation(level, yRot));
     }
 
     private byte calculateRotation(final @Nullable LevelAccessor level, final double yRot) {
@@ -425,15 +519,9 @@ public class MapItemSavedData extends SavedData {
         this.carriedBy.forEach(MapItemSavedData.HoldingPlayer::markDecorationsDirty);
     }
 
-    public synchronized MapItemSavedData.HoldingPlayer getHoldingPlayer(final Player player) { // Folia - make map data thread-safe
-        MapItemSavedData.HoldingPlayer holdingPlayer = this.carriedByPlayers.get(player);
-        if (holdingPlayer == null) {
-            holdingPlayer = new MapItemSavedData.HoldingPlayer(player);
-            this.carriedByPlayers.put(player, holdingPlayer);
-            this.carriedBy.add(holdingPlayer);
-        }
-
-        return holdingPlayer;
+    @Deprecated @io.papermc.paper.annotation.DoNotUse // Paper - Rework map holder tracking
+    public MapItemSavedData.HoldingPlayer getHoldingPlayer(final Player player) {
+        throw new UnsupportedOperationException("Holders are managed by inventory ticking and item frame tracking"); // Paper - Rework map holder tracking
     }
 
     public synchronized boolean toggleBanner(final LevelAccessor level, final BlockPos pos) { // Folia - make map data thread-safe
@@ -507,16 +595,6 @@ public class MapItemSavedData extends SavedData {
         this.setColorsDirty(x, y);
     }
 
-    public synchronized boolean isExplorationMap() { // Folia - make map data thread-safe
-        for (MapDecoration decoration : this.decorations.values()) {
-            if (decoration.type().value().explorationMapElement()) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
     public synchronized void addClientSideDecorations(final List<MapDecoration> decorations) { // Folia - make map data thread-safe
         this.decorations.clear();
         this.trackedDecorationCount = 0;
@@ -552,6 +630,11 @@ public class MapItemSavedData extends SavedData {
         private boolean dirtyDecorations = true;
         private int tick;
         public int step;
+        // Paper start - Rework map holder tracking
+        private boolean inInventory;
+        private boolean inventoryTicked;
+        private final it.unimi.dsi.fastutil.ints.IntSet viewedFrames = new it.unimi.dsi.fastutil.ints.IntOpenHashSet();
+        // Paper end - Rework map holder tracking
 
         private HoldingPlayer(final Player player) {
             this.player = player;
@@ -638,8 +721,10 @@ public class MapItemSavedData extends SavedData {
         // Paper start
         private void addSeenPlayers(java.util.Collection<MapDecoration> icons) {
             org.bukkit.entity.Player player = (org.bukkit.entity.Player) this.player.getBukkitEntity();
+            final String viewerName = this.player.getPlainTextName(); // Paper - Rework map holder tracking
             MapItemSavedData.this.decorations.forEach((name, mapIcon) -> {
                 // If this cursor is for a player check visibility with vanish system
+                if (MapItemSavedData.this.isMarkerHiddenFrom(name, viewerName)) return; // Paper - Rework map holder tracking
                 org.bukkit.entity.Player other = org.bukkit.Bukkit.getPlayerExact(name); // Spigot
                 if (other == null || player.canSee(other)) {
                     icons.add(mapIcon);

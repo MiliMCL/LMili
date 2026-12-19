@@ -15,6 +15,7 @@ import net.minecraft.advancements.predicates.entity.EntityPredicate;
 import net.minecraft.advancements.predicates.entity.EntityTypePredicate;
 import net.minecraft.advancements.predicates.entity.MovementPredicate;
 import net.minecraft.advancements.predicates.entity.PlayerPredicate;
+import net.minecraft.core.Direction;
 import net.minecraft.core.HolderGetter;
 import net.minecraft.core.HolderSet;
 import net.minecraft.core.Vec3i;
@@ -81,7 +82,7 @@ import net.minecraft.world.level.storage.loot.predicates.LootItemEntityPropertyC
 import net.minecraft.world.level.storage.loot.predicates.LootItemRandomChanceCondition;
 import net.minecraft.world.level.storage.loot.predicates.MatchTool;
 import net.minecraft.world.level.storage.loot.predicates.WeatherCheck;
-import net.minecraft.world.level.storage.loot.providers.number.EnchantmentLevelProvider;
+import net.minecraft.world.level.storage.loot.providers.number.floats.ContextFloatProviders;
 import net.minecraft.world.phys.Vec3;
 
 public class Enchantments {
@@ -154,7 +155,7 @@ public class Enchantments {
                     EnchantmentEffectComponents.DAMAGE_PROTECTION,
                     new AddValue(LevelBasedValue.perLevel(1.0F)),
                     DamageSourceCondition.hasDamageSource(
-                        DamageSourcePredicate.Builder.damageType().tag(TagPredicate.isNot(DamageTypeTags.BYPASSES_INVULNERABILITY))
+                        DamageSourcePredicate.Builder.damageType().tag(TagPredicate.isNot(damageTypes, DamageTypeTags.BYPASSES_INVULNERABILITY))
                     )
                 )
         );
@@ -176,12 +177,10 @@ public class Enchantments {
                 .withEffect(
                     EnchantmentEffectComponents.DAMAGE_PROTECTION,
                     new AddValue(LevelBasedValue.perLevel(2.0F)),
-                    AllOfCondition.allOf(
-                        DamageSourceCondition.hasDamageSource(
-                            DamageSourcePredicate.Builder.damageType()
-                                .tag(TagPredicate.is(DamageTypeTags.IS_FIRE))
-                                .tag(TagPredicate.isNot(DamageTypeTags.BYPASSES_INVULNERABILITY))
-                        )
+                    DamageSourceCondition.hasDamageSource(
+                        DamageSourcePredicate.Builder.damageType()
+                            .tag(TagPredicate.is(damageTypes, DamageTypeTags.IS_FIRE))
+                            .tag(TagPredicate.isNot(damageTypes, DamageTypeTags.BYPASSES_INVULNERABILITY))
                     )
                 )
                 .withEffect(
@@ -213,8 +212,8 @@ public class Enchantments {
                     new AddValue(LevelBasedValue.perLevel(3.0F)),
                     DamageSourceCondition.hasDamageSource(
                         DamageSourcePredicate.Builder.damageType()
-                            .tag(TagPredicate.is(DamageTypeTags.IS_FALL))
-                            .tag(TagPredicate.isNot(DamageTypeTags.BYPASSES_INVULNERABILITY))
+                            .tag(TagPredicate.is(damageTypes, DamageTypeTags.IS_FALL))
+                            .tag(TagPredicate.isNot(damageTypes, DamageTypeTags.BYPASSES_INVULNERABILITY))
                     )
                 )
         );
@@ -238,8 +237,8 @@ public class Enchantments {
                     new AddValue(LevelBasedValue.perLevel(2.0F)),
                     DamageSourceCondition.hasDamageSource(
                         DamageSourcePredicate.Builder.damageType()
-                            .tag(TagPredicate.is(DamageTypeTags.IS_EXPLOSION))
-                            .tag(TagPredicate.isNot(DamageTypeTags.BYPASSES_INVULNERABILITY))
+                            .tag(TagPredicate.is(damageTypes, DamageTypeTags.IS_EXPLOSION))
+                            .tag(TagPredicate.isNot(damageTypes, DamageTypeTags.BYPASSES_INVULNERABILITY))
                     )
                 )
                 .withEffect(
@@ -272,8 +271,8 @@ public class Enchantments {
                     new AddValue(LevelBasedValue.perLevel(2.0F)),
                     DamageSourceCondition.hasDamageSource(
                         DamageSourcePredicate.Builder.damageType()
-                            .tag(TagPredicate.is(DamageTypeTags.IS_PROJECTILE))
-                            .tag(TagPredicate.isNot(DamageTypeTags.BYPASSES_INVULNERABILITY))
+                            .tag(TagPredicate.is(damageTypes, DamageTypeTags.IS_PROJECTILE))
+                            .tag(TagPredicate.isNot(damageTypes, DamageTypeTags.BYPASSES_INVULNERABILITY))
                     )
                 )
         );
@@ -348,7 +347,7 @@ public class Enchantments {
                         new DamageEntity(LevelBasedValue.constant(1.0F), LevelBasedValue.constant(5.0F), damageTypes.getOrThrow(DamageTypes.THORNS)),
                         new ChangeItemDamage(LevelBasedValue.constant(2.0F))
                     ),
-                    LootItemRandomChanceCondition.randomChance(EnchantmentLevelProvider.forEnchantmentLevel(LevelBasedValue.perLevel(0.15F)))
+                    LootItemRandomChanceCondition.randomChance(ContextFloatProviders.forEnchantmentLevel(LevelBasedValue.perLevel(0.15F)))
                 )
         );
         register(
@@ -396,8 +395,8 @@ public class Enchantments {
                     DamageImmunity.INSTANCE,
                     DamageSourceCondition.hasDamageSource(
                         DamageSourcePredicate.Builder.damageType()
-                            .tag(TagPredicate.is(DamageTypeTags.BURN_FROM_STEPPING))
-                            .tag(TagPredicate.isNot(DamageTypeTags.BYPASSES_INVULNERABILITY))
+                            .tag(TagPredicate.is(damageTypes, DamageTypeTags.BURN_FROM_STEPPING))
+                            .tag(TagPredicate.isNot(damageTypes, DamageTypeTags.BYPASSES_INVULNERABILITY))
                     )
                 )
                 .withEffect(
@@ -408,13 +407,13 @@ public class Enchantments {
                         new Vec3i(0, -1, 0),
                         Optional.of(
                             BlockPredicate.allOf(
-                                BlockPredicate.matchesTag(new Vec3i(0, 1, 0), BlockTags.AIR),
+                                BlockPredicate.matchesTag(Direction.UP, BlockTags.AIR),
                                 BlockPredicate.matchesBlocks(Blocks.WATER),
                                 BlockPredicate.matchesFluids(Fluids.WATER),
                                 BlockPredicate.unobstructed()
                             )
                         ),
-                        BlockStateProvider.simple(Blocks.FROSTED_ICE),
+                        BlockStateProvider.holderOf(Blocks.FROSTED_ICE),
                         Optional.of(GameEvent.BLOCK_PLACE)
                     ),
                     AllOfCondition.allOf(
@@ -530,7 +529,7 @@ public class Enchantments {
                     EnchantmentEffectComponents.LOCATION_CHANGED,
                     new ChangeItemDamage(LevelBasedValue.constant(1.0F)),
                     AllOfCondition.allOf(
-                        LootItemRandomChanceCondition.randomChance(EnchantmentLevelProvider.forEnchantmentLevel(LevelBasedValue.constant(0.04F))),
+                        LootItemRandomChanceCondition.randomChance(ContextFloatProviders.forEnchantmentLevel(LevelBasedValue.constant(0.04F))),
                         LootItemEntityPropertyCondition.hasProperties(
                             LootContext.EntityTarget.THIS,
                             EntityPredicate.Builder.entity()

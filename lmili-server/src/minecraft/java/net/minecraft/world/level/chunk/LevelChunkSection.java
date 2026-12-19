@@ -5,7 +5,6 @@ import net.minecraft.core.Holder;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeResolver;
-import net.minecraft.world.level.biome.Climate;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.FluidState;
 
@@ -206,21 +205,18 @@ public class LevelChunkSection implements ca.spottedleaf.moonrise.patches.block_
             final int paletteSize = palette.getSize();
             final net.minecraft.util.BitStorage storage = data.storage();
 
-            final it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<it.unimi.dsi.fastutil.shorts.ShortArrayList> counts;
+            final java.util.List<ca.spottedleaf.moonrise.patches.block_counting.BlockCountingEntry> counts;
             if (paletteSize == 1) {
-                counts = new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>(1);
-                counts.put(0, FULL_LIST);
+                counts = new java.util.ArrayList<>(1);
+                counts.add(new ca.spottedleaf.moonrise.patches.block_counting.BlockCountingEntry(FULL_LIST.size(), palette.valueFor(0), FULL_LIST));
             } else {
-                counts = ((ca.spottedleaf.moonrise.patches.block_counting.BlockCountingBitStorage)storage).moonrise$countEntries();
+                counts = ((ca.spottedleaf.moonrise.patches.block_counting.BlockCountingBitStorage)storage).moonrise$countBlocks(palette);
             }
 
-            for (final java.util.Iterator<it.unimi.dsi.fastutil.ints.Int2ObjectMap.Entry<it.unimi.dsi.fastutil.shorts.ShortArrayList>> iterator = counts.int2ObjectEntrySet().fastIterator(); iterator.hasNext();) {
-                final it.unimi.dsi.fastutil.ints.Int2ObjectMap.Entry<it.unimi.dsi.fastutil.shorts.ShortArrayList> entry = iterator.next();
-                final int paletteIdx = entry.getIntKey();
-                final it.unimi.dsi.fastutil.shorts.ShortArrayList coordinates = entry.getValue();
-                final int paletteCount = coordinates.size();
-
-                final BlockState state = palette.valueFor(paletteIdx);
+            for (int i = 0, len = counts.size(); i < len; ++i) {
+                final ca.spottedleaf.moonrise.patches.block_counting.BlockCountingEntry blockCountingEntry = counts.get(i);
+                final int paletteCount = blockCountingEntry.count;
+                final BlockState state = blockCountingEntry.state;
 
                 if (state.isAir()) {
                     continue;
@@ -231,6 +227,7 @@ public class LevelChunkSection implements ca.spottedleaf.moonrise.patches.block_
                 }
                 this.nonEmptyBlockCount += (short)paletteCount;
                 if (state.isRandomlyTicking()) {
+                    final it.unimi.dsi.fastutil.shorts.ShortArrayList coordinates = blockCountingEntry.coords;
                     this.tickingBlockCount += (short) paletteCount;
                     final short[] raw = coordinates.elements();
                     final int rawLen = raw.length;
@@ -240,8 +237,8 @@ public class LevelChunkSection implements ca.spottedleaf.moonrise.patches.block_
                     tickingBlocks.setMinCapacity(Math.min((rawLen + tickingBlocks.size()) * 3 / 2, 16 * 16 * 16));
 
                     java.util.Objects.checkFromToIndex(0, paletteCount, raw.length);
-                    for (int i = 0; i < paletteCount; ++i) {
-                        tickingBlocks.add(raw[i]);
+                    for (int k = 0; k < paletteCount; ++k) {
+                        tickingBlocks.add(raw[k]);
                     }
                 }
 
@@ -317,21 +314,31 @@ public class LevelChunkSection implements ca.spottedleaf.moonrise.patches.block_
     }
     // CraftBukkit end
 
-    public void fillBiomesFromNoise(
-        final BiomeResolver biomeResolver, final Climate.Sampler sampler, final int quartMinX, final int quartMinY, final int quartMinZ
-    ) {
-        PalettedContainer<Holder<Biome>> newBiomes = this.biomes.recreate();
-        int size = 4;
+    public void fillBiomesFromNoise(final BiomeResolver biomeResolver, final int quartMinX, final int quartMinY, final int quartMinZ) {
+        // Paper start - optimise chunk generation
+        // Seed the palette with the biome at (0, 0, 0) and fill every other position once, so that
+        // every palette entry is present in the generated section. This also keeps uniform sections
+        // in a single-value palette instead of retaining an unused default biome.
+        // Sampling order must match Vanilla, as the RTree caches the last result (MC-241546).
+        final Holder<Biome> first = biomeResolver.getNoiseBiome(quartMinX, quartMinY, quartMinZ);
+        final PalettedContainer<Holder<Biome>> newBiomes = new PalettedContainer<>(first, this.biomes.strategy, null); // Paper - Anti-Xray
 
-        for (int x = 0; x < 4; x++) {
-            for (int y = 0; y < 4; y++) {
-                for (int z = 0; z < 4; z++) {
-                    newBiomes.getAndSetUnchecked(x, y, z, biomeResolver.getNoiseBiome(quartMinX + x, quartMinY + y, quartMinZ + z, sampler));
+        for (int x = 0; x < 4; ++x) {
+            for (int y = 0; y < 4; ++y) {
+                // Skip (0, 0, 0): the initial value already fills it, so do not sample it again.
+                final int startZ = x == 0 && y == 0 ? 1 : 0;
+                for (int z = startZ; z < 4; ++z) {
+                    // Avoid reading the old value.
+                    newBiomes.set(
+                        (y << 4) | (z << 2) | x,
+                        biomeResolver.getNoiseBiome(quartMinX + x, quartMinY + y, quartMinZ + z)
+                    );
                 }
             }
         }
 
         this.biomes = newBiomes;
+        // Paper end - optimise chunk generation
     }
 
     public LevelChunkSection copy() {

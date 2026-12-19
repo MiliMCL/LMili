@@ -1,7 +1,6 @@
 package net.minecraft.world.level.block;
 
 import com.google.common.annotations.VisibleForTesting;
-import com.mojang.serialization.MapCodec;
 import java.util.Optional;
 import java.util.function.BiPredicate;
 import java.util.function.Predicate;
@@ -57,9 +56,6 @@ public abstract class SpeleothemBlock extends Block implements SimpleWaterlogged
     private static final int MAX_GROWTH_LENGTH = 7;
     private static final int MAX_STALAGMITE_SEARCH_RANGE_WHEN_GROWING = 10;
     protected final BlockState blockToGrowOn;
-
-    @Override
-    public abstract MapCodec<? extends SpeleothemBlock> codec();
 
     public SpeleothemBlock(final BlockState blockToGrowOn, final BlockBehaviour.Properties properties) {
         super(properties);
@@ -189,7 +185,7 @@ public abstract class SpeleothemBlock extends Block implements SimpleWaterlogged
             BlockPos blockPos = blockHit.getBlockPos();
             if (level instanceof ServerLevel serverLevel
                 && projectile.mayInteract(serverLevel, blockPos)
-                && projectile.mayBreak(serverLevel)
+                && projectile.mayBreak(serverLevel, blockPos)
                 && projectile instanceof ThrownTrident
                 && projectile.getDeltaMovement().length() > 0.6) {
                 // CraftBukkit start
@@ -253,7 +249,7 @@ public abstract class SpeleothemBlock extends Block implements SimpleWaterlogged
         }
     }
 
-    protected abstract int getStalactiteLandingSound();
+    protected abstract @LevelEvent.Value int getStalactiteLandingSound();
 
     @Override
     public DamageSource getFallDamageSource(final Entity entity) {

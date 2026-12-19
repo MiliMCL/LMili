@@ -288,8 +288,8 @@ public class ArmorStand extends LivingEntity {
         }
 
         // CraftBukkit start
-        org.bukkit.inventory.ItemStack armorStandItem = org.bukkit.craftbukkit.inventory.CraftItemStack.asCraftMirror(itemStack);
-        org.bukkit.inventory.ItemStack playerHeldItem = org.bukkit.craftbukkit.inventory.CraftItemStack.asCraftMirror(playerItemStack);
+        org.bukkit.inventory.ItemStack armorStandItem = org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitMirror(itemStack);
+        org.bukkit.inventory.ItemStack playerHeldItem = org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitMirror(playerItemStack);
 
         org.bukkit.entity.Player player1 = (org.bukkit.entity.Player) player.getBukkitEntity();
         org.bukkit.entity.ArmorStand self = (org.bukkit.entity.ArmorStand) this.getBukkitEntity();
@@ -418,7 +418,7 @@ public class ArmorStand extends LivingEntity {
     }
 
     @Override
-    public void handleEntityEvent(final byte id) {
+    public void handleEntityEvent(final @EntityEvent.Value byte id) {
         if (id == EntityEvent.ARMORSTAND_WOBBLE) {
             if (this.level().isClientSide()) {
                 this.level().playLocalSound(this.getX(), this.getY(), this.getZ(), SoundEvents.ARMOR_STAND_HIT, this.getSoundSource(), 0.3F, 1.0F, false);
@@ -556,18 +556,19 @@ public class ArmorStand extends LivingEntity {
                 this.detectEquipmentUpdates();
             }
 
+            // Still tick for death, otherwise leaves permanent entities
+            // Same logic as LivingEntity#baseTick
+            if (this.isDeadOrDying() && this.level().shouldTickDeath(this)) {
+                this.tickDeath();
+            }
+
             return;
         }
         super.tick();
     }
     // Paper end - Allow ArmorStands not to tick
 
-    @Override
-    public void kill(final ServerLevel level) {
-        // Paper start - pass damage source for event
-        this.kill(level, null);
-    }
-
+    // Paper start - pass damage source for event
     public void kill(final ServerLevel level, final @Nullable DamageSource source) {
         this.kill(level, source, true);
     }
@@ -576,9 +577,11 @@ public class ArmorStand extends LivingEntity {
         if (callEvent && !org.bukkit.craftbukkit.event.CraftEventFactory.callEntityDeathEvent(level, this, (source == null ? this.damageSources().genericKill() : source))) {
             return;
         }
-        // Paper end
-        this.remove(Entity.RemovalReason.KILLED, org.bukkit.event.entity.EntityRemoveEvent.Cause.DEATH); // CraftBukkit - add Bukkit remove cause
-        this.gameEvent(GameEvent.ENTITY_DIE);
+        // Paper end - pass damage source for event
+        // final Entity attributedTo = source == null ? null : source.getEntity(); // Paper - Backport MC-311924 fix
+        this.lastDamageSource = source; // // Paper - Backport MC-311924 fix
+        this.remove(Entity.RemovalReason.KILLED);
+        this.gameEvent(GameEvent.ENTITY_DIE); // Paper - Backport MC-311924 fix
     }
 
     @Override
@@ -588,7 +591,7 @@ public class ArmorStand extends LivingEntity {
 
     @Override
     public PushReaction getPistonPushReaction() {
-        return this.isMarker() ? PushReaction.IGNORE : super.getPistonPushReaction();
+        return this.isMarker() ? PushReaction.IGNORE_ENTITY : super.getPistonPushReaction();
     }
 
     @Override
@@ -760,7 +763,7 @@ public class ArmorStand extends LivingEntity {
             BlockPos probePos = this.blockPosition();
             int brightestLight = Integer.MIN_VALUE;
 
-            for (BlockPos pos : BlockPos.betweenClosed(BlockPos.containing(box.minX, box.minY, box.minZ), BlockPos.containing(box.maxX, box.maxY, box.maxZ))) {
+            for (BlockPos pos : BlockPos.betweenClosed(box)) {
                 int blockBrightness = Math.max(this.level().getBrightness(LightLayer.BLOCK, pos), this.level().getBrightness(LightLayer.SKY, pos));
                 if (blockBrightness == 15) {
                     return Vec3.atCenterOf(pos);

@@ -1,27 +1,27 @@
 package net.minecraft.network.protocol.game;
 
 import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.network.codec.ByteBufCodecs;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.PacketType;
 
-public class ServerboundAcceptTeleportationPacket implements Packet<ServerGamePacketListener> {
-    public static final StreamCodec<FriendlyByteBuf, ServerboundAcceptTeleportationPacket> STREAM_CODEC = Packet.codec(
-        ServerboundAcceptTeleportationPacket::write, ServerboundAcceptTeleportationPacket::new
+public record ServerboundAcceptTeleportationPacket(int id, double x, double y, double z, float yRot, float xRot) implements Packet<ServerGamePacketListener> {
+    public static final StreamCodec<FriendlyByteBuf, ServerboundAcceptTeleportationPacket> STREAM_CODEC = StreamCodec.composite(
+        ByteBufCodecs.VAR_INT,
+        ServerboundAcceptTeleportationPacket::id,
+        ByteBufCodecs.DOUBLE,
+        ServerboundAcceptTeleportationPacket::x,
+        ByteBufCodecs.DOUBLE,
+        ServerboundAcceptTeleportationPacket::y,
+        ByteBufCodecs.DOUBLE,
+        ServerboundAcceptTeleportationPacket::z,
+        ByteBufCodecs.FLOAT,
+        ServerboundAcceptTeleportationPacket::yRot,
+        ByteBufCodecs.FLOAT,
+        ServerboundAcceptTeleportationPacket::xRot,
+        ServerboundAcceptTeleportationPacket::new
     );
-    private final int id;
-
-    public ServerboundAcceptTeleportationPacket(final int id) {
-        this.id = id;
-    }
-
-    private ServerboundAcceptTeleportationPacket(final FriendlyByteBuf input) {
-        this.id = input.readVarInt();
-    }
-
-    private void write(final FriendlyByteBuf output) {
-        output.writeVarInt(this.id);
-    }
 
     @Override
     public PacketType<ServerboundAcceptTeleportationPacket> type() {
@@ -31,9 +31,5 @@ public class ServerboundAcceptTeleportationPacket implements Packet<ServerGamePa
     @Override
     public void handle(final ServerGamePacketListener listener) {
         listener.handleAcceptTeleportPacket(this);
-    }
-
-    public int getId() {
-        return this.id;
     }
 }

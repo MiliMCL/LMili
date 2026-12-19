@@ -1,10 +1,10 @@
 package net.minecraft.server;
 
 import com.mojang.authlib.GameProfileRepository;
-import com.mojang.authlib.minecraft.MinecraftSessionService;
-import com.mojang.authlib.yggdrasil.ServicesKeySet;
-import com.mojang.authlib.yggdrasil.ServicesKeyType;
-import com.mojang.authlib.yggdrasil.YggdrasilAuthenticationService;
+import com.mojang.authlib.minecraft.SessionService;
+import com.mojang.authlib.services.MinecraftServicesDiscoveryService;
+import com.mojang.authlib.services.ServicesKeySet;
+import com.mojang.authlib.services.ServicesKeyType;
 import java.io.File;
 import net.minecraft.server.players.CachedUserNameToIdResolver;
 import net.minecraft.server.players.ProfileResolver;
@@ -13,7 +13,7 @@ import net.minecraft.util.SignatureValidator;
 import org.jspecify.annotations.Nullable;
 
 public record Services(
-    MinecraftSessionService sessionService,
+    SessionService sessionService,
     ServicesKeySet servicesKeySet,
     GameProfileRepository profileRepository,
     UserNameToIdResolver nameToIdCache,
@@ -28,7 +28,7 @@ public record Services(
         io.papermc.paper.profile.PaperFilledProfileCache filledProfileCache
     ) {}
 
-    public Services(MinecraftSessionService sessionService, ServicesKeySet servicesKeySet, GameProfileRepository profileRepository, UserNameToIdResolver nameToIdCache, ProfileResolver profileResolver) {
+    public Services(SessionService sessionService, ServicesKeySet servicesKeySet, GameProfileRepository profileRepository, UserNameToIdResolver nameToIdCache, ProfileResolver profileResolver) {
         this(sessionService, servicesKeySet, profileRepository, nameToIdCache, profileResolver, null);
     }
 
@@ -38,8 +38,9 @@ public record Services(
     }
     // Paper end - add paper configuration files
 
-    public static Services create(final YggdrasilAuthenticationService serviceAccess, final File nameCacheDir, final File userCacheFile, final joptsimple.OptionSet options) throws Exception { // Paper - add options to load paper config files; add userCacheFile parameter
-        MinecraftSessionService sessionService = serviceAccess.createMinecraftSessionService();
+
+    public static Services create(final MinecraftServicesDiscoveryService serviceAccess, final File nameCacheDir, final File userCacheFile, final joptsimple.OptionSet options) throws Exception { // Paper - add options to load paper config files; add userCacheFile parameter
+        SessionService sessionService = serviceAccess.createMinecraftSessionService();
         GameProfileRepository profileRepository = serviceAccess.createProfileRepository();
         UserNameToIdResolver profileCache = new CachedUserNameToIdResolver(profileRepository, userCacheFile); // Paper
         // Paper start - load paper config files from cli options

@@ -9,6 +9,7 @@ import net.minecraft.references.BlockIds;
 import net.minecraft.references.BlockItemId;
 import net.minecraft.references.BlockItemIds;
 import net.minecraft.resources.ResourceKey;
+import net.minecraft.tags.BlockItemTags;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.TagKey;
 import net.minecraft.world.level.block.Block;
@@ -43,7 +44,8 @@ public class VanillaBlockTagsProvider extends TagsProvider<Block> {
             .add(new BlockItemId[]{BlockItemIds.DARK_OAK_LOG})
             .add(new BlockItemId[]{BlockItemIds.PALE_OAK_LOG})
             .add(new BlockItemId[]{BlockItemIds.MANGROVE_LOG})
-            .add(new BlockItemId[]{BlockItemIds.CHERRY_LOG});
+            .add(new BlockItemId[]{BlockItemIds.CHERRY_LOG})
+            .add(new BlockItemId[]{BlockItemIds.POPLAR_LOG});
         this.tag(BlockTags.ENDERMAN_HOLDABLE)
             .addTag(BlockTags.SMALL_FLOWERS)
             .addTag(BlockTags.DIRT)
@@ -110,7 +112,8 @@ public class VanillaBlockTagsProvider extends TagsProvider<Block> {
                 BlockIds.POTTED_MANGROVE_PROPAGULE,
                 BlockIds.POTTED_CHERRY_SAPLING,
                 BlockIds.POTTED_TORCHFLOWER,
-                BlockIds.POTTED_GOLDEN_DANDELION
+                BlockIds.POTTED_GOLDEN_DANDELION,
+                BlockIds.POTTED_POPLAR_SAPLING
             );
         this.tag(BlockTags.BANNERS).addAll(toIds(BlockItemIds.BANNER)).addAll(BlockIds.WALL_BANNER);
         this.tag(BlockTags.STONE_PRESSURE_PLATES).add(BlockItemIds.STONE_PRESSURE_PLATE, BlockItemIds.POLISHED_BLACKSTONE_PRESSURE_PLATE);
@@ -162,7 +165,8 @@ public class VanillaBlockTagsProvider extends TagsProvider<Block> {
                 BlockIds.WARPED_WALL_SIGN,
                 BlockIds.MANGROVE_WALL_SIGN,
                 BlockIds.BAMBOO_WALL_SIGN,
-                BlockIds.CHERRY_WALL_SIGN
+                BlockIds.CHERRY_WALL_SIGN,
+                BlockIds.POPLAR_WALL_SIGN
             );
         this.tag(BlockTags.SIGNS).addTag(BlockTags.STANDING_SIGNS).addTag(BlockTags.WALL_SIGNS);
         this.tag(BlockTags.WALL_HANGING_SIGNS)
@@ -178,7 +182,8 @@ public class VanillaBlockTagsProvider extends TagsProvider<Block> {
                 BlockIds.CRIMSON_WALL_HANGING_SIGN,
                 BlockIds.WARPED_WALL_HANGING_SIGN,
                 BlockIds.MANGROVE_WALL_HANGING_SIGN,
-                BlockIds.BAMBOO_WALL_HANGING_SIGN
+                BlockIds.BAMBOO_WALL_HANGING_SIGN,
+                BlockIds.POPLAR_WALL_HANGING_SIGN
             );
         this.tag(BlockTags.ALL_HANGING_SIGNS).addTag(BlockTags.CEILING_HANGING_SIGNS).addTag(BlockTags.WALL_HANGING_SIGNS);
         this.tag(BlockTags.ALL_SIGNS).addTag(BlockTags.SIGNS).addTag(BlockTags.ALL_HANGING_SIGNS);
@@ -300,6 +305,9 @@ public class VanillaBlockTagsProvider extends TagsProvider<Block> {
             .addTag(BlockTags.CAVE_VINES);
         this.tag(BlockTags.CAUSES_PERIODIC_GEYSER_ERUPTIONS).add(new BlockItemId[]{BlockItemIds.MAGMA_BLOCK});
         this.tag(BlockTags.CAUSES_CONTINUOUS_GEYSER_ERUPTIONS).add(BlockIds.LAVA);
+        this.tag(BlockTags.NETHER_PORTAL_FRAME).add(new BlockItemId[]{BlockItemIds.OBSIDIAN});
+        this.tag(BlockTags.CONDUIT_EFFECT_BLOCK)
+            .add(BlockItemIds.PRISMARINE, BlockItemIds.PRISMARINE_BRICKS, BlockItemIds.SEA_LANTERN, BlockItemIds.DARK_PRISMARINE);
         this.tag(BlockTags.INFINIBURN_OVERWORLD).add(BlockItemIds.NETHERRACK, BlockItemIds.MAGMA_BLOCK);
         this.tag(BlockTags.INFINIBURN_NETHER).addTag(BlockTags.INFINIBURN_OVERWORLD);
         this.tag(BlockTags.INFINIBURN_END).addTag(BlockTags.INFINIBURN_OVERWORLD).add(new BlockItemId[]{BlockItemIds.BEDROCK});
@@ -308,7 +316,8 @@ public class VanillaBlockTagsProvider extends TagsProvider<Block> {
             .add(new BlockItemId[]{BlockItemIds.GRANITE})
             .add(new BlockItemId[]{BlockItemIds.DIORITE})
             .add(new BlockItemId[]{BlockItemIds.ANDESITE});
-        this.tag(BlockTags.DEEPSLATE_ORE_REPLACEABLES).add(new BlockItemId[]{BlockItemIds.DEEPSLATE}).add(new BlockItemId[]{BlockItemIds.TUFF});
+        this.tag(BlockTags.HEIGHT_SPECIFIC_ORE_REPLACEABLES).add(new BlockItemId[]{BlockItemIds.TUFF});
+        this.tag(BlockTags.DEEPSLATE_ORE_REPLACEABLES).add(new BlockItemId[]{BlockItemIds.DEEPSLATE});
         this.tag(BlockTags.SUBSTRATE_OVERWORLD).addTag(BlockTags.DIRT).addTag(BlockTags.MUD).addTag(BlockTags.MOSS_BLOCKS).addTag(BlockTags.GRASS_BLOCKS);
         this.tag(BlockTags.BASE_STONE_OVERWORLD)
             .add(new BlockItemId[]{BlockItemIds.STONE})
@@ -321,35 +330,6 @@ public class VanillaBlockTagsProvider extends TagsProvider<Block> {
             .add(new BlockItemId[]{BlockItemIds.NETHERRACK})
             .add(new BlockItemId[]{BlockItemIds.BASALT})
             .add(new BlockItemId[]{BlockItemIds.BLACKSTONE});
-        this.tag(BlockTags.OVERWORLD_CARVER_REPLACEABLES)
-            .addTag(BlockTags.BASE_STONE_OVERWORLD)
-            .addTag(BlockTags.SUBSTRATE_OVERWORLD)
-            .addTag(BlockTags.SAND)
-            .addTag(BlockTags.TERRACOTTA)
-            .addTag(BlockTags.IRON_ORES)
-            .addTag(BlockTags.COPPER_ORES)
-            .addTag(BlockTags.SNOW)
-            .add(BlockIds.WATER)
-            .add(
-                BlockItemIds.GRAVEL,
-                BlockItemIds.SUSPICIOUS_GRAVEL,
-                BlockItemIds.SANDSTONE,
-                BlockItemIds.RED_SANDSTONE,
-                BlockItemIds.CALCITE,
-                BlockItemIds.PACKED_ICE,
-                BlockItemIds.RAW_IRON_BLOCK,
-                BlockItemIds.RAW_COPPER_BLOCK,
-                BlockItemIds.CINNABAR,
-                BlockItemIds.SULFUR,
-                BlockItemIds.POTENT_SULFUR
-            );
-        this.tag(BlockTags.NETHER_CARVER_REPLACEABLES)
-            .addTag(BlockTags.BASE_STONE_OVERWORLD)
-            .addTag(BlockTags.BASE_STONE_NETHER)
-            .addTag(BlockTags.SUBSTRATE_OVERWORLD)
-            .addTag(BlockTags.NYLIUM)
-            .addTag(BlockTags.WART_BLOCKS)
-            .add(BlockItemIds.SOUL_SAND, BlockItemIds.SOUL_SOIL);
         this.tag(BlockTags.BENEATH_TREE_PODZOL_REPLACEABLE).addTag(BlockTags.SUBSTRATE_OVERWORLD);
         this.tag(BlockTags.BENEATH_BAMBOO_PODZOL_REPLACEABLE).addTag(BlockTags.SUBSTRATE_OVERWORLD);
         this.tag(BlockTags.CANNOT_REPLACE_BELOW_TREE_TRUNK)
@@ -357,6 +337,20 @@ public class VanillaBlockTagsProvider extends TagsProvider<Block> {
             .addTag(BlockTags.MUD)
             .addTag(BlockTags.MOSS_BLOCKS)
             .add(new BlockItemId[]{BlockItemIds.PODZOL});
+        this.tag(BlockTags.CANNOT_PLACE_BASALT_PILLAR_ON)
+            .add(BlockIds.LAVA)
+            .add(
+                BlockItemIds.BEDROCK,
+                BlockItemIds.MAGMA_BLOCK,
+                BlockItemIds.SOUL_SAND,
+                BlockItemIds.NETHER_BRICKS,
+                BlockItemIds.NETHER_BRICK_FENCE,
+                BlockItemIds.NETHER_BRICK_STAIRS,
+                BlockItemIds.NETHER_WART,
+                BlockItemIds.CHEST,
+                BlockItemIds.SPAWNER
+            );
+        this.tag(BlockTags.UNCARVABLE).add(new BlockItemId[]{BlockItemIds.BEDROCK});
         this.tag(BlockTags.CANDLE_CAKES).add(BlockIds.CANDLE_CAKE).addAll(BlockIds.DYED_CANDLE_CAKE);
         this.tag(BlockTags.CRYSTAL_SOUND_BLOCKS).add(BlockItemIds.AMETHYST_BLOCK, BlockItemIds.BUDDING_AMETHYST);
         this.tag(BlockTags.CAULDRONS)
@@ -499,7 +493,8 @@ public class VanillaBlockTagsProvider extends TagsProvider<Block> {
                 BlockItemIds.SCULK,
                 BlockItemIds.SCULK_CATALYST,
                 BlockItemIds.SCULK_VEIN,
-                BlockItemIds.SCULK_SHRIEKER
+                BlockItemIds.SCULK_SHRIEKER,
+                BlockItemIds.STRAW_BED
             );
         this.tag(BlockTags.MINEABLE_WITH_PICKAXE)
             .add(
@@ -820,7 +815,9 @@ public class VanillaBlockTagsProvider extends TagsProvider<Block> {
             .addAll(toIds(BlockItemIds.GLAZED_TERRACOTTA))
             .addAll(toIds(BlockItemIds.DYED_TERRACOTTA))
             .addAll(toIds(BlockItemIds.CONCRETE))
-            .addTag(BlockTags.SPELEOTHEMS);
+            .addTag(BlockTags.SPELEOTHEMS)
+            .addAll(toIds(BlockItemIds.CONCRETE_STAIRS))
+            .addAll(toIds(BlockItemIds.CONCRETE_SLAB));
         this.tag(BlockTags.MINEABLE_WITH_SHOVEL)
             .add(
                 BlockItemIds.CLAY,
@@ -860,8 +857,11 @@ public class VanillaBlockTagsProvider extends TagsProvider<Block> {
             .add(BlockItemIds.CHORUS_PLANT, BlockItemIds.CHORUS_FLOWER);
         this.tag(BlockTags.SWORD_INSTANTLY_MINES).add(new BlockItemId[]{BlockItemIds.BAMBOO}).add(BlockIds.BAMBOO_SAPLING);
         this.tag(BlockTags.SHEARS_EXTREME_BREAKING_SPEED).addTag(BlockTags.LEAVES);
-        this.tag(BlockTags.SHEARS_MAJOR_BREAKING_SPEED).addTag(BlockTags.WOOL);
+        this.tag(BlockTags.SHEARS_MAJOR_BREAKING_SPEED).addTag(BlockTags.WOOL).addTag(BlockTags.WOOL_SLABS).addTag(BlockTags.WOOL_STAIRS);
         this.tag(BlockTags.SHEARS_MINOR_BREAKING_SPEED).add(BlockItemIds.GLOW_LICHEN, BlockItemIds.VINE);
+        this.tag(BlockTags.TURNS_INTO_DIRT_PATH)
+            .add(BlockItemIds.GRASS_BLOCK, BlockItemIds.DIRT, BlockItemIds.PODZOL, BlockItemIds.COARSE_DIRT, BlockItemIds.MYCELIUM, BlockItemIds.ROOTED_DIRT);
+        this.tag(BlockTags.TURNS_INTO_FARMLAND).add(BlockItemIds.GRASS_BLOCK, BlockItemIds.DIRT_PATH, BlockItemIds.DIRT);
         this.tag(BlockTags.NEEDS_DIAMOND_TOOL)
             .add(BlockItemIds.OBSIDIAN, BlockItemIds.CRYING_OBSIDIAN, BlockItemIds.NETHERITE_BLOCK, BlockItemIds.RESPAWN_ANCHOR, BlockItemIds.ANCIENT_DEBRIS);
         this.tag(BlockTags.NEEDS_IRON_TOOL)
@@ -962,6 +962,7 @@ public class VanillaBlockTagsProvider extends TagsProvider<Block> {
             .add(new BlockItemId[]{BlockItemIds.SNOW_BLOCK})
             .add(new BlockItemId[]{BlockItemIds.POWDER_SNOW});
         this.tag(BlockTags.FROG_PREFER_JUMP_TO).add(BlockItemIds.LILY_PAD, BlockItemIds.BIG_DRIPLEAF);
+        this.tag(BlockTags.SCULK_GROWTH_INHIBITORS).add(BlockItemIds.SCULK_SENSOR, BlockItemIds.SCULK_SHRIEKER);
         this.tag(BlockTags.SCULK_REPLACEABLE)
             .addTag(BlockTags.BASE_STONE_OVERWORLD)
             .addTag(BlockTags.SUBSTRATE_OVERWORLD)
@@ -989,7 +990,7 @@ public class VanillaBlockTagsProvider extends TagsProvider<Block> {
             .add(new BlockItemId[]{BlockItemIds.CRACKED_DEEPSLATE_TILES})
             .add(new BlockItemId[]{BlockItemIds.POLISHED_DEEPSLATE});
         this.tag(BlockTags.VIBRATION_RESONATORS).add(new BlockItemId[]{BlockItemIds.AMETHYST_BLOCK});
-        this.tag(BlockTags.CONVERTABLE_TO_MUD).add(BlockItemIds.DIRT, BlockItemIds.COARSE_DIRT, BlockItemIds.ROOTED_DIRT);
+        this.tag(BlockTags.CONVERTIBLE_TO_MUD).add(BlockItemIds.DIRT, BlockItemIds.COARSE_DIRT, BlockItemIds.ROOTED_DIRT);
         this.tag(BlockTags.ANCIENT_CITY_REPLACEABLE)
             .add(new BlockItemId[]{BlockItemIds.DEEPSLATE})
             .add(new BlockItemId[]{BlockItemIds.DEEPSLATE_BRICKS})
@@ -1053,7 +1054,8 @@ public class VanillaBlockTagsProvider extends TagsProvider<Block> {
                 BlockItemIds.CRIMSON_ROOTS,
                 BlockItemIds.LEAF_LITTER,
                 BlockItemIds.SHORT_DRY_GRASS,
-                BlockItemIds.TALL_DRY_GRASS
+                BlockItemIds.TALL_DRY_GRASS,
+                BlockItemIds.SHELF_MUSHROOM
             );
         this.tag(BlockTags.REPLACEABLE_BY_MUSHROOMS)
             .addTag(BlockTags.LEAVES)
@@ -1086,11 +1088,17 @@ public class VanillaBlockTagsProvider extends TagsProvider<Block> {
                 BlockItemIds.SHORT_DRY_GRASS,
                 BlockItemIds.TALL_DRY_GRASS,
                 BlockItemIds.BUSH,
+                BlockItemIds.RED_SHRUB,
                 BlockItemIds.FIREFLY_BUSH
             );
         this.tag(BlockTags.ENABLES_BUBBLE_COLUMN_DRAG_DOWN).add(new BlockItemId[]{BlockItemIds.MAGMA_BLOCK});
         this.tag(BlockTags.ENABLES_BUBBLE_COLUMN_PUSH_UP).add(new BlockItemId[]{BlockItemIds.SOUL_SAND});
         this.tag(BlockTags.PREVENTS_NEARBY_LEAF_DECAY).addTag(BlockTags.LOGS);
+        this.tag(BlockTags.CATS_CAN_SIT_ON).add(BlockItemIds.FURNACE, BlockItemIds.CHEST).addTag(BlockItemTags.BEDS.block());
+        this.tag(BlockTags.CATS_CAN_LIE_ON).addTag(BlockItemTags.BEDS.block());
+        this.tag(BlockTags.VILLAGERS_CAN_SLEEP_ON_BED).addTag(BlockItemTags.BEDS.block());
+        this.tag(BlockTags.VILLAGER_BABIES_CAN_JUMP_ON_BED).addTag(BlockItemTags.BEDS.block());
+        this.tag(BlockTags.SPEEDS_UP_ZOMBIE_VILLAGER_CURING).add(new BlockItemId[]{BlockItemIds.IRON_BARS}).addTag(BlockItemTags.BEDS.block());
         this.tag(BlockTags.SUPPORTS_VEGETATION).addTag(BlockTags.SUBSTRATE_OVERWORLD).add(new BlockItemId[]{BlockItemIds.FARMLAND});
         this.tag(BlockTags.SUPPORTS_DRY_VEGETATION).addTag(BlockTags.SAND).addTag(BlockTags.TERRACOTTA).addTag(BlockTags.SUPPORTS_VEGETATION);
         this.tag(BlockTags.SUPPORTS_CROPS).add(new BlockItemId[]{BlockItemIds.FARMLAND});
@@ -1216,8 +1224,13 @@ public class VanillaBlockTagsProvider extends TagsProvider<Block> {
         this.tag(BlockTags.TRIGGERS_AMBIENT_DESERT_SAND_BLOCK_SOUNDS).add(BlockItemIds.SAND, BlockItemIds.RED_SAND);
         this.tag(BlockTags.TRIGGERS_AMBIENT_DESERT_DRY_VEGETATION_BLOCK_SOUNDS).addTag(BlockTags.TERRACOTTA).add(BlockItemIds.SAND, BlockItemIds.RED_SAND);
         this.tag(BlockTags.TRIGGERS_AMBIENT_DRIED_GHAST_BLOCK_SOUNDS).add(BlockItemIds.SOUL_SAND, BlockItemIds.SOUL_SOIL);
+        this.tag(BlockTags.REQUIRED_FOR_POPLAR_LEAF_AMBIENCE).addTag(BlockTags.OVERWORLD_NATURAL_LOGS);
         this.tag(BlockTags.SPELEOTHEMS).add(BlockItemIds.POINTED_DRIPSTONE, BlockItemIds.SULFUR_SPIKE);
         this.tag(BlockTags.SULFUR_SPIKE_REPLACEABLE).add(BlockItemIds.SULFUR, BlockItemIds.CINNABAR);
+        this.tag(BlockTags.CUSHION_USES_COLLISION_SHAPE)
+            .addTag(BlockTags.CAULDRONS)
+            .add(new BlockItemId[]{BlockItemIds.HOPPER})
+            .add(new BlockItemId[]{BlockItemIds.COMPOSTER});
         this.tag(BlockTags.FOX_IMMUNE_TO).add(new BlockItemId[]{BlockItemIds.SWEET_BERRY_CROP});
         this.tag(BlockTags.POLAR_BEAR_IMMUNE_TO).add(new BlockItemId[]{BlockItemIds.POWDER_SNOW});
         this.tag(BlockTags.SNOW_GOLEM_IMMUNE_TO).add(new BlockItemId[]{BlockItemIds.POWDER_SNOW});
@@ -1225,7 +1238,450 @@ public class VanillaBlockTagsProvider extends TagsProvider<Block> {
         this.tag(BlockTags.WITHER_IMMUNE_TO).add(new BlockItemId[]{BlockItemIds.WITHER_ROSE});
         this.tag(BlockTags.WITHER_SKELETON_IMMUNE_TO).add(new BlockItemId[]{BlockItemIds.WITHER_ROSE});
         this.tag(BlockTags.DEFAULT_IMMUNE_TO);
+        this.tag(BlockTags.BLOCKS_MOTION_NO_LEAVES)
+            .addTag(BlockTags.ALL_HANGING_SIGNS)
+            .addTag(BlockTags.CHAINS)
+            .addTag(BlockTags.BANNERS)
+            .addTag(BlockTags.SHULKER_BOXES)
+            .addTag(BlockTags.LANTERNS)
+            .addTag(BlockTags.CANDLE_CAKES)
+            .addTag(BlockTags.LIGHTNING_RODS)
+            .addTag(BlockTags.BEDS)
+            .addTag(BlockTags.WOOL)
+            .addTag(BlockTags.BARS)
+            .addTag(BlockTags.CAULDRONS)
+            .addTag(BlockTags.TERRACOTTA)
+            .addTag(BlockTags.GLAZED_TERRACOTTA)
+            .addTag(BlockTags.CONCRETE)
+            .addTag(BlockTags.CONCRETE_POWDERS)
+            .addTag(BlockTags.COPPER)
+            .addTag(BlockTags.COPPER_CHESTS)
+            .addTag(BlockTags.PRESSURE_PLATES)
+            .addTag(BlockTags.FENCES)
+            .addTag(BlockTags.FENCE_GATES)
+            .addTag(BlockTags.WALLS)
+            .addTag(BlockTags.CORAL_BLOCKS)
+            .addTag(BlockTags.PLANKS)
+            .addTag(BlockTags.LOGS)
+            .addTag(BlockTags.BAMBOO_BLOCKS)
+            .addTag(BlockTags.WOODEN_SHELVES)
+            .addTag(BlockTags.STAIRS)
+            .addTag(BlockTags.SLABS)
+            .addTag(BlockTags.DOORS)
+            .addTag(BlockTags.TRAPDOORS)
+            .addTag(BlockTags.ORES)
+            .addTag(BlockTags.SPELEOTHEMS)
+            .addTag(BlockTags.GRASS_BLOCKS)
+            .addTag(BlockTags.DIRT)
+            .addTag(BlockTags.SAND)
+            .addTag(BlockTags.ICE)
+            .addTag(BlockTags.STONE_BRICKS)
+            .addTag(BlockTags.ANVIL)
+            .addAll(toIds(BlockItemIds.STAINED_GLASS))
+            .addAll(toIds(BlockItemIds.STAINED_GLASS_PANE))
+            .addAll(toIds(BlockItemIds.CUT_COPPER))
+            .addAll(toIds(BlockItemIds.CHISELED_COPPER))
+            .addAll(toIds(BlockItemIds.COPPER_GRATE))
+            .addAll(toIds(BlockItemIds.COPPER_BULB))
+            .add(
+                BlockIds.DEAD_TUBE_CORAL_WALL_FAN,
+                BlockIds.DEAD_BRAIN_CORAL_WALL_FAN,
+                BlockIds.DEAD_BUBBLE_CORAL_WALL_FAN,
+                BlockIds.DEAD_FIRE_CORAL_WALL_FAN,
+                BlockIds.DEAD_HORN_CORAL_WALL_FAN,
+                BlockIds.MOVING_PISTON,
+                BlockIds.PISTON_HEAD
+            )
+            .add(
+                BlockItemIds.CAKE,
+                BlockItemIds.TURTLE_EGG,
+                BlockItemIds.DRIED_GHAST,
+                BlockItemIds.DEAD_TUBE_CORAL_BLOCK,
+                BlockItemIds.DEAD_BRAIN_CORAL_BLOCK,
+                BlockItemIds.DEAD_BUBBLE_CORAL_BLOCK,
+                BlockItemIds.DEAD_FIRE_CORAL_BLOCK,
+                BlockItemIds.DEAD_HORN_CORAL_BLOCK,
+                BlockItemIds.DEAD_TUBE_CORAL,
+                BlockItemIds.DEAD_BRAIN_CORAL,
+                BlockItemIds.DEAD_BUBBLE_CORAL,
+                BlockItemIds.DEAD_FIRE_CORAL,
+                BlockItemIds.DEAD_HORN_CORAL,
+                BlockItemIds.DEAD_TUBE_CORAL_FAN,
+                BlockItemIds.DEAD_BRAIN_CORAL_FAN,
+                BlockItemIds.DEAD_BUBBLE_CORAL_FAN,
+                BlockItemIds.DEAD_FIRE_CORAL_FAN,
+                BlockItemIds.DEAD_HORN_CORAL_FAN,
+                BlockItemIds.CONDUIT,
+                BlockItemIds.BAMBOO,
+                BlockItemIds.BELL,
+                BlockItemIds.AMETHYST_CLUSTER,
+                BlockItemIds.LARGE_AMETHYST_BUD,
+                BlockItemIds.MEDIUM_AMETHYST_BUD,
+                BlockItemIds.SMALL_AMETHYST_BUD,
+                BlockItemIds.SCULK_VEIN,
+                BlockItemIds.STONE,
+                BlockItemIds.GRANITE,
+                BlockItemIds.POLISHED_GRANITE,
+                BlockItemIds.DIORITE,
+                BlockItemIds.POLISHED_DIORITE,
+                BlockItemIds.ANDESITE,
+                BlockItemIds.POLISHED_ANDESITE,
+                BlockItemIds.COBBLESTONE,
+                BlockItemIds.BAMBOO_MOSAIC,
+                BlockItemIds.BEDROCK,
+                BlockItemIds.GRAVEL,
+                BlockItemIds.SUSPICIOUS_GRAVEL,
+                BlockItemIds.MANGROVE_ROOTS,
+                BlockItemIds.MUDDY_MANGROVE_ROOTS,
+                BlockItemIds.SPONGE,
+                BlockItemIds.WET_SPONGE,
+                BlockItemIds.GLASS,
+                BlockItemIds.LAPIS_BLOCK,
+                BlockItemIds.DISPENSER,
+                BlockItemIds.SANDSTONE,
+                BlockItemIds.CHISELED_SANDSTONE,
+                BlockItemIds.CUT_SANDSTONE,
+                BlockItemIds.NOTE_BLOCK,
+                BlockItemIds.STICKY_PISTON,
+                BlockItemIds.PISTON,
+                BlockItemIds.GOLD_BLOCK,
+                BlockItemIds.IRON_BLOCK,
+                BlockItemIds.BRICKS,
+                BlockItemIds.TNT,
+                BlockItemIds.BOOKSHELF,
+                BlockItemIds.CHISELED_BOOKSHELF,
+                BlockItemIds.MOSSY_COBBLESTONE,
+                BlockItemIds.OBSIDIAN,
+                BlockItemIds.SPAWNER,
+                BlockItemIds.CREAKING_HEART,
+                BlockItemIds.CHEST,
+                BlockItemIds.DIAMOND_BLOCK,
+                BlockItemIds.CRAFTING_TABLE,
+                BlockItemIds.FARMLAND,
+                BlockItemIds.FURNACE,
+                BlockItemIds.SNOW_BLOCK,
+                BlockItemIds.CACTUS,
+                BlockItemIds.CLAY,
+                BlockItemIds.JUKEBOX,
+                BlockItemIds.NETHERRACK,
+                BlockItemIds.SOUL_SAND,
+                BlockItemIds.SOUL_SOIL,
+                BlockItemIds.BASALT,
+                BlockItemIds.POLISHED_BASALT,
+                BlockItemIds.GLOWSTONE,
+                BlockItemIds.CARVED_PUMPKIN,
+                BlockItemIds.JACK_O_LANTERN,
+                BlockItemIds.PACKED_MUD,
+                BlockItemIds.MUD_BRICKS,
+                BlockItemIds.INFESTED_STONE,
+                BlockItemIds.INFESTED_COBBLESTONE,
+                BlockItemIds.INFESTED_STONE_BRICKS,
+                BlockItemIds.INFESTED_MOSSY_STONE_BRICKS,
+                BlockItemIds.INFESTED_CRACKED_STONE_BRICKS,
+                BlockItemIds.INFESTED_CHISELED_STONE_BRICKS,
+                BlockItemIds.BROWN_MUSHROOM_BLOCK,
+                BlockItemIds.RED_MUSHROOM_BLOCK,
+                BlockItemIds.MUSHROOM_STEM,
+                BlockItemIds.GLASS_PANE,
+                BlockItemIds.PUMPKIN,
+                BlockItemIds.MELON,
+                BlockItemIds.RESIN_BLOCK,
+                BlockItemIds.RESIN_BRICKS,
+                BlockItemIds.CHISELED_RESIN_BRICKS,
+                BlockItemIds.NETHER_BRICKS,
+                BlockItemIds.ENCHANTING_TABLE,
+                BlockItemIds.BREWING_STAND,
+                BlockItemIds.END_PORTAL_FRAME,
+                BlockItemIds.END_STONE,
+                BlockItemIds.DRAGON_EGG,
+                BlockItemIds.REDSTONE_LAMP,
+                BlockItemIds.ENDER_CHEST,
+                BlockItemIds.EMERALD_BLOCK,
+                BlockItemIds.COMMAND_BLOCK,
+                BlockItemIds.BEACON,
+                BlockItemIds.TRAPPED_CHEST,
+                BlockItemIds.DAYLIGHT_DETECTOR,
+                BlockItemIds.REDSTONE_BLOCK,
+                BlockItemIds.HOPPER,
+                BlockItemIds.QUARTZ_BLOCK,
+                BlockItemIds.CHISELED_QUARTZ_BLOCK,
+                BlockItemIds.QUARTZ_PILLAR,
+                BlockItemIds.DROPPER,
+                BlockItemIds.SLIME_BLOCK,
+                BlockItemIds.BARRIER,
+                BlockItemIds.PRISMARINE,
+                BlockItemIds.PRISMARINE_BRICKS,
+                BlockItemIds.DARK_PRISMARINE,
+                BlockItemIds.SEA_LANTERN,
+                BlockItemIds.HAY_BLOCK,
+                BlockItemIds.COAL_BLOCK,
+                BlockItemIds.RED_SANDSTONE,
+                BlockItemIds.CHISELED_RED_SANDSTONE,
+                BlockItemIds.CUT_RED_SANDSTONE,
+                BlockItemIds.SMOOTH_STONE,
+                BlockItemIds.SMOOTH_SANDSTONE,
+                BlockItemIds.SMOOTH_QUARTZ,
+                BlockItemIds.SMOOTH_RED_SANDSTONE,
+                BlockItemIds.PURPUR_BLOCK,
+                BlockItemIds.PURPUR_PILLAR,
+                BlockItemIds.END_STONE_BRICKS,
+                BlockItemIds.DIRT_PATH,
+                BlockItemIds.REPEATING_COMMAND_BLOCK,
+                BlockItemIds.CHAIN_COMMAND_BLOCK,
+                BlockItemIds.MAGMA_BLOCK,
+                BlockItemIds.NETHER_WART_BLOCK,
+                BlockItemIds.RED_NETHER_BRICKS,
+                BlockItemIds.BONE_BLOCK,
+                BlockItemIds.OBSERVER,
+                BlockItemIds.DRIED_KELP_BLOCK,
+                BlockItemIds.SNIFFER_EGG,
+                BlockItemIds.LOOM,
+                BlockItemIds.BARREL,
+                BlockItemIds.SMOKER,
+                BlockItemIds.BLAST_FURNACE,
+                BlockItemIds.CARTOGRAPHY_TABLE,
+                BlockItemIds.FLETCHING_TABLE,
+                BlockItemIds.GRINDSTONE,
+                BlockItemIds.LECTERN,
+                BlockItemIds.SMITHING_TABLE,
+                BlockItemIds.STONECUTTER,
+                BlockItemIds.CAMPFIRE,
+                BlockItemIds.SOUL_CAMPFIRE,
+                BlockItemIds.WARPED_NYLIUM,
+                BlockItemIds.WARPED_WART_BLOCK,
+                BlockItemIds.CRIMSON_NYLIUM,
+                BlockItemIds.SHROOMLIGHT,
+                BlockItemIds.STRUCTURE_BLOCK,
+                BlockItemIds.JIGSAW,
+                BlockItemIds.TEST_BLOCK,
+                BlockItemIds.TEST_INSTANCE_BLOCK,
+                BlockItemIds.COMPOSTER,
+                BlockItemIds.TARGET,
+                BlockItemIds.BEE_NEST,
+                BlockItemIds.BEEHIVE,
+                BlockItemIds.HONEY_BLOCK,
+                BlockItemIds.HONEYCOMB_BLOCK,
+                BlockItemIds.NETHERITE_BLOCK,
+                BlockItemIds.ANCIENT_DEBRIS,
+                BlockItemIds.CRYING_OBSIDIAN,
+                BlockItemIds.RESPAWN_ANCHOR,
+                BlockItemIds.LODESTONE,
+                BlockItemIds.BLACKSTONE,
+                BlockItemIds.POLISHED_BLACKSTONE,
+                BlockItemIds.POLISHED_BLACKSTONE_BRICKS,
+                BlockItemIds.CRACKED_POLISHED_BLACKSTONE_BRICKS,
+                BlockItemIds.CHISELED_POLISHED_BLACKSTONE,
+                BlockItemIds.GILDED_BLACKSTONE,
+                BlockItemIds.CHISELED_NETHER_BRICKS,
+                BlockItemIds.CRACKED_NETHER_BRICKS,
+                BlockItemIds.QUARTZ_BRICKS,
+                BlockItemIds.AMETHYST_BLOCK,
+                BlockItemIds.BUDDING_AMETHYST,
+                BlockItemIds.TUFF,
+                BlockItemIds.POLISHED_TUFF,
+                BlockItemIds.CHISELED_TUFF,
+                BlockItemIds.TUFF_BRICKS,
+                BlockItemIds.CHISELED_TUFF_BRICKS,
+                BlockItemIds.SULFUR,
+                BlockItemIds.POTENT_SULFUR,
+                BlockItemIds.POLISHED_SULFUR,
+                BlockItemIds.SULFUR_BRICKS,
+                BlockItemIds.CHISELED_SULFUR,
+                BlockItemIds.CINNABAR,
+                BlockItemIds.POLISHED_CINNABAR,
+                BlockItemIds.CINNABAR_BRICKS,
+                BlockItemIds.CHISELED_CINNABAR,
+                BlockItemIds.CALCITE,
+                BlockItemIds.TINTED_GLASS,
+                BlockItemIds.SCULK_SENSOR,
+                BlockItemIds.CALIBRATED_SCULK_SENSOR,
+                BlockItemIds.SCULK,
+                BlockItemIds.SCULK_CATALYST,
+                BlockItemIds.SCULK_SHRIEKER,
+                BlockItemIds.DRIPSTONE_BLOCK,
+                BlockItemIds.MOSS_BLOCK,
+                BlockItemIds.MUD,
+                BlockItemIds.DEEPSLATE,
+                BlockItemIds.COBBLED_DEEPSLATE,
+                BlockItemIds.POLISHED_DEEPSLATE,
+                BlockItemIds.DEEPSLATE_TILES,
+                BlockItemIds.DEEPSLATE_BRICKS,
+                BlockItemIds.CHISELED_DEEPSLATE,
+                BlockItemIds.CRACKED_DEEPSLATE_BRICKS,
+                BlockItemIds.CRACKED_DEEPSLATE_TILES,
+                BlockItemIds.INFESTED_DEEPSLATE,
+                BlockItemIds.SMOOTH_BASALT,
+                BlockItemIds.RAW_IRON_BLOCK,
+                BlockItemIds.RAW_COPPER_BLOCK,
+                BlockItemIds.RAW_GOLD_BLOCK,
+                BlockItemIds.OCHRE_FROGLIGHT,
+                BlockItemIds.VERDANT_FROGLIGHT,
+                BlockItemIds.PEARLESCENT_FROGLIGHT,
+                BlockItemIds.REINFORCED_DEEPSLATE,
+                BlockItemIds.DECORATED_POT,
+                BlockItemIds.CRAFTER,
+                BlockItemIds.TRIAL_SPAWNER,
+                BlockItemIds.VAULT,
+                BlockItemIds.PALE_MOSS_BLOCK,
+                BlockItemIds.STRAW_BED
+            );
+        this.tag(BlockTags.BLOCKS_MOTION).addTag(BlockTags.BLOCKS_MOTION_NO_LEAVES).addTag(BlockTags.LEAVES);
+        this.tag(BlockTags.ENTITIES_CAN_TELEPORT_TO).addTag(BlockTags.BLOCKS_MOTION);
+        this.tag(BlockTags.BLOCKS_DOLPHIN_JUMP).addTag(BlockTags.BLOCKS_MOTION);
+        this.tag(BlockTags.ICE_MELTS_WHEN_DESTROYED_ABOVE).addTag(BlockTags.BLOCKS_MOTION);
+        this.tag(BlockTags.CAUSES_SUFFOCATION).addTag(BlockTags.BLOCKS_MOTION);
+        this.tag(BlockTags.BLOCKS_MOTION_IN_HEIGHTMAP).addTag(BlockTags.BLOCKS_MOTION);
+        this.tag(BlockTags.BLOCKS_MOTION_IN_HEIGHTMAP_NO_LEAVES).addTag(BlockTags.BLOCKS_MOTION_NO_LEAVES);
+        this.tag(BlockTags.BLOCKS_LAVA_FIRE_SPREAD).addTag(BlockTags.BLOCKS_MOTION);
+        this.tag(BlockTags.BLOCKS_FLUID_FLOW).addTag(BlockTags.BLOCKS_MOTION).addTag(BlockTags.ALL_SIGNS);
+        this.tag(BlockTags.WASHED_AWAY_BY_FLUIDS)
+            .addTag(BlockTags.FIRE)
+            .addTag(BlockTags.SAPLINGS)
+            .addTag(BlockTags.CORALS)
+            .addTag(BlockTags.WALL_CORALS)
+            .addTag(BlockTags.AIR)
+            .addTag(BlockTags.FLOWER_POTS)
+            .addTag(BlockTags.BUTTONS)
+            .addTag(BlockTags.WOOL_CARPETS)
+            .addTag(BlockTags.CANDLES)
+            .addTag(BlockTags.RAILS)
+            .addTag(BlockTags.SKULLS)
+            .addAll(toIds(BlockItemIds.COPPER_GOLEM_STATUE))
+            .add(
+                BlockIds.WATER,
+                BlockIds.LAVA,
+                BlockIds.TALL_SEAGRASS,
+                BlockIds.WALL_TORCH,
+                BlockIds.REDSTONE_WALL_TORCH,
+                BlockIds.SOUL_WALL_TORCH,
+                BlockIds.COPPER_WALL_TORCH,
+                BlockIds.ATTACHED_PUMPKIN_STEM,
+                BlockIds.ATTACHED_MELON_STEM,
+                BlockIds.KELP_PLANT,
+                BlockIds.WEEPING_VINES_PLANT,
+                BlockIds.TWISTING_VINES_PLANT,
+                BlockIds.CAVE_VINES_PLANT,
+                BlockIds.BIG_DRIPLEAF_STEM,
+                BlockIds.SKELETON_WALL_SKULL,
+                BlockIds.WITHER_SKELETON_WALL_SKULL,
+                BlockIds.ZOMBIE_WALL_HEAD,
+                BlockIds.PLAYER_WALL_HEAD,
+                BlockIds.CREEPER_WALL_HEAD,
+                BlockIds.DRAGON_WALL_HEAD,
+                BlockIds.PIGLIN_WALL_HEAD,
+                BlockIds.BAMBOO_SAPLING
+            )
+            .add(
+                BlockItemIds.COBWEB,
+                BlockItemIds.SNOW,
+                BlockItemIds.END_ROD,
+                BlockItemIds.CHORUS_PLANT,
+                BlockItemIds.CHORUS_FLOWER,
+                BlockItemIds.BIG_DRIPLEAF,
+                BlockItemIds.SCAFFOLDING,
+                BlockItemIds.POWDER_SNOW,
+                BlockItemIds.SHORT_GRASS,
+                BlockItemIds.FERN,
+                BlockItemIds.DEAD_BUSH,
+                BlockItemIds.BUSH,
+                BlockItemIds.SHORT_DRY_GRASS,
+                BlockItemIds.TALL_DRY_GRASS,
+                BlockItemIds.SEAGRASS,
+                BlockItemIds.DANDELION,
+                BlockItemIds.GOLDEN_DANDELION,
+                BlockItemIds.TORCHFLOWER,
+                BlockItemIds.POPPY,
+                BlockItemIds.BLUE_ORCHID,
+                BlockItemIds.ALLIUM,
+                BlockItemIds.AZURE_BLUET,
+                BlockItemIds.RED_TULIP,
+                BlockItemIds.ORANGE_TULIP,
+                BlockItemIds.WHITE_TULIP,
+                BlockItemIds.PINK_TULIP,
+                BlockItemIds.OXEYE_DAISY,
+                BlockItemIds.CORNFLOWER,
+                BlockItemIds.WITHER_ROSE,
+                BlockItemIds.LILY_OF_THE_VALLEY,
+                BlockItemIds.BROWN_MUSHROOM,
+                BlockItemIds.RED_MUSHROOM,
+                BlockItemIds.TORCH,
+                BlockItemIds.REDSTONE_DUST,
+                BlockItemIds.WHEAT_CROP,
+                BlockItemIds.LEVER,
+                BlockItemIds.REDSTONE_TORCH,
+                BlockItemIds.CACTUS_FLOWER,
+                BlockItemIds.SOUL_TORCH,
+                BlockItemIds.COPPER_TORCH,
+                BlockItemIds.PUMPKIN_CROP,
+                BlockItemIds.MELON_CROP,
+                BlockItemIds.VINE,
+                BlockItemIds.GLOW_LICHEN,
+                BlockItemIds.RESIN_CLUMP,
+                BlockItemIds.NETHER_WART,
+                BlockItemIds.TRIPWIRE_HOOK,
+                BlockItemIds.TRIPWIRE,
+                BlockItemIds.CARROT_CROP,
+                BlockItemIds.POTATO_CROP,
+                BlockItemIds.LIGHT,
+                BlockItemIds.SUNFLOWER,
+                BlockItemIds.LILAC,
+                BlockItemIds.ROSE_BUSH,
+                BlockItemIds.PEONY,
+                BlockItemIds.TALL_GRASS,
+                BlockItemIds.LARGE_FERN,
+                BlockItemIds.TORCHFLOWER_CROP,
+                BlockItemIds.PITCHER_CROP,
+                BlockItemIds.PITCHER_PLANT,
+                BlockItemIds.BEETROOT_CROP,
+                BlockItemIds.KELP,
+                BlockItemIds.SWEET_BERRY_CROP,
+                BlockItemIds.WARPED_FUNGUS,
+                BlockItemIds.WARPED_ROOTS,
+                BlockItemIds.NETHER_SPROUTS,
+                BlockItemIds.CRIMSON_FUNGUS,
+                BlockItemIds.WEEPING_VINES,
+                BlockItemIds.TWISTING_VINES,
+                BlockItemIds.CRIMSON_ROOTS,
+                BlockItemIds.GLOW_BERRY_CROP,
+                BlockItemIds.SPORE_BLOSSOM,
+                BlockItemIds.PINK_PETALS,
+                BlockItemIds.WILDFLOWERS,
+                BlockItemIds.LEAF_LITTER,
+                BlockItemIds.SMALL_DRIPLEAF,
+                BlockItemIds.HANGING_ROOTS,
+                BlockItemIds.FROGSPAWN,
+                BlockItemIds.PALE_HANGING_MOSS,
+                BlockItemIds.OPEN_EYEBLOSSOM,
+                BlockItemIds.CLOSED_EYEBLOSSOM,
+                BlockItemIds.FIREFLY_BUSH,
+                BlockItemIds.REPEATER,
+                BlockItemIds.LILY_PAD,
+                BlockItemIds.COCOA_CROP,
+                BlockItemIds.COMPARATOR,
+                BlockItemIds.SEA_PICKLE,
+                BlockItemIds.MOSS_CARPET,
+                BlockItemIds.HEAVY_CORE,
+                BlockItemIds.PALE_MOSS_CARPET,
+                BlockItemIds.RED_SHRUB,
+                BlockItemIds.SHELF_MUSHROOM,
+                BlockItemIds.STRAW_BED
+            );
         this.tag(BlockTags.AIR).add(new BlockItemId[]{BlockItemIds.AIR}).add(BlockIds.VOID_AIR, BlockIds.CAVE_AIR);
+        this.tag(BlockTags.DANGEROUS_FOR_TELEPORTATION)
+            .add(BlockIds.FIRE, BlockIds.SOUL_FIRE, BlockIds.LAVA_CAULDRON)
+            .add(
+                BlockItemIds.CAMPFIRE,
+                BlockItemIds.SOUL_CAMPFIRE,
+                BlockItemIds.CACTUS,
+                BlockItemIds.MAGMA_BLOCK,
+                BlockItemIds.SWEET_BERRY_CROP,
+                BlockItemIds.WITHER_ROSE,
+                BlockItemIds.POINTED_DRIPSTONE,
+                BlockItemIds.POWDER_SNOW
+            );
+        this.tag(BlockTags.CAT_DOES_NOT_TELEPORT_TO).addTag(BlockTags.DANGEROUS_FOR_TELEPORTATION);
+        this.tag(BlockTags.ENDERMAN_DOES_NOT_TELEPORT_TO).addTag(BlockTags.DANGEROUS_FOR_TELEPORTATION).add(new BlockItemId[]{BlockItemIds.BEDROCK});
+        this.tag(BlockTags.SHULKER_DOES_NOT_TELEPORT_TO).add(new BlockItemId[]{BlockItemIds.BEDROCK});
     }
 
     private static ColorCollection<ResourceKey<Block>> toIds(final ColorCollection<BlockItemId> ids) {

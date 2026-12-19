@@ -43,7 +43,6 @@ import java.util.function.IntConsumer;
 import java.util.function.IntFunction;
 import java.util.function.IntSupplier;
 import java.util.function.Predicate;
-import java.util.function.Supplier;
 import java.util.stream.Stream;
 import net.minecraft.CrashReport;
 import net.minecraft.CrashReportCategory;
@@ -74,11 +73,13 @@ import net.minecraft.util.thread.BlockableEventLoop;
 import net.minecraft.util.thread.ConsecutiveExecutor;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.UpdateInterval;
 import net.minecraft.world.entity.ai.village.poi.PoiManager;
 import net.minecraft.world.entity.boss.enderdragon.EnderDragonPart;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.TicketStorage;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.chunk.ChunkGeneratorStructureState;
@@ -97,12 +98,11 @@ import net.minecraft.world.level.chunk.storage.SimpleRegionStorage;
 import net.minecraft.world.level.entity.ChunkStatusUpdateListener;
 import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
-import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
+import net.minecraft.world.level.levelgen.NoiseRouterData;
 import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.structure.StructureStart;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager;
 import net.minecraft.world.level.storage.LevelStorageSource;
-import net.minecraft.world.level.storage.SavedDataStorage;
 import net.minecraft.world.phys.Vec3;
 import org.apache.commons.lang3.mutable.MutableBoolean;
 import org.jspecify.annotations.Nullable;
@@ -137,7 +137,6 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
     // Paper - rewrite chunk system
     private final ChunkStatusUpdateListener chunkStatusListener;
     private final ChunkMap.DistanceManager distanceManager;
-    private final String storageName;
     //private final PlayerMap playerMap = new PlayerMap(); // Folia - region threading
     //public final Int2ObjectMap<ChunkMap.TrackedEntity> entityMap = new Int2ObjectOpenHashMap<>(); // Folia - region threading
     private final Long2ByteMap chunkTypeCache = new Long2ByteOpenHashMap();
@@ -182,7 +181,6 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
         final LightChunkGetter chunkGetter,
         final ChunkGenerator generator,
         final ChunkStatusUpdateListener chunkStatusListener,
-        final Supplier<SavedDataStorage> overworldDataStorage,
         final TicketStorage ticketStorage,
         final int serverViewDistance,
         final boolean syncWrites
@@ -195,7 +193,6 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
             DataFixTypes.CHUNK
         );
         Path storageFolder = levelStorage.getDimensionPath(level.dimension());
-        this.storageName = storageFolder.getFileName().toString();
         this.level = level;
         RegistryAccess registryAccess = level.registryAccess();
         long levelSeed = level.getSeed();
@@ -206,9 +203,11 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
         }
         if (randomGenerator instanceof NoiseBasedChunkGenerator noiseGenerator) {
             // CraftBukkit end
-            this.randomState = RandomState.create(noiseGenerator.generatorSettings().value(), registryAccess.lookupOrThrow(Registries.NOISE), levelSeed);
+            this.randomState = RandomState.create(registryAccess.lookupOrThrow(Registries.NOISE), levelSeed, noiseGenerator.generatorSettings().value());
         } else {
-            this.randomState = RandomState.create(NoiseGeneratorSettings.dummy(), registryAccess.lookupOrThrow(Registries.NOISE), levelSeed);
+            this.randomState = RandomState.create(
+                registryAccess.lookupOrThrow(Registries.NOISE), levelSeed, false, Blocks.STONE.defaultBlockState(), 63, NoiseRouterData.none()
+            );
         }
 
         this.chunkGeneratorState = generator.createState(registryAccess.lookupOrThrow(Registries.STRUCTURE_SET), this.randomState, levelSeed, level.spigotConfig); // Spigot
@@ -587,7 +586,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
     }
 
     @Override
-    public CompletableFuture<Void> write(final ChunkPos pos, final Supplier<CompoundTag> tag) {
+    public CompletableFuture<Void> write(final ChunkPos pos, final java.util.function.Supplier<CompoundTag> tag) {
         ca.spottedleaf.moonrise.patches.chunk_system.io.MoonriseRegionFileIO.scheduleSave(
             this.level, pos.x(), pos.z(), tag.get(),
             ca.spottedleaf.moonrise.patches.chunk_system.io.MoonriseRegionFileIO.RegionFileType.CHUNK_DATA
@@ -987,11 +986,11 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
             int range = type.clientTrackingRange() * 16;
             range = org.spigotmc.TrackingRange.getEntityTrackingRange(entity, range); // Spigot
             if (range != 0) {
-                int updateInterval = type.updateInterval();
                 if (entity.moonrise$getTrackedEntity() != null) { // Folia - region threading
                     throw (IllegalStateException)Util.pauseInIde(new IllegalStateException("Entity is already tracked!"));
                 }
 
+                UpdateInterval updateInterval = type.hasUpdateInterval() ? UpdateInterval.periodic(type.updateInterval()) : UpdateInterval.NEVER;
                 ChunkMap.TrackedEntity trackedEntity = new ChunkMap.TrackedEntity(entity, range, updateInterval, type.trackDeltas());
                 //this.entityMap.put(entity.getId(), trackedEntity); // Folia - region threading
                 // Paper start - optimise entity tracker
@@ -1050,6 +1049,40 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
         // Paper end - optimise entity tracker
     }
 
+    // Paper start - rewrite chunk system
+    @Override
+    public net.minecraft.world.level.chunk.storage.ChunkScanAccess chunkScanner() {
+        return (chunkPos, streamTagVisitor) -> {
+            final CompletableFuture<Void> ret = new CompletableFuture<>();
+
+            ca.spottedleaf.moonrise.patches.chunk_system.io.MoonriseRegionFileIO.loadDataAsync(
+                ChunkMap.this.level, chunkPos.x(), chunkPos.z(), ca.spottedleaf.moonrise.patches.chunk_system.io.MoonriseRegionFileIO.RegionFileType.CHUNK_DATA,
+                (java.util.function.BiConsumer<net.minecraft.nbt.CompoundTag, Throwable> & ca.spottedleaf.moonrise.patches.chunk_system.io.MoonriseRegionFileIO.NoCopyNBTData) (final CompoundTag data, final Throwable thr) -> {
+                    if (thr != null) {
+                        ret.completeExceptionally(thr);
+                        return;
+                    }
+
+                    if (data == null) {
+                        ret.complete(null);
+                        return;
+                    }
+
+                    try {
+                        data.acceptAsRoot(streamTagVisitor);
+
+                        ret.complete(null);
+                    } catch (final Throwable thr2) {
+                        ret.completeExceptionally(thr2);
+                        LOGGER.error("Error while scanning chunk " + chunkPos + " in world '" + ca.spottedleaf.moonrise.common.util.WorldUtil.getWorldName(ChunkMap.this.level) + "':", thr2);
+                    }
+                }, false
+            );
+
+            return ret;
+        };
+    }
+    // Paper end - rewrite chunk system
     // Paper start - optimise entity tracker
     private static final Entity[] EMPTY_ENTITY_ARRAY = new Entity[0];
     // Folia - region threading - move to regionized world data
@@ -1164,10 +1197,6 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
 
     protected PoiManager getPoiManager() {
         return this.poiManager;
-    }
-
-    public String getStorageName() {
-        return this.storageName;
     }
 
     void onFullChunkStatusChange(final ChunkPos pos, final FullChunkStatus status) {
@@ -1305,7 +1334,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
         }
         // Paper end - optimise entity tracker
 
-        public TrackedEntity(final Entity entity, final int range, final int updateInterval, final boolean trackDelta) {
+        public TrackedEntity(final Entity entity, final int range, final UpdateInterval updateInterval, final boolean trackDelta) {
             this.serverEntity = new ServerEntity(ChunkMap.this.level, entity, updateInterval, trackDelta, this, this.seenBy); // Paper
             this.entity = entity;
             this.range = range;
@@ -1365,11 +1394,11 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
         public void updatePlayer(final ServerPlayer player) {
             org.spigotmc.AsyncCatcher.catchOp("player tracker update"); // Spigot
             if (player != this.entity) {
-                // Paper start - remove allocation of Vec3D here
+                // Paper start - remove allocation of Vec3 here
                 // Vec3 deltaToPlayer = player.position().subtract(this.entity.position());
                 double deltaToPlayerX = player.getX() - this.entity.getX();
                 double deltaToPlayerZ = player.getZ() - this.entity.getZ();
-                // Paper end - remove allocation of Vec3D here
+                // Paper end - remove allocation of Vec3 here
                 int playerViewDistance = ChunkMap.this.getPlayerViewDistance(player);
                 double visibleRange = Math.min(this.getEffectiveRange(), playerViewDistance * 16);
                 double distanceSquared = deltaToPlayerX * deltaToPlayerX + deltaToPlayerZ * deltaToPlayerZ; // Paper

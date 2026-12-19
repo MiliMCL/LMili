@@ -18,7 +18,6 @@ import net.minecraft.core.component.predicates.EnchantmentsPredicate;
 import net.minecraft.core.component.predicates.VillagerTypePredicate;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.data.worldgen.BootstrapContext;
-import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.tags.EnchantmentTags;
@@ -46,17 +45,13 @@ import net.minecraft.world.level.storage.loot.functions.ExplorationMapFunction;
 import net.minecraft.world.level.storage.loot.functions.FilteredFunction;
 import net.minecraft.world.level.storage.loot.functions.LootItemFunction;
 import net.minecraft.world.level.storage.loot.functions.SetEnchantmentsFunction;
-import net.minecraft.world.level.storage.loot.functions.SetNameFunction;
 import net.minecraft.world.level.storage.loot.functions.SetPotionFunction;
 import net.minecraft.world.level.storage.loot.functions.SetRandomDyesFunction;
 import net.minecraft.world.level.storage.loot.functions.SetRandomPotionFunction;
 import net.minecraft.world.level.storage.loot.functions.SetStewEffectFunction;
 import net.minecraft.world.level.storage.loot.predicates.LootItemCondition;
 import net.minecraft.world.level.storage.loot.predicates.LootItemEntityPropertyCondition;
-import net.minecraft.world.level.storage.loot.providers.number.BinomialDistributionGenerator;
-import net.minecraft.world.level.storage.loot.providers.number.ConstantValue;
-import net.minecraft.world.level.storage.loot.providers.number.Sum;
-import net.minecraft.world.level.storage.loot.providers.number.UniformGenerator;
+import net.minecraft.world.level.storage.loot.providers.number.ints.ContextIntProviders;
 
 public class VillagerTrades {
     public static final ResourceKey<VillagerTrade> FARMER_1_WHEAT_EMERALD = resourceKey("farmer/1/wheat_emerald");
@@ -171,11 +166,11 @@ public class VillagerTrades {
         "cartographer/2/emerald_and_compass_village_desert_map"
     );
     public static final ResourceKey<VillagerTrade> CARTOGRAPHER_3_COMPASS_EMERALD = resourceKey("cartographer/3/compass_emerald");
-    public static final ResourceKey<VillagerTrade> CARTOGRAPHER_3_EMERALD_AND_COMPASS_OCEAN_EXPLORER_MAP = resourceKey(
-        "cartographer/3/emerald_and_compass_ocean_explorer_map"
+    public static final ResourceKey<VillagerTrade> CARTOGRAPHER_3_EMERALD_AND_COMPASS_OCEAN_MONUMENT_MAP = resourceKey(
+        "cartographer/3/emerald_and_compass_ocean_monument_map"
     );
-    public static final ResourceKey<VillagerTrade> CARTOGRAPHER_3_EMERALD_AND_COMPASS_TRIAL_CHAMBER_MAP = resourceKey(
-        "cartographer/3/emerald_and_compass_trial_chamber_map"
+    public static final ResourceKey<VillagerTrade> CARTOGRAPHER_3_EMERALD_AND_COMPASS_BURIED_TRIAL_CHAMBERS_MAP = resourceKey(
+        "cartographer/3/emerald_and_compass_buried_trial_chambers_map"
     );
     public static final ResourceKey<VillagerTrade> CARTOGRAPHER_4_EMERALD_ITEM_FRAME = resourceKey("cartographer/4/emerald_item_frame");
     public static final ResourceKey<VillagerTrade> CARTOGRAPHER_4_EMERALD_WHITE_BANNER = resourceKey("cartographer/4/emerald_white_banner");
@@ -313,6 +308,7 @@ public class VillagerTrades {
     public static final ResourceKey<VillagerTrade> WANDERING_TRADER_EMERALD_CHERRY_LOG = resourceKey("wandering_trader/emerald_cherry_log");
     public static final ResourceKey<VillagerTrade> WANDERING_TRADER_EMERALD_MANGROVE_LOG = resourceKey("wandering_trader/emerald_mangrove_log");
     public static final ResourceKey<VillagerTrade> WANDERING_TRADER_EMERALD_PALE_OAK_LOG = resourceKey("wandering_trader/emerald_pale_oak_log");
+    public static final ResourceKey<VillagerTrade> WANDERING_TRADER_EMERALD_POPLAR_LOG = resourceKey("wandering_trader/emerald_poplar_log");
     public static final ResourceKey<VillagerTrade> WANDERING_TRADER_EMERALD_ENCHANTED_IRON_PICKAXE = resourceKey(
         "wandering_trader/emerald_enchanted_iron_pickaxe"
     );
@@ -356,6 +352,7 @@ public class VillagerTrades {
     public static final ResourceKey<VillagerTrade> WANDERING_TRADER_EMERALD_SPRUCE_SAPLING = resourceKey("wandering_trader/emerald_spruce_sapling");
     public static final ResourceKey<VillagerTrade> WANDERING_TRADER_EMERALD_CHERRY_SAPLING = resourceKey("wandering_trader/emerald_cherry_sapling");
     public static final ResourceKey<VillagerTrade> WANDERING_TRADER_EMERALD_PALE_OAK_SAPLING = resourceKey("wandering_trader/emerald_pale_oak_sapling");
+    public static final ResourceKey<VillagerTrade> WANDERING_TRADER_EMERALD_POPLAR_SAPLING = resourceKey("wandering_trader/emerald_poplar_sapling");
     public static final ResourceKey<VillagerTrade> WANDERING_TRADER_EMERALD_MANGROVE_PROPAGULE = resourceKey("wandering_trader/emerald_mangrove_propagule");
     public static final ColorCollection<ResourceKey<VillagerTrade>> WANDERING_TRADER_EMERALD_DYE = ColorCollection.NAMES
         .map(color -> resourceKey("wandering_trader/emerald_" + color + "_dye"));
@@ -381,10 +378,12 @@ public class VillagerTrades {
     public static final ResourceKey<VillagerTrade> WANDERING_TRADER_EMERALD_DRY_TALL_GRASS = resourceKey("wandering_trader/emerald_dry_tall_grass");
     public static final ResourceKey<VillagerTrade> WANDERING_TRADER_EMERALD_FIREFLY_BUSH = resourceKey("wandering_trader/emerald_firefly_bush");
     public static final ResourceKey<VillagerTrade> WANDERING_TRADER_EMERALD_NAME_TAG = resourceKey("wandering_trader/emerald_name_tag");
+    public static final ResourceKey<VillagerTrade> WANDERING_TRADER_EMERALD_SHELF_MUSHROOM = resourceKey("wandering_trader/emerald_shelf_mushroom");
 
-    public static Holder<VillagerTrade> bootstrap(final BootstrapContext<VillagerTrade> context) {
+    public static void bootstrap(final BootstrapContext<VillagerTrade> context) {
         HolderGetter<Item> items = context.lookup(Registries.ITEM);
         HolderGetter<Enchantment> enchantments = context.lookup(Registries.ENCHANTMENT);
+        HolderGetter<Structure> structures = context.lookup(Registries.STRUCTURE);
         HolderSet<Enchantment> enchantmentsForTradedEquipment = enchantments.getOrThrow(EnchantmentTags.ON_TRADED_EQUIPMENT);
         HolderSet<Enchantment> enchantmentsForBooks = enchantments.getOrThrow(EnchantmentTags.TRADEABLE);
         HolderSet<Enchantment> doubleTradePrice = enchantments.getOrThrow(EnchantmentTags.DOUBLE_TRADE_PRICE);
@@ -392,181 +391,140 @@ public class VillagerTrades {
         HolderSet<Potion> potionsForTippedArrows = potions.getOrThrow(PotionTags.TRADEABLE);
         HolderGetter<VillagerType> villagerVariants = context.lookup(Registries.VILLAGER_TYPE);
         register(
-            context,
-            FARMER_1_WHEAT_EMERALD,
-            new VillagerTrade(new TradeCost(Items.WHEAT, 20), new ItemStackTemplate(Items.EMERALD), 16, 2, 0.05F, Optional.empty(), List.of())
+            context, FARMER_1_WHEAT_EMERALD, VillagerTrade.builder(new TradeCost(Items.WHEAT, 20), new ItemStackTemplate(Items.EMERALD), 16, 2, 0.05F).build()
         );
         register(
             context,
             FARMER_1_POTATO_EMERALD,
-            new VillagerTrade(new TradeCost(Items.POTATO, 26), new ItemStackTemplate(Items.EMERALD), 16, 2, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.POTATO, 26), new ItemStackTemplate(Items.EMERALD), 16, 2, 0.05F).build()
         );
         register(
             context,
             FARMER_1_CARROT_EMERALD,
-            new VillagerTrade(new TradeCost(Items.CARROT, 22), new ItemStackTemplate(Items.EMERALD), 16, 2, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.CARROT, 22), new ItemStackTemplate(Items.EMERALD), 16, 2, 0.05F).build()
         );
         register(
             context,
             FARMER_1_BEETROOT_EMERALD,
-            new VillagerTrade(new TradeCost(Items.BEETROOT, 15), new ItemStackTemplate(Items.EMERALD), 16, 2, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.BEETROOT, 15), new ItemStackTemplate(Items.EMERALD), 16, 2, 0.05F).build()
         );
         register(
             context,
             FARMER_1_EMERALD_BREAD,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.BREAD, 6), 16, 1, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.BREAD, 6), 16, 1, 0.05F).build()
         );
         register(
             context,
             FARMER_2_PUMPKIN_EMERALD,
-            new VillagerTrade(new TradeCost(Items.PUMPKIN, 6), new ItemStackTemplate(Items.EMERALD), 12, 10, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.PUMPKIN, 6), new ItemStackTemplate(Items.EMERALD), 12, 10, 0.05F).build()
         );
         register(
             context,
             FARMER_2_EMERALD_PUMPKIN_PIE,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.PUMPKIN_PIE, 4), 12, 5, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.PUMPKIN_PIE, 4), 12, 5, 0.05F).build()
         );
         register(
             context,
             FARMER_2_EMERALD_APPLE,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.APPLE, 4), 16, 5, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.APPLE, 4), 16, 5, 0.05F).build()
         );
         register(
             context,
             FARMER_3_EMERALD_COOKIE,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(Items.COOKIE, 18), 12, 10, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(Items.COOKIE, 18), 12, 10, 0.05F).build()
         );
         register(
-            context,
-            FARMER_3_MELON_EMERALD,
-            new VillagerTrade(new TradeCost(Items.MELON, 4), new ItemStackTemplate(Items.EMERALD), 12, 20, 0.05F, Optional.empty(), List.of())
+            context, FARMER_3_MELON_EMERALD, VillagerTrade.builder(new TradeCost(Items.MELON, 4), new ItemStackTemplate(Items.EMERALD), 12, 20, 0.05F).build()
         );
         register(
-            context,
-            FARMER_4_EMERALD_CAKE,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(Items.CAKE), 12, 15, 0.05F, Optional.empty(), List.of())
+            context, FARMER_4_EMERALD_CAKE, VillagerTrade.builder(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(Items.CAKE), 12, 15, 0.05F).build()
         );
         register(
             context,
             FARMER_4_EMERALD_SUSPICIOUS_STEW,
-            new VillagerTrade(
-                new TradeCost(Items.EMERALD, 1),
-                new ItemStackTemplate(Items.SUSPICIOUS_STEW),
-                12,
-                15,
-                0.05F,
-                Optional.empty(),
-                List.of(
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.SUSPICIOUS_STEW), 12, 15, 0.05F)
+                .addModifier(
                     new SetStewEffectFunction.Builder()
-                        .withEffect(MobEffects.NIGHT_VISION, new ConstantValue(5.0F))
-                        .withEffect(MobEffects.JUMP_BOOST, new ConstantValue(8.0F))
-                        .withEffect(MobEffects.WEAKNESS, new ConstantValue(7.0F))
-                        .withEffect(MobEffects.BLINDNESS, new ConstantValue(6.0F))
-                        .withEffect(MobEffects.POISON, new ConstantValue(14.0F))
-                        .withEffect(MobEffects.SATURATION, new ConstantValue(7.0F))
-                        .build()
+                        .withEffect(MobEffects.NIGHT_VISION, 5)
+                        .withEffect(MobEffects.JUMP_BOOST, 8)
+                        .withEffect(MobEffects.WEAKNESS, 7)
+                        .withEffect(MobEffects.BLINDNESS, 6)
+                        .withEffect(MobEffects.POISON, 14)
+                        .withEffect(MobEffects.SATURATION, 7)
                 )
-            )
+                .build()
         );
         register(
             context,
             FARMER_5_EMERALD_GOLDEN_CARROT,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(Items.GOLDEN_CARROT, 3), 12, 30, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(Items.GOLDEN_CARROT, 3), 12, 30, 0.05F).build()
         );
         register(
             context,
             FARMER_5_EMERALD_GLISTENING_MELON_SLICE,
-            new VillagerTrade(
-                new TradeCost(Items.EMERALD, 4), new ItemStackTemplate(Items.GLISTERING_MELON_SLICE, 3), 12, 30, 0.05F, Optional.empty(), List.of()
-            )
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 4), new ItemStackTemplate(Items.GLISTERING_MELON_SLICE, 3), 12, 30, 0.05F).build()
         );
         register(
             context,
             FISHERMAN_1_STRING_EMERALD,
-            new VillagerTrade(new TradeCost(Items.STRING, 20), new ItemStackTemplate(Items.EMERALD), 16, 2, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.STRING, 20), new ItemStackTemplate(Items.EMERALD), 16, 2, 0.05F).build()
         );
         register(
-            context,
-            FISHERMAN_1_COAL_EMERALD,
-            new VillagerTrade(new TradeCost(Items.COAL, 10), new ItemStackTemplate(Items.EMERALD), 16, 2, 0.05F, Optional.empty(), List.of())
+            context, FISHERMAN_1_COAL_EMERALD, VillagerTrade.builder(new TradeCost(Items.COAL, 10), new ItemStackTemplate(Items.EMERALD), 16, 2, 0.05F).build()
         );
         register(
             context,
             FISHERMAN_1_RAW_COD_AND_EMERALD_COOKED_COD,
-            new VillagerTrade(
-                new TradeCost(Items.COD, 6),
-                Optional.of(new TradeCost(Items.EMERALD, 1)),
-                new ItemStackTemplate(Items.COOKED_COD, 6),
-                16,
-                1,
-                0.05F,
-                Optional.empty(),
-                List.of()
-            )
+            VillagerTrade.builder(new TradeCost(Items.COD, 6), new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.COOKED_COD, 6), 16, 1, 0.05F)
+                .build()
         );
         register(
             context,
             FISHERMAN_1_EMERALD_COD_BUCKET,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(Items.COD_BUCKET), 16, 1, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(Items.COD_BUCKET), 16, 1, 0.05F).build()
         );
         register(
-            context,
-            FISHERMAN_2_COD_EMERALD,
-            new VillagerTrade(new TradeCost(Items.COD, 15), new ItemStackTemplate(Items.EMERALD), 16, 10, 0.05F, Optional.empty(), List.of())
+            context, FISHERMAN_2_COD_EMERALD, VillagerTrade.builder(new TradeCost(Items.COD, 15), new ItemStackTemplate(Items.EMERALD), 16, 10, 0.05F).build()
         );
         register(
             context,
             FISHERMAN_2_SALMON_AND_EMERALD_COOKED_SALMON,
-            new VillagerTrade(
-                new TradeCost(Items.SALMON, 6),
-                Optional.of(new TradeCost(Items.EMERALD, 1)),
-                new ItemStackTemplate(Items.COOKED_SALMON, 6),
-                16,
-                5,
-                0.05F,
-                Optional.empty(),
-                List.of()
-            )
+            VillagerTrade.builder(new TradeCost(Items.SALMON, 6), new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.COOKED_SALMON, 6), 16, 5, 0.05F)
+                .build()
         );
         register(
             context,
             FISHERMAN_2_EMERALD_CAMPFIRE,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 2), new ItemStackTemplate(Items.CAMPFIRE), 12, 5, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 2), new ItemStackTemplate(Items.CAMPFIRE), 12, 5, 0.05F).build()
         );
         register(
             context,
             FISHERMAN_3_SALMON_EMERALD,
-            new VillagerTrade(new TradeCost(Items.SALMON, 13), new ItemStackTemplate(Items.EMERALD), 16, 20, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.SALMON, 13), new ItemStackTemplate(Items.EMERALD), 16, 20, 0.05F).build()
         );
         register(
             context,
             FISHERMAN_3_EMERALD_ENCHANTED_FISHING_ROD,
-            new VillagerTrade(
-                new TradeCost(Items.EMERALD, 3),
-                new ItemStackTemplate(Items.FISHING_ROD),
-                3,
-                10,
-                0.2F,
-                Optional.empty(),
-                enchantedItem(items, enchantmentsForTradedEquipment, Items.FISHING_ROD)
-            )
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(Items.FISHING_ROD), 3, 10, 0.2F)
+                .addModifiers(enchantedItem(items, enchantmentsForTradedEquipment, Items.FISHING_ROD))
+                .build()
         );
         register(
             context,
             FISHERMAN_4_TROPICAL_FISH_EMERALD,
-            new VillagerTrade(new TradeCost(Items.TROPICAL_FISH, 6), new ItemStackTemplate(Items.EMERALD), 12, 30, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.TROPICAL_FISH, 6), new ItemStackTemplate(Items.EMERALD), 12, 30, 0.05F).build()
         );
         register(
             context,
             FISHERMAN_5_PUFFERFISH_EMERALD,
-            new VillagerTrade(new TradeCost(Items.PUFFERFISH, 4), new ItemStackTemplate(Items.EMERALD), 12, 30, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.PUFFERFISH, 4), new ItemStackTemplate(Items.EMERALD), 12, 30, 0.05F).build()
         );
         registerBoatTrades(context, villagerVariants);
         registerShepherdWoolSales(context);
         register(
             context,
             SHEPHERD_1_EMERALD_SHEARS,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 2), new ItemStackTemplate(Items.SHEARS), 12, 1, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 2), new ItemStackTemplate(Items.SHEARS), 12, 1, 0.05F).build()
         );
         registerShepherdLevelTwoDyeTrades(context);
         registerWoolPurchases(context);
@@ -578,943 +536,719 @@ public class VillagerTrades {
         register(
             context,
             SHEPHERD_5_EMERALD_PAINTING,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 2), new ItemStackTemplate(Items.PAINTING, 3), 12, 30, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 2), new ItemStackTemplate(Items.PAINTING, 3), 12, 30, 0.05F).build()
         );
         register(
             context,
             FLETCHER_1_STICK_EMERALD,
-            new VillagerTrade(new TradeCost(Items.STICK, 32), new ItemStackTemplate(Items.EMERALD), 16, 2, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.STICK, 32), new ItemStackTemplate(Items.EMERALD), 16, 2, 0.05F).build()
         );
         register(
             context,
             FLETCHER_1_EMERALD_ARROW,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.ARROW, 16), 12, 1, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.ARROW, 16), 12, 1, 0.05F).build()
         );
         register(
             context,
             FLETCHER_1_GRAVEL_AND_EMERALD_FLINT,
-            new VillagerTrade(
-                new TradeCost(Items.GRAVEL, 10),
-                Optional.of(new TradeCost(Items.EMERALD, 1)),
-                new ItemStackTemplate(Items.FLINT, 10),
-                12,
-                1,
-                0.05F,
-                Optional.empty(),
-                List.of()
-            )
+            VillagerTrade.builder(new TradeCost(Items.GRAVEL, 10), new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.FLINT, 10), 12, 1, 0.05F)
+                .build()
         );
         register(
             context,
             FLETCHER_2_FLINT_EMERALD,
-            new VillagerTrade(new TradeCost(Items.FLINT, 26), new ItemStackTemplate(Items.EMERALD), 12, 10, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.FLINT, 26), new ItemStackTemplate(Items.EMERALD), 12, 10, 0.05F).build()
         );
         register(
-            context,
-            FLETCHER_2_EMERALD_BOW,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 2), new ItemStackTemplate(Items.BOW), 12, 5, 0.05F, Optional.empty(), List.of())
+            context, FLETCHER_2_EMERALD_BOW, VillagerTrade.builder(new TradeCost(Items.EMERALD, 2), new ItemStackTemplate(Items.BOW), 12, 5, 0.05F).build()
         );
         register(
             context,
             FLETCHER_3_STRING_EMERALD,
-            new VillagerTrade(new TradeCost(Items.STRING, 14), new ItemStackTemplate(Items.EMERALD), 16, 20, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.STRING, 14), new ItemStackTemplate(Items.EMERALD), 16, 20, 0.05F).build()
         );
         register(
             context,
             FLETCHER_3_EMERALD_CROSSBOW,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(Items.CROSSBOW), 12, 10, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(Items.CROSSBOW), 12, 10, 0.05F).build()
         );
         register(
             context,
             FLETCHER_4_FEATHER_EMERALD,
-            new VillagerTrade(new TradeCost(Items.FEATHER, 24), new ItemStackTemplate(Items.EMERALD), 16, 30, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.FEATHER, 24), new ItemStackTemplate(Items.EMERALD), 16, 30, 0.05F).build()
         );
         register(
             context,
             FLETCHER_4_EMERALD_ENCHANTED_BOW,
-            new VillagerTrade(
-                new TradeCost(Items.EMERALD, 2),
-                new ItemStackTemplate(Items.BOW),
-                3,
-                15,
-                0.05F,
-                Optional.empty(),
-                enchantedItem(items, enchantmentsForTradedEquipment, Items.BOW)
-            )
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 2), new ItemStackTemplate(Items.BOW), 3, 15, 0.05F)
+                .addModifiers(enchantedItem(items, enchantmentsForTradedEquipment, Items.BOW))
+                .build()
         );
         register(
             context,
             FLETCHER_5_TRIPWIRE_HOOK_EMERALD,
-            new VillagerTrade(new TradeCost(Items.TRIPWIRE_HOOK, 8), new ItemStackTemplate(Items.EMERALD), 12, 30, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.TRIPWIRE_HOOK, 8), new ItemStackTemplate(Items.EMERALD), 12, 30, 0.05F).build()
         );
         register(
             context,
             FLETCHER_5_EMERALD_ENCHANTED_CROSSBOW,
-            new VillagerTrade(
-                new TradeCost(Items.EMERALD, 3),
-                new ItemStackTemplate(Items.CROSSBOW),
-                3,
-                15,
-                0.05F,
-                Optional.empty(),
-                enchantedItem(items, enchantmentsForTradedEquipment, Items.CROSSBOW)
-            )
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(Items.CROSSBOW), 3, 15, 0.05F)
+                .addModifiers(enchantedItem(items, enchantmentsForTradedEquipment, Items.CROSSBOW))
+                .build()
         );
         register(
             context,
             FLETCHER_5_ARROW_AND_EMERALD_TIPPED_ARROW,
-            new VillagerTrade(
-                new TradeCost(Items.EMERALD, 2),
-                Optional.of(new TradeCost(Items.ARROW, 5)),
-                new ItemStackTemplate(Items.TIPPED_ARROW, 5),
-                12,
-                30,
-                0.05F,
-                Optional.empty(),
-                List.of(SetRandomPotionFunction.fromTagKey(potionsForTippedArrows).build())
-            )
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 2), new TradeCost(Items.ARROW, 5), new ItemStackTemplate(Items.TIPPED_ARROW, 5), 12, 30, 0.05F)
+                .addModifier(SetRandomPotionFunction.fromTagKey(potionsForTippedArrows))
+                .build()
         );
         register(
             context,
             LIBRARIAN_1_PAPER_EMERALD,
-            new VillagerTrade(new TradeCost(Items.PAPER, 24), new ItemStackTemplate(Items.EMERALD), 16, 2, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.PAPER, 24), new ItemStackTemplate(Items.EMERALD), 16, 2, 0.05F).build()
         );
         register(
             context,
             LIBRARIAN_1_EMERALD_AND_BOOK_ENCHANTED_BOOK,
-            new VillagerTrade(
-                new TradeCost(Items.EMERALD, 0),
-                Optional.of(new TradeCost(Items.BOOK, 1)),
-                new ItemStackTemplate(Items.ENCHANTED_BOOK),
-                12,
-                1,
-                0.2F,
-                Optional.empty(),
-                enchantedBook(items, enchantmentsForBooks),
-                doubleTradePrice
-            )
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 0), new TradeCost(Items.BOOK, 1), new ItemStackTemplate(Items.ENCHANTED_BOOK), 12, 1, 0.2F)
+                .addModifiers(enchantedBook(items, enchantmentsForBooks))
+                .doubleTradePriceEnchantments(doubleTradePrice)
+                .build()
         );
         register(
             context,
             LIBRARIAN_1_EMERALD_BOOKSHELF,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 9), new ItemStackTemplate(Items.BOOKSHELF), 12, 1, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 9), new ItemStackTemplate(Items.BOOKSHELF), 12, 1, 0.05F).build()
         );
         register(
-            context,
-            LIBRARIAN_2_BOOK_EMERALD,
-            new VillagerTrade(new TradeCost(Items.BOOK, 4), new ItemStackTemplate(Items.EMERALD), 12, 10, 0.05F, Optional.empty(), List.of())
+            context, LIBRARIAN_2_BOOK_EMERALD, VillagerTrade.builder(new TradeCost(Items.BOOK, 4), new ItemStackTemplate(Items.EMERALD), 12, 10, 0.05F).build()
         );
         register(
             context,
             LIBRARIAN_2_EMERALD_AND_BOOK_ENCHANTED_BOOK,
-            new VillagerTrade(
-                new TradeCost(Items.EMERALD, 0),
-                Optional.of(new TradeCost(Items.BOOK, 1)),
-                new ItemStackTemplate(Items.ENCHANTED_BOOK),
-                12,
-                5,
-                0.2F,
-                Optional.empty(),
-                enchantedBook(items, enchantmentsForBooks),
-                doubleTradePrice
-            )
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 0), new TradeCost(Items.BOOK, 1), new ItemStackTemplate(Items.ENCHANTED_BOOK), 12, 5, 0.2F)
+                .addModifiers(enchantedBook(items, enchantmentsForBooks))
+                .doubleTradePriceEnchantments(doubleTradePrice)
+                .build()
         );
         register(
             context,
             LIBRARIAN_2_EMERALD_LANTERN,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.LANTERN), 12, 5, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.LANTERN), 12, 5, 0.05F).build()
         );
         register(
             context,
             LIBRARIAN_3_INK_SAC_EMERALD,
-            new VillagerTrade(new TradeCost(Items.INK_SAC, 5), new ItemStackTemplate(Items.EMERALD), 12, 20, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.INK_SAC, 5), new ItemStackTemplate(Items.EMERALD), 12, 20, 0.05F).build()
         );
         register(
             context,
             LIBRARIAN_3_EMERALD_AND_BOOK_ENCHANTED_BOOK,
-            new VillagerTrade(
-                new TradeCost(Items.EMERALD, 0),
-                Optional.of(new TradeCost(Items.BOOK, 1)),
-                new ItemStackTemplate(Items.ENCHANTED_BOOK),
-                12,
-                10,
-                0.2F,
-                Optional.empty(),
-                enchantedBook(items, enchantmentsForBooks),
-                doubleTradePrice
-            )
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 0), new TradeCost(Items.BOOK, 1), new ItemStackTemplate(Items.ENCHANTED_BOOK), 12, 10, 0.2F)
+                .addModifiers(enchantedBook(items, enchantmentsForBooks))
+                .doubleTradePriceEnchantments(doubleTradePrice)
+                .build()
         );
         register(
             context,
             LIBRARIAN_3_EMERALD_GLASS,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.GLASS, 4), 12, 10, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.GLASS, 4), 12, 10, 0.05F).build()
         );
         register(
             context,
             LIBRARIAN_4_WRITABLE_BOOK_EMERALD,
-            new VillagerTrade(new TradeCost(Items.WRITABLE_BOOK, 2), new ItemStackTemplate(Items.EMERALD), 12, 30, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.WRITABLE_BOOK, 2), new ItemStackTemplate(Items.EMERALD), 12, 30, 0.05F).build()
         );
         register(
             context,
             LIBRARIAN_4_EMERALD_AND_BOOK_ENCHANTED_BOOK,
-            new VillagerTrade(
-                new TradeCost(Items.EMERALD, 0),
-                Optional.of(new TradeCost(Items.BOOK, 1)),
-                new ItemStackTemplate(Items.ENCHANTED_BOOK),
-                12,
-                15,
-                0.2F,
-                Optional.empty(),
-                enchantedBook(items, enchantmentsForBooks),
-                doubleTradePrice
-            )
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 0), new TradeCost(Items.BOOK, 1), new ItemStackTemplate(Items.ENCHANTED_BOOK), 12, 15, 0.2F)
+                .addModifiers(enchantedBook(items, enchantmentsForBooks))
+                .doubleTradePriceEnchantments(doubleTradePrice)
+                .build()
         );
         register(
             context,
             LIBRARIAN_4_EMERALD_CLOCK,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 5), new ItemStackTemplate(Items.CLOCK), 12, 15, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 5), new ItemStackTemplate(Items.CLOCK), 12, 15, 0.05F).build()
         );
         register(
             context,
             LIBRARIAN_4_EMERALD_COMPASS,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 4), new ItemStackTemplate(Items.COMPASS), 12, 15, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 4), new ItemStackTemplate(Items.COMPASS), 12, 15, 0.05F).build()
         );
         register(
             context,
             LIBRARIAN_5_EMERALD_YELLOW_CANDLE,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(Items.DYED_CANDLE.yellow()), 12, 30, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(Items.DYED_CANDLE.yellow()), 12, 30, 0.05F).build()
         );
         register(
             context,
             LIBRARIAN_5_EMERALD_RED_CANDLE,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(Items.DYED_CANDLE.red()), 12, 30, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(Items.DYED_CANDLE.red()), 12, 30, 0.05F).build()
         );
         register(
             context,
             CARTOGRAPHER_1_PAPER_EMERALD,
-            new VillagerTrade(new TradeCost(Items.PAPER, 24), new ItemStackTemplate(Items.EMERALD), 12, 2, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.PAPER, 24), new ItemStackTemplate(Items.EMERALD), 12, 2, 0.05F).build()
         );
         register(
-            context,
-            CARTOGRAPHER_1_EMERALD_MAP,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 7), new ItemStackTemplate(Items.MAP), 12, 1, 0.05F, Optional.empty(), List.of())
+            context, CARTOGRAPHER_1_EMERALD_MAP, VillagerTrade.builder(new TradeCost(Items.EMERALD, 7), new ItemStackTemplate(Items.MAP), 12, 1, 0.05F).build()
         );
         register(
             context,
             CARTOGRAPHER_2_GLASS_PANE_EMERALD,
-            new VillagerTrade(new TradeCost(Items.GLASS_PANE, 11), new ItemStackTemplate(Items.EMERALD), 12, 10, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.GLASS_PANE, 11), new ItemStackTemplate(Items.EMERALD), 12, 10, 0.05F).build()
         );
-        registerBasicExplorerMapTrades(context, items, villagerVariants);
+        registerBasicExplorerMapTrades(context, villagerVariants, structures);
         register(
             context,
             CARTOGRAPHER_3_COMPASS_EMERALD,
-            new VillagerTrade(new TradeCost(Items.COMPASS, 1), new ItemStackTemplate(Items.EMERALD), 12, 20, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.COMPASS, 1), new ItemStackTemplate(Items.EMERALD), 12, 20, 0.05F).build()
         );
         register(
             context,
-            CARTOGRAPHER_3_EMERALD_AND_COMPASS_OCEAN_EXPLORER_MAP,
-            new VillagerTrade(
-                new TradeCost(Items.EMERALD, 13),
-                Optional.of(new TradeCost(Items.COMPASS, 1)),
-                new ItemStackTemplate(Items.MAP),
-                12,
-                10,
-                0.2F,
-                Optional.empty(),
-                List.of(
-                    ExplorationMapFunction.makeExplorationMap()
-                        .setDestination(StructureTags.ON_OCEAN_EXPLORER_MAPS)
-                        .setMapDecoration(MapDecorationTypes.OCEAN_MONUMENT)
-                        .setSearchRadius(100)
-                        .setSkipKnownStructures(true)
-                        .build(),
-                    SetNameFunction.setName(Component.translatable("filled_map.monument"), SetNameFunction.Target.ITEM_NAME).build(),
-                    FilteredFunction.filtered(
-                            new ItemPredicate.Builder()
-                                .of(items, Items.FILLED_MAP)
-                                .withComponents(DataComponentMatchers.Builder.components().any(DataComponents.MAP_ID).build())
-                                .build()
-                        )
-                        .onFail(Optional.of(DiscardItem.discardItem().build()))
-                        .build()
+            CARTOGRAPHER_3_EMERALD_AND_COMPASS_OCEAN_MONUMENT_MAP,
+            VillagerTrade.builder(
+                    new TradeCost(Items.EMERALD, 13), new TradeCost(Items.COMPASS, 1), new ItemStackTemplate(Items.OCEAN_MONUMENT_MAP), 12, 10, 0.2F
                 )
-            )
+                .addModifiers(
+                    Holder.direct(
+                        ExplorationMapFunction.makeExplorationMap(structures.getOrThrow(StructureTags.ON_OCEAN_MONUMENT_MAPS))
+                            .setMapDecoration(MapDecorationTypes.OCEAN_MONUMENT)
+                            .setSearchRadius(100)
+                            .setSkipKnownStructures(true)
+                            .build()
+                    ),
+                    discardItemIfItsNot(anyValidMap())
+                )
+                .build()
         );
         register(
             context,
-            CARTOGRAPHER_3_EMERALD_AND_COMPASS_TRIAL_CHAMBER_MAP,
-            new VillagerTrade(
-                new TradeCost(Items.EMERALD, 12),
-                Optional.of(new TradeCost(Items.COMPASS, 1)),
-                new ItemStackTemplate(Items.MAP),
-                12,
-                10,
-                0.2F,
-                Optional.empty(),
-                List.of(
-                    ExplorationMapFunction.makeExplorationMap()
-                        .setDestination(StructureTags.ON_TRIAL_CHAMBERS_MAPS)
-                        .setMapDecoration(MapDecorationTypes.TRIAL_CHAMBERS)
-                        .setSearchRadius(100)
-                        .setSkipKnownStructures(true)
-                        .build(),
-                    SetNameFunction.setName(Component.translatable("filled_map.trial_chambers"), SetNameFunction.Target.ITEM_NAME).build(),
-                    FilteredFunction.filtered(
-                            new ItemPredicate.Builder()
-                                .of(items, Items.FILLED_MAP)
-                                .withComponents(DataComponentMatchers.Builder.components().any(DataComponents.MAP_ID).build())
-                                .build()
-                        )
-                        .onFail(Optional.of(DiscardItem.discardItem().build()))
-                        .build()
+            CARTOGRAPHER_3_EMERALD_AND_COMPASS_BURIED_TRIAL_CHAMBERS_MAP,
+            VillagerTrade.builder(
+                    new TradeCost(Items.EMERALD, 12), new TradeCost(Items.COMPASS, 1), new ItemStackTemplate(Items.BURIED_TRIAL_CHAMBERS_MAP), 12, 10, 0.2F
                 )
-            )
+                .addModifiers(
+                    Holder.direct(
+                        ExplorationMapFunction.makeExplorationMap(structures.getOrThrow(StructureTags.ON_BURIED_TRIAL_CHAMBERS_MAPS))
+                            .setMapDecoration(MapDecorationTypes.TRIAL_CHAMBERS)
+                            .setSearchRadius(100)
+                            .setSkipKnownStructures(true)
+                            .build()
+                    ),
+                    discardItemIfItsNot(anyValidMap())
+                )
+                .build()
         );
         register(
             context,
             CARTOGRAPHER_4_EMERALD_ITEM_FRAME,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 7), new ItemStackTemplate(Items.ITEM_FRAME), 12, 15, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 7), new ItemStackTemplate(Items.ITEM_FRAME), 12, 15, 0.05F).build()
         );
         registerCartographerBannerTrades(context, villagerVariants);
         register(
             context,
             CARTOGRAPHER_5_EMERALD_GLOBE_BANNER_PATTERN,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 8), new ItemStackTemplate(Items.GLOBE_BANNER_PATTERN), 12, 30, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 8), new ItemStackTemplate(Items.GLOBE_BANNER_PATTERN), 12, 30, 0.05F).build()
         );
         register(
             context,
             CARTOGRAPHER_5_EMERALD_AND_COMPASS_WOODLAND_MANSION_MAP,
-            new VillagerTrade(
-                new TradeCost(Items.EMERALD, 14),
-                Optional.of(new TradeCost(Items.COMPASS, 1)),
-                new ItemStackTemplate(Items.MAP),
-                12,
-                30,
-                0.2F,
-                Optional.empty(),
-                List.of(
-                    ExplorationMapFunction.makeExplorationMap()
-                        .setDestination(StructureTags.ON_WOODLAND_EXPLORER_MAPS)
-                        .setMapDecoration(MapDecorationTypes.WOODLAND_MANSION)
-                        .setSearchRadius(100)
-                        .setSkipKnownStructures(true)
-                        .build(),
-                    SetNameFunction.setName(Component.translatable("filled_map.mansion"), SetNameFunction.Target.ITEM_NAME).build(),
-                    FilteredFunction.filtered(
-                            new ItemPredicate.Builder()
-                                .of(items, Items.FILLED_MAP)
-                                .withComponents(DataComponentMatchers.Builder.components().any(DataComponents.MAP_ID).build())
-                                .build()
-                        )
-                        .onFail(Optional.of(DiscardItem.discardItem().build()))
-                        .build()
+            VillagerTrade.builder(
+                    new TradeCost(Items.EMERALD, 14), new TradeCost(Items.COMPASS, 1), new ItemStackTemplate(Items.WOODLAND_MANSION_MAP), 12, 30, 0.2F
                 )
-            )
+                .addModifiers(
+                    Holder.direct(
+                        ExplorationMapFunction.makeExplorationMap(structures.getOrThrow(StructureTags.ON_WOODLAND_MANSION_MAPS))
+                            .setMapDecoration(MapDecorationTypes.WOODLAND_MANSION)
+                            .setSearchRadius(100)
+                            .setSkipKnownStructures(true)
+                            .build()
+                    ),
+                    discardItemIfItsNot(anyValidMap())
+                )
+                .build()
         );
         register(
             context,
             CLERIC_1_ROTTEN_FLESH_EMERALD,
-            new VillagerTrade(new TradeCost(Items.ROTTEN_FLESH, 32), new ItemStackTemplate(Items.EMERALD), 16, 2, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.ROTTEN_FLESH, 32), new ItemStackTemplate(Items.EMERALD), 16, 2, 0.05F).build()
         );
         register(
             context,
             CLERIC_1_EMERALD_REDSTONE,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.REDSTONE, 2), 12, 1, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.REDSTONE, 2), 12, 1, 0.05F).build()
         );
         register(
             context,
             CLERIC_2_GOLD_INGOT_EMERALD,
-            new VillagerTrade(new TradeCost(Items.GOLD_INGOT, 3), new ItemStackTemplate(Items.EMERALD), 12, 10, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.GOLD_INGOT, 3), new ItemStackTemplate(Items.EMERALD), 12, 10, 0.05F).build()
         );
         register(
             context,
             CLERIC_2_EMERALD_LAPIS_LAZULI,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.LAPIS_LAZULI), 12, 5, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.LAPIS_LAZULI), 12, 5, 0.05F).build()
         );
         register(
             context,
             CLERIC_3_RABBIT_FOOT_EMERALD,
-            new VillagerTrade(new TradeCost(Items.RABBIT_FOOT, 2), new ItemStackTemplate(Items.EMERALD), 12, 20, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.RABBIT_FOOT, 2), new ItemStackTemplate(Items.EMERALD), 12, 20, 0.05F).build()
         );
         register(
             context,
             CLERIC_3_EMERALD_GLOWSTONE,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 4), new ItemStackTemplate(Items.GLOWSTONE), 12, 10, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 4), new ItemStackTemplate(Items.GLOWSTONE), 12, 10, 0.05F).build()
         );
         register(
             context,
             CLERIC_4_TURTLE_SCUTE_EMERALD,
-            new VillagerTrade(new TradeCost(Items.TURTLE_SCUTE, 4), new ItemStackTemplate(Items.EMERALD), 12, 30, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.TURTLE_SCUTE, 4), new ItemStackTemplate(Items.EMERALD), 12, 30, 0.05F).build()
         );
         register(
             context,
             CLERIC_4_GLASS_BOTTLE_EMERALD,
-            new VillagerTrade(new TradeCost(Items.GLASS_BOTTLE, 9), new ItemStackTemplate(Items.EMERALD), 12, 30, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.GLASS_BOTTLE, 9), new ItemStackTemplate(Items.EMERALD), 12, 30, 0.05F).build()
         );
         register(
             context,
             CLERIC_4_EMERALD_ENDER_PEARL,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 5), new ItemStackTemplate(Items.ENDER_PEARL), 12, 15, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 5), new ItemStackTemplate(Items.ENDER_PEARL), 12, 15, 0.05F).build()
         );
         register(
             context,
             CLERIC_5_NETHER_WART_EMERALD,
-            new VillagerTrade(new TradeCost(Items.NETHER_WART, 22), new ItemStackTemplate(Items.EMERALD), 12, 30, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.NETHER_WART, 22), new ItemStackTemplate(Items.EMERALD), 12, 30, 0.05F).build()
         );
         register(
             context,
             CLERIC_5_EMERALD_EXPERIENCE_BOTTLE,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(Items.EXPERIENCE_BOTTLE), 12, 30, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(Items.EXPERIENCE_BOTTLE), 12, 30, 0.05F).build()
         );
         register(
             context,
             COMMON_SMITH_1_COAL_EMERALD,
-            new VillagerTrade(new TradeCost(Items.COAL, 15), new ItemStackTemplate(Items.EMERALD), 16, 2, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.COAL, 15), new ItemStackTemplate(Items.EMERALD), 16, 2, 0.05F).build()
         );
         register(
             context,
             COMMON_SMITH_2_IRON_INGOT_EMERALD,
-            new VillagerTrade(new TradeCost(Items.IRON_INGOT, 4), new ItemStackTemplate(Items.EMERALD), 12, 10, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.IRON_INGOT, 4), new ItemStackTemplate(Items.EMERALD), 12, 10, 0.05F).build()
         );
         register(
             context,
             COMMON_SMITH_2_EMERALD_BELL,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 36), new ItemStackTemplate(Items.BELL), 12, 5, 0.2F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 36), new ItemStackTemplate(Items.BELL), 12, 5, 0.2F).build()
         );
         register(
             context,
             ARMORER_1_EMERALD_IRON_LEGGINGS,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 7), new ItemStackTemplate(Items.IRON_LEGGINGS), 12, 1, 0.2F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 7), new ItemStackTemplate(Items.IRON_LEGGINGS), 12, 1, 0.2F).build()
         );
         register(
             context,
             ARMORER_1_EMERALD_IRON_BOOTS,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 4), new ItemStackTemplate(Items.IRON_BOOTS), 12, 1, 0.2F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 4), new ItemStackTemplate(Items.IRON_BOOTS), 12, 1, 0.2F).build()
         );
         register(
             context,
             ARMORER_1_EMERALD_IRON_HELMET,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 5), new ItemStackTemplate(Items.IRON_HELMET), 12, 1, 0.2F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 5), new ItemStackTemplate(Items.IRON_HELMET), 12, 1, 0.2F).build()
         );
         register(
             context,
             ARMORER_1_EMERALD_IRON_CHESTPLATE,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 9), new ItemStackTemplate(Items.IRON_CHESTPLATE), 12, 1, 0.2F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 9), new ItemStackTemplate(Items.IRON_CHESTPLATE), 12, 1, 0.2F).build()
         );
         register(
             context,
             ARMORER_2_EMERALD_CHAINMAIL_BOOTS,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.CHAINMAIL_BOOTS), 12, 5, 0.2F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.CHAINMAIL_BOOTS), 12, 5, 0.2F).build()
         );
         register(
             context,
             ARMORER_2_EMERALD_CHAINMAIL_LEGGINGS,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(Items.CHAINMAIL_LEGGINGS), 12, 5, 0.2F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(Items.CHAINMAIL_LEGGINGS), 12, 5, 0.2F).build()
         );
         register(
             context,
             ARMORER_3_LAVA_BUCKET_EMERALD,
-            new VillagerTrade(new TradeCost(Items.LAVA_BUCKET, 1), new ItemStackTemplate(Items.EMERALD), 12, 20, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.LAVA_BUCKET, 1), new ItemStackTemplate(Items.EMERALD), 12, 20, 0.05F).build()
         );
         register(
             context,
             ARMORER_3_EMERALD_CHAINMAIL_HELMET,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.CHAINMAIL_HELMET), 12, 10, 0.2F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.CHAINMAIL_HELMET), 12, 10, 0.2F).build()
         );
         register(
             context,
             ARMORER_3_EMERALD_CHAINMAIL_CHESTPLATE,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 4), new ItemStackTemplate(Items.CHAINMAIL_CHESTPLATE), 12, 10, 0.2F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 4), new ItemStackTemplate(Items.CHAINMAIL_CHESTPLATE), 12, 10, 0.2F).build()
         );
         register(
             context,
             ARMORER_3_EMERALD_SHIELD,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 5), new ItemStackTemplate(Items.SHIELD), 12, 10, 0.2F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 5), new ItemStackTemplate(Items.SHIELD), 12, 10, 0.2F).build()
         );
         register(
             context,
             ARMORER_3_DIAMOND_EMERALD,
-            new VillagerTrade(new TradeCost(Items.DIAMOND, 1), new ItemStackTemplate(Items.EMERALD), 12, 20, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.DIAMOND, 1), new ItemStackTemplate(Items.EMERALD), 12, 20, 0.05F).build()
         );
         register(
             context,
             ARMORER_4_EMERALD_ENCHANTED_DIAMOND_LEGGINGS,
-            new VillagerTrade(
-                new TradeCost(Items.EMERALD, 14),
-                new ItemStackTemplate(Items.DIAMOND_LEGGINGS),
-                3,
-                15,
-                0.2F,
-                Optional.empty(),
-                enchantedItem(items, enchantmentsForTradedEquipment, Items.DIAMOND_LEGGINGS)
-            )
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 14), new ItemStackTemplate(Items.DIAMOND_LEGGINGS), 3, 15, 0.2F)
+                .addModifiers(enchantedItem(items, enchantmentsForTradedEquipment, Items.DIAMOND_LEGGINGS))
+                .build()
         );
         register(
             context,
             ARMORER_4_EMERALD_ENCHANTED_DIAMOND_BOOTS,
-            new VillagerTrade(
-                new TradeCost(Items.EMERALD, 8),
-                new ItemStackTemplate(Items.DIAMOND_BOOTS),
-                3,
-                15,
-                0.2F,
-                Optional.empty(),
-                enchantedItem(items, enchantmentsForTradedEquipment, Items.DIAMOND_BOOTS)
-            )
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 8), new ItemStackTemplate(Items.DIAMOND_BOOTS), 3, 15, 0.2F)
+                .addModifiers(enchantedItem(items, enchantmentsForTradedEquipment, Items.DIAMOND_BOOTS))
+                .build()
         );
         register(
             context,
             ARMORER_5_EMERALD_ENCHANTED_DIAMOND_HELMET,
-            new VillagerTrade(
-                new TradeCost(Items.EMERALD, 8),
-                new ItemStackTemplate(Items.DIAMOND_HELMET),
-                3,
-                30,
-                0.2F,
-                Optional.empty(),
-                enchantedItem(items, enchantmentsForTradedEquipment, Items.DIAMOND_HELMET)
-            )
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 8), new ItemStackTemplate(Items.DIAMOND_HELMET), 3, 30, 0.2F)
+                .addModifiers(enchantedItem(items, enchantmentsForTradedEquipment, Items.DIAMOND_HELMET))
+                .build()
         );
         register(
             context,
             ARMORER_5_EMERALD_ENCHANTED_DIAMOND_CHESTPLATE,
-            new VillagerTrade(
-                new TradeCost(Items.EMERALD, 16),
-                new ItemStackTemplate(Items.DIAMOND_CHESTPLATE),
-                3,
-                30,
-                0.2F,
-                Optional.empty(),
-                enchantedItem(items, enchantmentsForTradedEquipment, Items.DIAMOND_CHESTPLATE)
-            )
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 16), new ItemStackTemplate(Items.DIAMOND_CHESTPLATE), 3, 30, 0.2F)
+                .addModifiers(enchantedItem(items, enchantmentsForTradedEquipment, Items.DIAMOND_CHESTPLATE))
+                .build()
         );
         register(
             context,
             WEAPONSMITH_1_EMERALD_IRON_AXE,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(Items.IRON_AXE), 12, 1, 0.2F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(Items.IRON_AXE), 12, 1, 0.2F).build()
         );
         register(
             context,
             WEAPONSMITH_1_EMERALD_ENCHANTED_IRON_SWORD,
-            new VillagerTrade(
-                new TradeCost(Items.EMERALD, 2),
-                new ItemStackTemplate(Items.IRON_SWORD),
-                12,
-                1,
-                0.2F,
-                Optional.empty(),
-                enchantedItem(items, enchantmentsForTradedEquipment, Items.IRON_SWORD)
-            )
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 2), new ItemStackTemplate(Items.IRON_SWORD), 12, 1, 0.2F)
+                .addModifiers(enchantedItem(items, enchantmentsForTradedEquipment, Items.IRON_SWORD))
+                .build()
         );
         register(
             context,
             WEAPONSMITH_3_FLINT_EMERALD,
-            new VillagerTrade(new TradeCost(Items.FLINT, 24), new ItemStackTemplate(Items.EMERALD), 12, 20, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.FLINT, 24), new ItemStackTemplate(Items.EMERALD), 12, 20, 0.05F).build()
         );
         register(
             context,
             WEAPONSMITH_4_EMERALD_ENCHANTED_DIAMOND_AXE,
-            new VillagerTrade(
-                new TradeCost(Items.EMERALD, 12),
-                new ItemStackTemplate(Items.DIAMOND_AXE),
-                3,
-                15,
-                0.2F,
-                Optional.empty(),
-                enchantedItem(items, enchantmentsForTradedEquipment, Items.DIAMOND_AXE)
-            )
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 12), new ItemStackTemplate(Items.DIAMOND_AXE), 3, 15, 0.2F)
+                .addModifiers(enchantedItem(items, enchantmentsForTradedEquipment, Items.DIAMOND_AXE))
+                .build()
         );
         register(
             context,
             WEAPONSMITH_4_DIAMOND_EMERALD,
-            new VillagerTrade(new TradeCost(Items.DIAMOND, 1), new ItemStackTemplate(Items.EMERALD), 12, 30, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.DIAMOND, 1), new ItemStackTemplate(Items.EMERALD), 12, 30, 0.05F).build()
         );
         register(
             context,
             WEAPONSMITH_5_EMERALD_ENCHANTED_DIAMOND_SWORD,
-            new VillagerTrade(
-                new TradeCost(Items.EMERALD, 8),
-                new ItemStackTemplate(Items.DIAMOND_SWORD),
-                3,
-                30,
-                0.2F,
-                Optional.empty(),
-                enchantedItem(items, enchantmentsForTradedEquipment, Items.DIAMOND_SWORD)
-            )
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 8), new ItemStackTemplate(Items.DIAMOND_SWORD), 3, 30, 0.2F)
+                .addModifiers(enchantedItem(items, enchantmentsForTradedEquipment, Items.DIAMOND_SWORD))
+                .build()
         );
         register(
             context,
             TOOLSMITH_1_EMERALD_STONE_AXE,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.STONE_AXE), 12, 1, 0.2F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.STONE_AXE), 12, 1, 0.2F).build()
         );
         register(
             context,
             TOOLSMITH_1_EMERALD_STONE_SHOVEL,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.STONE_SHOVEL), 12, 1, 0.2F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.STONE_SHOVEL), 12, 1, 0.2F).build()
         );
         register(
             context,
             TOOLSMITH_1_EMERALD_STONE_PICKAXE,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.STONE_PICKAXE), 12, 1, 0.2F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.STONE_PICKAXE), 12, 1, 0.2F).build()
         );
         register(
             context,
             TOOLSMITH_1_EMERALD_STONE_HOE,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.STONE_HOE), 12, 1, 0.2F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.STONE_HOE), 12, 1, 0.2F).build()
         );
         register(
             context,
             TOOLSMITH_3_FLINT_EMERALD,
-            new VillagerTrade(new TradeCost(Items.FLINT, 30), new ItemStackTemplate(Items.EMERALD), 12, 20, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.FLINT, 30), new ItemStackTemplate(Items.EMERALD), 12, 20, 0.05F).build()
         );
         register(
             context,
             TOOLSMITH_3_EMERALD_IRON_AXE,
-            new VillagerTrade(
-                new TradeCost(Items.EMERALD, 1),
-                new ItemStackTemplate(Items.IRON_AXE),
-                3,
-                10,
-                0.2F,
-                Optional.empty(),
-                enchantedItem(items, enchantmentsForTradedEquipment, Items.IRON_AXE)
-            )
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.IRON_AXE), 3, 10, 0.2F)
+                .addModifiers(enchantedItem(items, enchantmentsForTradedEquipment, Items.IRON_AXE))
+                .build()
         );
         register(
             context,
             TOOLSMITH_3_EMERALD_IRON_SHOVEL,
-            new VillagerTrade(
-                new TradeCost(Items.EMERALD, 2),
-                new ItemStackTemplate(Items.IRON_SHOVEL),
-                3,
-                10,
-                0.2F,
-                Optional.empty(),
-                enchantedItem(items, enchantmentsForTradedEquipment, Items.IRON_SHOVEL)
-            )
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 2), new ItemStackTemplate(Items.IRON_SHOVEL), 3, 10, 0.2F)
+                .addModifiers(enchantedItem(items, enchantmentsForTradedEquipment, Items.IRON_SHOVEL))
+                .build()
         );
         register(
             context,
             TOOLSMITH_3_EMERALD_IRON_PICKAXE,
-            new VillagerTrade(
-                new TradeCost(Items.EMERALD, 3),
-                new ItemStackTemplate(Items.IRON_PICKAXE),
-                3,
-                10,
-                0.2F,
-                Optional.empty(),
-                enchantedItem(items, enchantmentsForTradedEquipment, Items.IRON_PICKAXE)
-            )
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(Items.IRON_PICKAXE), 3, 10, 0.2F)
+                .addModifiers(enchantedItem(items, enchantmentsForTradedEquipment, Items.IRON_PICKAXE))
+                .build()
         );
         register(
             context,
             TOOLSMITH_3_EMERALD_DIAMOND_HOE,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 4), new ItemStackTemplate(Items.DIAMOND_HOE), 3, 10, 0.2F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 4), new ItemStackTemplate(Items.DIAMOND_HOE), 3, 10, 0.2F).build()
         );
         register(
             context,
             TOOLSMITH_4_EMERALD_DIAMOND_AXE,
-            new VillagerTrade(
-                new TradeCost(Items.EMERALD, 12),
-                new ItemStackTemplate(Items.DIAMOND_AXE),
-                3,
-                15,
-                0.2F,
-                Optional.empty(),
-                enchantedItem(items, enchantmentsForTradedEquipment, Items.DIAMOND_AXE)
-            )
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 12), new ItemStackTemplate(Items.DIAMOND_AXE), 3, 15, 0.2F)
+                .addModifiers(enchantedItem(items, enchantmentsForTradedEquipment, Items.DIAMOND_AXE))
+                .build()
         );
         register(
             context,
             TOOLSMITH_4_EMERALD_DIAMOND_SHOVEL,
-            new VillagerTrade(
-                new TradeCost(Items.EMERALD, 5),
-                new ItemStackTemplate(Items.DIAMOND_SHOVEL),
-                3,
-                15,
-                0.2F,
-                Optional.empty(),
-                enchantedItem(items, enchantmentsForTradedEquipment, Items.DIAMOND_SHOVEL)
-            )
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 5), new ItemStackTemplate(Items.DIAMOND_SHOVEL), 3, 15, 0.2F)
+                .addModifiers(enchantedItem(items, enchantmentsForTradedEquipment, Items.DIAMOND_SHOVEL))
+                .build()
         );
         register(
             context,
             TOOLSMITH_4_DIAMOND_EMERALD,
-            new VillagerTrade(new TradeCost(Items.DIAMOND, 1), new ItemStackTemplate(Items.EMERALD), 12, 30, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.DIAMOND, 1), new ItemStackTemplate(Items.EMERALD), 12, 30, 0.05F).build()
         );
         register(
             context,
             TOOLSMITH_5_EMERALD_DIAMOND_PICKAXE,
-            new VillagerTrade(
-                new TradeCost(Items.EMERALD, 13),
-                new ItemStackTemplate(Items.DIAMOND_PICKAXE),
-                3,
-                30,
-                0.2F,
-                Optional.empty(),
-                enchantedItem(items, enchantmentsForTradedEquipment, Items.DIAMOND_PICKAXE)
-            )
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 13), new ItemStackTemplate(Items.DIAMOND_PICKAXE), 3, 30, 0.2F)
+                .addModifiers(enchantedItem(items, enchantmentsForTradedEquipment, Items.DIAMOND_PICKAXE))
+                .build()
         );
         register(
             context,
             BUTCHER_1_CHICKEN_EMERALD,
-            new VillagerTrade(new TradeCost(Items.CHICKEN, 14), new ItemStackTemplate(Items.EMERALD), 16, 2, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.CHICKEN, 14), new ItemStackTemplate(Items.EMERALD), 16, 2, 0.05F).build()
         );
         register(
             context,
             BUTCHER_1_PORKCHOP_EMERALD,
-            new VillagerTrade(new TradeCost(Items.PORKCHOP, 7), new ItemStackTemplate(Items.EMERALD), 16, 2, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.PORKCHOP, 7), new ItemStackTemplate(Items.EMERALD), 16, 2, 0.05F).build()
         );
         register(
             context,
             BUTCHER_1_RABBIT_EMERALD,
-            new VillagerTrade(new TradeCost(Items.RABBIT, 4), new ItemStackTemplate(Items.EMERALD), 16, 2, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.RABBIT, 4), new ItemStackTemplate(Items.EMERALD), 16, 2, 0.05F).build()
         );
         register(
             context,
             BUTCHER_1_EMERALD_RABBIT_STEW,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.RABBIT_STEW), 12, 1, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.RABBIT_STEW), 12, 1, 0.05F).build()
         );
         register(
-            context,
-            BUTCHER_2_COAL_EMERALD,
-            new VillagerTrade(new TradeCost(Items.COAL, 15), new ItemStackTemplate(Items.EMERALD), 16, 2, 0.05F, Optional.empty(), List.of())
+            context, BUTCHER_2_COAL_EMERALD, VillagerTrade.builder(new TradeCost(Items.COAL, 15), new ItemStackTemplate(Items.EMERALD), 16, 2, 0.05F).build()
         );
         register(
             context,
             BUTCHER_2_EMERALD_COOKED_PORKCHOP,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.COOKED_PORKCHOP, 5), 16, 5, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.COOKED_PORKCHOP, 5), 16, 5, 0.05F).build()
         );
         register(
             context,
             BUTCHER_2_EMERALD_COOKED_CHICKEN,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.COOKED_CHICKEN, 8), 16, 5, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.COOKED_CHICKEN, 8), 16, 5, 0.05F).build()
         );
         register(
             context,
             BUTCHER_3_MUTTON_EMERALD,
-            new VillagerTrade(new TradeCost(Items.MUTTON, 7), new ItemStackTemplate(Items.EMERALD), 16, 20, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.MUTTON, 7), new ItemStackTemplate(Items.EMERALD), 16, 20, 0.05F).build()
         );
         register(
-            context,
-            BUTCHER_3_BEEF_EMERALD,
-            new VillagerTrade(new TradeCost(Items.BEEF, 10), new ItemStackTemplate(Items.EMERALD), 16, 20, 0.05F, Optional.empty(), List.of())
+            context, BUTCHER_3_BEEF_EMERALD, VillagerTrade.builder(new TradeCost(Items.BEEF, 10), new ItemStackTemplate(Items.EMERALD), 16, 20, 0.05F).build()
         );
         register(
             context,
             BUTCHER_4_DRIED_KELP_BLOCK_EMERALD,
-            new VillagerTrade(new TradeCost(Items.DRIED_KELP_BLOCK, 10), new ItemStackTemplate(Items.EMERALD), 12, 30, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.DRIED_KELP_BLOCK, 10), new ItemStackTemplate(Items.EMERALD), 12, 30, 0.05F).build()
         );
         register(
             context,
             BUTCHER_5_SWEET_BERRIES_EMERALD,
-            new VillagerTrade(new TradeCost(Items.SWEET_BERRIES, 10), new ItemStackTemplate(Items.EMERALD), 12, 30, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.SWEET_BERRIES, 10), new ItemStackTemplate(Items.EMERALD), 12, 30, 0.05F).build()
         );
         register(
             context,
             LEATHERWORKER_1_LEATHER_EMERALD,
-            new VillagerTrade(new TradeCost(Items.LEATHER, 6), new ItemStackTemplate(Items.EMERALD), 16, 2, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.LEATHER, 6), new ItemStackTemplate(Items.EMERALD), 16, 2, 0.05F).build()
         );
         register(
             context,
             LEATHERWORKER_1_EMERALD_DYED_LEATHER_LEGGINGS,
-            new VillagerTrade(
-                new TradeCost(Items.EMERALD, 3),
-                new ItemStackTemplate(Items.LEATHER_LEGGINGS),
-                12,
-                1,
-                0.2F,
-                Optional.empty(),
-                dyedItem(items, Items.LEATHER_LEGGINGS)
-            )
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(Items.LEATHER_LEGGINGS), 12, 1, 0.2F)
+                .addModifiers(dyedItem(items, Items.LEATHER_LEGGINGS))
+                .build()
         );
         register(
             context,
             LEATHERWORKER_1_EMERALD_DYED_LEATHER_CHESTPLATE,
-            new VillagerTrade(
-                new TradeCost(Items.EMERALD, 7),
-                new ItemStackTemplate(Items.LEATHER_CHESTPLATE),
-                12,
-                1,
-                0.2F,
-                Optional.empty(),
-                dyedItem(items, Items.LEATHER_CHESTPLATE)
-            )
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 7), new ItemStackTemplate(Items.LEATHER_CHESTPLATE), 12, 1, 0.2F)
+                .addModifiers(dyedItem(items, Items.LEATHER_CHESTPLATE))
+                .build()
         );
         register(
             context,
             LEATHERWORKER_2_FLINT_EMERALD,
-            new VillagerTrade(new TradeCost(Items.FLINT, 26), new ItemStackTemplate(Items.EMERALD), 12, 10, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.FLINT, 26), new ItemStackTemplate(Items.EMERALD), 12, 10, 0.05F).build()
         );
         register(
             context,
             LEATHERWORKER_2_EMERALD_DYED_LEATHER_HELMET,
-            new VillagerTrade(
-                new TradeCost(Items.EMERALD, 5),
-                new ItemStackTemplate(Items.LEATHER_HELMET),
-                12,
-                5,
-                0.2F,
-                Optional.empty(),
-                dyedItem(items, Items.LEATHER_HELMET)
-            )
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 5), new ItemStackTemplate(Items.LEATHER_HELMET), 12, 5, 0.2F)
+                .addModifiers(dyedItem(items, Items.LEATHER_HELMET))
+                .build()
         );
         register(
             context,
             LEATHERWORKER_2_EMERALD_DYED_LEATHER_BOOTS,
-            new VillagerTrade(
-                new TradeCost(Items.EMERALD, 4),
-                new ItemStackTemplate(Items.LEATHER_BOOTS),
-                12,
-                5,
-                0.2F,
-                Optional.empty(),
-                dyedItem(items, Items.LEATHER_BOOTS)
-            )
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 4), new ItemStackTemplate(Items.LEATHER_BOOTS), 12, 5, 0.2F)
+                .addModifiers(dyedItem(items, Items.LEATHER_BOOTS))
+                .build()
         );
         register(
             context,
             LEATHERWORKER_3_RABBIT_HIDE_EMERALD,
-            new VillagerTrade(new TradeCost(Items.RABBIT_HIDE, 9), new ItemStackTemplate(Items.EMERALD), 12, 20, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.RABBIT_HIDE, 9), new ItemStackTemplate(Items.EMERALD), 12, 20, 0.05F).build()
         );
         register(
             context,
             LEATHERWORKER_3_EMERALD_DYED_LEATHER_CHESTPLATE,
-            new VillagerTrade(
-                new TradeCost(Items.EMERALD, 7),
-                new ItemStackTemplate(Items.LEATHER_CHESTPLATE),
-                12,
-                1,
-                0.2F,
-                Optional.empty(),
-                dyedItem(items, Items.LEATHER_CHESTPLATE)
-            )
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 7), new ItemStackTemplate(Items.LEATHER_CHESTPLATE), 12, 1, 0.2F)
+                .addModifiers(dyedItem(items, Items.LEATHER_CHESTPLATE))
+                .build()
         );
         register(
             context,
             LEATHERWORKER_4_TURTLE_SCUTE_EMERALD,
-            new VillagerTrade(new TradeCost(Items.TURTLE_SCUTE, 4), new ItemStackTemplate(Items.EMERALD), 12, 30, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.TURTLE_SCUTE, 4), new ItemStackTemplate(Items.EMERALD), 12, 30, 0.05F).build()
         );
         register(
             context,
             LEATHERWORKER_4_EMERALD_DYED_LEATHER_HORSE_ARMOR,
-            new VillagerTrade(
-                new TradeCost(Items.EMERALD, 6),
-                new ItemStackTemplate(Items.LEATHER_HORSE_ARMOR),
-                12,
-                15,
-                0.2F,
-                Optional.empty(),
-                dyedItem(items, Items.LEATHER_HORSE_ARMOR)
-            )
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 6), new ItemStackTemplate(Items.LEATHER_HORSE_ARMOR), 12, 15, 0.2F)
+                .addModifiers(dyedItem(items, Items.LEATHER_HORSE_ARMOR))
+                .build()
         );
         register(
             context,
             LEATHERWORKER_5_EMERALD_SADDLE,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 6), new ItemStackTemplate(Items.SADDLE), 12, 30, 0.2F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 6), new ItemStackTemplate(Items.SADDLE), 12, 30, 0.2F).build()
         );
         register(
             context,
             LEATHERWORKER_5_EMERALD_DYED_LEATHER_HELMET,
-            new VillagerTrade(
-                new TradeCost(Items.EMERALD, 5),
-                new ItemStackTemplate(Items.LEATHER_HELMET),
-                12,
-                5,
-                0.2F,
-                Optional.empty(),
-                dyedItem(items, Items.LEATHER_HELMET)
-            )
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 5), new ItemStackTemplate(Items.LEATHER_HELMET), 12, 5, 0.2F)
+                .addModifiers(dyedItem(items, Items.LEATHER_HELMET))
+                .build()
         );
         register(
             context,
             MASON_1_CLAY_BALL_EMERALD,
-            new VillagerTrade(new TradeCost(Items.CLAY_BALL, 10), new ItemStackTemplate(Items.EMERALD), 16, 2, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.CLAY_BALL, 10), new ItemStackTemplate(Items.EMERALD), 16, 2, 0.05F).build()
         );
         register(
             context,
             MASON_1_EMERALD_BRICK,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.BRICK, 10), 16, 1, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.BRICK, 10), 16, 1, 0.05F).build()
         );
         register(
-            context,
-            MASON_2_STONE_EMERALD,
-            new VillagerTrade(new TradeCost(Items.STONE, 20), new ItemStackTemplate(Items.EMERALD), 16, 10, 0.05F, Optional.empty(), List.of())
+            context, MASON_2_STONE_EMERALD, VillagerTrade.builder(new TradeCost(Items.STONE, 20), new ItemStackTemplate(Items.EMERALD), 16, 10, 0.05F).build()
         );
         register(
             context,
             MASON_2_EMERALD_CHISELED_STONE_BRICKS,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.CHISELED_STONE_BRICKS, 4), 16, 5, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.CHISELED_STONE_BRICKS, 4), 16, 5, 0.05F).build()
         );
         registerMasonLevelThreeStones(context);
         registerMasonLevelThreeBlocks(context);
         register(
             context,
             MASON_4_QUARTZ_EMERALD,
-            new VillagerTrade(new TradeCost(Items.QUARTZ, 12), new ItemStackTemplate(Items.EMERALD), 12, 30, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.QUARTZ, 12), new ItemStackTemplate(Items.EMERALD), 12, 30, 0.05F).build()
         );
         registerMasonLevelFourTerracotta(context);
         register(
             context,
             MASON_5_EMERALD_QUARTZ_PILLAR,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.QUARTZ_PILLAR), 12, 30, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.QUARTZ_PILLAR), 12, 30, 0.05F).build()
         );
         register(
             context,
             MASON_5_EMERALD_QUARTZ_BLOCK,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.QUARTZ_BLOCK), 12, 30, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.QUARTZ_BLOCK), 12, 30, 0.05F).build()
         );
         context.register(
             WANDERING_TRADER_WATER_BOTTLE_EMERALD,
-            new VillagerTrade(
-                new TradeCost(
-                    Items.POTION.builtInRegistryHolder(),
-                    ConstantValue.exactly(1.0F),
-                    DataComponentExactPredicate.expect(DataComponents.POTION_CONTENTS, new PotionContents(Potions.WATER))
-                ),
-                new ItemStackTemplate(Items.EMERALD),
-                2,
-                1,
-                0.05F,
-                Optional.empty(),
-                List.of()
-            )
+            VillagerTrade.builder(
+                    new TradeCost(
+                        Items.POTION.builtInRegistryHolder(),
+                        ContextIntProviders.exactly(1),
+                        DataComponentExactPredicate.expect(DataComponents.POTION_CONTENTS, new PotionContents(Potions.WATER))
+                    ),
+                    new ItemStackTemplate(Items.EMERALD),
+                    2,
+                    1,
+                    0.05F
+                )
+                .build()
         );
         context.register(
             WANDERING_TRADER_WATER_BUCKET_EMERALD,
-            new VillagerTrade(new TradeCost(Items.WATER_BUCKET, 1), new ItemStackTemplate(Items.EMERALD, 2), 2, 1, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.WATER_BUCKET, 1), new ItemStackTemplate(Items.EMERALD, 2), 2, 1, 0.05F).build()
         );
         context.register(
             WANDERING_TRADER_MILK_BUCKET_EMERALD,
-            new VillagerTrade(new TradeCost(Items.MILK_BUCKET, 1), new ItemStackTemplate(Items.EMERALD, 2), 2, 1, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.MILK_BUCKET, 1), new ItemStackTemplate(Items.EMERALD, 2), 2, 1, 0.05F).build()
         );
         context.register(
             WANDERING_TRADER_FERMENTED_SPIDER_EYE_EMERALD,
-            new VillagerTrade(new TradeCost(Items.FERMENTED_SPIDER_EYE, 1), new ItemStackTemplate(Items.EMERALD, 3), 2, 1, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.FERMENTED_SPIDER_EYE, 1), new ItemStackTemplate(Items.EMERALD, 3), 2, 1, 0.05F).build()
         );
         context.register(
             WANDERING_TRADER_BAKED_POTATO_EMERALD,
-            new VillagerTrade(new TradeCost(Items.BAKED_POTATO, 4), new ItemStackTemplate(Items.EMERALD, 1), 2, 1, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.BAKED_POTATO, 4), new ItemStackTemplate(Items.EMERALD, 1), 2, 1, 0.05F).build()
         );
         context.register(
             WANDERING_TRADER_HAY_BLOCK_EMERALD,
-            new VillagerTrade(new TradeCost(Items.HAY_BLOCK, 1), new ItemStackTemplate(Items.EMERALD), 2, 1, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.HAY_BLOCK, 1), new ItemStackTemplate(Items.EMERALD), 2, 1, 0.05F).build()
         );
         context.register(
             WANDERING_TRADER_EMERALD_PACKED_ICE,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.PACKED_ICE), 6, 1, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.PACKED_ICE), 6, 1, 0.05F).build()
         );
         context.register(
             WANDERING_TRADER_EMERALD_BLUE_ICE,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 6), new ItemStackTemplate(Items.BLUE_ICE), 6, 1, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 6), new ItemStackTemplate(Items.BLUE_ICE), 6, 1, 0.05F).build()
         );
         context.register(
             WANDERING_TRADER_EMERALD_GUNPOWDER,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.GUNPOWDER, 4), 2, 1, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.GUNPOWDER, 4), 2, 1, 0.05F).build()
         );
         context.register(
             WANDERING_TRADER_EMERALD_PODZOL,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(Items.PODZOL, 3), 6, 1, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(Items.PODZOL, 3), 6, 1, 0.05F).build()
         );
         context.register(WANDERING_TRADER_EMERALD_ACACIA_LOG, createWanderingTraderLogSell(Items.ACACIA_LOG));
         context.register(WANDERING_TRADER_EMERALD_BIRCH_LOG, createWanderingTraderLogSell(Items.BIRCH_LOG));
@@ -1525,73 +1259,58 @@ public class VillagerTrades {
         context.register(WANDERING_TRADER_EMERALD_CHERRY_LOG, createWanderingTraderLogSell(Items.CHERRY_LOG));
         context.register(WANDERING_TRADER_EMERALD_MANGROVE_LOG, createWanderingTraderLogSell(Items.MANGROVE_LOG));
         context.register(WANDERING_TRADER_EMERALD_PALE_OAK_LOG, createWanderingTraderLogSell(Items.PALE_OAK_LOG));
+        context.register(WANDERING_TRADER_EMERALD_POPLAR_LOG, createWanderingTraderLogSell(Items.POPLAR_LOG));
         context.register(
             WANDERING_TRADER_EMERALD_ENCHANTED_IRON_PICKAXE,
-            new VillagerTrade(
-                new TradeCost(Items.EMERALD, 1),
-                new ItemStackTemplate(Items.IRON_PICKAXE),
-                1,
-                1,
-                0.2F,
-                Optional.empty(),
-                enchantedItem(items, enchantmentsForTradedEquipment, Items.IRON_PICKAXE)
-            )
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.IRON_PICKAXE), 1, 1, 0.2F)
+                .addModifiers(enchantedItem(items, enchantmentsForTradedEquipment, Items.IRON_PICKAXE))
+                .build()
         );
         context.register(
             WANDERING_TRADER_EMERALD_LONG_INVISIBILITY_POTION,
-            new VillagerTrade(
-                new TradeCost(Items.EMERALD, 5),
-                new ItemStackTemplate(Items.POTION),
-                1,
-                1,
-                0.05F,
-                Optional.empty(),
-                List.of(SetPotionFunction.setPotion(Potions.LONG_INVISIBILITY).build())
-            )
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 5), new ItemStackTemplate(Items.POTION), 1, 1, 0.05F)
+                .addModifier(SetPotionFunction.setPotion(Potions.LONG_INVISIBILITY))
+                .build()
         );
         context.register(
             WANDERING_TRADER_EMERALD_TROPICAL_FISH_BUCKET,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(Items.TROPICAL_FISH_BUCKET), 4, 1, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(Items.TROPICAL_FISH_BUCKET), 4, 1, 0.05F).build()
         );
         context.register(
             WANDERING_TRADER_EMERALD_PUFFERFISH_BUCKET,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(Items.PUFFERFISH_BUCKET), 4, 1, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(Items.PUFFERFISH_BUCKET), 4, 1, 0.05F).build()
         );
         context.register(
             WANDERING_TRADER_EMERALD_SEA_PICKLE,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 2), new ItemStackTemplate(Items.SEA_PICKLE), 5, 1, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 2), new ItemStackTemplate(Items.SEA_PICKLE), 5, 1, 0.05F).build()
         );
         context.register(
             WANDERING_TRADER_EMERALD_SLIME_BALL,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 4), new ItemStackTemplate(Items.SLIME_BALL), 5, 1, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 4), new ItemStackTemplate(Items.SLIME_BALL), 5, 1, 0.05F).build()
         );
         context.register(
             WANDERING_TRADER_EMERALD_GLOWSTONE,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 2), new ItemStackTemplate(Items.GLOWSTONE), 5, 1, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 2), new ItemStackTemplate(Items.GLOWSTONE), 5, 1, 0.05F).build()
         );
         context.register(
             WANDERING_TRADER_EMERALD_NAUTILUS_SHELL,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 5), new ItemStackTemplate(Items.NAUTILUS_SHELL), 5, 1, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 5), new ItemStackTemplate(Items.NAUTILUS_SHELL), 5, 1, 0.05F).build()
         );
         context.register(
-            WANDERING_TRADER_EMERALD_FERN,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.FERN), 12, 1, 0.05F, Optional.empty(), List.of())
+            WANDERING_TRADER_EMERALD_FERN, VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.FERN), 12, 1, 0.05F).build()
         );
         context.register(
             WANDERING_TRADER_EMERALD_SUGAR_CANE,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.SUGAR_CANE), 8, 1, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.SUGAR_CANE), 8, 1, 0.05F).build()
         );
         context.register(
-            WANDERING_TRADER_EMERALD_PUMPKIN,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.PUMPKIN), 4, 1, 0.05F, Optional.empty(), List.of())
+            WANDERING_TRADER_EMERALD_PUMPKIN, VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.PUMPKIN), 4, 1, 0.05F).build()
         );
         context.register(
-            WANDERING_TRADER_EMERALD_KELP,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(Items.KELP), 12, 1, 0.05F, Optional.empty(), List.of())
+            WANDERING_TRADER_EMERALD_KELP, VillagerTrade.builder(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(Items.KELP), 12, 1, 0.05F).build()
         );
         context.register(
-            WANDERING_TRADER_EMERALD_CACTUS,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(Items.CACTUS), 8, 1, 0.05F, Optional.empty(), List.of())
+            WANDERING_TRADER_EMERALD_CACTUS, VillagerTrade.builder(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(Items.CACTUS), 8, 1, 0.05F).build()
         );
         registerWanderingTraderFlowers(context);
         registerWanderingTraderSeeds(context);
@@ -1603,73 +1322,75 @@ public class VillagerTrades {
         context.register(WANDERING_TRADER_EMERALD_HORN_CORAL_BLOCK, createWanderingTraderCoralBlockSell(Items.HORN_CORAL_BLOCK));
         context.register(WANDERING_TRADER_EMERALD_TUBE_CORAL_BLOCK, createWanderingTraderCoralBlockSell(Items.TUBE_CORAL_BLOCK));
         context.register(
-            WANDERING_TRADER_EMERALD_VINE,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.VINE, 3), 4, 1, 0.05F, Optional.empty(), List.of())
+            WANDERING_TRADER_EMERALD_VINE, VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.VINE, 3), 4, 1, 0.05F).build()
         );
         context.register(
             WANDERING_TRADER_EMERALD_PALE_HANGING_MOSS,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.PALE_HANGING_MOSS, 3), 4, 1, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.PALE_HANGING_MOSS, 3), 4, 1, 0.05F).build()
         );
         context.register(
             WANDERING_TRADER_EMERALD_BROWN_MUSHROOM,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.BROWN_MUSHROOM, 3), 4, 1, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.BROWN_MUSHROOM, 3), 4, 1, 0.05F).build()
         );
         context.register(
             WANDERING_TRADER_EMERALD_RED_MUSHROOM,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.RED_MUSHROOM, 3), 4, 1, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.RED_MUSHROOM, 3), 4, 1, 0.05F).build()
         );
         context.register(
             WANDERING_TRADER_EMERALD_LILY_PAD,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.LILY_PAD, 5), 2, 1, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.LILY_PAD, 5), 2, 1, 0.05F).build()
         );
         context.register(
             WANDERING_TRADER_EMERALD_SMALL_DRIPLEAF,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.SMALL_DRIPLEAF, 2), 5, 1, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.SMALL_DRIPLEAF, 2), 5, 1, 0.05F).build()
         );
         context.register(
-            WANDERING_TRADER_EMERALD_SAND,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.SAND, 8), 8, 1, 0.05F, Optional.empty(), List.of())
+            WANDERING_TRADER_EMERALD_SAND, VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.SAND, 8), 8, 1, 0.05F).build()
         );
         context.register(
             WANDERING_TRADER_EMERALD_RED_SAND,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.RED_SAND, 4), 6, 1, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.RED_SAND, 4), 6, 1, 0.05F).build()
         );
         context.register(
             WANDERING_TRADER_EMERALD_POINTED_DRIPSTONE,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.POINTED_DRIPSTONE, 2), 5, 1, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.POINTED_DRIPSTONE, 2), 5, 1, 0.05F).build()
         );
         context.register(
             WANDERING_TRADER_EMERALD_SULFUR_SPIKE,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.SULFUR_SPIKE, 2), 5, 1, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.SULFUR_SPIKE, 2), 5, 1, 0.05F).build()
         );
         context.register(
             WANDERING_TRADER_EMERALD_ROOTED_DIRT,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.ROOTED_DIRT, 2), 5, 1, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.ROOTED_DIRT, 2), 5, 1, 0.05F).build()
         );
         context.register(
             WANDERING_TRADER_EMERALD_MOSS_BLOCK,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.MOSS_BLOCK, 2), 5, 1, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.MOSS_BLOCK, 2), 5, 1, 0.05F).build()
         );
         context.register(
             WANDERING_TRADER_EMERALD_PALE_MOSS_BLOCK,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.PALE_MOSS_BLOCK, 2), 5, 1, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.PALE_MOSS_BLOCK, 2), 5, 1, 0.05F).build()
         );
         context.register(
             WANDERING_TRADER_EMERALD_FIREFLY_BUSH,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(Items.FIREFLY_BUSH), 12, 1, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(Items.FIREFLY_BUSH), 12, 1, 0.05F).build()
         );
-        return context.register(
+        context.register(
             WANDERING_TRADER_EMERALD_NAME_TAG,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.NAME_TAG), 5, 1, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.NAME_TAG), 5, 1, 0.05F).build()
+        );
+        context.register(
+            WANDERING_TRADER_EMERALD_SHELF_MUSHROOM,
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(Items.SHELF_MUSHROOM, 3), 12, 1, 0.05F).build()
         );
     }
 
     private static VillagerTrade createWanderingTraderCoralBlockSell(final Item item) {
-        return new VillagerTrade(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(item), 8, 1, 0.05F, Optional.empty(), List.of());
+        return VillagerTrade.builder(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(item), 8, 1, 0.05F).build();
     }
 
     private static VillagerTrade createWanderingTraderLogSell(final Item item) {
-        return new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(item, 8), 4, 1, 0.05F, Optional.empty(), List.of());
+        return VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(item, 8), 4, 1, 0.05F).build();
     }
 
     private static void registerWanderingTraderFlowers(final BootstrapContext<VillagerTrade> context) {
@@ -1690,12 +1411,12 @@ public class VillagerTrades {
         context.register(WANDERING_TRADER_EMERALD_OPEN_EYEBLOSSOM, createWanderingTraderFlowerSell(Items.OPEN_EYEBLOSSOM, 7));
         context.register(
             WANDERING_TRADER_EMERALD_GOLDEN_DANDELION,
-            new VillagerTrade(new TradeCost(Items.EMERALD, 2), new ItemStackTemplate(Items.GOLDEN_DANDELION), 12, 1, 0.05F, Optional.empty(), List.of())
+            VillagerTrade.builder(new TradeCost(Items.EMERALD, 2), new ItemStackTemplate(Items.GOLDEN_DANDELION), 12, 1, 0.05F).build()
         );
     }
 
     private static VillagerTrade createWanderingTraderFlowerSell(final Item item, final int maxUses) {
-        return new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(item), maxUses, 1, 0.05F, Optional.empty(), List.of());
+        return VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(item), maxUses, 1, 0.05F).build();
     }
 
     private static void registerWanderingTraderSeeds(final BootstrapContext<VillagerTrade> context) {
@@ -1706,7 +1427,7 @@ public class VillagerTrades {
     }
 
     private static VillagerTrade createWanderingTraderSeedSell(final Item item) {
-        return new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(item), 12, 1, 0.05F, Optional.empty(), List.of());
+        return VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(item), 12, 1, 0.05F).build();
     }
 
     private static void registerWanderingTraderSaplings(final BootstrapContext<VillagerTrade> context) {
@@ -1718,20 +1439,19 @@ public class VillagerTrades {
         context.register(WANDERING_TRADER_EMERALD_SPRUCE_SAPLING, createWanderingTraderSaplingSell(Items.SPRUCE_SAPLING));
         context.register(WANDERING_TRADER_EMERALD_CHERRY_SAPLING, createWanderingTraderSaplingSell(Items.CHERRY_SAPLING));
         context.register(WANDERING_TRADER_EMERALD_PALE_OAK_SAPLING, createWanderingTraderSaplingSell(Items.PALE_OAK_SAPLING));
+        context.register(WANDERING_TRADER_EMERALD_POPLAR_SAPLING, createWanderingTraderSaplingSell(Items.POPLAR_SAPLING));
         context.register(WANDERING_TRADER_EMERALD_MANGROVE_PROPAGULE, createWanderingTraderSaplingSell(Items.MANGROVE_PROPAGULE));
     }
 
     private static VillagerTrade createWanderingTraderSaplingSell(final Item item) {
-        return new VillagerTrade(new TradeCost(Items.EMERALD, 5), new ItemStackTemplate(item), 8, 1, 0.05F, Optional.empty(), List.of());
+        return VillagerTrade.builder(new TradeCost(Items.EMERALD, 5), new ItemStackTemplate(item), 8, 1, 0.05F).build();
     }
 
     private static void registerWanderingTraderDyes(final BootstrapContext<VillagerTrade> context) {
         ColorCollection.zipApply(
             WANDERING_TRADER_EMERALD_DYE,
             Items.DYE,
-            (name, dye) -> context.register(
-                name, new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(dye, 3), 12, 1, 0.05F, Optional.empty(), List.of())
-            )
+            (name, dye) -> context.register(name, VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(dye, 3), 12, 1, 0.05F).build())
         );
     }
 
@@ -1747,7 +1467,7 @@ public class VillagerTrades {
             trades,
             items,
             (trade, item) -> register(
-                context, trade, new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(item), 12, 15, 0.05F, Optional.empty(), List.of())
+                context, trade, VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(item), 12, 15, 0.05F).build()
             )
         );
     }
@@ -1760,7 +1480,7 @@ public class VillagerTrades {
     }
 
     private static VillagerTrade createMasonStoneSell(final Item item) {
-        return new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(item, 4), 16, 10, 0.05F, Optional.empty(), List.of());
+        return VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(item, 4), 16, 10, 0.05F).build();
     }
 
     private static void registerMasonLevelThreeStones(final BootstrapContext<VillagerTrade> context) {
@@ -1770,7 +1490,7 @@ public class VillagerTrades {
     }
 
     private static VillagerTrade createMasonStoneBuy(final Item item) {
-        return new VillagerTrade(new TradeCost(item, 16), new ItemStackTemplate(Items.EMERALD), 16, 20, 0.05F, Optional.empty(), List.of());
+        return VillagerTrade.builder(new TradeCost(item, 16), new ItemStackTemplate(Items.EMERALD), 16, 20, 0.05F).build();
     }
 
     private static void registerBoatTrades(final BootstrapContext<VillagerTrade> context, final HolderGetter<VillagerType> villagerVariants) {
@@ -1792,15 +1512,9 @@ public class VillagerTrades {
     private static VillagerTrade createMasonBoatBuyTrade(
         final HolderGetter<VillagerType> villagerVariants, final Item item, final List<ResourceKey<VillagerType>> villagerTypes
     ) {
-        return new VillagerTrade(
-            new TradeCost(item, 1),
-            new ItemStackTemplate(Items.EMERALD),
-            12,
-            30,
-            0.05F,
-            villagerTypeRestriction(villagerTypeHolderSet(villagerVariants, villagerTypes)),
-            List.of()
-        );
+        return VillagerTrade.builder(new TradeCost(item, 1), new ItemStackTemplate(Items.EMERALD), 12, 30, 0.05F)
+            .merchantPredicate(villagerTypeRestriction(villagerTypeHolderSet(villagerVariants, villagerTypes)))
+            .build();
     }
 
     private static void registerShepherdWoolSales(final BootstrapContext<VillagerTrade> context) {
@@ -1811,7 +1525,7 @@ public class VillagerTrades {
     }
 
     private static VillagerTrade createShepherdWoolBuy(final Item item) {
-        return new VillagerTrade(new TradeCost(item, 18), new ItemStackTemplate(Items.EMERALD), 16, 2, 0.05F, Optional.empty(), List.of());
+        return VillagerTrade.builder(new TradeCost(item, 18), new ItemStackTemplate(Items.EMERALD), 16, 2, 0.05F).build();
     }
 
     private static void registerShepherdLevelTwoDyeTrades(final BootstrapContext<VillagerTrade> context) {
@@ -1840,16 +1554,14 @@ public class VillagerTrades {
     }
 
     private static VillagerTrade createShepherdDyeBuy(final Item item, final int xp) {
-        return new VillagerTrade(new TradeCost(item, 12), new ItemStackTemplate(Items.EMERALD), 16, xp, 0.05F, Optional.empty(), List.of());
+        return VillagerTrade.builder(new TradeCost(item, 12), new ItemStackTemplate(Items.EMERALD), 16, xp, 0.05F).build();
     }
 
     private static void registerWoolPurchases(final BootstrapContext<VillagerTrade> context) {
         ColorCollection.zipApply(
             SHEPHERD_2_EMERALD_WOOL,
             Items.WOOL,
-            (name, wool) -> register(
-                context, name, new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(wool), 16, 5, 0.05F, Optional.empty(), List.of())
-            )
+            (name, wool) -> register(context, name, VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(wool), 16, 5, 0.05F).build())
         );
     }
 
@@ -1858,7 +1570,7 @@ public class VillagerTrades {
             SHEPHERD_2_EMERALD_CARPETS,
             Items.CARPET,
             (name, carpet) -> register(
-                context, name, new VillagerTrade(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(carpet, 4), 16, 5, 0.05F, Optional.empty(), List.of())
+                context, name, VillagerTrade.builder(new TradeCost(Items.EMERALD, 1), new ItemStackTemplate(carpet, 4), 16, 5, 0.05F).build()
             )
         );
     }
@@ -1867,9 +1579,7 @@ public class VillagerTrades {
         ColorCollection.zipApply(
             SHEPHERD_3_EMERALD_BED,
             Items.BED,
-            (name, bed) -> register(
-                context, name, new VillagerTrade(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(bed), 12, 10, 0.05F, Optional.empty(), List.of())
-            )
+            (name, bed) -> register(context, name, VillagerTrade.builder(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(bed), 12, 10, 0.05F).build())
         );
     }
 
@@ -1878,7 +1588,7 @@ public class VillagerTrades {
             SHEPHERD_4_EMERALD_BANNER,
             Items.BANNER,
             (name, banner) -> register(
-                context, name, new VillagerTrade(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(banner), 12, 15, 0.05F, Optional.empty(), List.of())
+                context, name, VillagerTrade.builder(new TradeCost(Items.EMERALD, 3), new ItemStackTemplate(banner), 12, 15, 0.05F).build()
             )
         );
     }
@@ -1958,29 +1668,23 @@ public class VillagerTrades {
     private static VillagerTrade createCartographerBannerSell(
         final HolderGetter<VillagerType> villagerVariants, final Item item, final List<ResourceKey<VillagerType>> villagerTypes
     ) {
-        return new VillagerTrade(
-            new TradeCost(Items.EMERALD, 2),
-            new ItemStackTemplate(item),
-            12,
-            15,
-            0.05F,
-            villagerTypeRestriction(villagerTypeHolderSet(villagerVariants, villagerTypes)),
-            List.of()
-        );
+        return VillagerTrade.builder(new TradeCost(Items.EMERALD, 2), new ItemStackTemplate(item), 12, 15, 0.05F)
+            .merchantPredicate(villagerTypeRestriction(villagerTypeHolderSet(villagerVariants, villagerTypes)))
+            .build();
     }
 
     private static void registerBasicExplorerMapTrades(
-        final BootstrapContext<VillagerTrade> context, final HolderGetter<Item> items, final HolderGetter<VillagerType> villagerVariants
+        final BootstrapContext<VillagerTrade> context, final HolderGetter<VillagerType> villagerVariants, final HolderGetter<Structure> structures
     ) {
         register(
             context,
             CARTOGRAPHER_2_EMERALD_AND_COMPASS_VILLAGE_TAIGA_MAP,
             createBasicExplorerMapTrades(
-                items,
                 villagerVariants,
+                structures,
                 StructureTags.ON_TAIGA_VILLAGE_MAPS,
                 MapDecorationTypes.TAIGA_VILLAGE,
-                "village_taiga",
+                Items.TAIGA_VILLAGE_MAP,
                 List.of(VillagerType.SWAMP, VillagerType.SNOW, VillagerType.PLAINS)
             )
         );
@@ -1988,11 +1692,11 @@ public class VillagerTrades {
             context,
             CARTOGRAPHER_2_EMERALD_AND_COMPASS_EXPLORER_SWAMP_MAP,
             createBasicExplorerMapTrades(
-                items,
                 villagerVariants,
-                StructureTags.ON_SWAMP_EXPLORER_MAPS,
+                structures,
+                StructureTags.ON_SWAMP_HUT_MAPS,
                 MapDecorationTypes.SWAMP_HUT,
-                "explorer_swamp",
+                Items.SWAMP_HUT_MAP,
                 List.of(VillagerType.TAIGA, VillagerType.SNOW, VillagerType.JUNGLE)
             )
         );
@@ -2000,11 +1704,11 @@ public class VillagerTrades {
             context,
             CARTOGRAPHER_2_EMERALD_AND_COMPASS_VILLAGE_SNOWY_MAP,
             createBasicExplorerMapTrades(
-                items,
                 villagerVariants,
+                structures,
                 StructureTags.ON_SNOWY_VILLAGE_MAPS,
                 MapDecorationTypes.SNOWY_VILLAGE,
-                "village_snowy",
+                Items.SNOWY_VILLAGE_MAP,
                 List.of(VillagerType.TAIGA, VillagerType.SWAMP)
             )
         );
@@ -2012,11 +1716,11 @@ public class VillagerTrades {
             context,
             CARTOGRAPHER_2_EMERALD_AND_COMPASS_VILLAGE_SAVANNA_MAP,
             createBasicExplorerMapTrades(
-                items,
                 villagerVariants,
+                structures,
                 StructureTags.ON_SAVANNA_VILLAGE_MAPS,
                 MapDecorationTypes.SAVANNA_VILLAGE,
-                "village_savanna",
+                Items.SAVANNA_VILLAGE_MAP,
                 List.of(VillagerType.PLAINS, VillagerType.JUNGLE, VillagerType.DESERT)
             )
         );
@@ -2024,11 +1728,11 @@ public class VillagerTrades {
             context,
             CARTOGRAPHER_2_EMERALD_AND_COMPASS_VILLAGE_PLAINS_MAP,
             createBasicExplorerMapTrades(
-                items,
                 villagerVariants,
+                structures,
                 StructureTags.ON_PLAINS_VILLAGE_MAPS,
                 MapDecorationTypes.PLAINS_VILLAGE,
-                "village_plains",
+                Items.PLAINS_VILLAGE_MAP,
                 List.of(VillagerType.TAIGA, VillagerType.SNOW, VillagerType.SAVANNA, VillagerType.DESERT)
             )
         );
@@ -2036,11 +1740,11 @@ public class VillagerTrades {
             context,
             CARTOGRAPHER_2_EMERALD_AND_COMPASS_EXPLORER_JUNGLE_MAP,
             createBasicExplorerMapTrades(
-                items,
                 villagerVariants,
-                StructureTags.ON_JUNGLE_EXPLORER_MAPS,
+                structures,
+                StructureTags.ON_JUNGLE_PYRAMID_MAPS,
                 MapDecorationTypes.JUNGLE_TEMPLE,
-                "explorer_jungle",
+                Items.JUNGLE_PYRAMID_MAP,
                 List.of(VillagerType.SWAMP, VillagerType.SAVANNA, VillagerType.DESERT)
             )
         );
@@ -2048,50 +1752,37 @@ public class VillagerTrades {
             context,
             CARTOGRAPHER_2_EMERALD_AND_COMPASS_VILLAGE_DESERT_MAP,
             createBasicExplorerMapTrades(
-                items,
                 villagerVariants,
+                structures,
                 StructureTags.ON_DESERT_VILLAGE_MAPS,
                 MapDecorationTypes.DESERT_VILLAGE,
-                "village_desert",
+                Items.DESERT_VILLAGE_MAP,
                 List.of(VillagerType.SAVANNA, VillagerType.JUNGLE)
             )
         );
     }
 
     private static VillagerTrade createBasicExplorerMapTrades(
-        final HolderGetter<Item> items,
         final HolderGetter<VillagerType> villagerVariants,
+        final HolderGetter<Structure> structures,
         final TagKey<Structure> structureTagKey,
         final Holder<MapDecorationType> mapDecorationType,
-        final String translationKey,
+        final Item mapItem,
         final List<ResourceKey<VillagerType>> villagerTypes
     ) {
-        return new VillagerTrade(
-            new TradeCost(Items.EMERALD, 8),
-            Optional.of(new TradeCost(Items.COMPASS, 1)),
-            new ItemStackTemplate(Items.MAP),
-            12,
-            5,
-            0.2F,
-            villagerTypeRestriction(villagerTypeHolderSet(villagerVariants, villagerTypes)),
-            List.of(
-                ExplorationMapFunction.makeExplorationMap()
-                    .setDestination(structureTagKey)
-                    .setMapDecoration(mapDecorationType)
-                    .setSearchRadius(100)
-                    .setSkipKnownStructures(true)
-                    .build(),
-                SetNameFunction.setName(Component.translatable("filled_map." + translationKey), SetNameFunction.Target.ITEM_NAME).build(),
-                FilteredFunction.filtered(
-                        new ItemPredicate.Builder()
-                            .of(items, Items.FILLED_MAP)
-                            .withComponents(DataComponentMatchers.Builder.components().any(DataComponents.MAP_ID).build())
-                            .build()
-                    )
-                    .onFail(Optional.of(DiscardItem.discardItem().build()))
-                    .build()
+        return VillagerTrade.builder(new TradeCost(Items.EMERALD, 8), new TradeCost(Items.COMPASS, 1), new ItemStackTemplate(mapItem), 12, 5, 0.2F)
+            .merchantPredicate(villagerTypeRestriction(villagerTypeHolderSet(villagerVariants, villagerTypes)))
+            .addModifiers(
+                Holder.direct(
+                    ExplorationMapFunction.makeExplorationMap(structures.getOrThrow(structureTagKey))
+                        .setMapDecoration(mapDecorationType)
+                        .setSearchRadius(100)
+                        .setSkipKnownStructures(true)
+                        .build()
+                ),
+                discardItemIfItsNot(anyValidMap())
             )
-        );
+            .build();
     }
 
     public static Holder.Reference<VillagerTrade> register(
@@ -2120,8 +1811,8 @@ public class VillagerTrades {
         return HolderSet.direct(villagerTypes);
     }
 
-    public static Optional<LootItemCondition> villagerTypeRestriction(final HolderSet<VillagerType> villagerTypes) {
-        return Optional.of(
+    public static Holder<LootItemCondition> villagerTypeRestriction(final HolderSet<VillagerType> villagerTypes) {
+        return Holder.direct(
             new LootItemEntityPropertyCondition(
                 Optional.of(
                     EntityPredicate.Builder.entity()
@@ -2137,112 +1828,93 @@ public class VillagerTrades {
         );
     }
 
-    private static List<LootItemFunction> dyedItem(final HolderGetter<Item> items, final Item expectedItem) {
-        return List.of(
-            addRandomDye(),
-            FilteredFunction.filtered(
-                    new ItemPredicate.Builder()
-                        .of(items, expectedItem)
-                        .withComponents(DataComponentMatchers.Builder.components().any(DataComponents.DYED_COLOR).build())
-                        .build()
-                )
-                .onFail(Optional.of(DiscardItem.discardItem().build()))
-                .build()
+    private static List<Holder<LootItemFunction>> dyedItem(final HolderGetter<Item> items, final Item expectedItem) {
+        ItemPredicate.Builder anyDyedItem = new ItemPredicate.Builder()
+            .of(items, expectedItem)
+            .withComponents(DataComponentMatchers.Builder.components().any(DataComponents.DYED_COLOR).build());
+        return discardItemIfItsNot(addRandomDye(), anyDyedItem);
+    }
+
+    private static LootItemFunction.Builder addRandomDye() {
+        return SetRandomDyesFunction.withCount(ContextIntProviders.add(ContextIntProviders.exactly(1), ContextIntProviders.binomial(2, 0.75F)));
+    }
+
+    public static List<Holder<LootItemFunction>> enchantedBook(final HolderGetter<Item> items, final HolderSet<Enchantment> options) {
+        ItemPredicate.Builder bookWithAnyEnchants = new ItemPredicate.Builder()
+            .of(items, Items.ENCHANTED_BOOK)
+            .withComponents(
+                DataComponentMatchers.Builder.components()
+                    .partial(
+                        DataComponentPredicates.STORED_ENCHANTMENTS,
+                        EnchantmentsPredicate.storedEnchantments(List.of(new EnchantmentPredicate(Optional.empty(), MinMaxBounds.Ints.ANY)))
+                    )
+                    .build()
+            );
+        return discardItemIfItsNot(
+            new EnchantRandomlyFunction.Builder().withOptions(options).allowingIncompatibleEnchantments().includeAdditionalCostComponent(), bookWithAnyEnchants
         );
     }
 
-    private static LootItemFunction addRandomDye() {
-        return SetRandomDyesFunction.withCount(
-                Sum.sum(ConstantValue.exactly(1.0F), new BinomialDistributionGenerator(ConstantValue.exactly(2.0F), ConstantValue.exactly(0.75F)))
-            )
-            .build();
-    }
-
-    public static List<LootItemFunction> enchantedBook(final HolderGetter<Item> items, final HolderSet<Enchantment> options) {
-        return List.of(
-            new EnchantRandomlyFunction.Builder().withOptions(options).allowingIncompatibleEnchantments().includeAdditionalCostComponent().build(),
-            FilteredFunction.filtered(
-                    new ItemPredicate.Builder()
-                        .of(items, Items.ENCHANTED_BOOK)
-                        .withComponents(
-                            DataComponentMatchers.Builder.components()
-                                .partial(
-                                    DataComponentPredicates.STORED_ENCHANTMENTS,
-                                    EnchantmentsPredicate.storedEnchantments(List.of(new EnchantmentPredicate(Optional.empty(), MinMaxBounds.Ints.ANY)))
-                                )
-                                .build()
-                        )
-                        .build()
-                )
-                .onFail(Optional.of(DiscardItem.discardItem().build()))
-                .build()
+    public static List<Holder<LootItemFunction>> enchantedBook(final HolderGetter<Item> items, final Holder<Enchantment> enchantment, final int level) {
+        ItemPredicate.Builder bookWithExactLevelEnchants = new ItemPredicate.Builder()
+            .of(items, Items.ENCHANTED_BOOK)
+            .withComponents(
+                DataComponentMatchers.Builder.components()
+                    .partial(
+                        DataComponentPredicates.STORED_ENCHANTMENTS,
+                        EnchantmentsPredicate.storedEnchantments(List.of(new EnchantmentPredicate(Optional.empty(), MinMaxBounds.Ints.exactly(level))))
+                    )
+                    .build()
+            );
+        return discardItemIfItsNot(
+            new SetEnchantmentsFunction.Builder().withEnchantment(enchantment, ContextIntProviders.exactly(level)), bookWithExactLevelEnchants
         );
     }
 
-    public static List<LootItemFunction> enchantedBook(final HolderGetter<Item> items, final Holder<Enchantment> enchantment, final int level) {
-        return List.of(
-            new SetEnchantmentsFunction.Builder().withEnchantment(enchantment, ConstantValue.exactly(level)).build(),
-            FilteredFunction.filtered(
-                    new ItemPredicate.Builder()
-                        .of(items, Items.ENCHANTED_BOOK)
-                        .withComponents(
-                            DataComponentMatchers.Builder.components()
-                                .partial(
-                                    DataComponentPredicates.STORED_ENCHANTMENTS,
-                                    EnchantmentsPredicate.storedEnchantments(
-                                        List.of(new EnchantmentPredicate(Optional.empty(), MinMaxBounds.Ints.exactly(level)))
-                                    )
-                                )
-                                .build()
-                        )
-                        .build()
-                )
-                .onFail(Optional.of(DiscardItem.discardItem().build()))
-                .build()
+    public static List<Holder<LootItemFunction>> enchantedItem(final HolderGetter<Item> items, final HolderSet<Enchantment> options, final Item expectedItem) {
+        ItemPredicate.Builder itemWithAnyEnchants = new ItemPredicate.Builder()
+            .of(items, expectedItem)
+            .withComponents(
+                DataComponentMatchers.Builder.components()
+                    .partial(
+                        DataComponentPredicates.ENCHANTMENTS,
+                        EnchantmentsPredicate.enchantments(List.of(new EnchantmentPredicate(Optional.empty(), MinMaxBounds.Ints.ANY)))
+                    )
+                    .build()
+            );
+        return discardItemIfItsNot(
+            new EnchantWithLevelsFunction.Builder(ContextIntProviders.between(5, 19)).withOptions(options).includeAdditionalCostComponent(),
+            itemWithAnyEnchants
         );
     }
 
-    public static List<LootItemFunction> enchantedItem(final HolderGetter<Item> items, final HolderSet<Enchantment> options, final Item expectedItem) {
-        return List.of(
-            new EnchantWithLevelsFunction.Builder(UniformGenerator.between(5.0F, 19.0F)).withOptions(options).includeAdditionalCostComponent().build(),
-            FilteredFunction.filtered(
-                    new ItemPredicate.Builder()
-                        .of(items, expectedItem)
-                        .withComponents(
-                            DataComponentMatchers.Builder.components()
-                                .partial(
-                                    DataComponentPredicates.ENCHANTMENTS,
-                                    EnchantmentsPredicate.enchantments(List.of(new EnchantmentPredicate(Optional.empty(), MinMaxBounds.Ints.ANY)))
-                                )
-                                .build()
-                        )
-                        .build()
-                )
-                .onFail(Optional.of(DiscardItem.discardItem().build()))
-                .build()
-        );
-    }
-
-    public static List<LootItemFunction> enchantedItem(
+    public static List<Holder<LootItemFunction>> enchantedItem(
         final HolderGetter<Item> items, final Holder<Enchantment> enchantment, final int level, final Item expectedItem
     ) {
-        return List.of(
-            new SetEnchantmentsFunction.Builder().withEnchantment(enchantment, ConstantValue.exactly(level)).build(),
-            FilteredFunction.filtered(
-                    new ItemPredicate.Builder()
-                        .of(items, expectedItem)
-                        .withComponents(
-                            DataComponentMatchers.Builder.components()
-                                .partial(
-                                    DataComponentPredicates.ENCHANTMENTS,
-                                    EnchantmentsPredicate.enchantments(List.of(new EnchantmentPredicate(Optional.empty(), MinMaxBounds.Ints.exactly(level))))
-                                )
-                                .build()
-                        )
-                        .build()
-                )
-                .onFail(Optional.of(DiscardItem.discardItem().build()))
-                .build()
+        ItemPredicate.Builder itemWithExactLevelEnchants = new ItemPredicate.Builder()
+            .of(items, expectedItem)
+            .withComponents(
+                DataComponentMatchers.Builder.components()
+                    .partial(
+                        DataComponentPredicates.ENCHANTMENTS,
+                        EnchantmentsPredicate.enchantments(List.of(new EnchantmentPredicate(Optional.empty(), MinMaxBounds.Ints.exactly(level))))
+                    )
+                    .build()
+            );
+        return discardItemIfItsNot(
+            new SetEnchantmentsFunction.Builder().withEnchantment(enchantment, ContextIntProviders.exactly(level)), itemWithExactLevelEnchants
         );
+    }
+
+    public static ItemPredicate.Builder anyValidMap() {
+        return new ItemPredicate.Builder().withComponents(DataComponentMatchers.Builder.components().any(DataComponents.MAP_ID).build());
+    }
+
+    public static Holder<LootItemFunction> discardItemIfItsNot(final ItemPredicate.Builder test) {
+        return Holder.direct(FilteredFunction.filtered(test.build()).onFail(DiscardItem.discardItem().build()).build());
+    }
+
+    public static List<Holder<LootItemFunction>> discardItemIfItsNot(final LootItemFunction.Builder function, final ItemPredicate.Builder preserveCondition) {
+        return List.of(Holder.direct(function.build()), discardItemIfItsNot(preserveCondition));
     }
 }

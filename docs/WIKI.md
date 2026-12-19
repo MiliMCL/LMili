@@ -23,20 +23,26 @@ LMili/Folia 下**没有「主线程」**，唯一的全局串行点是全局 tic
 ## 二、启动顺序时间线
 
 ```
+DedicatedServer.initServer()
+  ├─ ConfigManager.loadConfigFiles()      （配置就绪，TickRegions.init 建 scheduler）
+  └─ RegionizedServer.init()              （LMili 补丁：提到插件加载之前）
+       └─ TickRegions.start()
+            └─ RegionTickBootstrap.init()
+                 ├─ RegionTickDispatcher.init()（DAG + 实体分发）
+                 ├─ MiliSchedulerHolder.get()（复用共享 scheduler）
+                 ├─ installUnifiedRuntime()（自适应切片/指标/长尾诊断）
+                 ├─ Mili.registerScheduler(PublicSchedulerAdapter)
+                 └─ MiliCoordinatorBootstrap.start()
+loadPlugins()
+enablePlugins(STARTUP)                  ← 此时 Mili.scheduler() 已可用
+...世界加载...
 MinecraftServer.initPostWorld()
-  ├─ RegionizedServer.init()            （由 LMili 补丁提前到此）
-  │    └─ TickRegions.start()
-  │         └─ RegionTickBootstrap.init()
-  │              ├─ RegionTickDispatcher.init()（DAG + 实体分发）
-  │              ├─ MiliSchedulerHolder.get()（复用共享 scheduler）
-  │              ├─ installUnifiedRuntime()（自适应切片/指标/长尾诊断）
-  │              ├─ Mili.registerScheduler(PublicSchedulerAdapter)
-  │              └─ MiliCoordinatorBootstrap.start()
-  └─ enablePlugins(POSTWORLD)           ← 插件从这里开始才该提交任务
+  └─ RegionizedServer.init()（幂等短路）→ enablePlugins(POSTWORLD)
 ```
 
-早于这个点调用 `Mili.scheduler()` 只会拿到 Noop；用 Bukkit 兼容桥则会 defer 到全局 tick 队列，
-可能卡住启动。补丁 `34-ensure-region-scheduler-before-postworld.patch` 就是保证这个顺序的。
+公共调度器在 `loadPlugins` 之前就绪，因此任何加载阶段的插件（含 `load: STARTUP`）都能在 `onEnable`
+直接提交任务，不需要试探或等待。`RegionizedServer.init()` 与 `TickRegions.start()` 均做了幂等处理，
+`initPostWorld` 的二次调用只会短路。
 
 ## 三、调度 API 选择树
 
@@ -79,11 +85,11 @@ MinecraftServer.initPostWorld()
 **实体消失异常编不过。** `EntityOrphanedException` 是受检异常，`Consumer<EntityTaskContext>` 不声明它。
 在回调里先 `ctx.getEntity()`/`checkAlive()`，catch 才合法。
 
-**忘了 `isSupported()` 探测。** 启动早期 `Mili.scheduler()` 是 Noop，任务静默消失，没有任何日志。
+**忘了 `isSupported()` 探测。** 标准启动路径下不再需要：调度器先于所有插件启用就绪。仅当跑在非标准
+启动路径（或未来改动把注册又挪后）时，`Mili.scheduler()` 才会是 Noop 并静默丢弃任务。
 
-**STARTUP 插件提交任务。** POSTWORLD 之前调度器不存在：`BukkitSchedulerBridge` 现在把异步任务丢到
-专用的预就绪兜底池立即执行（不再排进全局 tick 队列，避免 Server 线程阻塞在启动 future 上），
-同步任务仍顺延到全局 tick。更好的做法仍是改用 POSTWORLD。
+**STARTUP 插件提交任务。** 现在可以：LMili 在 `loadPlugins` 之前就完成了公共调度器注册，
+`BukkitSchedulerBridge` 的预就绪兜底池只在异常时序下生效。
 
 **SafeThread 在 onEnable 里不可用。** 已修：识别不到属主时回落 `lmili.system`，不再抛
 `NullPointerException: pluginId`；创建的线程是 daemon、登记进 `PluginThreadMonitor`、带未捕获异常日志。

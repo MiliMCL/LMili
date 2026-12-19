@@ -234,7 +234,7 @@ public class AttributeCommand {
     private static AttributeInstance getAttributeInstance(final Entity target, final Holder<Attribute> attribute) throws CommandSyntaxException {
         AttributeInstance attributeInstance = getLivingEntity(target).getAttributes().getInstance(attribute);
         if (attributeInstance == null) {
-            throw ERROR_NO_SUCH_ATTRIBUTE.create(target.getName(), getAttributeDescription(attribute));
+            throw ERROR_NO_SUCH_ATTRIBUTE.create(target.getDisplayName(), getAttributeDescription(attribute));
         } else {
             return attributeInstance;
         }
@@ -244,14 +244,14 @@ public class AttributeCommand {
         if (target instanceof LivingEntity livingEntity) {
             return livingEntity;
         } else {
-            throw ERROR_NOT_LIVING_ENTITY.create(target.getName());
+            throw ERROR_NOT_LIVING_ENTITY.create(target.getDisplayName());
         }
     }
 
     private static LivingEntity getEntityWithAttribute(final Entity target, final Holder<Attribute> attribute) throws CommandSyntaxException {
         LivingEntity livingEntity = getLivingEntity(target);
         if (!livingEntity.getAttributes().hasAttribute(attribute)) {
-            throw ERROR_NO_SUCH_ATTRIBUTE.create(target.getName(), getAttributeDescription(attribute));
+            throw ERROR_NO_SUCH_ATTRIBUTE.create(target.getDisplayName(), getAttributeDescription(attribute));
         } else {
             return livingEntity;
         }
@@ -271,7 +271,7 @@ public class AttributeCommand {
         LivingEntity livingEntity = getEntityWithAttribute(newTarget, attribute); // Folia - region threading
         double result = livingEntity.getAttributeValue(attribute);
         source.sendSuccess(
-            () -> Component.translatable("commands.attribute.value.get.success", getAttributeDescription(attribute), newTarget.getName(), result), false // Folia - region threading
+            () -> Component.translatable("commands.attribute.value.get.success", getAttributeDescription(attribute), newTarget.getDisplayName(), result), false // Folia - region threading
         );
         return; // Folia - region threading
         // Folia start - region threading
@@ -291,7 +291,8 @@ public class AttributeCommand {
         LivingEntity livingEntity = getEntityWithAttribute(newTarget, attribute); // Folia - region threading
         double result = livingEntity.getAttributeBaseValue(attribute);
         source.sendSuccess(
-            () -> Component.translatable("commands.attribute.base_value.get.success", getAttributeDescription(attribute), newTarget.getName(), result), false // Folia - region threading
+            () -> Component.translatable("commands.attribute.base_value.get.success", getAttributeDescription(attribute), newTarget.getDisplayName(), result), // Folia - region threading
+            false
         );
         return; // Folia - region threading
         // Folia start - region threading
@@ -313,13 +314,17 @@ public class AttributeCommand {
         LivingEntity livingEntity = getEntityWithAttribute(newTarget, attribute); // Folia - region threading
         AttributeMap attributes = livingEntity.getAttributes();
         if (!attributes.hasModifier(attribute, id)) {
-            throw ERROR_NO_SUCH_MODIFIER.create(newTarget.getName(), getAttributeDescription(attribute), id); // Folia - region threading
+            throw ERROR_NO_SUCH_MODIFIER.create(newTarget.getDisplayName(), getAttributeDescription(attribute), id); // Folia - region threading
         }
 
         double result = attributes.getModifierValue(attribute, id);
         source.sendSuccess(
             () -> Component.translatable(
-                "commands.attribute.modifier.value.get.success", Component.translationArg(id), getAttributeDescription(attribute), newTarget.getName(), result // Folia - region threading
+                "commands.attribute.modifier.value.get.success",
+                Component.translationArg(id),
+                getAttributeDescription(attribute),
+                newTarget.getDisplayName(), // Folia - region threading
+                result
             ),
             false
         );
@@ -345,7 +350,8 @@ public class AttributeCommand {
                 // Folia end - region threading
         getAttributeInstance(newTarget, attribute).setBaseValue(value); // Folia - region threading
         source.sendSuccess(
-            () -> Component.translatable("commands.attribute.base_value.set.success", getAttributeDescription(attribute), newTarget.getName(), value), false // Folia - region threading
+            () -> Component.translatable("commands.attribute.base_value.set.success", getAttributeDescription(attribute), newTarget.getDisplayName(), value), // Folia - region threading
+            false
         );
         return; // Folia - region threading
         // Folia start - region threading
@@ -358,16 +364,28 @@ public class AttributeCommand {
     }
 
     private static int resetAttributeBase(final CommandSourceStack source, final Entity target, final Holder<Attribute> attribute) throws CommandSyntaxException {
-        LivingEntity livingTarget = getLivingEntity(target);
+        // Folia start - region threading
+        target.getBukkitEntity().taskScheduler.scheduleOrExecute((Entity newTarget) -> {
+            try {
+                // Folia end - region threading
+        LivingEntity livingTarget = getLivingEntity(newTarget); // Folia - region threading
         if (!livingTarget.getAttributes().resetBaseValue(attribute)) {
-            throw ERROR_NO_SUCH_ATTRIBUTE.create(target.getName(), getAttributeDescription(attribute));
+            throw ERROR_NO_SUCH_ATTRIBUTE.create(newTarget.getDisplayName(), getAttributeDescription(attribute)); // Folia - region threading
         }
 
         double value = livingTarget.getAttributeBaseValue(attribute);
         source.sendSuccess(
-            () -> Component.translatable("commands.attribute.base_value.reset.success", getAttributeDescription(attribute), target.getName(), value), false
+            () -> Component.translatable("commands.attribute.base_value.reset.success", getAttributeDescription(attribute), newTarget.getDisplayName(), value), // Folia - region threading
+            false
         );
-        return Command.SINGLE_SUCCESS;
+        return; // Folia - region threading
+        // Folia start - region threading
+            } catch (CommandSyntaxException ex) {
+                sendMessage(source, ex);
+            }
+        });
+        return 0;
+        // Folia end - region threading
     }
 
     private static int addModifier(
@@ -385,13 +403,13 @@ public class AttributeCommand {
         AttributeInstance attributeInstance = getAttributeInstance(newTarget, attribute); // Folia - region threading
         AttributeModifier modifier = new AttributeModifier(id, value, operation);
         if (attributeInstance.hasModifier(id)) {
-            throw ERROR_MODIFIER_ALREADY_PRESENT.create(newTarget.getName(), getAttributeDescription(attribute), id); // Folia - region threading
+            throw ERROR_MODIFIER_ALREADY_PRESENT.create(newTarget.getDisplayName(), getAttributeDescription(attribute), id); // Folia - region threading
         }
 
         attributeInstance.addPermanentModifier(modifier);
         source.sendSuccess(
             () -> Component.translatable(
-                "commands.attribute.modifier.add.success", Component.translationArg(id), getAttributeDescription(attribute), newTarget.getName() // Folia - region threading
+                "commands.attribute.modifier.add.success", Component.translationArg(id), getAttributeDescription(attribute), newTarget.getDisplayName() // Folia - region threading
             ),
             false
         );
@@ -414,13 +432,13 @@ public class AttributeCommand {
         if (attributeInstance.removeModifier(id)) {
             source.sendSuccess(
                 () -> Component.translatable(
-                    "commands.attribute.modifier.remove.success", Component.translationArg(id), getAttributeDescription(attribute), newTarget.getName() // Folia - region threading
+                    "commands.attribute.modifier.remove.success", Component.translationArg(id), getAttributeDescription(attribute), newTarget.getDisplayName() // Folia - region threading
                 ),
                 false
             );
             return; // Folia - region threading
         } else {
-            throw ERROR_NO_SUCH_MODIFIER.create(newTarget.getName(), getAttributeDescription(attribute), id); // Folia - region threading
+            throw ERROR_NO_SUCH_MODIFIER.create(newTarget.getDisplayName(), getAttributeDescription(attribute), id); // Folia - region threading
         }
         // Folia start - region threading
             } catch (CommandSyntaxException ex) {

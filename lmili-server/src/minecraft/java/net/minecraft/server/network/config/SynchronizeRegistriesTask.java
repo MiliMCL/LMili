@@ -36,7 +36,7 @@ public class SynchronizeRegistriesTask implements ConfigurationTask {
         DynamicOps<Tag> ops = this.registries.compositeAccess().createSerializationContext(NbtOps.INSTANCE);
         RegistrySynchronization.packRegistries(
             ops,
-            this.registries.getAccessFrom(RegistryLayer.WORLDGEN),
+            this.registries.getAccessFrom(RegistryLayer.WORLD),
             negotiatedPacks,
             (registryKey, entries) -> connection.accept(new ClientboundRegistryDataPacket(registryKey, entries))
         );

@@ -79,6 +79,8 @@ import net.minecraft.world.entity.npc.InventoryCarrier;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.raid.Raid;
 import net.minecraft.world.entity.schedule.Activity;
+import net.minecraft.world.food.VillagerFood;
+import net.minecraft.world.inventory.MerchantMenu;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -99,7 +101,6 @@ public class Villager extends AbstractVillager implements VillagerDataHolder, Re
     private static final EntityDataAccessor<VillagerData> DATA_VILLAGER_DATA = SynchedEntityData.defineId(Villager.class, EntityDataSerializers.VILLAGER_DATA);
     private static final EntityDataAccessor<Boolean> DATA_VILLAGER_DATA_FINALIZED = SynchedEntityData.defineId(Villager.class, EntityDataSerializers.BOOLEAN);
     public static final int BREEDING_FOOD_THRESHOLD = 12;
-    public static final Map<Item, Integer> FOOD_POINTS = ImmutableMap.of(Items.BREAD, 4, Items.POTATO, 1, Items.CARROT, 1, Items.BEETROOT, 1);
     private static final int MAX_GOSSIP_TOPICS = 10;
     private static final int GOSSIP_COOLDOWN = 1200;
     private static final int GOSSIP_DECAY_INTERVAL = 24000;
@@ -113,10 +114,7 @@ public class Villager extends AbstractVillager implements VillagerDataHolder, Re
     private static final int DEFAULT_LAST_RESTOCK = 0;
     private static final int DEFAULT_LAST_GOSSIP_DECAY = 0;
     private static final int DEFAULT_RESTOCKS_TODAY = 0;
-    private static final boolean DEFAULT_ASSIGN_PROFESSION_WHEN_SPAWNED = false;
     private static final EntityDimensions BABY_DIMENSIONS = EntityDimensions.scalable(0.49F, 0.98F).withEyeHeight(0.63F);
-    private int updateMerchantTimer;
-    private boolean increaseProfessionLevelOnUpdate;
     private @Nullable Player lastTradedPlayer;
     private int foodLevel = 0;
     private final GossipContainer gossips = new GossipContainer();
@@ -126,7 +124,6 @@ public class Villager extends AbstractVillager implements VillagerDataHolder, Re
     private long lastRestockGameTime = 0L;
     public int numberOfRestocksToday = 0;
     private long lastRestockCheckDay;
-    private boolean assignProfessionWhenSpawned = false;
     private static final Brain.Provider<Villager> BRAIN_PROVIDER = Brain.provider(
         List.of(
             SensorType.NEAREST_LIVING_ENTITIES,
@@ -278,10 +275,6 @@ public class Villager extends AbstractVillager implements VillagerDataHolder, Re
         return Mob.createMobAttributes().add(Attributes.MOVEMENT_SPEED, 0.5);
     }
 
-    public boolean assignProfessionWhenSpawned() {
-        return this.assignProfessionWhenSpawned;
-    }
-
     // Paper start - EAR 2
     @Override
     public void inactiveTick() {
@@ -321,22 +314,6 @@ public class Villager extends AbstractVillager implements VillagerDataHolder, Re
         if (!inactive) this.getBrain().tick(level, this); // Paper - EAR 2
         else if (this.isLobotomized && shouldRestock(level)) restock(); // Purpur - Lobotomize stuck villagers
         profiler.pop();
-        if (this.assignProfessionWhenSpawned) {
-            this.assignProfessionWhenSpawned = false;
-        }
-
-        if (!this.isTrading() && this.updateMerchantTimer > 0) {
-            this.updateMerchantTimer--;
-            if (this.updateMerchantTimer <= 0) {
-                if (this.increaseProfessionLevelOnUpdate) {
-                    this.increaseMerchantCareer(level);
-                    this.increaseProfessionLevelOnUpdate = false;
-                }
-
-                this.addEffect(new MobEffectInstance(MobEffects.REGENERATION, 200, 0), org.bukkit.event.entity.EntityPotionEffectEvent.Cause.VILLAGER_TRADE); // CraftBukkit
-            }
-        }
-
         if (this.lastTradedPlayer != null) {
             level.onReputationEvent(ReputationEventType.TRADE, this.lastTradedPlayer, this);
             level.broadcastEntityEvent(this, EntityEvent.VILLAGER_HAPPY);
@@ -350,7 +327,7 @@ public class Villager extends AbstractVillager implements VillagerDataHolder, Re
             }
         }
 
-        if (this.getVillagerData().profession().is(VillagerProfession.NONE) && this.isTrading()) {
+        if ((this.offers == null || this.offers.isEmpty()) && this.isTrading()) {
             this.stopTrading();
         }
 
@@ -422,12 +399,6 @@ public class Villager extends AbstractVillager implements VillagerDataHolder, Re
         }
     }
 
-    @Override
-    protected void stopTrading() {
-        super.stopTrading();
-        this.resetSpecialPrices();
-    }
-
     private void resetSpecialPrices() {
         if (!this.level().isClientSide()) {
             for (MerchantOffer offer : this.getOffers()) {
@@ -458,24 +429,13 @@ public class Villager extends AbstractVillager implements VillagerDataHolder, Re
             // CraftBukkit end
         }
 
-        this.resendOffersToTradingPlayer();
+        Player tradingPlayer = this.getTradingPlayer();
+        if (tradingPlayer != null) {
+            this.updateSpecialPrices(tradingPlayer);
+        }
+
         this.lastRestockGameTime = this.level().getGameTime();
         this.numberOfRestocksToday++;
-    }
-
-    private void resendOffersToTradingPlayer() {
-        MerchantOffers offers = this.getOffers();
-        Player tradingPlayer = this.getTradingPlayer();
-        if (tradingPlayer != null && !offers.isEmpty()) {
-            tradingPlayer.sendMerchantOffers(
-                tradingPlayer.containerMenu.containerId,
-                offers,
-                this.getVillagerData().level(),
-                this.getVillagerXp(),
-                this.showProgressBar(),
-                this.canRestock()
-            );
-        }
     }
 
     private boolean needsToRestock() {
@@ -529,7 +489,10 @@ public class Villager extends AbstractVillager implements VillagerDataHolder, Re
             this.updateDemand();
         }
 
-        this.resendOffersToTradingPlayer();
+        Player tradingPlayer = this.getTradingPlayer();
+        if (tradingPlayer != null) {
+            this.updateSpecialPrices(tradingPlayer);
+        }
     }
 
     public void updateDemand() {
@@ -539,24 +502,38 @@ public class Villager extends AbstractVillager implements VillagerDataHolder, Re
     }
 
     public void updateSpecialPrices(final Player player) {
+        this.resetSpecialPrices();
         int reputation = this.getPlayerReputation(player);
-        if (reputation != 0) {
-            for (MerchantOffer offer : this.getOffers()) {
-                if (offer.ignoreDiscounts) continue; // Paper - Add ignore discounts API
+        MobEffectInstance heroOfTheVillage = player.getEffect(MobEffects.HERO_OF_THE_VILLAGE);
+        double heroModifier = heroOfTheVillage == null ? 0.0 : 0.3F + 0.0625F * heroOfTheVillage.getAmplifier();
+        MerchantOffers merchantOffers = this.getOffers();
+
+        for (MerchantOffer offer : merchantOffers) {
+            if (offer.ignoreDiscounts) continue; // Paper - Add ignore discounts API
+            if (reputation != 0) {
                 offer.addToSpecialPriceDiff(-Mth.floor(reputation * offer.getPriceMultiplier()));
+            }
+
+            if (heroModifier > 0.0) {
+                int costReduction = (int)Math.floor(heroModifier * offer.getBaseCostA().getCount());
+                offer.addToSpecialPriceDiff(-Math.max(costReduction, 1));
             }
         }
 
-        if (player.hasEffect(MobEffects.HERO_OF_THE_VILLAGE)) {
-            MobEffectInstance effect = player.getEffect(MobEffects.HERO_OF_THE_VILLAGE);
-            int amplifier = effect.getAmplifier();
-
-            for (MerchantOffer offer : this.getOffers()) {
-                if (offer.ignoreDiscounts) continue; // Paper - Add ignore discounts API
-                double modifier = 0.3 + 0.0625 * amplifier;
-                int costReduction = (int)Math.floor(modifier * offer.getBaseCostA().getCount());
-                offer.addToSpecialPriceDiff(-Math.max(costReduction, 1));
+        Player tradingPlayer = this.getTradingPlayer();
+        if (tradingPlayer != null && !merchantOffers.isEmpty()) {
+            if (tradingPlayer.containerMenu instanceof MerchantMenu menu) {
+                menu.updateSellItem();
             }
+
+            tradingPlayer.sendMerchantOffers(
+                tradingPlayer.containerMenu.containerId,
+                merchantOffers,
+                this.getVillagerData().level(),
+                this.getVillagerXp(),
+                this.showProgressBar(),
+                this.canRestock()
+            );
         }
     }
 
@@ -584,9 +561,6 @@ public class Villager extends AbstractVillager implements VillagerDataHolder, Re
         output.putLong("LastRestock", this.lastRestockGameTime);
         output.putLong("LastGossipDecay", this.lastGossipDecayTime);
         output.putInt("RestocksToday", this.numberOfRestocksToday);
-        if (this.assignProfessionWhenSpawned) {
-            output.putBoolean("AssignProfessionWhenSpawned", true);
-        }
     }
 
     @Override
@@ -605,12 +579,18 @@ public class Villager extends AbstractVillager implements VillagerDataHolder, Re
         this.villagerXp = input.getIntOr("Xp", 0);
         this.lastRestockGameTime = input.getLongOr("LastRestock", 0L);
         this.lastGossipDecayTime = input.getLongOr("LastGossipDecay", 0L);
-        if (this.level() instanceof ServerLevel) {
-            this.refreshBrain((ServerLevel)this.level());
-        }
-
         this.numberOfRestocksToday = input.getIntOr("RestocksToday", 0);
-        this.assignProfessionWhenSpawned = input.getBooleanOr("AssignProfessionWhenSpawned", false);
+        if (this.level() instanceof ServerLevel serverLevel) {
+            this.refreshBrain(serverLevel);
+        }
+    }
+
+    @Override
+    public void postDataManipulated() {
+        Player tradingPlayer = this.getTradingPlayer();
+        if (tradingPlayer != null) {
+            this.updateSpecialPrices(tradingPlayer);
+        }
     }
 
     @Override
@@ -672,8 +652,11 @@ public class Villager extends AbstractVillager implements VillagerDataHolder, Re
         this.villagerXp = this.villagerXp + offer.getXp();
         this.lastTradedPlayer = this.getTradingPlayer();
         if (this.shouldIncreaseLevel()) {
-            this.updateMerchantTimer = 40;
-            this.increaseProfessionLevelOnUpdate = true;
+            if (this.level() instanceof ServerLevel serverLevel) {
+                this.increaseMerchantCareer(serverLevel);
+                this.addEffect(new MobEffectInstance(MobEffects.REGENERATION, 200, 0), org.bukkit.event.entity.EntityPotionEffectEvent.Cause.VILLAGER_TRADE); // CraftBukkit
+            }
+
             popXp += 5;
         }
 
@@ -684,8 +667,8 @@ public class Villager extends AbstractVillager implements VillagerDataHolder, Re
 
     @Override
     public void setLastHurtByMob(final @Nullable LivingEntity hurtBy) {
-        if (hurtBy != null && this.level() instanceof ServerLevel) {
-            ((ServerLevel)this.level()).onReputationEvent(ReputationEventType.VILLAGER_HURT, hurtBy, this);
+        if (hurtBy != null && this.level() instanceof ServerLevel serverLevel) {
+            serverLevel.onReputationEvent(ReputationEventType.VILLAGER_HURT, hurtBy, this);
             if (this.isAlive() && hurtBy instanceof Player) {
                 this.level().broadcastEntityEvent(this, EntityEvent.VILLAGER_ANGRY);
             }
@@ -756,22 +739,24 @@ public class Villager extends AbstractVillager implements VillagerDataHolder, Re
     }
 
     private void eatUntilFull() {
-        if (this.hungry() && this.countFoodPointsInInventory() != 0) {
+        if (this.hungry()) {
             for (int slot = 0; slot < this.getInventory().getContainerSize(); slot++) {
                 ItemStack itemStack = this.getInventory().getItem(slot);
-                if (!itemStack.isEmpty()) {
-                    Integer value = FOOD_POINTS.get(itemStack.getItem());
-                    if (value != null) {
-                        int itemCount = itemStack.getCount();
+                VillagerFood villagerFood = itemStack.get(DataComponents.VILLAGER_FOOD);
+                if (villagerFood != null) {
+                    int itemCount = itemStack.getCount();
+                    int toRemove = 0;
 
-                        for (int count = itemCount; count > 0; count--) {
-                            this.foodLevel = this.foodLevel + value;
-                            this.getInventory().removeItem(slot, 1);
-                            if (!this.hungry()) {
-                                return;
-                            }
+                    for (int count = itemCount; count > 0; count--) {
+                        this.foodLevel = this.foodLevel + villagerFood.nutrition();
+                        toRemove++;
+                        if (!this.hungry()) {
+                            this.getInventory().removeItem(slot, toRemove);
+                            return;
                         }
                     }
+
+                    this.getInventory().removeItem(slot, toRemove);
                 }
             }
         }
@@ -810,7 +795,7 @@ public class Villager extends AbstractVillager implements VillagerDataHolder, Re
     }
 
     @Override
-    public void handleEntityEvent(final byte id) {
+    public void handleEntityEvent(final @EntityEvent.Value byte id) {
         if (id == EntityEvent.LOVE_HEARTS) {
             this.addParticlesAroundSelf(ParticleTypes.HEART);
         } else if (id == EntityEvent.VILLAGER_ANGRY) {
@@ -833,10 +818,6 @@ public class Villager extends AbstractVillager implements VillagerDataHolder, Re
         }
 
         this.finalizeVillagerType(level, this.blockPosition());
-        if (spawnReason == EntitySpawnReason.STRUCTURE) {
-            this.assignProfessionWhenSpawned = true;
-        }
-
         return super.finalizeSpawn(level, difficulty, spawnReason, groupData);
     }
 
@@ -890,7 +871,11 @@ public class Villager extends AbstractVillager implements VillagerDataHolder, Re
     @Override
     public boolean wantsToPickUp(final ServerLevel level, final ItemStack itemStack) {
         Item item = itemStack.getItem();
-        return (itemStack.is(ItemTags.VILLAGER_PICKS_UP) || this.getVillagerData().profession().value().requestedItems().contains(item))
+        return (
+                itemStack.is(ItemTags.VILLAGER_PICKS_UP)
+                    || itemStack.has(DataComponents.VILLAGER_FOOD)
+                    || this.getVillagerData().profession().value().requestedItems().contains(item)
+            )
             && this.getInventory().canAddItem(itemStack);
     }
 
@@ -904,7 +889,16 @@ public class Villager extends AbstractVillager implements VillagerDataHolder, Re
 
     private int countFoodPointsInInventory() {
         SimpleContainer inventory = this.getInventory();
-        return FOOD_POINTS.entrySet().stream().mapToInt(entry -> inventory.countItem(entry.getKey()) * entry.getValue()).sum();
+        int points = 0;
+
+        for (ItemStack item : inventory.getItems()) {
+            VillagerFood villagerFood = item.get(DataComponents.VILLAGER_FOOD);
+            if (villagerFood != null) {
+                points += item.count() * villagerFood.nutrition();
+            }
+        }
+
+        return points;
     }
 
     public boolean hasFarmSeeds() {
@@ -927,6 +921,11 @@ public class Villager extends AbstractVillager implements VillagerDataHolder, Re
             if (SharedConstants.DEBUG_UNLOCK_ALL_TRADES && data.level() < 5) {
                 this.increaseMerchantCareer(level);
             }
+
+            Player tradingPlayer = this.getTradingPlayer();
+            if (tradingPlayer != null) {
+                this.updateSpecialPrices(tradingPlayer);
+            }
             return true; // Paper - More vanilla friendly methods to update trades
         }
         return false; // Paper - More vanilla friendly methods to update trades
@@ -935,10 +934,14 @@ public class Villager extends AbstractVillager implements VillagerDataHolder, Re
     public void gossip(final ServerLevel level, final Villager target, final long timestamp) {
         if ((timestamp < this.lastGossipTime || timestamp >= this.lastGossipTime + 1200L)
             && (timestamp < target.lastGossipTime || timestamp >= target.lastGossipTime + 1200L)) {
-            this.gossips.transferFrom(target.gossips, this.random, 10);
+            int newGossip = this.gossips.transferFrom(target.gossips, this.random, 10);
             this.lastGossipTime = timestamp;
             target.lastGossipTime = timestamp;
             this.spawnGolemIfNeeded(level, timestamp, 5);
+            Player tradingPlayer = this.getTradingPlayer();
+            if (tradingPlayer != null && newGossip > 0) {
+                this.updateSpecialPrices(tradingPlayer);
+            }
         }
     }
 
@@ -996,6 +999,11 @@ public class Villager extends AbstractVillager implements VillagerDataHolder, Re
             this.gossips.add(source.getUUID(), GossipType.MINOR_NEGATIVE, 25);
         } else if (type == ReputationEventType.VILLAGER_KILLED) {
             this.gossips.add(source.getUUID(), GossipType.MAJOR_NEGATIVE, 25);
+        }
+
+        Player tradingPlayer = this.getTradingPlayer();
+        if (tradingPlayer != null && tradingPlayer.getUUID().equals(source.getUUID())) {
+            this.updateSpecialPrices(tradingPlayer);
         }
     }
 

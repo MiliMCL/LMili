@@ -39,7 +39,7 @@ public class TryLaySpawnOnFluidNearLand {
                                             return true;
                                         }
                                         // CraftBukkit end
-                                        level.setBlock(spawnPos, newState, Block.UPDATE_ALL);
+                                        level.setBlockAndUpdate(spawnPos, newState);
                                         level.gameEvent(GameEvent.BLOCK_PLACE, spawnPos, GameEvent.Context.of(body, newState));
                                         level.playSound(null, body, SoundEvents.FROG_LAY_SPAWN, SoundSource.BLOCKS, 1.0F, 1.0F);
                                         pregnant.erase();

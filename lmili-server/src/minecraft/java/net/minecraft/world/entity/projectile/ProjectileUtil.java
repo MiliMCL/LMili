@@ -102,7 +102,7 @@ public final class ProjectileUtil {
         }
 
         AABB searchArea = AABB.ofSize(from, entityMargin, entityMargin, entityMargin).expandTowards(to.subtract(from)).inflate(1.0);
-        Collection<EntityHitResult> entityHit = getManyEntityHitResult(level, source, from, to, searchArea, matching, entityMargin, clipType, true);
+        Collection<EntityHitResult> entityHit = getManyEntityHitResult(level, source, from, to, searchArea, matching, entityMargin, clipType, true, true);
         return !entityHit.isEmpty() ? Either.right(entityHit) : Either.left(hitResult);
     }
 
@@ -190,9 +190,21 @@ public final class ProjectileUtil {
         final Vec3 to,
         final AABB targetSearchArea,
         final Predicate<Entity> matching,
-        final boolean includeFromEntity
+        final boolean includeFromEntity,
+        final boolean projectSurfaceHitLocation
     ) {
-        return getManyEntityHitResult(level, source, from, to, targetSearchArea, matching, computeMargin(source), ClipContext.Block.COLLIDER, includeFromEntity);
+        return getManyEntityHitResult(
+            level,
+            source,
+            from,
+            to,
+            targetSearchArea,
+            matching,
+            computeMargin(source),
+            ClipContext.Block.COLLIDER,
+            includeFromEntity,
+            projectSurfaceHitLocation
+        );
     }
 
     public static Collection<EntityHitResult> getManyEntityHitResult(
@@ -204,7 +216,8 @@ public final class ProjectileUtil {
         final Predicate<Entity> matching,
         final float entityMargin,
         final ClipContext.Block clipType,
-        final boolean includeFromEntity
+        final boolean includeFromEntity,
+        final boolean projectSurfaceHitLocation
     ) {
         List<EntityHitResult> collector = new ArrayList<>();
 
@@ -230,7 +243,7 @@ public final class ProjectileUtil {
 
                         Optional<Vec3> surfaceHit = entity.getBoundingBox().clip(outsideHitPosition, towardsTarget);
                         if (surfaceHit.isPresent()) {
-                            collector.add(new EntityHitResult(entity, surfaceHit.get()));
+                            collector.add(new EntityHitResult(entity, projectSurfaceHitLocation ? surfaceHit.get() : outsideHitPosition));
                         }
                     }
                 }

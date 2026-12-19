@@ -8,7 +8,7 @@ import net.minecraft.util.RandomSource;
 import net.minecraft.util.valueproviders.IntProvider;
 import net.minecraft.util.valueproviders.IntProviders;
 import net.minecraft.world.level.WorldGenLevel;
-import net.minecraft.world.level.levelgen.feature.configurations.TreeConfiguration;
+import net.minecraft.world.level.levelgen.feature.TreeFeature;
 
 public class CherryFoliagePlacer extends FoliagePlacer {
     public static final MapCodec<CherryFoliagePlacer> CODEC = RecordCodecBuilder.mapCodec(
@@ -57,7 +57,7 @@ public class CherryFoliagePlacer extends FoliagePlacer {
         final WorldGenLevel level,
         final FoliagePlacer.FoliageSetter foliageSetter,
         final RandomSource random,
-        final TreeConfiguration config,
+        final TreeFeature tree,
         final int treeHeight,
         final FoliagePlacer.FoliageAttachment foliageAttachment,
         final int foliageHeight,
@@ -66,24 +66,25 @@ public class CherryFoliagePlacer extends FoliagePlacer {
     ) {
         boolean doubleTrunk = foliageAttachment.doubleTrunk();
         BlockPos foliagePos = foliageAttachment.pos().above(offset);
-        int currentRadius = leafRadius + foliageAttachment.radiusOffset() - 1;
-        this.placeLeavesRow(level, foliageSetter, random, config, foliagePos, currentRadius - 2, foliageHeight - 3, doubleTrunk);
-        this.placeLeavesRow(level, foliageSetter, random, config, foliagePos, currentRadius - 1, foliageHeight - 4, doubleTrunk);
+        int currentRadius = leafRadius + foliageAttachment.radiusOffsetXZ() - 1;
+        int foliageHeightWithOffset = foliageHeight + foliageAttachment.foliageHeightOffset();
+        this.placeLeavesRow(level, foliageSetter, random, tree, foliagePos, currentRadius - 2, foliageHeightWithOffset - 3, doubleTrunk);
+        this.placeLeavesRow(level, foliageSetter, random, tree, foliagePos, currentRadius - 1, foliageHeightWithOffset - 4, doubleTrunk);
 
-        for (int y = foliageHeight - 5; y >= 0; y--) {
-            this.placeLeavesRow(level, foliageSetter, random, config, foliagePos, currentRadius, y, doubleTrunk);
+        for (int y = foliageHeightWithOffset - 5; y >= 0; y--) {
+            this.placeLeavesRow(level, foliageSetter, random, tree, foliagePos, currentRadius, y, doubleTrunk);
         }
 
         this.placeLeavesRowWithHangingLeavesBelow(
-            level, foliageSetter, random, config, foliagePos, currentRadius, -1, doubleTrunk, this.hangingLeavesChance, this.hangingLeavesExtensionChance
+            level, foliageSetter, random, tree, foliagePos, currentRadius, -1, doubleTrunk, this.hangingLeavesChance, this.hangingLeavesExtensionChance
         );
         this.placeLeavesRowWithHangingLeavesBelow(
-            level, foliageSetter, random, config, foliagePos, currentRadius - 1, -2, doubleTrunk, this.hangingLeavesChance, this.hangingLeavesExtensionChance
+            level, foliageSetter, random, tree, foliagePos, currentRadius - 1, -2, doubleTrunk, this.hangingLeavesChance, this.hangingLeavesExtensionChance
         );
     }
 
     @Override
-    public int foliageHeight(final RandomSource random, final int treeHeight, final TreeConfiguration config) {
+    public int foliageHeight(final RandomSource random, final int treeHeight, final TreeFeature tree) {
         return this.height.sample(random);
     }
 

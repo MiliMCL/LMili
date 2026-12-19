@@ -102,6 +102,13 @@ public class DebugCommand {
     private static class TraceCustomExecutor
         extends CustomCommandExecutor.WithErrorHandling<CommandSourceStack>
         implements CustomCommandExecutor.CommandAdapter<CommandSourceStack> {
+        private static final CommandResponseTracker.DispatchWithArg<Component, CommandFunction<CommandSourceStack>, String> RESPONSE_TRACE = new CommandResponseTracker.DispatchWithArg<>(
+            (function, totalValue, outputName) -> Component.translatable(
+                "commands.debug.function.success.single", totalValue, Component.translationArg(function.id()), outputName
+            ),
+            (functionCount, totalValue, outputName) -> Component.translatable("commands.debug.function.success.multiple", totalValue, functionCount, outputName)
+        );
+
         @Override
         public void runGuarded(
             final CommandSourceStack source,
@@ -122,7 +129,7 @@ public class DebugCommand {
             MinecraftServer server = source.getServer();
             String outputName = "debug-trace-" + Util.getFilenameFormattedDateTime() + ".txt";
             CommandDispatcher<CommandSourceStack> dispatcher = source.getServer().getFunctions().getDispatcher();
-            int commandCount = 0;
+            CommandResponseTracker<CommandFunction<CommandSourceStack>> tracker = CommandResponseTracker.create();
 
             try {
                 Path dirPath = server.getFile("debug");
@@ -142,7 +149,7 @@ public class DebugCommand {
                                 super.execute(sender, contextx, frame);
                             }
                         }).bind(functionSource));
-                        commandCount += instantiatedFunction.entries().size();
+                        tracker.track(function, instantiatedFunction.entries().size());
                     } catch (FunctionInstantiationException exception) {
                         source.sendFailure(exception.messageComponent());
                     }
@@ -152,25 +159,8 @@ public class DebugCommand {
                 source.sendFailure(Component.translatable("commands.debug.function.traceFailed"));
             }
 
-            int finalCommandCount = commandCount;
             context.queueNext(
-                (c, frame) -> {
-                    if (functions.size() == 1) {
-                        source.sendSuccess(
-                            () -> Component.translatable(
-                                "commands.debug.function.success.single",
-                                finalCommandCount,
-                                Component.translationArg(functions.iterator().next().id()),
-                                outputName
-                            ),
-                            true
-                        );
-                    } else {
-                        source.sendSuccess(
-                            () -> Component.translatable("commands.debug.function.success.multiple", finalCommandCount, functions.size(), outputName), true
-                        );
-                    }
-                }
+                (var3, var4) -> source.sendSuccess(() -> tracker.dispatch(CommandResponseTracker.ElementType.ANY, RESPONSE_TRACE, outputName), true)
             );
         }
     }

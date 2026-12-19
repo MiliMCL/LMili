@@ -145,7 +145,6 @@ import net.minecraft.world.entity.npc.wanderingtrader.WanderingTraderSpawner;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.flag.FeatureFlagSet;
 import net.minecraft.world.flag.FeatureFlags;
-import net.minecraft.world.item.alchemy.PotionBrewing;
 import net.minecraft.world.item.crafting.RecipeManager;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.CustomSpawner;
@@ -157,7 +156,6 @@ import net.minecraft.world.level.TicketStorage;
 import net.minecraft.world.level.WorldDataConfiguration;
 import net.minecraft.world.level.biome.BiomeManager;
 import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.entity.FuelValues;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.chunk.storage.ChunkIOErrorReporter;
 import net.minecraft.world.level.chunk.storage.RegionStorageInfo;
@@ -205,7 +203,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
     private static final int MAX_STATUS_PLAYER_SAMPLE = 12;
     public static final int SPAWN_POSITION_SEARCH_RADIUS = 5;
     private static final int SERVER_ACTIVITY_MONITOR_SECONDS_BETWEEN_NOTIFICATIONS = 30;
-    private static final Map<String, String> LEGACY_WORLD_NAMES_FOR_REALMS_LOG = Map.of("overworld", "world", "the_nether", "DIM-1", "the_end", "DIM1");
+    private static final Map<String, String> LEGACY_WORLD_NAMES_FOR_REALMS_LOG = Map.of("overworld", "world", "the_nether", "DIM-1", "the_end", "DIM1"); // Lmili - configurable region format
     private static final int AUTOSAVE_INTERVAL = 6000;
     private static final int MIMINUM_AUTOSAVE_TICKS = 100;
     private static final int MAX_TICK_LATENCY = 3;
@@ -219,6 +217,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
     public LevelStorageSource.LevelStorageAccess storageSource;
     protected final PlayerDataStorage playerDataStorage;
     private final SavedDataStorage savedDataStorage;
+    public final io.papermc.paper.world.MapDataCache mapDataCache = new io.papermc.paper.world.MapDataCache(this); // Paper - Unload unused map data
     private final List<Runnable> tickables = Lists.newArrayList();
     // Paper - per-level GameRules
     private MetricsRecorder metricsRecorder = InactiveMetricsRecorder.INSTANCE;
@@ -239,6 +238,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
     private Map<ResourceKey<Level>, ServerLevel> levels = Maps.newLinkedHashMap();
     private PlayerList playerList;
     private volatile boolean running = true;
+    public volatile boolean hasStarted = false; // Paper
     private volatile boolean isRestarting = false; // Paper - flag to signify we're attempting to restart
     private boolean stopped;
     // Folia - region threading
@@ -286,8 +286,6 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
     private final ServerDebugSubscribers debugSubscribers = new ServerDebugSubscribers(this);
     protected WorldData worldData;
     private LevelData.RespawnData effectiveRespawnData = LevelData.RespawnData.DEFAULT;
-    public PotionBrewing potionBrewing;
-    private FuelValues fuelValues;
     private int emptyTicks;
     private volatile boolean isSaving;
     private final SuppressedExceptionCollector suppressedExceptions = new SuppressedExceptionCollector();
@@ -584,9 +582,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
         this.structureTemplateManager = new StructureTemplateManager(worldStem.resourceManager(), storageSource, fixerUpper, blockLookup);
         this.serverThread = serverThread;
         this.executor = Util.backgroundExecutor();
-        this.potionBrewing = PotionBrewing.bootstrap(this.worldData.enabledFeatures());
         this.resources.managers.getRecipeManager().finalizeRecipeLoading(this.worldData.enabledFeatures());
-        this.fuelValues = FuelValues.vanillaBurnTimes(this.registries.compositeAccess(), this.worldData.enabledFeatures());
         this.tickFrame = TracyClient.createDiscontinuousFrame("Server Tick");
         this.notificationManager = notificationManager;
         this.serverActivityMonitor = new ServerActivityMonitor(notificationManager, 30);
@@ -671,10 +667,10 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
             collideTeam.setSeeFriendlyInvisibles(false); // Because we want to mimic them not being on a team at all
         }
         // Paper end - Configurable player collision; Handle collideRule team for player collision toggle
-        // Lmili start - region threading: bring the unified scheduler / public scheduler API up
-        // BEFORE POSTWORLD plugins are enabled, so plugin onEnable tasks go straight to the
-        // scheduler instead of being deferred onto the not-yet-running global tick queue.
-        io.papermc.paper.threadedregions.RegionizedServer.getInstance().init(); // Lmili - scheduler ready before POSTWORLD plugins
+        // Lmili start - region threading: 调度器与公共调度 API 已在 DedicatedServer 的
+        // loadPlugins 之前引导完成（RegionizedServer.init 幂等），此处保留调用作为
+        // 非专用服务器启动路径的兜底，重复调用会短路。
+        io.papermc.paper.threadedregions.RegionizedServer.getInstance().init(); // Lmili - scheduler ready before plugins (idempotent)
         // Lmili end - region threading
         this.server.enablePlugins(org.bukkit.plugin.PluginLoadOrder.POSTWORLD);
         if (false) this.server.spark.registerCommandBeforePlugins(this.server); // Paper - spark // Lmili - Force disable builtin spark
@@ -859,7 +855,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
                 }
             }
             // CraftBukkit end
-            ChunkPos spawnChunk = ChunkPos.containing(chunkSource.randomState().sampler().findSpawnPosition());
+            ChunkPos spawnChunk = chunkSource.getGenerator().getOrigin(chunkSource.randomState());
             levelLoadListener.start(LevelLoadListener.Stage.PREPARE_GLOBAL_SPAWN, 0);
             levelLoadListener.updateFocus(level.dimension(), spawnChunk);
             int height = chunkSource.getGenerator().getSpawnHeight(level);
@@ -901,7 +897,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
 
             if (false && spawnBonusChest) { // Folia - region threading - too lazy to hack around this one
                 level.registryAccess()
-                    .lookup(Registries.CONFIGURED_FEATURE)
+                    .lookup(Registries.FEATURE)
                     .flatMap(registry -> registry.get(MiscOverworldFeatures.BONUS_CHEST))
                     .ifPresent(feature -> feature.value().place(level, chunkSource.getGenerator(), level.getRandom(), levelData.getRespawnData().pos()));
             }
@@ -990,29 +986,28 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
 
         if (flush) {
             for (ServerLevel level : this.getAllLevels()) {
-                String storageName = level.getChunkSource().chunkMap.getStorageName();
+                String storageName = level.getChunkSource().chunkMap.storageInfo().level();
                 LOGGER.info("ThreadedChunkStorage ({}): All chunks are saved", LEGACY_WORLD_NAMES_FOR_REALMS_LOG.getOrDefault(storageName, storageName)); // Lmili - configurable region format
             }
 
             LOGGER.info("ThreadedChunkStorage: All dimensions are saved"); // Lmili - configurable region format
         }
-
         return result;
     }
 
-    // Paper start - split out global level data
     public void saveGlobalData(final boolean flush) {
         this.scoreboard.storeToSaveDataIfDirty(this.getDataStorage().computeIfAbsent(ScoreboardSaveData.TYPE));
-
+        // Paper end - split out global level data
         GameProfile singleplayerProfile = this.getSingleplayerProfile();
         this.storageSource.saveDataTag(this.worldData, singleplayerProfile == null ? null : singleplayerProfile.id());
+        this.mapDataCache.unloadUnused(); // Paper - Unload unused map data
         if (flush) {
             this.savedDataStorage.saveAndJoin();
         } else {
             this.savedDataStorage.scheduleSave();
         }
+        // Paper - split out global level data
     }
-    // Paper end - split out global level data
 
     public boolean saveEverything(final boolean silent, final boolean flush, final boolean force) {
         try {
@@ -1407,6 +1402,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
             // tasks are default scheduled at -1 + delay, and first tick will tick at 1
             final long actualDoneTimeMs = System.currentTimeMillis() - org.bukkit.craftbukkit.Main.BOOT_TIME.toEpochMilli(); // Paper - Improve startup message
             LOGGER.info("Done ({})! For help, type \"help\"", String.format(java.util.Locale.ROOT, "%.3fs", actualDoneTimeMs / 1000.00D)); // Paper - Improve startup message
+            this.hasStarted = true;
             org.spigotmc.WatchdogThread.tick();
             // Paper end
             org.spigotmc.WatchdogThread.hasStarted = true; // Paper
@@ -2210,7 +2206,12 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
 
     @Override
     public void sendSystemMessage(final Component message) {
-        LOGGER.info(io.papermc.paper.adventure.PaperAdventure.ANSI_SERIALIZER.serialize(io.papermc.paper.adventure.PaperAdventure.asAdventure(message))); // Paper - Log message with colors
+        // Paper start - Log messages with colors
+        LOGGER.info(io.papermc.paper.adventure.PaperAdventure.ANSI_SERIALIZER.serialize(
+            net.kyori.adventure.text.Component.text().content("System chat: ")
+                .append(io.papermc.paper.adventure.PaperAdventure.asAdventure(message)).build()
+        ));
+        // Paper end - Log messages with colors
     }
 
     public KeyPair getKeyPair() {
@@ -2403,7 +2404,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
         return this.isReady;
     }
 
-    public boolean publishServer(final MinecraftServer.MultiplayerScope scope, final @Nullable GameType gameMode, final boolean allowCommands, final int port) {
+    public boolean publishServer(final MinecraftServer.MultiplayerScope scope, final boolean allowCommands, final int port) {
         return false;
     }
 
@@ -2522,7 +2523,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
                 () -> packsToEnable.stream()
                     .map(this.packRepository::getPack)
                     .filter(Objects::nonNull)
-                    .map(Pack::open)
+                    .flatMap(Pack::open)
                     .collect(ImmutableList.toImmutableList()),
                 this
             )
@@ -2539,6 +2540,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
                             this.getFunctionCompilationPermissions(),
                             this.executor,
                             this
+                            , io.papermc.paper.plugin.lifecycle.event.registrar.ReloadableRegistrarEvent.Cause.RELOAD // Paper - add registrar event cause
                         )
                         .whenComplete((unit, throwable) -> {
                             if (throwable != null) {
@@ -2557,7 +2559,6 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
                 this.worldData.setDataConfiguration(newConfig);
                 this.resources.managers.updateComponentsAndStaticRegistryTags();
                 this.resources.managers.getRecipeManager().finalizeRecipeLoading(this.worldData.enabledFeatures());
-                this.potionBrewing = this.potionBrewing.reload(this.worldData.enabledFeatures()); // Paper - Custom Potion Mixes
                 if (Thread.currentThread() != this.serverThread) return; // Paper
                 // Paper start - we don't need to save everything, just advancements
                 // this.getPlayerList().saveAll();
@@ -2568,7 +2569,6 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
                 this.getPlayerList().reloadResources();
                 this.functionManager.replaceLibrary(this.resources.managers.getFunctionLibrary());
                 this.structureTemplateManager.onResourceManagerReload(this.resources.resourceManager);
-                this.fuelValues = FuelValues.vanillaBurnTimes(this.registries.compositeAccess(), this.worldData.enabledFeatures());
                 org.bukkit.craftbukkit.block.data.CraftBlockData.reloadCache(); // Paper - cache block data strings; they can be defined by datapacks so refresh it here
                 // Paper start - brigadier command API
                 io.papermc.paper.command.brigadier.PaperCommands.INSTANCE.setValid(); // reset invalid state for event fire below
@@ -2725,15 +2725,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
             LOGGER.warn("[LMili] console command source has no dimension yet; fallback={}, loaded levels={}", level, this.levels.keySet());
         }
         return new CommandSourceStack(
-            this,
-            Vec3.atLowerCornerOf(this.getRespawnData().pos()),
-            Vec2.ZERO,
-            level,
-            LevelBasedPermissionSet.OWNER,
-            "Server",
-            Component.literal("Server"),
-            this,
-            null
+            this, Vec3.atLowerCornerOf(this.getRespawnData().pos()), Vec2.ZERO, level, LevelBasedPermissionSet.OWNER, Component.literal("Server"), this
         );
     }
 
@@ -2867,15 +2859,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
     public LevelBasedPermissionSet getProfilePermissions(final NameAndId nameAndId) {
         if (this.getPlayerList().isOp(nameAndId)) {
             ServerOpListEntry opListEntry = this.getPlayerList().getOps().get(nameAndId);
-            if (opListEntry != null) {
-                return opListEntry.permissions();
-            } else if (this.isSingleplayerOwner(nameAndId)) {
-                return LevelBasedPermissionSet.OWNER;
-            } else if (this.isSingleplayer()) {
-                return this.getPlayerList().isAllowCommandsForAllPlayers() ? LevelBasedPermissionSet.OWNER : LevelBasedPermissionSet.ALL;
-            } else {
-                return this.operatorUserPermissions();
-            }
+            return opListEntry != null ? opListEntry.permissions() : this.operatorUserPermissions();
         } else {
             return LevelBasedPermissionSet.ALL;
         }
@@ -3051,7 +3035,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
         return true;
     }
 
-    public StructureTemplateManager getStructureManager() {
+    public StructureTemplateManager getStructureTemplateManager() {
         return this.structureTemplateManager;
     }
 
@@ -3081,6 +3065,13 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
 
     public @Nullable GameType getForcedGameType() {
         return null;
+    }
+
+    public boolean forceGameMode() {
+        return false;
+    }
+
+    public void setForceGameMode(final boolean forceGameMode) {
     }
 
     public ResourceManager getResourceManager() {
@@ -3273,14 +3264,6 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
 
     public void reportPacketHandlingException(final Throwable throwable, final PacketType<?> packetType) {
         this.suppressedExceptions.addEntry("packet/" + packetType, throwable);
-    }
-
-    public PotionBrewing potionBrewing() {
-        return this.potionBrewing;
-    }
-
-    public FuelValues fuelValues() {
-        return this.fuelValues;
     }
 
     public ServerLinks serverLinks() {

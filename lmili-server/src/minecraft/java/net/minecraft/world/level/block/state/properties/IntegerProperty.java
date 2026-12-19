@@ -16,7 +16,7 @@ public final class IntegerProperty extends Property<Integer> implements ca.spott
         final int val = value.intValue();
         final int ret = val - this.min;
 
-        return ret | ((this.max - ret) >> 31);
+        return ret | ((this.max - this.min - ret) >> 31);
     }
 
     private void init() {

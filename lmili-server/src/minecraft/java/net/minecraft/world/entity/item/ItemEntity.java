@@ -20,6 +20,7 @@ import net.minecraft.world.entity.EntityReference;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.MoveSimulationType;
 import net.minecraft.world.entity.MoverType;
 import net.minecraft.world.entity.SlotAccess;
 import net.minecraft.world.entity.TraceableEntity;
@@ -84,14 +85,6 @@ public class ItemEntity extends Entity implements TraceableEntity {
         this.setDeltaMovement(deltaX, deltaY, deltaZ);
     }
 
-    // Paper start - Require item entities to send their location precisely (Fixes MC-4)
-    {
-        if (io.papermc.paper.configuration.GlobalConfiguration.get().misc.sendFullPosForItemEntities) {
-            this.setRequiresPrecisePosition(true);
-        }
-    }
-    // Paper end - Require item entities to send their location precisely (Fixes MC-4)
-
     @Override
     public boolean dampensVibrations() {
         return this.getItem().is(ItemTags.DAMPENS_VIBRATIONS);
@@ -121,7 +114,7 @@ public class ItemEntity extends Entity implements TraceableEntity {
     }
 
     @Override
-    protected double getDefaultGravity() {
+    public double getDefaultGravity() {
         return 0.04;
     }
 
@@ -598,5 +591,10 @@ public class ItemEntity extends Entity implements TraceableEntity {
     @Override
     public @Nullable SlotAccess getSlot(final int slot) {
         return slot == 0 ? SlotAccess.of(this::getItem, this::setItem) : super.getSlot(slot);
+    }
+
+    @Override
+    public MoveSimulationType getMoveSimulationType() {
+        return MoveSimulationType.SERVER_AND_CLIENT;
     }
 }

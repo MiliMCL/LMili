@@ -5,23 +5,27 @@ import com.mojang.datafixers.util.Pair;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.CompletableFuture;
+import java.util.Set;
 import java.util.stream.Stream;
+import net.minecraft.advancements.Advancement;
 import net.minecraft.advancements.predicates.MinMaxBounds;
 import net.minecraft.advancements.triggers.CriteriaTriggers;
+import net.minecraft.advancements.triggers.ImpossibleTrigger;
 import net.minecraft.advancements.triggers.InventoryChangeTrigger;
 import net.minecraft.advancements.triggers.PlayerTrigger;
-import net.minecraft.core.HolderLookup;
+import net.minecraft.core.Registry;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.MultiRegistryBootstrap;
 import net.minecraft.core.registries.Registries;
-import net.minecraft.data.PackOutput;
+import net.minecraft.data.recipes.BrewingProvider;
 import net.minecraft.data.recipes.CustomCraftingRecipeBuilder;
+import net.minecraft.data.recipes.RecipeBuilder;
 import net.minecraft.data.recipes.RecipeCategory;
-import net.minecraft.data.recipes.RecipeOutput;
 import net.minecraft.data.recipes.RecipeProvider;
 import net.minecraft.data.recipes.SimpleCookingRecipeBuilder;
 import net.minecraft.data.recipes.SpecialRecipeBuilder;
 import net.minecraft.data.recipes.TransmuteRecipeBuilder;
+import net.minecraft.data.worldgen.BootstrapContext;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.tags.ItemTags;
@@ -47,6 +51,7 @@ import net.minecraft.world.item.crafting.RepairItemRecipe;
 import net.minecraft.world.item.crafting.ShieldDecorationRecipe;
 import net.minecraft.world.item.crafting.SmokingRecipe;
 import net.minecraft.world.item.crafting.TransmuteRecipe;
+import net.minecraft.world.item.crafting.TransmuteResult;
 import net.minecraft.world.item.equipment.trim.TrimPattern;
 import net.minecraft.world.item.equipment.trim.TrimPatterns;
 import net.minecraft.world.level.ItemLike;
@@ -67,14 +72,33 @@ public class VanillaRecipeProvider extends RecipeProvider {
     private static final ImmutableList<ItemLike> LAPIS_SMELTABLES = ImmutableList.of(Items.LAPIS_ORE, Items.DEEPSLATE_LAPIS_ORE);
     private static final ImmutableList<ItemLike> REDSTONE_SMELTABLES = ImmutableList.of(Items.REDSTONE_ORE, Items.DEEPSLATE_REDSTONE_ORE);
     private static final ImmutableList<ItemLike> EMERALD_SMELTABLES = ImmutableList.of(Items.EMERALD_ORE, Items.DEEPSLATE_EMERALD_ORE);
+    private static final int DEFAULT_COOKING_TIME = 200;
+    private final BrewingProvider brewingProvider = new VanillaBrewingProvider(this.output);
 
-    private VanillaRecipeProvider(final HolderLookup.Provider registries, final RecipeOutput output) {
-        super(registries, output);
+    public VanillaRecipeProvider(final BootstrapContext<Recipe<?>> recipeOutput, final BootstrapContext<Advancement> advancementOutput) {
+        super(recipeOutput, advancementOutput);
+    }
+
+    public static MultiRegistryBootstrap create() {
+        return new MultiRegistryBootstrap() {
+            @Override
+            public Set<ResourceKey<? extends Registry<?>>> requestedRegistries() {
+                return Set.of(Registries.RECIPE, Registries.ADVANCEMENT);
+            }
+
+            @Override
+            public void run(final MultiRegistryBootstrap.BootstrapGetter registries) {
+                new VanillaRecipeProvider(registries.get(Registries.RECIPE), registries.get(Registries.ADVANCEMENT)).buildRecipes();
+            }
+        };
     }
 
     @Override
     protected void buildRecipes() {
-        this.output.includeRootAdvancement();
+        Advancement.Builder.recipeAdvancement()
+            .addCriterion("impossible", CriteriaTriggers.IMPOSSIBLE.createCriterion(new ImpossibleTrigger.TriggerInstance()))
+            .build(RecipeBuilder.ROOT_RECIPE_ADVANCEMENT)
+            .register(this.advancementOutput);
         this.generateForEnabledBlockFamilies(FeatureFlagSet.of(FeatureFlags.VANILLA));
         this.planksFromLog(Blocks.ACACIA_PLANKS, ItemTags.ACACIA_LOGS, 4);
         this.planksFromLogs(Blocks.BIRCH_PLANKS, ItemTags.BIRCH_LOGS, 4);
@@ -86,10 +110,12 @@ public class VanillaRecipeProvider extends RecipeProvider {
         this.planksFromLogs(Blocks.SPRUCE_PLANKS, ItemTags.SPRUCE_LOGS, 4);
         this.planksFromLogs(Blocks.WARPED_PLANKS, ItemTags.WARPED_STEMS, 4);
         this.planksFromLogs(Blocks.MANGROVE_PLANKS, ItemTags.MANGROVE_LOGS, 4);
+        this.planksFromLogs(Blocks.POPLAR_PLANKS, ItemTags.POPLAR_LOGS, 4);
         this.woodFromLogs(Blocks.ACACIA_WOOD, Blocks.ACACIA_LOG);
         this.woodFromLogs(Blocks.BIRCH_WOOD, Blocks.BIRCH_LOG);
         this.woodFromLogs(Blocks.DARK_OAK_WOOD, Blocks.DARK_OAK_LOG);
         this.woodFromLogs(Blocks.PALE_OAK_WOOD, Blocks.PALE_OAK_LOG);
+        this.woodFromLogs(Blocks.POPLAR_WOOD, Blocks.POPLAR_LOG);
         this.woodFromLogs(Blocks.JUNGLE_WOOD, Blocks.JUNGLE_LOG);
         this.woodFromLogs(Blocks.OAK_WOOD, Blocks.OAK_LOG);
         this.woodFromLogs(Blocks.SPRUCE_WOOD, Blocks.SPRUCE_LOG);
@@ -100,6 +126,7 @@ public class VanillaRecipeProvider extends RecipeProvider {
         this.woodFromLogs(Blocks.STRIPPED_BIRCH_WOOD, Blocks.STRIPPED_BIRCH_LOG);
         this.woodFromLogs(Blocks.STRIPPED_DARK_OAK_WOOD, Blocks.STRIPPED_DARK_OAK_LOG);
         this.woodFromLogs(Blocks.STRIPPED_PALE_OAK_WOOD, Blocks.STRIPPED_PALE_OAK_LOG);
+        this.woodFromLogs(Blocks.STRIPPED_POPLAR_WOOD, Blocks.STRIPPED_POPLAR_LOG);
         this.woodFromLogs(Blocks.STRIPPED_JUNGLE_WOOD, Blocks.STRIPPED_JUNGLE_LOG);
         this.woodFromLogs(Blocks.STRIPPED_OAK_WOOD, Blocks.STRIPPED_OAK_LOG);
         this.woodFromLogs(Blocks.STRIPPED_SPRUCE_WOOD, Blocks.STRIPPED_SPRUCE_LOG);
@@ -114,6 +141,7 @@ public class VanillaRecipeProvider extends RecipeProvider {
         this.woodenBoat(Items.OAK_BOAT, Blocks.OAK_PLANKS);
         this.woodenBoat(Items.SPRUCE_BOAT, Blocks.SPRUCE_PLANKS);
         this.woodenBoat(Items.MANGROVE_BOAT, Blocks.MANGROVE_PLANKS);
+        this.woodenBoat(Items.POPLAR_BOAT, Blocks.POPLAR_PLANKS);
         this.shelf(Blocks.ACACIA_SHELF, Items.STRIPPED_ACACIA_LOG);
         this.shelf(Blocks.BAMBOO_SHELF, Items.STRIPPED_BAMBOO_BLOCK);
         this.shelf(Blocks.BIRCH_SHELF, Items.STRIPPED_BIRCH_LOG);
@@ -122,16 +150,19 @@ public class VanillaRecipeProvider extends RecipeProvider {
         this.shelf(Blocks.DARK_OAK_SHELF, Items.STRIPPED_DARK_OAK_LOG);
         this.shelf(Blocks.JUNGLE_SHELF, Items.STRIPPED_JUNGLE_LOG);
         this.shelf(Blocks.MANGROVE_SHELF, Items.STRIPPED_MANGROVE_LOG);
+        this.shelf(Blocks.POPLAR_SHELF, Items.STRIPPED_POPLAR_LOG);
         this.shelf(Blocks.OAK_SHELF, Items.STRIPPED_OAK_LOG);
         this.shelf(Blocks.PALE_OAK_SHELF, Items.STRIPPED_PALE_OAK_LOG);
         this.shelf(Blocks.SPRUCE_SHELF, Items.STRIPPED_SPRUCE_LOG);
         this.shelf(Blocks.WARPED_SHELF, Items.STRIPPED_WARPED_STEM);
         List<Item> dyes = Items.DYE.asList();
         this.colorItemWithDye(dyes, Items.WOOL.asList(), "wool", RecipeCategory.BUILDING_BLOCKS);
+        this.colorItemWithDye(dyes, Items.WOOL_STAIRS.asList(), "wool_stairs", RecipeCategory.BUILDING_BLOCKS);
+        this.colorItemWithDye(dyes, Items.WOOL_SLAB.asList(), "wool_slabs", RecipeCategory.BUILDING_BLOCKS);
         this.colorItemWithDye(dyes, Items.BED.asList(), "bed_dye", RecipeCategory.DECORATIONS);
         this.colorItemWithDye(dyes, Items.CARPET.asList(), "carpet_dye", RecipeCategory.DECORATIONS);
         this.colorItemWithDye(dyes, Items.HARNESS.asList(), "harness_dye", RecipeCategory.COMBAT);
-        ColorCollection.zipApply(Blocks.CARPET, Blocks.WOOL, (x$0, x$1) -> this.carpet(x$0, x$1));
+        this.colorItemWithDye(dyes, Items.CUSHION.asList(), "cushion_dye", RecipeCategory.DECORATIONS);
         ColorCollection.zipApply(Items.BED, Blocks.WOOL, (x$0, x$1) -> this.bedFromPlanksAndWool(x$0, x$1));
         ColorCollection.zipApply(Items.BANNER, Blocks.WOOL, (x$0, x$1) -> this.banner(x$0, x$1));
         this.carpet(Blocks.MOSS_CARPET, Blocks.MOSS_BLOCK);
@@ -289,8 +320,7 @@ public class VanillaRecipeProvider extends RecipeProvider {
             .define('#', ItemTags.PLANKS)
             .pattern("# #")
             .pattern(" # ")
-            .unlockedBy("has_brown_mushroom", this.has(Blocks.BROWN_MUSHROOM))
-            .unlockedBy("has_red_mushroom", this.has(Blocks.RED_MUSHROOM))
+            .unlockedBy("has_mushroom", this.has(ItemTags.MUSHROOMS))
             .unlockedBy("has_mushroom_stew", this.has(Items.MUSHROOM_STEW))
             .save(this.output);
         this.shaped(RecipeCategory.FOOD, Items.BREAD).define('#', Items.WHEAT).pattern("###").unlockedBy("has_wheat", this.has(Items.WHEAT)).save(this.output);
@@ -404,6 +434,7 @@ public class VanillaRecipeProvider extends RecipeProvider {
         this.chestBoat(Items.OAK_CHEST_BOAT, Items.OAK_BOAT);
         this.chestBoat(Items.SPRUCE_CHEST_BOAT, Items.SPRUCE_BOAT);
         this.chestBoat(Items.MANGROVE_CHEST_BOAT, Items.MANGROVE_BOAT);
+        this.chestBoat(Items.POPLAR_CHEST_BOAT, Items.POPLAR_BOAT);
         this.chiseledBuilder(RecipeCategory.BUILDING_BLOCKS, Blocks.CHISELED_QUARTZ_BLOCK, Ingredient.of(Blocks.QUARTZ_SLAB))
             .unlockedBy("has_chiseled_quartz_block", this.has(Blocks.CHISELED_QUARTZ_BLOCK))
             .unlockedBy("has_quartz_block", this.has(Blocks.QUARTZ_BLOCK))
@@ -979,6 +1010,12 @@ public class VanillaRecipeProvider extends RecipeProvider {
             .unlockedBy("has_iron_ingot", this.has(ItemTags.IRON_TOOL_MATERIALS))
             .save(this.output);
         this.twoByTwoPacker(RecipeCategory.REDSTONE, Blocks.IRON_TRAPDOOR, Items.IRON_INGOT);
+        this.shaped(RecipeCategory.DECORATIONS, Items.STRAW_BED, 4)
+            .define('X', Items.HAY_BLOCK)
+            .pattern("XXX")
+            .unlockedBy("has_hay_block", this.has(Items.HAY_BLOCK))
+            .unlockedBy("has_straw_bed", this.has(Items.STRAW_BED))
+            .save(this.output);
         this.shaped(RecipeCategory.DECORATIONS, Items.ITEM_FRAME)
             .define('#', Items.STICK)
             .define('X', Items.LEATHER)
@@ -1275,13 +1312,13 @@ public class VanillaRecipeProvider extends RecipeProvider {
             .unlockedBy("has_moss_block", this.has(Blocks.MOSS_BLOCK))
             .save(this.output, getConversionRecipeName(Blocks.MOSSY_STONE_BRICKS, Blocks.MOSS_BLOCK));
         this.shapeless(RecipeCategory.FOOD, Items.MUSHROOM_STEW)
-            .requires(Blocks.BROWN_MUSHROOM)
-            .requires(Blocks.RED_MUSHROOM)
+            .requires(ItemTags.MUSHROOMS)
+            .requires(ItemTags.MUSHROOMS)
             .requires(Items.BOWL)
+            .group("mushroom_stew")
             .unlockedBy("has_mushroom_stew", this.has(Items.MUSHROOM_STEW))
             .unlockedBy("has_bowl", this.has(Items.BOWL))
-            .unlockedBy("has_brown_mushroom", this.has(Blocks.BROWN_MUSHROOM))
-            .unlockedBy("has_red_mushroom", this.has(Blocks.RED_MUSHROOM))
+            .unlockedBy("has_mushroom", this.has(ItemTags.MUSHROOMS))
             .save(this.output);
         BuiltInRegistries.ITEM.stream().forEach(item -> {
             SuspiciousEffectHolder effectHolder = SuspiciousEffectHolder.tryGet(item);
@@ -1452,6 +1489,15 @@ public class VanillaRecipeProvider extends RecipeProvider {
             .group("rabbit_stew")
             .unlockedBy("has_cooked_rabbit", this.has(Items.COOKED_RABBIT))
             .save(this.output, getConversionRecipeName(Items.RABBIT_STEW, Items.RED_MUSHROOM));
+        this.shapeless(RecipeCategory.FOOD, Items.RABBIT_STEW)
+            .requires(Items.BAKED_POTATO)
+            .requires(Items.COOKED_RABBIT)
+            .requires(Items.BOWL)
+            .requires(Items.CARROT)
+            .requires(Blocks.SHELF_MUSHROOM)
+            .group("rabbit_stew")
+            .unlockedBy("has_cooked_rabbit", this.has(Items.COOKED_RABBIT))
+            .save(this.output, getConversionRecipeName(Items.RABBIT_STEW, Items.SHELF_MUSHROOM));
         this.shaped(RecipeCategory.TRANSPORTATION, Blocks.RAIL, 16)
             .define('#', Items.STICK)
             .define('X', Items.IRON_INGOT)
@@ -2091,16 +2137,14 @@ public class VanillaRecipeProvider extends RecipeProvider {
                 () -> new FireworkStarFadeRecipe(Ingredient.of(Items.FIREWORK_STAR), this.tag(ItemTags.DYES), new ItemStackTemplate(Items.FIREWORK_STAR))
             )
             .save(this.output, "firework_star_fade");
-        TransmuteRecipeBuilder.transmute(
-                RecipeCategory.MISC, Ingredient.of(Items.FILLED_MAP), Ingredient.of(Items.MAP), new ItemStackTemplate(Items.FILLED_MAP)
-            )
+        TransmuteRecipeBuilder.transmute(RecipeCategory.MISC, this.tag(ItemTags.CLONABLE_MAPS), Ingredient.of(Items.MAP), TransmuteResult.KEEP_INPUT_ITEM)
             .addMaterialCountToOutput()
             .setMaterialCount(TransmuteRecipe.FULL_RANGE_MATERIAL_COUNT)
             .group("map_cloning")
             .unlockedBy("has_filled_map", this.has(Items.FILLED_MAP))
             .save(this.output, "map_cloning");
         SpecialRecipeBuilder.special(
-                () -> new MapExtendingRecipe(Ingredient.of(Items.FILLED_MAP), Ingredient.of(Items.PAPER), new ItemStackTemplate(Items.FILLED_MAP))
+                () -> new MapExtendingRecipe(this.tag(ItemTags.EXTENDABLE_MAPS), Ingredient.of(Items.PAPER), TransmuteResult.KEEP_INPUT_ITEM)
             )
             .save(this.output, "map_extending");
         SpecialRecipeBuilder.special(RepairItemRecipe::new).save(this.output, "repair_item");
@@ -2343,15 +2387,15 @@ public class VanillaRecipeProvider extends RecipeProvider {
         SimpleCookingRecipeBuilder.smelting(this.tag(ItemTags.LEAVES), RecipeCategory.MISC, CookingBookCategory.BLOCKS, Items.LEAF_LITTER, 0.1F, 200)
             .unlockedBy("has_leaves", this.has(ItemTags.LEAVES))
             .save(this.output);
-        this.oreBlasting(COAL_SMELTABLES, RecipeCategory.MISC, CookingBookCategory.MISC, Items.COAL, 0.1F, 100, "coal");
-        this.oreBlasting(IRON_SMELTABLES, RecipeCategory.MISC, CookingBookCategory.MISC, Items.IRON_INGOT, 0.7F, 100, "iron_ingot");
-        this.oreBlasting(COPPER_SMELTABLES, RecipeCategory.MISC, CookingBookCategory.MISC, Items.COPPER_INGOT, 0.7F, 100, "copper_ingot");
-        this.oreBlasting(GOLD_SMELTABLES, RecipeCategory.MISC, CookingBookCategory.MISC, Items.GOLD_INGOT, 1.0F, 100, "gold_ingot");
-        this.oreBlasting(DIAMOND_SMELTABLES, RecipeCategory.MISC, CookingBookCategory.MISC, Items.DIAMOND, 1.0F, 100, "diamond");
-        this.oreBlasting(LAPIS_SMELTABLES, RecipeCategory.MISC, CookingBookCategory.MISC, Items.LAPIS_LAZULI, 0.2F, 100, "lapis_lazuli");
-        this.oreBlasting(REDSTONE_SMELTABLES, RecipeCategory.REDSTONE, CookingBookCategory.BLOCKS, Items.REDSTONE, 0.7F, 100, "redstone");
-        this.oreBlasting(EMERALD_SMELTABLES, RecipeCategory.MISC, CookingBookCategory.MISC, Items.EMERALD, 1.0F, 100, "emerald");
-        SimpleCookingRecipeBuilder.blasting(Ingredient.of(Blocks.NETHER_QUARTZ_ORE), RecipeCategory.MISC, CookingBookCategory.MISC, Items.QUARTZ, 0.2F, 100)
+        this.oreBlasting(COAL_SMELTABLES, RecipeCategory.MISC, CookingBookCategory.MISC, Items.COAL, 0.1F, 200, "coal");
+        this.oreBlasting(IRON_SMELTABLES, RecipeCategory.MISC, CookingBookCategory.MISC, Items.IRON_INGOT, 0.7F, 200, "iron_ingot");
+        this.oreBlasting(COPPER_SMELTABLES, RecipeCategory.MISC, CookingBookCategory.MISC, Items.COPPER_INGOT, 0.7F, 200, "copper_ingot");
+        this.oreBlasting(GOLD_SMELTABLES, RecipeCategory.MISC, CookingBookCategory.MISC, Items.GOLD_INGOT, 1.0F, 200, "gold_ingot");
+        this.oreBlasting(DIAMOND_SMELTABLES, RecipeCategory.MISC, CookingBookCategory.MISC, Items.DIAMOND, 1.0F, 200, "diamond");
+        this.oreBlasting(LAPIS_SMELTABLES, RecipeCategory.MISC, CookingBookCategory.MISC, Items.LAPIS_LAZULI, 0.2F, 200, "lapis_lazuli");
+        this.oreBlasting(REDSTONE_SMELTABLES, RecipeCategory.REDSTONE, CookingBookCategory.BLOCKS, Items.REDSTONE, 0.7F, 200, "redstone");
+        this.oreBlasting(EMERALD_SMELTABLES, RecipeCategory.MISC, CookingBookCategory.MISC, Items.EMERALD, 1.0F, 200, "emerald");
+        SimpleCookingRecipeBuilder.blasting(Ingredient.of(Blocks.NETHER_QUARTZ_ORE), RecipeCategory.MISC, CookingBookCategory.MISC, Items.QUARTZ, 0.2F, 200)
             .unlockedBy("has_nether_quartz_ore", this.has(Blocks.NETHER_QUARTZ_ORE))
             .save(this.output, getBlastingRecipeName(Items.QUARTZ));
         SimpleCookingRecipeBuilder.blasting(
@@ -2373,7 +2417,7 @@ public class VanillaRecipeProvider extends RecipeProvider {
                 CookingBookCategory.MISC,
                 Items.GOLD_NUGGET,
                 0.1F,
-                100
+                200
             )
             .unlockedBy("has_golden_pickaxe", this.has(Items.GOLDEN_PICKAXE))
             .unlockedBy("has_golden_shovel", this.has(Items.GOLDEN_SHOVEL))
@@ -2407,7 +2451,7 @@ public class VanillaRecipeProvider extends RecipeProvider {
                 CookingBookCategory.MISC,
                 Items.COPPER_NUGGET,
                 0.1F,
-                100
+                200
             )
             .unlockedBy("has_copper_pickaxe", this.has(Items.COPPER_PICKAXE))
             .unlockedBy("has_copper_shovel", this.has(Items.COPPER_SHOVEL))
@@ -2445,7 +2489,7 @@ public class VanillaRecipeProvider extends RecipeProvider {
                 CookingBookCategory.MISC,
                 Items.IRON_NUGGET,
                 0.1F,
-                100
+                200
             )
             .unlockedBy("has_iron_pickaxe", this.has(Items.IRON_PICKAXE))
             .unlockedBy("has_iron_shovel", this.has(Items.IRON_SHOVEL))
@@ -2465,11 +2509,11 @@ public class VanillaRecipeProvider extends RecipeProvider {
             .unlockedBy("has_iron_nautilus_armor", this.has(Items.IRON_NAUTILUS_ARMOR))
             .save(this.output, getBlastingRecipeName(Items.IRON_NUGGET));
         SimpleCookingRecipeBuilder.blasting(
-                Ingredient.of(Blocks.ANCIENT_DEBRIS), RecipeCategory.MISC, CookingBookCategory.MISC, Items.NETHERITE_SCRAP, 2.0F, 100
+                Ingredient.of(Blocks.ANCIENT_DEBRIS), RecipeCategory.MISC, CookingBookCategory.MISC, Items.NETHERITE_SCRAP, 2.0F, 200
             )
             .unlockedBy("has_ancient_debris", this.has(Blocks.ANCIENT_DEBRIS))
             .save(this.output, getBlastingRecipeName(Items.NETHERITE_SCRAP));
-        this.cookRecipes("smoking", SmokingRecipe::new, 100);
+        this.cookRecipes("smoking", SmokingRecipe::new, 200);
         this.cookRecipes("campfire_cooking", CampfireCookingRecipe::new, 600);
         this.stonecutterResultFromBase(RecipeCategory.BUILDING_BLOCKS, Blocks.POLISHED_BASALT, Blocks.BASALT);
         this.stonecutterResultFromBase(RecipeCategory.BUILDING_BLOCKS, Blocks.SMOOTH_STONE_SLAB, Blocks.SMOOTH_STONE, 2);
@@ -2617,6 +2661,8 @@ public class VanillaRecipeProvider extends RecipeProvider {
             .save(this.output);
         this.threeByThreePacker(RecipeCategory.BUILDING_BLOCKS, Blocks.POTENT_SULFUR, Items.SULFUR);
         ColorCollection.zipApply(Items.DYE, Items.DYED_BUNDLE, (x$0, x$1) -> this.dyedBundleRecipe(x$0, x$1));
+        ColorCollection.zipApply(Items.WOOL_SLAB, Items.CUSHION, (x$0, x$1) -> this.cushionRecipe(x$0, x$1));
+        this.brewingProvider.buildRecipes();
     }
 
     public static Stream<VanillaRecipeProvider.TrimTemplate> smithingTrims() {
@@ -2646,22 +2692,6 @@ public class VanillaRecipeProvider extends RecipeProvider {
                 ResourceKey<Recipe<?>> recipeId = ResourceKey.create(Registries.RECIPE, Identifier.withDefaultNamespace(getItemName(item) + "_smithing_trim"));
                 return new VanillaRecipeProvider.TrimTemplate(item, patternId, recipeId);
             });
-    }
-
-    public static class Runner extends RecipeProvider.Runner {
-        public Runner(final PackOutput packOutput, final CompletableFuture<HolderLookup.Provider> registries) {
-            super(packOutput, registries);
-        }
-
-        @Override
-        protected RecipeProvider createRecipeProvider(final HolderLookup.Provider registries, final RecipeOutput output) {
-            return new VanillaRecipeProvider(registries, output);
-        }
-
-        @Override
-        public String getName() {
-            return "Vanilla Recipes";
-        }
     }
 
     public record TrimTemplate(Item template, ResourceKey<TrimPattern> patternId, ResourceKey<Recipe<?>> recipeId) {

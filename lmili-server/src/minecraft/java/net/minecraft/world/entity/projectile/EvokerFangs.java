@@ -124,7 +124,7 @@ public class EvokerFangs extends Entity implements TraceableEntity {
     }
 
     @Override
-    public void handleEntityEvent(final byte id) {
+    public void handleEntityEvent(final @EntityEvent.Value byte id) {
         super.handleEntityEvent(id);
         if (id == EntityEvent.START_ATTACKING) {
             this.clientSideAttackStarted = true;

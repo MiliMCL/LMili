@@ -305,7 +305,7 @@ public class Warden extends Monster implements VibrationSystem {
     }
 
     @Override
-    public void handleEntityEvent(final byte id) {
+    public void handleEntityEvent(final @EntityEvent.Value byte id) {
         if (id == EntityEvent.START_ATTACKING) {
             this.roarAnimationState.stop();
             this.attackAnimationState.start(this.tickCount);

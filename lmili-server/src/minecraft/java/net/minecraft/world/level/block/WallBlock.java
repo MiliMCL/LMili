@@ -2,7 +2,6 @@ package net.minecraft.world.level.block;
 
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Maps;
-import com.mojang.serialization.MapCodec;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.function.Function;
@@ -31,7 +30,6 @@ import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
 
 public class WallBlock extends Block implements SimpleWaterloggedBlock {
-    public static final MapCodec<WallBlock> CODEC = simpleCodec(WallBlock::new);
     public static final BooleanProperty UP = BlockStateProperties.UP;
     public static final EnumProperty<WallSide> EAST = BlockStateProperties.EAST_WALL;
     public static final EnumProperty<WallSide> NORTH = BlockStateProperties.NORTH_WALL;
@@ -45,11 +43,6 @@ public class WallBlock extends Block implements SimpleWaterloggedBlock {
     private final Function<BlockState, VoxelShape> collisionShapes;
     private static final VoxelShape TEST_SHAPE_POST = Block.column(2.0, 0.0, 16.0);
     private static final Map<Direction, VoxelShape> TEST_SHAPES_WALL = Shapes.rotateHorizontal(Block.boxZ(2.0, 16.0, 0.0, 9.0));
-
-    @Override
-    public MapCodec<WallBlock> codec() {
-        return CODEC;
-    }
 
     public WallBlock(final BlockBehaviour.Properties properties) {
         super(properties);

@@ -63,7 +63,7 @@ public class HarvestFarmland extends Behavior<Villager> {
                 for (int z = -1; z <= 1; z++) {
                     mutPos.set(body.getX() + x, body.getY() + y, body.getZ() + z);
                     if (this.validPos(mutPos, level)) {
-                        this.validFarmlandAroundVillager.add(new BlockPos(mutPos));
+                        this.validFarmlandAroundVillager.add(mutPos.immutable());
                     }
                 }
             }

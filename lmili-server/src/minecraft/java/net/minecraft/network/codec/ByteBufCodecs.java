@@ -15,8 +15,13 @@ import com.mojang.serialization.DynamicOps;
 import io.netty.buffer.ByteBuf;
 import io.netty.handler.codec.DecoderException;
 import io.netty.handler.codec.EncoderException;
+import java.security.Key;
+import java.security.PublicKey;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.Collection;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -46,6 +51,8 @@ import net.minecraft.resources.RegistryOps;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.tags.TagKey;
 import net.minecraft.util.ARGB;
+import net.minecraft.util.Crypt;
+import net.minecraft.util.CryptException;
 import net.minecraft.util.LenientJsonParser;
 import net.minecraft.util.Mth;
 import org.joml.Quaternionfc;
@@ -189,6 +196,17 @@ public interface ByteBufCodecs {
             FriendlyByteBuf.writeLongArray(output, value);
         }
     };
+    StreamCodec<ByteBuf, BitSet> BIT_SET = new StreamCodec<ByteBuf, BitSet>() {
+        @Override
+        public BitSet decode(final ByteBuf input) {
+            return BitSet.valueOf(FriendlyByteBuf.readByteArray(input));
+        }
+
+        @Override
+        public void encode(final ByteBuf output, final BitSet value) {
+            FriendlyByteBuf.writeByteArray(output, value.toByteArray());
+        }
+    };
     StreamCodec<ByteBuf, String> STRING_UTF8 = stringUtf8(32767);
     StreamCodec<ByteBuf, Tag> TAG = tagCodec(NbtAccounter::defaultQuota);
     StreamCodec<ByteBuf, Tag> TRUSTED_TAG = tagCodec(NbtAccounter::unlimitedHeap);
@@ -283,6 +301,17 @@ public interface ByteBufCodecs {
             output.writeByte(ARGB.blue(value));
         }
     };
+    StreamCodec<ByteBuf, Instant> INSTANT = LONG.map(Instant::ofEpochMilli, Instant::toEpochMilli);
+    int PUBLIC_KEY_SIZE = 256;
+    int MAX_PUBLIC_KEY_HEADER_SIZE = 256;
+    int MAX_PUBLIC_KEY_LENGTH = 512;
+    StreamCodec<ByteBuf, PublicKey> PUBLIC_KEY = byteArray(512).map(bytes -> {
+        try {
+            return Crypt.byteToPublicKey(bytes);
+        } catch (CryptException e) {
+            throw new DecoderException("Malformed public key bytes", e);
+        }
+    }, Key::getEncoded);
 
     static StreamCodec<ByteBuf, byte[]> byteArray(final int maxSize) {
         return new StreamCodec<ByteBuf, byte[]>() {
@@ -312,6 +341,20 @@ public interface ByteBufCodecs {
             @Override
             public void encode(final ByteBuf output, final String value) {
                 Utf8String.write(output, value, maxStringLength);
+            }
+        };
+    }
+
+    static StreamCodec<ByteBuf, BitSet> fixedBitSet(final int size) {
+        return new StreamCodec<ByteBuf, BitSet>() {
+            @Override
+            public BitSet decode(final ByteBuf input) {
+                return FriendlyByteBuf.readFixedBitSet(input, size);
+            }
+
+            @Override
+            public void encode(final ByteBuf output, final BitSet value) {
+                FriendlyByteBuf.writeFixedBitSet(output, value, size);
             }
         };
     }
@@ -387,7 +430,7 @@ public interface ByteBufCodecs {
 
             @Override
             public void encode(final B output, final V value) {
-                T payload = (T)codec.encodeStart(ops, value).getOrThrow(msg -> new EncoderException("Failed to encode: " + msg + " " + value));
+                T payload = (T)codec.encodeStart(new io.papermc.paper.adventure.LocaleAwareOps.Delegating<>(ops, output instanceof FriendlyByteBuf friendlyByteBuf ? friendlyByteBuf.adventure$locale : null), value).getOrThrow(msg -> new EncoderException("Failed to encode: " + msg + " " + value)); // Paper - adventure
                 original.encode(output, payload);
             }
         };
@@ -417,7 +460,7 @@ public interface ByteBufCodecs {
 
             @Override
             public void encode(final RegistryFriendlyByteBuf output, final T value) {
-                RegistryOps<Tag> ops = output.registryAccess().createSerializationContext(NbtOps.INSTANCE);
+                RegistryOps<Tag> ops = new io.papermc.paper.adventure.LocaleAwareOps.Registry<>(NbtOps.INSTANCE, output.registryAccess(), output.adventure$locale); // Paper - adventure
                 Tag tag = codec.encodeStart(ops, value).getOrThrow(msg -> new EncoderException("Failed to encode: " + msg + " " + value));
                 tagCodec.encode(output, tag);
             }
@@ -549,6 +592,46 @@ public interface ByteBufCodecs {
 
     static <B extends ByteBuf, V> StreamCodec.CodecOperation<B, V, List<V>> list(final int maxSize) {
         return original -> collection(ArrayList::new, original, maxSize);
+    }
+
+    static <B extends ByteBuf, V, C extends Collection<V>> StreamCodec<B, C> fixedSizeCollection(
+        final IntFunction<C> constructor, final StreamCodec<? super B, V> elementCodec, final int size
+    ) {
+        return new StreamCodec<B, C>() {
+            @Override
+            public C decode(final B input) {
+                C result = constructor.apply(size);
+
+                for (int i = 0; i < size; i++) {
+                    result.add(elementCodec.decode(input));
+                }
+
+                return result;
+            }
+
+            @Override
+            public void encode(final B output, final C value) {
+                if (value.size() != size) {
+                    throw new EncoderException("Invalid list size, expected " + size + ", but got " + value.size());
+                }
+
+                Iterator<V> iterator = value.iterator();
+
+                for (int i = 0; i < size; i++) {
+                    elementCodec.encode(output, iterator.next());
+                }
+            }
+        };
+    }
+
+    static <B extends ByteBuf, V, C extends Collection<V>> StreamCodec.CodecOperation<B, V, C> fixedSizeCollection(
+        final IntFunction<C> constructor, final int size
+    ) {
+        return original -> fixedSizeCollection(constructor, original, size);
+    }
+
+    static <B extends ByteBuf, V> StreamCodec.CodecOperation<B, V, List<V>> fixedSizeList(final int size) {
+        return original -> fixedSizeCollection(ArrayList::new, original, size);
     }
 
     static <B extends ByteBuf, K, V, M extends Map<K, V>> StreamCodec<B, M> map(

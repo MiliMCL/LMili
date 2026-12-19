@@ -7,7 +7,7 @@ import java.util.Iterator;
 import net.minecraft.core.IdMap;
 import org.jspecify.annotations.Nullable;
 
-public class CrudeIncrementalIntIdentityHashBiMap<K> implements IdMap<K>, ca.spottedleaf.moonrise.patches.fast_palette.FastPalette<K> { // Paper - optimise palette reads
+public class CrudeIncrementalIntIdentityHashBiMap<K> implements IdMap<K> {
     private static final int NOT_FOUND = -1;
     private static final Object EMPTY_SLOT = null;
     private static final float LOADFACTOR = 0.8F;
@@ -16,16 +16,6 @@ public class CrudeIncrementalIntIdentityHashBiMap<K> implements IdMap<K>, ca.spo
     private @Nullable K[] byId;
     private int nextId;
     private int size;
-
-    // Paper start - optimise palette reads
-    private ca.spottedleaf.moonrise.patches.fast_palette.FastPaletteData<K> reference;
-
-    @Override
-    public final K[] moonrise$getRawPalette(final ca.spottedleaf.moonrise.patches.fast_palette.FastPaletteData<K> src) {
-        this.reference = src;
-        return this.byId;
-    }
-    // Paper end - optimise palette reads
 
     private CrudeIncrementalIntIdentityHashBiMap(final int capacity) {
         this.keys = (K[])(new Object[capacity]);
@@ -97,12 +87,6 @@ public class CrudeIncrementalIntIdentityHashBiMap<K> implements IdMap<K>, ca.spo
         this.byId = resized.byId;
         this.nextId = resized.nextId;
         this.size = resized.size;
-        // Paper start - optimise palette reads
-        final ca.spottedleaf.moonrise.patches.fast_palette.FastPaletteData<K> ref = this.reference;
-        if (ref != null) {
-            ref.moonrise$setPalette(this.byId);
-        }
-        // Paper end - optimise palette reads
     }
 
     public void addMapping(final K key, final int id) {

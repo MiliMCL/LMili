@@ -7,8 +7,7 @@
 
 1. **JAR 根目录必须有 `lmili.json`**，且 `schedulerDelegation` 为 `LMILI_REQUIRED`，否则插件在 enable 阶段被强制禁用。
 2. **不要自建线程**（`new Thread` / `Executors` / `ScheduledExecutorService`）。统一走 `Mili.scheduler()` 或 `Threading`。
-3. **不要在 `load: STARTUP` 的插件里提交任务**。公共调度器要到 `RegionizedServer.init()`（POSTWORLD 启用前）才注册，
-   STARTUP 阶段提交的任务会走进尚未就绪的兼容桥并被顺延到全局 tick 队列，可能拖住启动流程。
+3. **任何加载阶段的插件都可以直接提交任务**。LMili 的统一调度器与公共调度 API 在 `loadPlugins` 之前就已引导完成（含 `load: STARTUP` 插件），`onEnable` 里不需要 `isSupported()` 试探或轮询等待；只有非标准启动路径才可能遇到未就绪场景。
 
 ## 1. 最小可运行插件
 
@@ -42,8 +41,9 @@ folia-supported: true         # Folia 的标记检查已被 LMili 移除，写�
 ```java
 public final class MyPlugin extends JavaPlugin {
     @Override public void onEnable() {
-        if (!Mili.isSupported()) { getLogger().warning("scheduler not ready"); return; }
-        // ...
+        // LMili 调度器先于所有插件启用就绪，可直接提交任务；
+        // 仅在非标准启动路径才需要 Mili.isSupported() 防御性判断。
+        Mili.scheduler().runAsync(() -> { /* ... */ });
     }
 }
 ```
@@ -186,22 +186,27 @@ t.close();   // PluginCancellable 实现 AutoCloseable
 实际顺序（有补丁保证）：
 
 ```
-RegionizedServer.init()  ← MinecraftServer.initPostWorld() 中提前调用
-  └─ TickRegions.start() → RegionTickBootstrap.init()
-        ├─ 复用 MiliSchedulerHolder 共享 scheduler
-        ├─ 装配 UnifiedRuntime / RuntimeMetrics / 长尾诊断
-        └─ Mili.registerScheduler(new PublicSchedulerAdapter(scheduler))
-enablePlugins(POSTWORLD)   ← 此后插件 onEnable 提交的任务才真正有归属
+DedicatedServer.initServer()
+  ├─ ConfigManager.loadConfigFiles()      （配置与 GlobalConfiguration 就绪，TickRegions.init 建 scheduler）
+  └─ RegionizedServer.init()              （LMili 补丁：提前到插件加载之前）
+        ├─ TickRegions.start()
+        │     └─ RegionTickBootstrap.init()
+        │           ├─ 复用 MiliSchedulerHolder 共享 scheduler（worker 已在运行）
+        │           ├─ 装配 UnifiedRuntime / RuntimeMetrics / 长尾诊断 / 协调器组件
+        │           └─ Mili.registerScheduler(new PublicSchedulerAdapter(scheduler))
+        └─ RegionizedServerInitEvent
+loadPlugins()
+enablePlugins(STARTUP)                    ← 此时 Mili.scheduler() 已可用
+...世界加载...
+MinecraftServer.initPostWorld()
+  └─ RegionizedServer.init()（幂等短路）→ enablePlugins(POSTWORLD)
 ```
 
 因此：
 
-- `load: STARTUP` 插件（在 POSTWORLD 之前启用）里调用 `Mili.scheduler()` 只会拿到 Noop，任务静默丢弃；
-  若改用 Bukkit 兼容桥，异步任务会丢进预就绪兜底池立即执行（不再排全局 tick 队列），
-  同步任务仍顺延到全局 tick 线程。
-- 推荐 `load: POSTWORLD`，并在 `onEnable` 里先 `Mili.isSupported()` 探测。
-- 兼容桥未就绪期可能出现 `BukkitSchedulerBridge ... pre-ready fallback pool / deferring sync task`
-  提示流，属正常降级，不影响功能。
+- `load: STARTUP` 与 `load: POSTWORLD` 插件在 `onEnable` 里都能直接调用 `Mili.scheduler()` 提交任务，不需要试探或等待；
+- 仍然存在兼容桥的「预就绪兜底池」逻辑（供非标准启动路径与极端时序使用），正常情况下不会再触发；
+- 若某次改动把公共 API 注册又挪回插件启用之后，`Mili.scheduler()` 会退回 Noop 并静默丢弃任务，这是要避免的回归点。
 
 ## 6. 常见坑（实测结论）
 

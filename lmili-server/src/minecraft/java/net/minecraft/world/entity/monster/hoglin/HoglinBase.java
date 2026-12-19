@@ -48,7 +48,7 @@ public interface HoglinBase {
             Vec3 horizontalPushVector = new Vec3(xd, 0.0, zd).normalize().scale(horizontalScale).yRot(horizontalPushAngle);
             double verticalScale = effectiveKnockbackPower * random.nextFloat() * 0.5;
             target.push(horizontalPushVector.x, verticalScale, horizontalPushVector.z, body); // Paper - Add EntityKnockbackByEntityEvent and EntityPushedByEntityAttackEvent
-            target.hurtMarked = true;
+            target.syncVelocity = true;
         }
     }
 }

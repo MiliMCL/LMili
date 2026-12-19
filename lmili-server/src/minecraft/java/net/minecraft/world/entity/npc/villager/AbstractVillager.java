@@ -285,9 +285,9 @@ public abstract class AbstractVillager extends AgeableMob implements Npc, Mercha
                 .create(tradeSet.randomSequence());
             int numberOfOffers = offerCount != -1 ? offerCount : tradeSet.calculateNumberOfTrades(lootContext); // Paper - More vanilla friendly methods to update trades
             if (tradeSet.allowDuplicates()) {
-                addOffersFromItemListings(lootContext, offers, tradeSet.getTrades(), numberOfOffers, this); // Paper
+                addOffersFromItemListings(lootContext, offers, tradeSet.trades(), numberOfOffers, this); // Paper - pass villager
             } else {
-                addOffersFromItemListingsWithoutDuplicates(lootContext, offers, tradeSet.getTrades(), numberOfOffers, this); // Paper
+                addOffersFromItemListingsWithoutDuplicates(lootContext, offers, tradeSet.trades(), numberOfOffers, this); // Paper - pass villager
             }
         }
     }

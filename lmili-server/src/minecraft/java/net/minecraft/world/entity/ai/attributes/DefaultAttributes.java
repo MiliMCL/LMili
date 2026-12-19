@@ -54,7 +54,7 @@ import net.minecraft.world.entity.decoration.ArmorStand;
 import net.minecraft.world.entity.monster.Blaze;
 import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.entity.monster.ElderGuardian;
-import net.minecraft.world.entity.monster.EnderMan;
+import net.minecraft.world.entity.monster.Enderman;
 import net.minecraft.world.entity.monster.Endermite;
 import net.minecraft.world.entity.monster.Ghast;
 import net.minecraft.world.entity.monster.Giant;
@@ -116,7 +116,7 @@ public class DefaultAttributes {
         .put(EntityTypes.DONKEY, AbstractChestedHorse.createBaseChestedHorseAttributes().build())
         .put(EntityTypes.DROWNED, Drowned.createAttributes().build())
         .put(EntityTypes.ELDER_GUARDIAN, ElderGuardian.createAttributes().build())
-        .put(EntityTypes.ENDERMAN, EnderMan.createAttributes().build())
+        .put(EntityTypes.ENDERMAN, Enderman.createAttributes().build())
         .put(EntityTypes.ENDERMITE, Endermite.createAttributes().build())
         .put(EntityTypes.ENDER_DRAGON, EnderDragon.createAttributes().build())
         .put(EntityTypes.EVOKER, Evoker.createAttributes().build())

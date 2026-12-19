@@ -40,7 +40,6 @@ public abstract class Monster extends PathfinderMob implements Enemy {
 
     @Override
     public void aiStep() {
-        this.updateSwingTime();
         this.updateNoActionTime();
         super.aiStep();
     }

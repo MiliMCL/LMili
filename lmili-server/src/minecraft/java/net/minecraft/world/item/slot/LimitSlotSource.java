@@ -2,6 +2,7 @@ package net.minecraft.world.item.slot;
 
 import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
+import net.minecraft.core.Holder;
 import net.minecraft.util.ExtraCodecs;
 
 public class LimitSlotSource extends TransformedSlotSource {
@@ -10,7 +11,7 @@ public class LimitSlotSource extends TransformedSlotSource {
     );
     private final int limit;
 
-    private LimitSlotSource(final SlotSource slotSource, final int limit) {
+    private LimitSlotSource(final Holder<SlotSource> slotSource, final int limit) {
         super(slotSource);
         this.limit = limit;
     }

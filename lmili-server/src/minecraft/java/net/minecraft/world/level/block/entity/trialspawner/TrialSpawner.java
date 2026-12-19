@@ -31,10 +31,10 @@ import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.SpawnPlacements;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.component.TypedEntityData;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.SpawnData;
-import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.LevelEvent;
 import net.minecraft.world.level.block.TrialSpawnerBlock;
 import net.minecraft.world.level.gameevent.GameEvent;
@@ -102,14 +102,14 @@ public final class TrialSpawner {
     }
 
     public void applyOminous(final ServerLevel level, final BlockPos spawnerPos) {
-        level.setBlock(spawnerPos, level.getBlockState(spawnerPos).setValue(TrialSpawnerBlock.OMINOUS, true), Block.UPDATE_ALL);
+        level.setBlockAndUpdate(spawnerPos, level.getBlockState(spawnerPos).setValue(TrialSpawnerBlock.OMINOUS, true));
         level.levelEvent(LevelEvent.PARTICLES_TRIAL_SPAWNER_BECOME_OMINOUS, spawnerPos, 1);
         this.isOminous = true;
         this.data.resetAfterBecomingOminous(this, level);
     }
 
     public void removeOminous(final ServerLevel level, final BlockPos spawnerPos) {
-        level.setBlock(spawnerPos, level.getBlockState(spawnerPos).setValue(TrialSpawnerBlock.OMINOUS, false), Block.UPDATE_ALL);
+        level.setBlockAndUpdate(spawnerPos, level.getBlockState(spawnerPos).setValue(TrialSpawnerBlock.OMINOUS, false));
         this.isOminous = false;
     }
 
@@ -361,6 +361,12 @@ public final class TrialSpawner {
         this.setState(level, TrialSpawnerState.INACTIVE);
     }
 
+    public void overrideEntityToSpawn(final TypedEntityData<EntityType<?>> entityData, final Level level) {
+        this.data.reset();
+        this.config = this.config.overrideEntityData(entityData);
+        this.setState(level, TrialSpawnerState.INACTIVE);
+    }
+
     @Deprecated(forRemoval = true)
     @VisibleForTesting
     public void setPlayerDetector(final PlayerDetector playerDetector) {
@@ -415,6 +421,15 @@ public final class TrialSpawner {
             return new TrialSpawner.FullConfig(
                 Holder.direct(this.normal.value().withSpawning(type)),
                 Holder.direct(this.ominous.value().withSpawning(type)),
+                this.targetCooldownLength,
+                this.requiredPlayerRange
+            );
+        }
+
+        public TrialSpawner.FullConfig overrideEntityData(final TypedEntityData<EntityType<?>> entityData) {
+            return new TrialSpawner.FullConfig(
+                Holder.direct(this.normal.value().withSpawning(entityData)),
+                Holder.direct(this.ominous.value().withSpawning(entityData)),
                 this.targetCooldownLength,
                 this.requiredPlayerRange
             );

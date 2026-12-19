@@ -6,11 +6,11 @@
 
 ## 协议锁定
 
-Exact Protocol Lock 贯穿三层：HELLO 的 `major` 必须精确等于 `PROTOCOL_MAJOR`（当前 2），次版本差异不拒绝但按同一布局解析；帧头版本字节必须等于主版本；未知线类型 id 直接拒绝。主版本不匹配不会降级解析，而是返回 `Welcome.reject(REJECT_VERSION)` 或 `ERROR(UNSUPPORTED_VERSION)`。能力集合保留原始位并检测未知位，只有已定义的八个位参与服务语义。握手阶段交换 `maxMessageBytes` 与随机 `clientNonce`/`sessionId`：重组上限取双方较小值，随机标识只用于日志关联与会话追踪，不构成凭据，不能据此授权任何操作。
+Exact Protocol Lock 贯穿三层：HELLO 的 `major` 必须精确等于 `PROTOCOL_MAJOR`（当前 2），次版本差异不拒绝但按同一布局解析；帧头版本字节必须等于主版本；未知线类型 id 直接拒绝。主版本不匹配不会降级解析，而是返回 `Welcome.reject(REJECT_VERSION)` 或 `ERROR(UNSUPPORTED_VERSION)`。能力集合保留原始位并检测未知位，只有已定义的九个位参与服务语义。握手阶段交换 `maxMessageBytes` 与随机 `clientNonce`/`sessionId`：重组上限取双方较小值，随机标识只用于日志关联与会话追踪，不构成凭据，不能据此授权任何操作。
 
 ## 默认拒绝
 
-会话建立后处于未握手状态，此时只接受 HELLO 与 PING，其它消息一律 `ERROR(NOT_HANDSHAKED)`。每个服务另需能力位：计算、区块智能、媒体分别要求 bit0/bit1/bit2；事件、通知、资源包、透传分别要求 bit4/bit5/bit6/bit7（bit3 为传输特性 fragmentation），缺失即 `FORBIDDEN`。模块级开关（`nexus.enabled`、`media_enabled`、`chunk_prediction_enabled`、`event_enabled`、`notify_enabled`、`resource_pack_enabled`、`passthrough_enabled`）任一关闭时对应服务整体拒绝——其中后四个开关此前只有声明、没有消费方，现已在各服务的入站处理与出站发送入口强制判定（入站回 `FORBIDDEN`，出站返回 `DISABLED`/失败），与本文描述一致。诊断命令 `/nexusdiag` 需要权限节点 `mili.admin.nexus`，且只读不修改运行时状态。
+会话建立后处于未握手状态，此时只接受 HELLO 与 PING，其它消息一律 `ERROR(NOT_HANDSHAKED)`。每个服务另需能力位：计算、区块智能、媒体分别要求 bit0/bit1/bit2；事件、通知、资源包、透传分别要求 bit4/bit5/bit6/bit7，渲染要求 bit8（bit3 为传输特性 fragmentation），缺失即 `FORBIDDEN`。模块级开关（`nexus.enabled`、`media_enabled`、`chunk_prediction_enabled`、`event_enabled`、`notify_enabled`、`resource_pack_enabled`、`passthrough_enabled`、`render_enabled`）任一关闭时对应服务整体拒绝——其中后四个开关此前只有声明、没有消费方，现已在各服务的入站处理与出站发送入口强制判定（入站回 `FORBIDDEN`，出站返回 `DISABLED`/失败），渲染协作同样如此；与本文描述一致。渲染链路只下发插件登记过的内容 id 与种类，不传输模型或纹理数据，故不引入新的大体量下行面；单帧仍受 `MAX_FRAME_PAYLOAD` 与重组上限约束。诊断命令 `/nexusdiag` 需要权限节点 `mili.admin.nexus`，且只读不修改运行时状态。
 
 ## 资源耗尽防护
 

@@ -147,6 +147,26 @@ public class LevelStorageSource {
         final HolderLookup.Provider registryAccess
         , final ResourceKey<Level> dimension // Paper - pass dimension
     ) {
+        // Paper start - Regenerate missing overworld world gen settings
+        return getLevelDataAndDimensions(worldAccess, levelDataTag, dataConfiguration, datapackDimensions, registryAccess, dimension, () -> {
+            // Preserve dimension settings if we got them from the datapack
+            WorldDimensions defaultDimensions = datapackDimensions.containsKey(LevelStem.OVERWORLD)
+                ? new WorldDimensions(datapackDimensions)
+                : net.minecraft.world.level.levelgen.presets.WorldPresets.createNormalWorldDimensions(registryAccess);
+            return new WorldGenSettings(WorldOptions.defaultWithRandomSeed(), defaultDimensions);
+        });
+    }
+
+    public static LevelDataAndDimensions getLevelDataAndDimensions(
+        final LevelStorageSource.LevelStorageAccess worldAccess,
+        final Dynamic<?> levelDataTag,
+        final WorldDataConfiguration dataConfiguration,
+        final Registry<LevelStem> datapackDimensions,
+        final HolderLookup.Provider registryAccess,
+        final ResourceKey<Level> dimension,
+        final java.util.function.Supplier<WorldGenSettings> worldGenSettingsFactory
+    ) {
+        // Paper end - Regenerate missing overworld world gen settings
         if (DataFixers.getFileFixer().requiresFileFixing(NbtUtils.getDataVersion(levelDataTag))) {
             throw new IllegalStateException("Cannot get level data without file fixing first");
         }
@@ -156,11 +176,17 @@ public class LevelStorageSource {
             .mapOrElse(
                 Function.identity(),
                 error -> {
-                    LOGGER.error(
-                        "Unable to read or access the world gen settings file! Falling back to the default settings with a random world seed. {}",
-                        error.message()
+                    // Paper start - Regenerate missing overworld world gen settings
+                    Path dataLocation = WorldGenSettings.TYPE.id().withSuffix(".dat").resolveAgainst(worldAccess.getDimensionPath(dimension).resolve(LevelResource.DATA.id()));
+                    if (!Files.notExists(dataLocation, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                        throw new IllegalStateException("Unable to read or access the world gen settings file " + dataLocation + ". " + error.message());
+                    }
+                    LOGGER.warn(
+                        "World gen settings file is missing! Regenerating settings from server.properties: {}",
+                        dataLocation
                     );
-                    return new WorldGenSettings(WorldOptions.defaultWithRandomSeed(), new WorldDimensions(datapackDimensions));
+                    return worldGenSettingsFactory.get();
+                    // Paper end - Regenerate missing overworld world gen settings
                 }
             );
         LevelSettings settings = LevelSettings.parse(dataTag, dataConfiguration);
@@ -249,7 +275,7 @@ public class LevelStorageSource {
                 } catch (OutOfMemoryError e) {
                     MemoryReserve.release();
                     String detailedMessage = "Ran out of memory trying to read summary of world folder \"" + level.directoryName() + "\"";
-                    LOGGER.error(LogUtils.FATAL_MARKER, detailedMessage);
+                    LOGGER.error(LogUtils.FATAL_MARKER, "{}", detailedMessage);
                     OutOfMemoryError detailedException = new OutOfMemoryError("Ran out of memory reading level data");
                     detailedException.initCause(e);
                     CrashReport crashReport = CrashReport.forThrowable(detailedException, detailedMessage);

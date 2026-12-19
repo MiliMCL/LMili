@@ -4,23 +4,21 @@ import com.mojang.logging.LogUtils;
 import com.mojang.serialization.Codec;
 import io.netty.buffer.ByteBuf;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
-import it.unimi.dsi.fastutil.objects.ObjectList;
-import it.unimi.dsi.fastutil.objects.ObjectListIterator;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.Set;
 import java.util.function.IntFunction;
 import java.util.function.Predicate;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.codec.ByteBufCodecs;
 import net.minecraft.network.codec.StreamCodec;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.util.BitStorage;
 import net.minecraft.util.ByIdMap;
 import net.minecraft.util.Mth;
 import net.minecraft.util.SimpleBitStorage;
 import net.minecraft.util.StringRepresentable;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.block.LeavesBlock;
-import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import org.slf4j.Logger;
@@ -28,10 +26,21 @@ import org.slf4j.Logger;
 public class Heightmap {
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final Predicate<BlockState> NOT_AIR = input -> !input.isAir();
-    private static final Predicate<BlockState> MATERIAL_MOTION_BLOCKING = BlockBehaviour.BlockStateBase::blocksMotion;
+    private static final Predicate<BlockState> MATERIAL_MOTION_BLOCKING = state -> state.is(BlockTags.BLOCKS_MOTION_IN_HEIGHTMAP);
     private final BitStorage data;
     private final Predicate<BlockState> isOpaque;
     private final ChunkAccess chunk;
+    // Paper start - optimise heightmap access
+    private static final ThreadLocal<int[]> TEMP_ARRAY = ThreadLocal.withInitial(() -> {
+        return new int[16*16];
+    });
+
+    // note: as it stands, max block height is currently 4096
+    //       this will fit inside char
+    //       additionally, for normal worlds (height = 384 or 256) the number of
+    //       bytes used in the storage is 296 compared to this (512)
+    private final char[] heightmapRaw = new char[16*16];
+    // Paper end - optimise heightmap access
 
     public Heightmap(final ChunkAccess chunk, final Heightmap.Types heightmapType) {
         this.isOpaque = heightmapType.isOpaque();
@@ -43,34 +52,37 @@ public class Heightmap {
     public static void primeHeightmaps(final ChunkAccess chunk, final Set<Heightmap.Types> types) {
         if (!types.isEmpty()) {
             int size = types.size();
-            ObjectList<Heightmap> heightmaps = new ObjectArrayList<>(size);
-            ObjectListIterator<Heightmap> iterator = heightmaps.iterator();
+            List<Heightmap> allHeightmaps = new ObjectArrayList<>(size);
+
+            for (Heightmap.Types type : types) {
+                allHeightmaps.add(chunk.getOrCreateHeightmapUnprimed(type));
+            }
+
+            List<Heightmap> remainingHeightmaps = new ObjectArrayList<>(size);
             int highestSectionPosition = chunk.getHighestSectionPosition() + 16;
             BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
 
             for (int x = 0; x < 16; x++) {
                 for (int z = 0; z < 16; z++) {
-                    for (Heightmap.Types type : types) {
-                        heightmaps.add(chunk.getOrCreateHeightmapUnprimed(type));
-                    }
+                    remainingHeightmaps.clear();
+                    remainingHeightmaps.addAll(allHeightmaps);
 
                     for (int y = highestSectionPosition - 1; y >= chunk.getMinY(); y--) {
                         pos.set(x, y, z);
                         BlockState state = chunk.getBlockState(pos);
                         if (!state.is(Blocks.AIR)) {
-                            while (iterator.hasNext()) {
-                                Heightmap heightmap = iterator.next();
+                            for (int i = 0; i < remainingHeightmaps.size(); i++) {
+                                Heightmap heightmap = remainingHeightmaps.get(i);
                                 if (heightmap.isOpaque.test(state)) {
                                     heightmap.setHeight(x, z, y + 1);
-                                    iterator.remove();
+                                    remainingHeightmaps.remove(i);
+                                    i--;
                                 }
                             }
 
-                            if (heightmaps.isEmpty()) {
+                            if (remainingHeightmaps.isEmpty()) {
                                 break;
                             }
-
-                            iterator.back(size);
                         }
                     }
                 }
@@ -116,17 +128,29 @@ public class Heightmap {
     }
 
     private int getFirstAvailable(final int index) {
-        return this.data.get(index) + this.chunk.getMinY();
+        return (int)this.heightmapRaw[index] + this.chunk.getMinY(); // Paper - optimise heightmap access
     }
 
     private void setHeight(final int x, final int z, final int height) {
-        this.data.set(getIndex(x, z), height - this.chunk.getMinY());
+        // Paper start - optimise heightmap access
+        final int index = getIndex(x, z);
+        final int value = height - this.chunk.getMinY();
+        this.data.set(index, value);
+        this.heightmapRaw[index] = (char)value;
+        // Paper end - optimise heightmap access
     }
 
     public void setRawData(final ChunkAccess chunk, final Heightmap.Types type, final long[] data) {
         long[] rawData = this.data.getRaw();
         if (rawData.length == data.length) {
             System.arraycopy(data, 0, rawData, 0, data.length);
+            // Paper start - optimise heightmap access
+            final int[] tmp = TEMP_ARRAY.get();
+            this.data.unpack(tmp);
+            for (int i = 0, len = tmp.length; i < len; ++i) {
+                this.heightmapRaw[i] = (char)tmp[i];
+            }
+            // Paper end - optimise heightmap access
         } else {
             if (!fun.bm.mili.config.modules.misc.DisableWarningConfig.disableHeightmapWarning)
                 LOGGER.warn("Ignoring heightmap data for chunk {}, size does not match; expected: {}, got: {}", chunk.getPos(), rawData.length, data.length);
@@ -139,7 +163,7 @@ public class Heightmap {
     }
 
     private static int getIndex(final int x, final int z) {
-        return x + z * 16;
+        return x | (z << 4); // Paper - optimise heightmap access
     }
 
     public enum Types implements StringRepresentable {
@@ -147,12 +171,14 @@ public class Heightmap {
         WORLD_SURFACE(1, "WORLD_SURFACE", Heightmap.Usage.CLIENT, Heightmap.NOT_AIR),
         OCEAN_FLOOR_WG(2, "OCEAN_FLOOR_WG", Heightmap.Usage.WORLDGEN, Heightmap.MATERIAL_MOTION_BLOCKING),
         OCEAN_FLOOR(3, "OCEAN_FLOOR", Heightmap.Usage.LIVE_WORLD, Heightmap.MATERIAL_MOTION_BLOCKING),
-        MOTION_BLOCKING(4, "MOTION_BLOCKING", Heightmap.Usage.CLIENT, input -> input.blocksMotion() || !input.getFluidState().isEmpty()),
+        MOTION_BLOCKING(
+            4, "MOTION_BLOCKING", Heightmap.Usage.CLIENT, input -> input.is(BlockTags.BLOCKS_MOTION_IN_HEIGHTMAP) || !input.getFluidState().isEmpty()
+        ),
         MOTION_BLOCKING_NO_LEAVES(
             5,
             "MOTION_BLOCKING_NO_LEAVES",
             Heightmap.Usage.CLIENT,
-            input -> (input.blocksMotion() || !input.getFluidState().isEmpty()) && !(input.getBlock() instanceof LeavesBlock)
+            input -> input.is(BlockTags.BLOCKS_MOTION_IN_HEIGHTMAP_NO_LEAVES) || !input.getFluidState().isEmpty()
         );
 
         public static final Codec<Heightmap.Types> CODEC = StringRepresentable.fromEnum(Heightmap.Types::values);

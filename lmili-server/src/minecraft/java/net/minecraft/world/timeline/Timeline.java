@@ -17,7 +17,7 @@ import java.util.function.Consumer;
 import net.minecraft.core.Holder;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.Registries;
-import net.minecraft.resources.RegistryFixedCodec;
+import net.minecraft.core.registries.codec.RegistryCodecs;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.util.ExtraCodecs;
 import net.minecraft.util.KeyframeTrack;
@@ -30,7 +30,7 @@ import net.minecraft.world.clock.ClockTimeMarker;
 import net.minecraft.world.clock.WorldClock;
 
 public class Timeline {
-    public static final Codec<Holder<Timeline>> CODEC = RegistryFixedCodec.create(Registries.TIMELINE);
+    public static final Codec<Holder<Timeline>> CODEC = RegistryCodecs.holder(Registries.TIMELINE);
     private static final Codec<Map<EnvironmentAttribute<?>, AttributeTrack<?, ?>>> TRACKS_CODEC = Codec.dispatchedMap(
         EnvironmentAttributes.CODEC, Util.memoize(AttributeTrack::createCodec)
     );
@@ -49,7 +49,7 @@ public class Timeline {
     public static final Codec<Timeline> NETWORK_CODEC = DIRECT_CODEC.xmap(Timeline::filterSyncableTracks, Timeline::filterSyncableTracks);
     private final Holder<WorldClock> clock;
     private final Optional<Integer> periodTicks;
-    private final Map<EnvironmentAttribute<?>, AttributeTrack<?, ?>> tracks;
+    public final Map<EnvironmentAttribute<?>, AttributeTrack<?, ?>> tracks;
     private final Map<ResourceKey<ClockTimeMarker>, Timeline.TimeMarkerInfo> timeMarkers;
 
     private static Timeline filterSyncableTracks(final Timeline timeline) {
@@ -124,7 +124,7 @@ public class Timeline {
     }
 
     public long getTotalTicks(final ClockManager clockManager) {
-        return clockManager.getTotalTicks(this.clock);
+        return clockManager.getInstance(this.clock).totalTicks();
     }
 
     public Holder<WorldClock> clock() {
@@ -141,6 +141,23 @@ public class Timeline {
             output.accept(entry.getKey(), new ClockTimeMarker(this.clock, info.ticks, this.periodTicks, info.showInCommands));
         }
     }
+
+    // Paper start - clock API - value equality for registry builder round-trips
+    @Override
+    public boolean equals(final Object o) {
+        if (this == o) return true;
+        if (!(o instanceof final Timeline other)) return false;
+        return this.clock.equals(other.clock)
+            && this.periodTicks.equals(other.periodTicks)
+            && this.tracks.equals(other.tracks)
+            && this.timeMarkers.equals(other.timeMarkers);
+    }
+
+    @Override
+    public int hashCode() {
+        return java.util.Objects.hash(this.clock, this.periodTicks, this.tracks, this.timeMarkers);
+    }
+    // Paper end - clock API - value equality for registry builder round-trips
 
     public Set<EnvironmentAttribute<?>> attributes() {
         return this.tracks.keySet();
@@ -181,6 +198,13 @@ public class Timeline {
             this.tracks.put(attribute, new AttributeTrack<>(modifier, argumentTrack.build()));
             return this;
         }
+
+        // Paper start - clock API
+        public Timeline.Builder addTracks(final Map<EnvironmentAttribute<?>, AttributeTrack<?, ?>> tracks) {
+            this.tracks.putAll(tracks);
+            return this;
+        }
+        // Paper end - clock API
 
         public <Value> Timeline.Builder addTrack(final EnvironmentAttribute<Value> attribute, final Consumer<KeyframeTrack.Builder<Value>> builder) {
             return this.addModifierTrack(attribute, AttributeModifier.override(), builder);

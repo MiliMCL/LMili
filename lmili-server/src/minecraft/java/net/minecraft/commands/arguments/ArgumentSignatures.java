@@ -1,25 +1,21 @@
 package net.minecraft.commands.arguments;
 
-import java.util.ArrayList;
+import io.netty.buffer.ByteBuf;
 import java.util.List;
 import java.util.Objects;
-import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.chat.MessageSignature;
 import net.minecraft.network.chat.SignableCommand;
+import net.minecraft.network.codec.ByteBufCodecs;
+import net.minecraft.network.codec.StreamCodec;
 import org.jspecify.annotations.Nullable;
 
 public record ArgumentSignatures(List<ArgumentSignatures.Entry> entries) {
     public static final ArgumentSignatures EMPTY = new ArgumentSignatures(List.of());
     private static final int MAX_ARGUMENT_COUNT = 8;
     private static final int MAX_ARGUMENT_NAME_LENGTH = 16;
-
-    public ArgumentSignatures(final FriendlyByteBuf input) {
-        this(input.readCollection(FriendlyByteBuf.<List<ArgumentSignatures.Entry>>limitValue(ArrayList::new, 8), ArgumentSignatures.Entry::new));
-    }
-
-    public void write(final FriendlyByteBuf output) {
-        output.writeCollection(this.entries, (out, entry) -> entry.write(out));
-    }
+    public static final StreamCodec<ByteBuf, ArgumentSignatures> STREAM_CODEC = StreamCodec.composite(
+        ArgumentSignatures.Entry.STREAM_CODEC.apply(ByteBufCodecs.list(8)), ArgumentSignatures::entries, ArgumentSignatures::new
+    );
 
     public static ArgumentSignatures signCommand(final SignableCommand<?> command, final ArgumentSignatures.Signer signer) {
         List<ArgumentSignatures.Entry> entries = command.arguments().stream().map(argument -> {
@@ -30,14 +26,13 @@ public record ArgumentSignatures(List<ArgumentSignatures.Entry> entries) {
     }
 
     public record Entry(String name, MessageSignature signature) {
-        public Entry(final FriendlyByteBuf input) {
-            this(input.readUtf(16), MessageSignature.read(input));
-        }
-
-        public void write(final FriendlyByteBuf output) {
-            output.writeUtf(this.name, 16);
-            MessageSignature.write(output, this.signature);
-        }
+        public static final StreamCodec<ByteBuf, ArgumentSignatures.Entry> STREAM_CODEC = StreamCodec.composite(
+            ByteBufCodecs.stringUtf8(16),
+            ArgumentSignatures.Entry::name,
+            MessageSignature.STREAM_CODEC,
+            ArgumentSignatures.Entry::signature,
+            ArgumentSignatures.Entry::new
+        );
     }
 
     @FunctionalInterface

@@ -3,7 +3,7 @@
 > 本文档是 LMili 对用户的**行为契约**：`chunk-parallel-mode` 的两种取值分别在哪些场景下
 > 与 Folia 原版语义一致、哪些场景存在可观察差异。所有条目都给出机制层面的原因，而不是承诺。
 >
-> 适用版本：26.2-R0.1 及以上；配置项：`lmili_config.toml → experiment.region_tick_pool.chunk-parallel-mode`
+> 适用版本：26.3-R0.1 及以上；配置项：`lmili_config.toml → experiment.region_tick_pool.chunk-parallel-mode`
 
 ---
 

@@ -29,7 +29,7 @@ git config --global core.longpaths true
 
 | Dependency | Version | Notes |
 |------------|---------|-------|
-| JDK | 25+ | Mili 26.2 branch requires Java 25, not JDK 21 |
+| JDK | 25+ | Mili 26.3 branch requires Java 25, not JDK 21 |
 | Git | 2.x | Enable long path support on Windows |
 
 ## Patch Model Overview

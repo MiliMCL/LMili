@@ -446,7 +446,7 @@ public class Rabbit extends Animal {
     }
 
     @Override
-    public void handleEntityEvent(final byte id) {
+    public void handleEntityEvent(final @EntityEvent.Value byte id) {
         if (id == EntityEvent.JUMP) {
             this.spawnSprintParticle();
             this.jumpDuration = 15;
@@ -643,7 +643,7 @@ public class Rabbit extends Animal {
                         if (!org.bukkit.craftbukkit.event.CraftEventFactory.callEntityChangeBlockEvent(this.rabbit, cropsPos, blockState.setValue(CarrotBlock.AGE, carrotAge - 1))) return; // CraftBukkit // Paper - fix wrong block state
                         level.setBlock(cropsPos, blockState.setValue(CarrotBlock.AGE, carrotAge - 1), Block.UPDATE_CLIENTS);
                         level.gameEvent(GameEvent.BLOCK_CHANGE, cropsPos, GameEvent.Context.of(this.rabbit));
-                        level.levelEvent(LevelEvent.PARTICLES_DESTROY_BLOCK, cropsPos, Block.getId(blockState));
+                        level.levelEvent(LevelEvent.PARTICLES_AND_SOUND_DESTROY_BLOCK, cropsPos, Block.getId(blockState));
                     }
 
                     this.rabbit.moreCarrotTicks = 40;

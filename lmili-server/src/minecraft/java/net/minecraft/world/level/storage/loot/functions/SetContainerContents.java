@@ -4,7 +4,9 @@ import com.google.common.collect.ImmutableList;
 import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import java.util.List;
+import java.util.Optional;
 import java.util.stream.Stream;
+import net.minecraft.core.Holder;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.storage.loot.ContainerComponentManipulator;
 import net.minecraft.world.level.storage.loot.ContainerComponentManipulators;
@@ -31,9 +33,9 @@ public class SetContainerContents extends LootItemConditionalFunction {
     private final List<LootPoolEntryContainer> entries;
 
     private SetContainerContents(
-        final List<LootItemCondition> predicates, final ContainerComponentManipulator<?> component, final List<LootPoolEntryContainer> entries
+        final Optional<Holder<LootItemCondition>> condition, final ContainerComponentManipulator<?> component, final List<LootPoolEntryContainer> entries
     ) {
-        super(predicates);
+        super(condition);
         this.component = component;
         this.entries = List.copyOf(entries);
     }
@@ -85,7 +87,7 @@ public class SetContainerContents extends LootItemConditionalFunction {
 
         @Override
         public LootItemFunction build() {
-            return new SetContainerContents(this.getConditions(), this.component, this.entries.build());
+            return new SetContainerContents(this.getCondition(), this.component, this.entries.build());
         }
     }
 }

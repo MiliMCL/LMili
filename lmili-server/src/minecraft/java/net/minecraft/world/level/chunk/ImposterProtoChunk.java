@@ -8,12 +8,10 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
-import net.minecraft.util.Util;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeResolver;
-import net.minecraft.world.level.biome.Climate;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
@@ -80,6 +78,18 @@ public class ImposterProtoChunk extends ProtoChunk implements ca.spottedleaf.moo
         ((ca.spottedleaf.moonrise.patches.starlight.chunk.StarlightChunk)this.wrapped).starlight$setBlockEmptinessMap(emptinessMap);
     }
     // Paper end - rewrite chunk system
+
+    // Paper start - get block chunk optimisation
+    @Override
+    public BlockState moonrise$getBlock(final int x, final int y, final int z) {
+        return this.wrapped.moonrise$getBlock(x, y, z);
+    }
+
+    @Override
+    public FluidState moonrise$getFluid(final int x, final int y, final int z) {
+        return this.wrapped.moonrise$getFluid(x, y, z);
+    }
+    // Paper end - get block chunk optimisation
 
     @Override
     public @Nullable BlockEntity getBlockEntity(final BlockPos pos) {
@@ -284,24 +294,6 @@ public class ImposterProtoChunk extends ProtoChunk implements ca.spottedleaf.moo
         return this.wrapped.getBlendingData();
     }
 
-    @Override
-    public CarvingMask getCarvingMask() {
-        if (this.allowWrites) {
-            return super.getCarvingMask();
-        } else {
-            throw (UnsupportedOperationException)Util.pauseInIde(new UnsupportedOperationException("Meaningless in this context"));
-        }
-    }
-
-    @Override
-    public CarvingMask getOrCreateCarvingMask() {
-        if (this.allowWrites) {
-            return super.getOrCreateCarvingMask();
-        } else {
-            throw (UnsupportedOperationException)Util.pauseInIde(new UnsupportedOperationException("Meaningless in this context"));
-        }
-    }
-
     public LevelChunk getWrapped() {
         return this.wrapped;
     }
@@ -317,9 +309,9 @@ public class ImposterProtoChunk extends ProtoChunk implements ca.spottedleaf.moo
     }
 
     @Override
-    public void fillBiomesFromNoise(final BiomeResolver biomeResolver, final Climate.Sampler sampler) {
+    public void fillBiomesFromNoise(final BiomeResolver biomeResolver) {
         if (this.allowWrites) {
-            this.wrapped.fillBiomesFromNoise(biomeResolver, sampler);
+            this.wrapped.fillBiomesFromNoise(biomeResolver);
         }
     }
 

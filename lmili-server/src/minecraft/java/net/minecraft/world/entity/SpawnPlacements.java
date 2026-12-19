@@ -84,7 +84,7 @@ public class SpawnPlacements {
         }
 
         SpawnPlacements.Data data = DATA_BY_TYPE.get(type);
-        return data == null || ((SpawnPredicate<T>) data.predicate).test(type, level, spawnReason, pos, random);
+        return data == null || ((SpawnPlacements.SpawnPredicate<T>)data.predicate).test(type, level, spawnReason, pos, random);
     }
 
     static {

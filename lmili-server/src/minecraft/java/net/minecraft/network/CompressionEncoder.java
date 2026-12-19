@@ -7,6 +7,9 @@ import java.util.zip.Deflater;
 
 public class CompressionEncoder extends MessageToByteEncoder<ByteBuf> {
     private final byte @org.jspecify.annotations.Nullable [] encodeBuf; // Paper - Use Velocity cipher
+    // Mili start - perf: JDK 回退路径的输入缓冲复用（Netty 事件循环单线程访问该编码器，无并发问题）。
+    // 原来每包都 new byte[uncompressedLength]，区块包/实体包密集时分配压力明显；现在按最大需要扩容后复用。
+    private byte @org.jspecify.annotations.Nullable [] inputBuf; // Mili end
     private final @org.jspecify.annotations.Nullable Deflater deflater; // Paper - Use Velocity cipher
     private final com.velocitypowered.natives.compression.@org.jspecify.annotations.Nullable VelocityCompressor compressor; // Paper - Use Velocity cipher
     private int threshold;
@@ -19,6 +22,7 @@ public class CompressionEncoder extends MessageToByteEncoder<ByteBuf> {
         this.threshold = threshold;
         if (compressor == null) {
             this.encodeBuf = new byte[8192];
+            this.inputBuf = new byte[8192];
             this.deflater = new Deflater();
         } else {
             this.encodeBuf = null;
@@ -40,9 +44,17 @@ public class CompressionEncoder extends MessageToByteEncoder<ByteBuf> {
             out.writeBytes(uncompressed);
         } else {
             if (this.deflater != null) { // Paper - Use Velocity cipher
-            byte[] input = new byte[uncompressedLength];
-            uncompressed.readBytes(input);
-            VarInt.write(out, input.length);
+            // Mili start - perf: 复用输入缓冲，避免每个压缩包一次数组分配
+            byte[] input = this.inputBuf;
+            if (input == null || input.length < uncompressedLength) {
+                input = new byte[uncompressedLength];
+                this.inputBuf = input;
+            }
+            // Mili end
+            uncompressed.readBytes(input, 0, uncompressedLength);
+            // Mili start - perf: 输入缓冲复用时容量可能大于本次数据，这里必须写未压缩长度
+            VarInt.write(out, uncompressedLength);
+            // Mili end
             this.deflater.setInput(input, 0, uncompressedLength);
             this.deflater.finish();
 

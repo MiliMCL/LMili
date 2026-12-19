@@ -244,12 +244,16 @@ public abstract class PathNavigation {
     }
 
     public boolean moveTo(final Entity target, final double speedModifier) {
+        return this.moveTo(target, 1, speedModifier);
+    }
+
+    public boolean moveTo(final Entity target, final int reachRange, final double speedModifier) {
         // Paper start - Perf: Optimise pathfinding
         if (this.pathfindFailures > 10 && this.path == null && this.tick < this.lastFailure + 40) { // Folia - region threading
             return false;
         }
         // Paper end - Perf: Optimise pathfinding
-        Path newPath = this.createPath(target, 1);
+        Path newPath = this.createPath(target, reachRange);
         // Paper start - Perf: Optimise pathfinding
         if (newPath != null && this.moveTo(newPath, speedModifier)) {
             this.lastFailure = 0;

@@ -50,7 +50,7 @@ import net.minecraft.world.entity.ai.goal.LookAtPlayerGoal;
 import net.minecraft.world.entity.ai.goal.MeleeAttackGoal;
 import net.minecraft.world.entity.ai.goal.RandomLookAroundGoal;
 import net.minecraft.world.entity.ai.goal.RandomSwimmingGoal;
-import net.minecraft.world.entity.ai.goal.TryFindWaterGoal;
+import net.minecraft.world.entity.ai.goal.TryFindLiquidGoal;
 import net.minecraft.world.entity.ai.goal.target.HurtByTargetGoal;
 import net.minecraft.world.entity.ai.navigation.PathNavigation;
 import net.minecraft.world.entity.ai.navigation.WaterBoundPathNavigation;
@@ -165,7 +165,7 @@ public class Dolphin extends AgeableWaterCreature {
     @Override
     protected void registerGoals() {
         this.goalSelector.addGoal(0, new BreathAirGoal(this));
-        this.goalSelector.addGoal(0, new TryFindWaterGoal(this));
+        this.goalSelector.addGoal(0, new TryFindLiquidGoal(this, FluidTags.DOLPHIN_TRIES_TO_FIND));
         this.goalSelector.addGoal(1, new Dolphin.DolphinSwimToTreasureGoal(this));
         this.goalSelector.addGoal(2, new Dolphin.DolphinSwimWithPlayerGoal(this, 4.0));
         this.goalSelector.addGoal(4, new RandomSwimmingGoal(this, 1.0, 10));
@@ -173,6 +173,7 @@ public class Dolphin extends AgeableWaterCreature {
         this.goalSelector.addGoal(5, new LookAtPlayerGoal(this, Player.class, 6.0F));
         this.goalSelector.addGoal(5, new DolphinJumpGoal(this, 10));
         this.goalSelector.addGoal(6, new MeleeAttackGoal(this, 1.2F, true));
+        this.goalSelector.addGoal(7, new Dolphin.MoveToItemGoal());
         this.goalSelector.addGoal(8, new Dolphin.PlayWithItemsGoal());
         this.goalSelector.addGoal(8, new FollowPlayerRiddenEntityGoal(this, AbstractBoat.class));
         this.goalSelector.addGoal(8, new FollowPlayerRiddenEntityGoal(this, AbstractNautilus.class));
@@ -299,7 +300,7 @@ public class Dolphin extends AgeableWaterCreature {
     }
 
     @Override
-    public void handleEntityEvent(final byte id) {
+    public void handleEntityEvent(final @EntityEvent.Value byte id) {
         if (id == EntityEvent.DOLPHIN_LOOKING_FOR_TREASURE) {
             this.addParticlesAroundSelf(ParticleTypes.HAPPY_VILLAGER);
         } else {
@@ -524,60 +525,8 @@ public class Dolphin extends AgeableWaterCreature {
         }
     }
 
-    private class PlayWithItemsGoal extends Goal {
-        private int cooldown;
-
-        public PlayWithItemsGoal() {
-            this.setFlags(EnumSet.of(Goal.Flag.MOVE));
-        }
-
-        @Override
-        public boolean canUse() {
-            if (this.cooldown > Dolphin.this.tickCount) {
-                return false;
-            }
-
-            List<ItemEntity> items = Dolphin.this.level()
-                .getEntitiesOfClass(ItemEntity.class, Dolphin.this.getBoundingBox().inflate(8.0, 8.0, 8.0), Dolphin.ALLOWED_ITEMS);
-            return !items.isEmpty() || !Dolphin.this.getItemBySlot(EquipmentSlot.MAINHAND).isEmpty();
-        }
-
-        @Override
-        public void start() {
-            List<ItemEntity> items = Dolphin.this.level()
-                .getEntitiesOfClass(ItemEntity.class, Dolphin.this.getBoundingBox().inflate(8.0, 8.0, 8.0), Dolphin.ALLOWED_ITEMS);
-            if (!items.isEmpty()) {
-                Dolphin.this.getNavigation().moveTo(items.get(0), 1.2F);
-                Dolphin.this.playSound(SoundEvents.DOLPHIN_PLAY, 1.0F, 1.0F);
-            }
-
-            this.cooldown = 0;
-        }
-
-        @Override
-        public void stop() {
-            ItemStack itemStack = Dolphin.this.getItemBySlot(EquipmentSlot.MAINHAND);
-            if (!itemStack.isEmpty()) {
-                this.drop(itemStack);
-                Dolphin.this.setItemSlot(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
-                this.cooldown = Dolphin.this.tickCount + Dolphin.this.random.nextInt(100);
-            }
-        }
-
-        @Override
-        public void tick() {
-            List<ItemEntity> items = Dolphin.this.level()
-                .getEntitiesOfClass(ItemEntity.class, Dolphin.this.getBoundingBox().inflate(8.0, 8.0, 8.0), Dolphin.ALLOWED_ITEMS);
-            ItemStack itemStack = Dolphin.this.getItemBySlot(EquipmentSlot.MAINHAND);
-            if (!itemStack.isEmpty()) {
-                this.drop(itemStack);
-                Dolphin.this.setItemSlot(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
-            } else if (!items.isEmpty()) {
-                Dolphin.this.getNavigation().moveTo(items.get(0), 1.2F);
-            }
-        }
-
-        private void drop(final ItemStack itemStack) {
+    private abstract class ItemGoal extends Goal {
+        protected void drop(final ItemStack itemStack) {
             if (!itemStack.isEmpty()) {
                 double yHandPos = Dolphin.this.getEyeY() - 0.3F;
                 ItemEntity thrownItem = new ItemEntity(Dolphin.this.level(), Dolphin.this.getX(), yHandPos, Dolphin.this.getZ(), itemStack);
@@ -593,6 +542,81 @@ public class Dolphin extends AgeableWaterCreature {
                 );
                 Dolphin.this.spawnAtLocation(getServerLevel(Dolphin.this), thrownItem); // Paper - Call EntityDropItemEvent
             }
+        }
+
+        protected boolean dropItem() {
+            ItemStack itemStack = Dolphin.this.getItemBySlot(EquipmentSlot.MAINHAND);
+            if (itemStack.isEmpty()) {
+                return false;
+            }
+
+            this.drop(itemStack);
+            Dolphin.this.setItemSlot(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
+            return true;
+        }
+    }
+
+    private class MoveToItemGoal extends Dolphin.ItemGoal {
+        private int cooldown;
+
+        public MoveToItemGoal() {
+            this.setFlags(EnumSet.of(Goal.Flag.MOVE));
+        }
+
+        @Override
+        public boolean canUse() {
+            if (this.cooldown > Dolphin.this.tickCount) {
+                return false;
+            }
+
+            List<ItemEntity> items = Dolphin.this.level()
+                .getEntitiesOfClass(ItemEntity.class, Dolphin.this.getBoundingBox().inflate(8.0, 8.0, 8.0), Dolphin.ALLOWED_ITEMS);
+            return !items.isEmpty();
+        }
+
+        @Override
+        public void stop() {
+            if (this.dropItem()) {
+                this.cooldown = Dolphin.this.tickCount + Dolphin.this.random.nextInt(100);
+            }
+        }
+
+        @Override
+        public void start() {
+            List<ItemEntity> items = Dolphin.this.level()
+                .getEntitiesOfClass(ItemEntity.class, Dolphin.this.getBoundingBox().inflate(8.0, 8.0, 8.0), Dolphin.ALLOWED_ITEMS);
+            if (!items.isEmpty()) {
+                Dolphin.this.getNavigation().moveTo(items.get(0), 1.2F);
+                Dolphin.this.playSound(SoundEvents.DOLPHIN_PLAY, 1.0F, 1.0F);
+            }
+
+            this.cooldown = 0;
+        }
+
+        @Override
+        public void tick() {
+            List<ItemEntity> items = Dolphin.this.level()
+                .getEntitiesOfClass(ItemEntity.class, Dolphin.this.getBoundingBox().inflate(8.0, 8.0, 8.0), Dolphin.ALLOWED_ITEMS);
+            if (!items.isEmpty()) {
+                Dolphin.this.getNavigation().moveTo(items.get(0), 1.2F);
+            }
+        }
+    }
+
+    private class PlayWithItemsGoal extends Dolphin.ItemGoal {
+        @Override
+        public boolean canUse() {
+            return !Dolphin.this.getItemBySlot(EquipmentSlot.MAINHAND).isEmpty();
+        }
+
+        @Override
+        public void stop() {
+            this.dropItem();
+        }
+
+        @Override
+        public void tick() {
+            this.dropItem();
         }
     }
 }

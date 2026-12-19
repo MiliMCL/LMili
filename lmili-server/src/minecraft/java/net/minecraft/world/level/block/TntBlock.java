@@ -1,6 +1,5 @@
 package net.minecraft.world.level.block;
 
-import com.mojang.serialization.MapCodec;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
@@ -14,14 +13,17 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.item.PrimedTnt;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.Projectile;
+import net.minecraft.world.entity.projectile.arrow.AbstractArrow;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Explosion;
+import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.StateDefinition;
+import net.minecraft.world.level.block.state.pattern.BlockInWorld;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.BooleanProperty;
 import net.minecraft.world.level.gameevent.GameEvent;
@@ -31,13 +33,7 @@ import net.minecraft.world.phys.BlockHitResult;
 import org.jspecify.annotations.Nullable;
 
 public class TntBlock extends Block {
-    public static final MapCodec<TntBlock> CODEC = simpleCodec(TntBlock::new);
     public static final BooleanProperty UNSTABLE = BlockStateProperties.UNSTABLE;
-
-    @Override
-    public MapCodec<TntBlock> codec() {
-        return CODEC;
-    }
 
     public TntBlock(final BlockBehaviour.Properties properties) {
         super(properties);
@@ -81,23 +77,38 @@ public class TntBlock extends Block {
     }
 
     public static boolean prime(final Level level, final BlockPos pos) {
-    // Paper start
-        return prime(level, pos, null, () -> true);
-    }
-    public static boolean prime(final Level level, final BlockPos pos, final java.util.function.BooleanSupplier event) {
-        return prime(level, pos, null, event);
-    // Paper end
+        return prime(level, pos, null, ItemStack.EMPTY);
     }
 
-    private static boolean prime(final Level level, final BlockPos pos, final @Nullable LivingEntity source, final java.util.function.BooleanSupplier event) { // Paper
-        if (level instanceof ServerLevel serverLevel && serverLevel.getGameRules().get(GameRules.TNT_EXPLODES) && event.getAsBoolean()) { // Paper
+    public static boolean prime(final Level level, final BlockPos pos, final @Nullable LivingEntity source, final ItemStack itemStack) {
+        // Paper start
+        return prime(level, pos, source, itemStack, () -> true);
+    }
+
+    public static boolean prime(final Level level, final BlockPos pos, final java.util.function.BooleanSupplier event) {
+        return prime(level, pos, null, ItemStack.EMPTY, event);
+    }
+
+    public static boolean prime(final Level level, final BlockPos pos, final ItemStack itemStack, final java.util.function.BooleanSupplier event) {
+        return prime(level, pos, null, itemStack, event);
+    }
+
+    public static boolean prime(final Level level, final BlockPos pos, final @Nullable LivingEntity source, final ItemStack itemStack, final java.util.function.BooleanSupplier event) {
+        // Paper end
+        if (!(level instanceof ServerLevel serverLevel && serverLevel.getGameRules().get(GameRules.TNT_EXPLODES))) {
+            return false;
+        } else if (source instanceof Player player
+            && player.gameMode() == GameType.ADVENTURE
+            && !itemStack.canBreakBlockInAdventureMode(new BlockInWorld(level, pos, false))) {
+            return false;
+        } else if (!event.getAsBoolean()) { // Paper - event supplier
+            return false; // Paper - event supplier
+        } else {
             PrimedTnt tnt = new PrimedTnt(level, pos.getX() + 0.5, pos.getY(), pos.getZ() + 0.5, source);
             level.addFreshEntity(tnt);
             level.playSound(null, tnt.getX(), tnt.getY(), tnt.getZ(), SoundEvents.TNT_PRIMED, SoundSource.BLOCKS, 1.0F, 1.0F);
             level.gameEvent(source, GameEvent.PRIME_FUSE, pos);
             return true;
-        } else {
-            return false;
         }
     }
 
@@ -114,7 +125,7 @@ public class TntBlock extends Block {
         if (!itemStack.is(Items.FLINT_AND_STEEL) && !itemStack.is(Items.FIRE_CHARGE)) {
             return super.useItemOn(itemStack, state, level, pos, player, hand, hitResult);
         }
-        if (prime(level, pos, player, () -> org.bukkit.craftbukkit.event.CraftEventFactory.callTNTPrimeEvent(level, pos, org.bukkit.event.block.TNTPrimeEvent.PrimeCause.PLAYER, player, null))) { // Paper
+        if (prime(level, pos, player, itemStack, () -> org.bukkit.craftbukkit.event.CraftEventFactory.callTNTPrimeEvent(level, pos, org.bukkit.event.block.TNTPrimeEvent.PrimeCause.PLAYER, player, null))) { // Paper
             level.setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL_IMMEDIATE);
             Item item = itemStack.getItem();
             if (itemStack.is(Items.FLINT_AND_STEEL)) {
@@ -139,7 +150,13 @@ public class TntBlock extends Block {
             Entity owner = projectile.getOwner();
             if (projectile.isOnFire()
                 && projectile.mayInteract(serverLevel, pos)
-                && prime(level, pos, owner instanceof LivingEntity livingEntity ? livingEntity : null, () -> org.bukkit.craftbukkit.event.CraftEventFactory.callEntityChangeBlockEvent(projectile, pos, state.getFluidState().createLegacyBlock()) && org.bukkit.craftbukkit.event.CraftEventFactory.callTNTPrimeEvent(level, pos, org.bukkit.event.block.TNTPrimeEvent.PrimeCause.PROJECTILE, projectile, null))) { // Paper
+                && prime(
+                    level,
+                    pos,
+                    owner instanceof LivingEntity livingEntity ? livingEntity : null,
+                    projectile instanceof AbstractArrow arr ? arr.getPickupItemStackOrigin() : ItemStack.EMPTY,
+                    () -> org.bukkit.craftbukkit.event.CraftEventFactory.callEntityChangeBlockEvent(projectile, pos, state.getFluidState().createLegacyBlock()) && org.bukkit.craftbukkit.event.CraftEventFactory.callTNTPrimeEvent(level, pos, org.bukkit.event.block.TNTPrimeEvent.PrimeCause.PROJECTILE, projectile, null) // Paper
+                )) {
                 level.removeBlock(pos, false);
             }
         }

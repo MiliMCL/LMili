@@ -6,6 +6,7 @@ import net.minecraft.network.codec.ByteBufCodecs;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.util.ByIdMap;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.HumanoidArm;
 
 public enum InteractionHand {
     MAIN_HAND(0),
@@ -17,6 +18,13 @@ public enum InteractionHand {
 
     InteractionHand(final int id) {
         this.id = id;
+    }
+
+    public HumanoidArm asArm(final HumanoidArm mainArm) {
+        return switch (this) {
+            case MAIN_HAND -> mainArm;
+            case OFF_HAND -> mainArm.getOpposite();
+        };
     }
 
     public EquipmentSlot asEquipmentSlot() {

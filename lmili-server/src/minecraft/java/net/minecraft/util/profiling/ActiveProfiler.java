@@ -119,7 +119,7 @@ public class ActiveProfiler implements ProfileCollector {
             currentEntry.minDuration = Math.min(currentEntry.minDuration, time);
             if (time > WARNING_TIME_NANOS && !this.suppressWarnings.getAsBoolean()) {
                 LOGGER.warn(
-                    "Something's taking too long! '{}' took aprox {} ms",
+                    "Something's taking too long! '{}' took approximately {} ms",
                     LogUtils.defer(() -> ProfileResults.demanglePath(this.path)),
                     LogUtils.defer(() -> time / 1000000.0)
                 );

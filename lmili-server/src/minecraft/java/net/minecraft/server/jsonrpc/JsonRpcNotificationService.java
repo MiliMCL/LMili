@@ -61,6 +61,26 @@ public class JsonRpcNotificationService implements NotificationService {
     }
 
     @Override
+    public void worldUpgradeStarted() {
+        this.broadcastNotification(OutgoingRpcMethods.WORLD_UPGRADE_STARTED);
+    }
+
+    @Override
+    public void worldUpgradeProgress(final float progressPercentage) {
+        this.broadcastNotification(OutgoingRpcMethods.WORLD_UPGRADE_PROGRESS, progressPercentage);
+    }
+
+    @Override
+    public void worldUpgradeFinished() {
+        this.broadcastNotification(OutgoingRpcMethods.WORLD_UPGRADE_FINISHED);
+    }
+
+    @Override
+    public void worldUpgradeFailed(final String reason) {
+        this.broadcastNotification(OutgoingRpcMethods.WORLD_UPGRADE_FAILED, reason);
+    }
+
+    @Override
     public void playerOped(final ServerOpListEntry operator) {
         this.broadcastNotification(OutgoingRpcMethods.PLAYER_OPED, OperatorService.OperatorDto.from(operator));
     }

@@ -35,7 +35,7 @@ public record TagKey<T>(ResourceKey<? extends Registry<T>> registry, Identifier 
     }
 
     public static <T> TagKey<T> create(final ResourceKey<? extends Registry<T>> registry, final Identifier location) {
-        return (TagKey<T>)VALUES.intern(new TagKey<>(registry, location));
+        return (TagKey<T>)VALUES.intern(new TagKey<>(registry, ((ca.spottedleaf.moonrise.patches.typed_instance.InternIdentifier)location).moonrise$intern())); // Paper - optimise TypedInstance
     }
 
     public boolean isFor(final ResourceKey<? extends Registry<?>> registry) {
@@ -45,6 +45,20 @@ public record TagKey<T>(ResourceKey<? extends Registry<T>> registry, Identifier 
     public <E> Optional<TagKey<E>> cast(final ResourceKey<? extends Registry<E>> registry) {
         return this.isFor(registry) ? Optional.of((TagKey<E>)this) : Optional.empty();
     }
+
+    // Paper start - optimise TypedInstance
+    @Override
+    public final boolean equals(final Object obj) {
+        if (obj == null || obj.getClass() != TagKey.class) {
+            return false;
+        }
+        if (this == obj) {
+            return true;
+        }
+        final TagKey<?> other = ((TagKey<?>)obj);
+        return this.registry == other.registry() && (this.location == other.location() || this.location.equals(other.location()));
+    }
+    // Paper end - optimise TypedInstance
 
     @Override
     public String toString() {

@@ -15,10 +15,9 @@ import net.minecraft.core.Holder;
 import net.minecraft.core.HolderSet;
 import net.minecraft.core.QuartPos;
 import net.minecraft.core.RegistryAccess;
-import net.minecraft.core.RegistryCodecs;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
-import net.minecraft.resources.RegistryFileCodec;
+import net.minecraft.core.registries.codec.RegistryCodecs;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.util.RandomSource;
 import net.minecraft.util.StringRepresentable;
@@ -31,7 +30,9 @@ import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.StructureManager;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.BiomeResolver;
 import net.minecraft.world.level.biome.BiomeSource;
+import net.minecraft.world.level.biome.Climate;
 import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.levelgen.GenerationStep;
@@ -45,7 +46,7 @@ import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemp
 
 public abstract class Structure {
     public static final Codec<Structure> DIRECT_CODEC = BuiltInRegistries.STRUCTURE_TYPE.byNameCodec().dispatch(Structure::type, StructureType::codec);
-    public static final Codec<Holder<Structure>> CODEC = RegistryFileCodec.create(Registries.STRUCTURE, DIRECT_CODEC);
+    public static final Codec<Holder<Structure>> CODEC = RegistryCodecs.holder(Registries.STRUCTURE, DIRECT_CODEC);
     protected final Structure.StructureSettings settings;
 
     public static <S extends Structure> RecordCodecBuilder<S, Structure.StructureSettings> settingsCodec(final Instance<S> i) {
@@ -86,6 +87,7 @@ public abstract class Structure {
         final RegistryAccess registryAccess,
         final ChunkGenerator chunkGenerator,
         final BiomeSource biomeSource,
+        final Climate.Sampler climateSampler,
         final RandomState randomState,
         final StructureTemplateManager structureTemplateManager,
         final long seed,
@@ -96,7 +98,16 @@ public abstract class Structure {
     ) {
         ProfiledDuration profiled = JvmProfiler.INSTANCE.onStructureGenerate(sourceChunkPos, dimension, selected);
         Structure.GenerationContext context = new Structure.GenerationContext(
-            registryAccess, chunkGenerator, biomeSource, randomState, structureTemplateManager, seed, sourceChunkPos, heightAccessor, validBiome
+            registryAccess,
+            chunkGenerator,
+            biomeSource,
+            climateSampler,
+            randomState,
+            structureTemplateManager,
+            seed,
+            sourceChunkPos,
+            heightAccessor,
+            validBiome
         );
         Optional<Structure.GenerationStub> generation = this.findValidGenerationPoint(context);
         if (generation.isPresent()) {
@@ -121,26 +132,17 @@ public abstract class Structure {
     protected static Optional<Structure.GenerationStub> onTopOfChunkCenter(
         final Structure.GenerationContext context, final Heightmap.Types heightmap, final Consumer<StructurePiecesBuilder> generator
     ) {
+        return !context.couldValidBiomeExistOnTopOfChunkCenter() ? Optional.empty() : onTopOfChunkCenterWithoutBiomeCheck(context, heightmap, generator);
+    }
+
+    protected static Optional<Structure.GenerationStub> onTopOfChunkCenterWithoutBiomeCheck(
+        final Structure.GenerationContext context, final Heightmap.Types heightmap, final Consumer<StructurePiecesBuilder> generator
+    ) {
         ChunkPos chunkPos = context.chunkPos();
         int blockX = chunkPos.getMiddleBlockX();
         int blockZ = chunkPos.getMiddleBlockZ();
         int blockY = context.chunkGenerator().getFirstOccupiedHeight(blockX, blockZ, heightmap, context.heightAccessor(), context.randomState());
         return Optional.of(new Structure.GenerationStub(new BlockPos(blockX, blockY, blockZ), generator));
-    }
-
-    private static boolean isValidBiome(final Structure.GenerationStub stub, final Structure.GenerationContext context) {
-        BlockPos startPos = stub.position();
-        return context.validBiome
-            .test(
-                context.chunkGenerator
-                    .getBiomeSource()
-                    .getNoiseBiome(
-                        QuartPos.fromBlock(startPos.getX()),
-                        QuartPos.fromBlock(startPos.getY()),
-                        QuartPos.fromBlock(startPos.getZ()),
-                        context.randomState.sampler()
-                    )
-            );
     }
 
     public void afterPlace(
@@ -184,7 +186,7 @@ public abstract class Structure {
     }
 
     @Deprecated
-    protected BlockPos getLowestYIn5by5BoxOffset7Blocks(final Structure.GenerationContext context, final Rotation rotation) {
+    protected BlockPos getLowestYIn5by5Box(final Structure.GenerationContext context, final int blockX, final int blockZ, final Rotation rotation) {
         int offsetX = 5;
         int offsetZ = 5;
         if (rotation == Rotation.CLOCKWISE_90) {
@@ -196,16 +198,13 @@ public abstract class Structure {
             offsetZ = -5;
         }
 
-        ChunkPos chunkPos = context.chunkPos();
-        int blockX = chunkPos.getBlockX(7);
-        int blockZ = chunkPos.getBlockZ(7);
         return new BlockPos(blockX, getLowestY(context, blockX, blockZ, offsetX, offsetZ), blockZ);
     }
 
     protected abstract Optional<Structure.GenerationStub> findGenerationPoint(final Structure.GenerationContext context);
 
     public Optional<Structure.GenerationStub> findValidGenerationPoint(final Structure.GenerationContext context) {
-        return this.findGenerationPoint(context).filter(generation -> isValidBiome(generation, context));
+        return this.findGenerationPoint(context).filter(context::isValidBiome);
     }
 
     public abstract StructureType<?> type();
@@ -214,6 +213,8 @@ public abstract class Structure {
         RegistryAccess registryAccess,
         ChunkGenerator chunkGenerator,
         BiomeSource biomeSource,
+        Climate.Sampler climateSampler,
+        BiomeResolver biomeResolver,
         RandomState randomState,
         StructureTemplateManager structureTemplateManager,
         WorldgenRandom random,
@@ -226,6 +227,7 @@ public abstract class Structure {
             final RegistryAccess registryAccess,
             final ChunkGenerator chunkGenerator,
             final BiomeSource biomeSource,
+            final Climate.Sampler climateSampler,
             final RandomState randomState,
             final StructureTemplateManager structureTemplateManager,
             final long seed,
@@ -237,6 +239,8 @@ public abstract class Structure {
                 registryAccess,
                 chunkGenerator,
                 biomeSource,
+                climateSampler,
+                biomeSource.createResolver(climateSampler),
                 randomState,
                 structureTemplateManager,
                 makeRandom(seed, chunkPos),
@@ -256,6 +260,40 @@ public abstract class Structure {
             WorldgenRandom random = new WorldgenRandom(new LegacyRandomSource(0L));
             random.setLargeFeatureSeed(seed, chunkPos.x(), chunkPos.z());
             return random;
+        }
+
+        public boolean isValidBiome(final Structure.GenerationStub stub) {
+            BlockPos startPos = stub.position();
+            return this.validBiome
+                .test(
+                    this.biomeResolver
+                        .getNoiseBiome(QuartPos.fromBlock(startPos.getX()), QuartPos.fromBlock(startPos.getY()), QuartPos.fromBlock(startPos.getZ()))
+                );
+        }
+
+        public boolean couldStructureExistInColumn(final int blockX, final int blockZ, final int minBlockY, final int maxBlockY) {
+            int quartX = QuartPos.fromBlock(blockX);
+            int quartZ = QuartPos.fromBlock(blockZ);
+            int minQuartY = QuartPos.fromBlock(minBlockY);
+            int maxQuartY = QuartPos.fromBlock(maxBlockY);
+            BiomeResolver columnResolver = this.biomeSource
+                .createResolverForChunk(this.climateSampler, quartX, minQuartY, quartZ, 1, maxQuartY - minQuartY + 1, 1);
+
+            for (int quartY = minQuartY; quartY <= maxQuartY; quartY++) {
+                if (this.validBiome.test(columnResolver.getNoiseBiome(quartX, quartY, quartZ))) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public boolean couldValidBiomeExistInTerrainColumn(final int blockX, final int blockZ) {
+            return this.couldStructureExistInColumn(blockX, blockZ, this.heightAccessor.getMinY() - 1, this.heightAccessor.getMaxY());
+        }
+
+        public boolean couldValidBiomeExistOnTopOfChunkCenter() {
+            return this.couldValidBiomeExistInTerrainColumn(this.chunkPos.getMiddleBlockX(), this.chunkPos.getMiddleBlockZ());
         }
     }
 
@@ -281,7 +319,7 @@ public abstract class Structure {
         );
         public static final MapCodec<Structure.StructureSettings> CODEC = RecordCodecBuilder.mapCodec(
             i -> i.group(
-                    RegistryCodecs.homogeneousList(Registries.BIOME).fieldOf("biomes").forGetter(Structure.StructureSettings::biomes),
+                    RegistryCodecs.holderSet(Registries.BIOME).fieldOf("biomes").forGetter(Structure.StructureSettings::biomes),
                     Codec.simpleMap(MobCategory.CODEC, StructureSpawnOverride.CODEC, StringRepresentable.keys(MobCategory.values()))
                         .fieldOf("spawn_overrides")
                         .forGetter(Structure.StructureSettings::spawnOverrides),

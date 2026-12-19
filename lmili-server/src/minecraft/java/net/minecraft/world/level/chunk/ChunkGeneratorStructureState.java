@@ -40,28 +40,39 @@ public class ChunkGeneratorStructureState {
     private final Map<Structure, List<StructurePlacement>> placementsForStructure = new Object2ObjectOpenHashMap<>();
     private final Map<ConcentricRingsStructurePlacement, CompletableFuture<List<ChunkPos>>> ringPositions = new Object2ObjectArrayMap<>();
     private boolean hasGeneratedPositions;
+    private final ChunkPos origin;
     private final List<Holder<StructureSet>> possibleStructureSets;
-    public final org.spigotmc.SpigotWorldConfig conf; // Paper - Add missing structure set seed configs
+    public final org.spigotmc.SpigotWorldConfig config; // Paper - Add missing structure set seed configs
 
     public static ChunkGeneratorStructureState createForFlat(
-        final RandomState randomState, final long levelSeed, final BiomeSource biomeSource, final Stream<Holder<StructureSet>> structureOverrides, org.spigotmc.SpigotWorldConfig conf // Spigot
+        final RandomState randomState,
+        final long levelSeed,
+        final ChunkPos origin,
+        final BiomeSource biomeSource,
+        final Stream<Holder<StructureSet>> structureOverrides
+        , org.spigotmc.SpigotWorldConfig config // Spigot
     ) {
         List<Holder<StructureSet>> structures = structureOverrides.filter(structureSet -> hasBiomesForStructureSet(structureSet.value(), biomeSource)).toList();
-        return new ChunkGeneratorStructureState(randomState, biomeSource, levelSeed, 0L, ChunkGeneratorStructureState.injectSpigot(structures, conf), conf); // Spigot
+        return new ChunkGeneratorStructureState(randomState, biomeSource, levelSeed, origin, 0L, ChunkGeneratorStructureState.injectSpigot(structures, config), config); // Spigot
     }
 
     public static ChunkGeneratorStructureState createForNormal(
-        final RandomState randomState, final long levelSeed, final BiomeSource biomeSource, final HolderLookup<StructureSet> allStructures, org.spigotmc.SpigotWorldConfig conf // Spigot
+        final RandomState randomState,
+        final long levelSeed,
+        final ChunkPos origin,
+        final BiomeSource biomeSource,
+        final HolderLookup<StructureSet> allStructures
+        , org.spigotmc.SpigotWorldConfig config // Spigot
     ) {
         List<Holder<StructureSet>> structures = allStructures.listElements()
             .filter(structureSet -> hasBiomesForStructureSet(structureSet.value(), biomeSource))
             .collect(Collectors.toUnmodifiableList());
-        return new ChunkGeneratorStructureState(randomState, biomeSource, levelSeed, levelSeed, ChunkGeneratorStructureState.injectSpigot(structures, conf), conf); // Spigot
+        return new ChunkGeneratorStructureState(randomState, biomeSource, levelSeed, origin, levelSeed, ChunkGeneratorStructureState.injectSpigot(structures, config), config); // Spigot
     }
     // Paper start - Add missing structure set seed configs; horrible hack because spigot creates a ton of direct Holders which lose track of the identifying key
     public static final class KeyedRandomSpreadStructurePlacement extends net.minecraft.world.level.levelgen.structure.placement.RandomSpreadStructurePlacement {
         public final net.minecraft.resources.ResourceKey<StructureSet> key;
-        public KeyedRandomSpreadStructurePlacement(net.minecraft.resources.ResourceKey<StructureSet> key, net.minecraft.core.Vec3i locateOffset, FrequencyReductionMethod frequencyReductionMethod, float frequency, int salt, java.util.Optional<StructurePlacement.ExclusionZone> exclusionZone, int spacing, int separation, net.minecraft.world.level.levelgen.structure.placement.RandomSpreadType spreadType) {
+        public KeyedRandomSpreadStructurePlacement(net.minecraft.resources.ResourceKey<StructureSet> key, net.minecraft.core.Vec3i locateOffset, FrequencyReductionMethod frequencyReductionMethod, float frequency, int salt, java.util.Optional<net.minecraft.world.level.levelgen.structure.placement.AbstractSpreadingStructurePlacement.ExclusionZone> exclusionZone, int spacing, int separation, net.minecraft.world.level.levelgen.structure.placement.RandomSpreadType spreadType) {
             super(locateOffset, frequencyReductionMethod, frequency, salt, exclusionZone, spacing, separation, spreadType);
             this.key = key;
         }
@@ -69,75 +80,40 @@ public class ChunkGeneratorStructureState {
     // Paper end - Add missing structure set seed configs
 
     // Spigot start
-    private static List<Holder<StructureSet>> injectSpigot(List<Holder<StructureSet>> list, org.spigotmc.SpigotWorldConfig conf) {
-        return list.stream().map((holder) -> {
-            StructureSet structureset = holder.value();
+    private static List<Holder<StructureSet>> injectSpigot(List<Holder<StructureSet>> structures, org.spigotmc.SpigotWorldConfig config) {
+        return structures.stream().map((structureSet) -> {
+            StructureSet structureset = structureSet.value();
             final Holder<StructureSet> newHolder; // Paper - Add missing structure set seed configs
-            if (structureset.placement() instanceof net.minecraft.world.level.levelgen.structure.placement.RandomSpreadStructurePlacement randomConfig && holder.unwrapKey().orElseThrow().identifier().getNamespace().equals(net.minecraft.resources.Identifier.DEFAULT_NAMESPACE)) { // Paper - Add missing structure set seed configs; check namespace cause datapacks could add structure sets with the same path
-                String name = holder.unwrapKey().orElseThrow().identifier().getPath();
-                int seed = randomConfig.salt;
+            net.minecraft.resources.Identifier id = structureSet.unwrapKey().orElseThrow().identifier();
+            if (structureset.placement() instanceof net.minecraft.world.level.levelgen.structure.placement.RandomSpreadStructurePlacement randomConfig && id.getNamespace().equals(net.minecraft.resources.Identifier.DEFAULT_NAMESPACE)) { // Paper - Add missing structure set seed configs; check namespace cause datapacks could add structure sets with the same path
+                String name = id.getPath();
+                int seed = switch (name) {
+                    case "villages" -> config.villageSeed;
+                    case "desert_pyramids" -> config.desertSeed;
+                    case "igloos" -> config.iglooSeed;
+                    case "jungle_temples" -> config.jungleSeed;
+                    case "swamp_huts" -> config.swampSeed;
+                    case "ocean_monuments" -> config.monumentSeed;
+                    case "shipwrecks" -> config.shipwreckSeed;
+                    case "ocean_ruins" -> config.oceanSeed;
+                    case "pillager_outposts" -> config.outpostSeed;
+                    case "end_cities" -> config.endCitySeed;
+                    case "nether_complexes" -> config.netherSeed;
+                    case "woodland_mansions" -> config.mansionSeed;
+                    case "nether_fossils" -> config.fossilSeed;
+                    case "ruined_portals" -> config.portalSeed;
+                    case "ancient_cities" -> config.ancientCitySeed;
+                    case "trail_ruins" -> config.trailRuinsSeed;
+                    case "trial_chambers" -> config.trialChambersSeed;
+                    case "abandoned_camp" -> config.abandonedCampSeed;
+                    default -> randomConfig.salt;
+                };
 
-                switch (name) {
-                    case "desert_pyramids":
-                        seed = conf.desertSeed;
-                        break;
-                    case "end_cities":
-                        seed = conf.endCitySeed;
-                        break;
-                    case "nether_complexes":
-                        seed = conf.netherSeed;
-                        break;
-                    case "igloos":
-                        seed = conf.iglooSeed;
-                        break;
-                    case "jungle_temples":
-                        seed = conf.jungleSeed;
-                        break;
-                    case "woodland_mansions":
-                        seed = conf.mansionSeed;
-                        break;
-                    case "ocean_monuments":
-                        seed = conf.monumentSeed;
-                        break;
-                    case "nether_fossils":
-                        seed = conf.fossilSeed;
-                        break;
-                    case "ocean_ruins":
-                        seed = conf.oceanSeed;
-                        break;
-                    case "pillager_outposts":
-                        seed = conf.outpostSeed;
-                        break;
-                    case "ruined_portals":
-                        seed = conf.portalSeed;
-                        break;
-                    case "shipwrecks":
-                        seed = conf.shipwreckSeed;
-                        break;
-                    case "swamp_huts":
-                        seed = conf.swampSeed;
-                        break;
-                    case "villages":
-                        seed = conf.villageSeed;
-                        break;
-                    // Paper start - Add missing structure set seed configs
-                    case "ancient_cities":
-                        seed = conf.ancientCitySeed;
-                        break;
-                    case "trail_ruins":
-                        seed = conf.trailRuinsSeed;
-                        break;
-                    case "trial_chambers":
-                        seed = conf.trialChambersSeed;
-                        break;
-                    // Paper end - Add missing structure set seed configs
-                }
-
-            // Paper start - Add missing structure set seed configs
-                structureset = new StructureSet(structureset.structures(), new KeyedRandomSpreadStructurePlacement(holder.unwrapKey().orElseThrow(), randomConfig.locateOffset, randomConfig.frequencyReductionMethod, randomConfig.frequency, seed, randomConfig.exclusionZone, randomConfig.spacing(), randomConfig.separation(), randomConfig.spreadType()));
+                // Paper start - Add missing structure set seed configs
+                structureset = new StructureSet(structureset.structures(), new KeyedRandomSpreadStructurePlacement(structureSet.unwrapKey().orElseThrow(), randomConfig.locateOffset, randomConfig.frequencyReductionMethod, randomConfig.frequency, seed, randomConfig.exclusionZone, randomConfig.spacing(), randomConfig.separation(), randomConfig.spreadType()));
                 newHolder = Holder.direct(structureset); // I really wish we didn't have to do this here
             } else {
-                newHolder = holder;
+                newHolder = structureSet;
             }
             return newHolder;
             // Paper end - Add missing structure set seed configs
@@ -157,15 +133,18 @@ public class ChunkGeneratorStructureState {
         final RandomState randomState,
         final BiomeSource biomeSource,
         final long levelSeed,
+        final ChunkPos origin,
         final long concentricRingsSeed,
-        final List<Holder<StructureSet>> possibleStructureSets, org.spigotmc.SpigotWorldConfig conf // Paper - Add missing structure set seed configs
+        final List<Holder<StructureSet>> possibleStructureSets
+        , final org.spigotmc.SpigotWorldConfig config // Paper - Add missing structure set seed configs
     ) {
         this.randomState = randomState;
         this.levelSeed = levelSeed;
+        this.origin = origin;
         this.biomeSource = biomeSource;
         this.concentricRingsSeed = concentricRingsSeed;
         this.possibleStructureSets = possibleStructureSets;
-        this.conf = conf; // Paper - Add missing structure set seed configs
+        this.config = config; // Paper - Add missing structure set seed configs
     }
 
     public List<Holder<StructureSet>> possibleStructureSets() {
@@ -206,12 +185,12 @@ public class ChunkGeneratorStructureState {
         // Leaf start - Matter - Secure Seed
         RandomSource random = fun.bm.mili.config.modules.function.SecureSeedConfig.enabled
                 ? new su.plo.matter.WorldgenCryptoRandom(0, 0, su.plo.matter.Globals.Salt.STRONGHOLDS, 0)
-                :RandomSource.create();
+                : RandomSource.create();
         // Leaf end - Matter - Secure Seed
         if (!fun.bm.mili.config.modules.function.SecureSeedConfig.enabled) {
-        //Paper start - Add missing structure set seed configs
-        if (this.conf.strongholdSeed != null && structureSet.is(net.minecraft.world.level.levelgen.structure.BuiltinStructureSets.STRONGHOLDS)) {
-            random.setSeed(this.conf.strongholdSeed);
+        // Paper start - Add missing structure set seed configs
+        if (this.config.strongholdSeed != null && structureSet.is(net.minecraft.world.level.levelgen.structure.BuiltinStructureSets.STRONGHOLDS)) {
+            random.setSeed(this.config.strongholdSeed);
         } else {
         // Paper end - Add missing structure set seed configs
         random.setSeed(this.concentricRingsSeed);
@@ -237,7 +216,7 @@ public class ChunkGeneratorStructureState {
                                 112,
                                 preferredBiomes::contains,
                                 biomeSearchGenerator,
-                                this.randomState.sampler()
+                                this.randomState
                             );
                         if (closestBiome != null) {
                             BlockPos position = closestBiome.getFirst();
@@ -264,6 +243,10 @@ public class ChunkGeneratorStructureState {
             LOGGER.debug("Calculation for {} took {}s", structureSet, elapsedSeconds);
             return ringPositions;
         });
+    }
+
+    public ChunkPos getDimensionOrigin() {
+        return this.origin;
     }
 
     public void ensureStructuresGenerated() {

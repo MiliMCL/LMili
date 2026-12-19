@@ -24,7 +24,8 @@ public class TickRegionDataImpl implements TickRegionData {
 
     @Override
     public RegionStats getRegionStats() {
-        return this.internal.getRegionStats().regionStatsAPI;
+        // Mili - 26.3：regionStatsAPI 字段已不存在，直接包装上游 RegionStats
+        return new RegionStatsImpl(this.internal.getRegionStats());
     }
 
 }

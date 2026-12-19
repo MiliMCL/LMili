@@ -6,23 +6,10 @@ import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.PacketType;
 import net.minecraft.world.InteractionHand;
 
-public class ClientboundOpenBookPacket implements Packet<ClientGamePacketListener> {
-    public static final StreamCodec<FriendlyByteBuf, ClientboundOpenBookPacket> STREAM_CODEC = Packet.codec(
-        ClientboundOpenBookPacket::write, ClientboundOpenBookPacket::new
+public record ClientboundOpenBookPacket(InteractionHand hand) implements Packet<ClientGamePacketListener> {
+    public static final StreamCodec<FriendlyByteBuf, ClientboundOpenBookPacket> STREAM_CODEC = StreamCodec.composite(
+        InteractionHand.STREAM_CODEC, ClientboundOpenBookPacket::hand, ClientboundOpenBookPacket::new
     );
-    private final InteractionHand hand;
-
-    public ClientboundOpenBookPacket(final InteractionHand hand) {
-        this.hand = hand;
-    }
-
-    private ClientboundOpenBookPacket(final FriendlyByteBuf input) {
-        this.hand = input.readEnum(InteractionHand.class);
-    }
-
-    private void write(final FriendlyByteBuf output) {
-        output.writeEnum(this.hand);
-    }
 
     @Override
     public PacketType<ClientboundOpenBookPacket> type() {
@@ -32,9 +19,5 @@ public class ClientboundOpenBookPacket implements Packet<ClientGamePacketListene
     @Override
     public void handle(final ClientGamePacketListener listener) {
         listener.handleOpenBook(this);
-    }
-
-    public InteractionHand getHand() {
-        return this.hand;
     }
 }

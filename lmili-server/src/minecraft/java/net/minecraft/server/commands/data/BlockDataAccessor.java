@@ -1,13 +1,8 @@
 package net.minecraft.server.commands.data;
 
-import com.mojang.brigadier.builder.ArgumentBuilder;
-import com.mojang.brigadier.context.CommandContext;
-import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import com.mojang.brigadier.exceptions.SimpleCommandExceptionType;
 import com.mojang.logging.LogUtils;
 import java.util.Locale;
-import java.util.function.Function;
-import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.arguments.NbtPathArgument;
 import net.minecraft.commands.arguments.coordinates.BlockPosArgument;
@@ -16,6 +11,7 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtUtils;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.commands.ArgProvider;
 import net.minecraft.util.ProblemReporter;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.BlockEntity;
@@ -28,26 +24,17 @@ public class BlockDataAccessor implements DataAccessor {
     private static final SimpleCommandExceptionType ERROR_NOT_A_BLOCK_ENTITY = new SimpleCommandExceptionType(
         Component.translatable("commands.data.block.invalid")
     );
-    public static final Function<String, DataCommands.DataProvider> PROVIDER = argPrefix -> new DataCommands.DataProvider() {
-        @Override
-        public DataAccessor access(final CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
-            BlockPos pos = BlockPosArgument.getLoadedBlockPos(context, argPrefix + "Pos");
+    public static final ArgProvider.Factory<DataAccessor> PROVIDER = arg -> ArgProvider.create(
+        "block", () -> Commands.argument(arg, BlockPosArgument.blockPos()), context -> {
+            BlockPos pos = BlockPosArgument.getLoadedBlockPos(context, arg);
             BlockEntity entity = context.getSource().getLevel().getBlockEntity(pos);
             if (entity == null) {
-                throw BlockDataAccessor.ERROR_NOT_A_BLOCK_ENTITY.create();
+                throw ERROR_NOT_A_BLOCK_ENTITY.create();
             } else {
                 return new BlockDataAccessor(entity, pos);
             }
         }
-
-        @Override
-        public ArgumentBuilder<CommandSourceStack, ?> wrap(
-            final ArgumentBuilder<CommandSourceStack, ?> parent,
-            final Function<ArgumentBuilder<CommandSourceStack, ?>, ArgumentBuilder<CommandSourceStack, ?>> function
-        ) {
-            return parent.then(Commands.literal("block").then(function.apply(Commands.argument(argPrefix + "Pos", BlockPosArgument.blockPos()))));
-        }
-    };
+    );
     private final BlockEntity entity;
     private final BlockPos pos;
 

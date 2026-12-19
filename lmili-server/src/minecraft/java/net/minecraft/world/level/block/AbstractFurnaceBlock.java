@@ -1,6 +1,5 @@
 package net.minecraft.world.level.block;
 
-import com.mojang.serialization.MapCodec;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
@@ -31,9 +30,6 @@ public abstract class AbstractFurnaceBlock extends BaseEntityBlock {
         super(properties);
         this.registerDefaultState(this.stateDefinition.any().setValue(FACING, Direction.NORTH).setValue(LIT, false));
     }
-
-    @Override
-    protected abstract MapCodec<? extends AbstractFurnaceBlock> codec();
 
     @Override
     protected InteractionResult useWithoutItem(

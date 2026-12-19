@@ -66,7 +66,7 @@ public class MinecraftPlayerListServiceImpl implements MinecraftPlayerListServic
 
     @Override
     public void remove(final ServerPlayer serverPlayer, final ClientInfo clientInfo) {
-        this.server().getPlayerList().remove(serverPlayer);
+        // this.server().getPlayerList().remove(serverPlayer); // Paper - Let the disconnect handler remove the player
         this.jsonRpcLogger.log(clientInfo, "Remove player '{}'", serverPlayer.getPlainTextName());
     }
 

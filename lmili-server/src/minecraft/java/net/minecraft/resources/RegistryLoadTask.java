@@ -56,10 +56,6 @@ public abstract class RegistryLoadTask<T> {
 
     public abstract CompletableFuture<?> load(RegistryOps.RegistryInfoLookup context, Executor executor);
 
-    public RegistryOps.RegistryInfo<?> createRegistryInfo() {
-        return new RegistryOps.RegistryInfo<>(this.registry, this.concurrentRegistrationGetter, this.registry.registryLifecycle());
-    }
-
     protected void registerElements(final Stream<RegistryLoadTask.PendingRegistration<T>> elements, final io.papermc.paper.registry.data.util.Conversions conversions) { // Paper - pass conversions
         synchronized (this.registryWriteLock) {
             elements.forEach(

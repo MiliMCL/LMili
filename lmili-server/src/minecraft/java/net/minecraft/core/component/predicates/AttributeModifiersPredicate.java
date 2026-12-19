@@ -8,10 +8,10 @@ import net.minecraft.advancements.predicates.CollectionPredicate;
 import net.minecraft.advancements.predicates.MinMaxBounds;
 import net.minecraft.advancements.predicates.SingleComponentItemPredicate;
 import net.minecraft.core.HolderSet;
-import net.minecraft.core.RegistryCodecs;
 import net.minecraft.core.component.DataComponentType;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.core.registries.codec.RegistryCodecs;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.EquipmentSlotGroup;
 import net.minecraft.world.entity.ai.attributes.Attribute;
@@ -50,7 +50,7 @@ public record AttributeModifiersPredicate(Optional<CollectionPredicate<ItemAttri
     ) implements Predicate<ItemAttributeModifiers.Entry> {
         public static final Codec<AttributeModifiersPredicate.EntryPredicate> CODEC = RecordCodecBuilder.create(
             i -> i.group(
-                    RegistryCodecs.homogeneousList(Registries.ATTRIBUTE)
+                    RegistryCodecs.holderSet(Registries.ATTRIBUTE)
                         .optionalFieldOf("attribute")
                         .forGetter(AttributeModifiersPredicate.EntryPredicate::attribute),
                     Identifier.CODEC.optionalFieldOf("id").forGetter(AttributeModifiersPredicate.EntryPredicate::id),

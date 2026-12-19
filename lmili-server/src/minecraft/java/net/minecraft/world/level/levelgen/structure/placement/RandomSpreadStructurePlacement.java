@@ -11,7 +11,7 @@ import net.minecraft.world.level.chunk.ChunkGeneratorStructureState;
 import net.minecraft.world.level.levelgen.LegacyRandomSource;
 import net.minecraft.world.level.levelgen.WorldgenRandom;
 
-public class RandomSpreadStructurePlacement extends StructurePlacement {
+public class RandomSpreadStructurePlacement extends AbstractSpreadingStructurePlacement {
     public static final MapCodec<RandomSpreadStructurePlacement> CODEC = RecordCodecBuilder.<RandomSpreadStructurePlacement>mapCodec(
             i -> placementCodec(i)
                 .and(
@@ -34,10 +34,10 @@ public class RandomSpreadStructurePlacement extends StructurePlacement {
 
     public RandomSpreadStructurePlacement(
         final Vec3i locateOffset,
-        final StructurePlacement.FrequencyReductionMethod frequencyReductionMethod,
+        final AbstractSpreadingStructurePlacement.FrequencyReductionMethod frequencyReductionMethod,
         final float frequency,
         final int salt,
-        final Optional<StructurePlacement.ExclusionZone> exclusionZone,
+        final Optional<AbstractSpreadingStructurePlacement.ExclusionZone> exclusionZone,
         final int spacing,
         final int separation,
         final RandomSpreadType spreadType
@@ -49,7 +49,7 @@ public class RandomSpreadStructurePlacement extends StructurePlacement {
     }
 
     public RandomSpreadStructurePlacement(final int spacing, final int separation, final RandomSpreadType spreadType, final int salt) {
-        this(Vec3i.ZERO, StructurePlacement.FrequencyReductionMethod.DEFAULT, 1.0F, salt, Optional.empty(), spacing, separation, spreadType);
+        this(Vec3i.ZERO, AbstractSpreadingStructurePlacement.FrequencyReductionMethod.DEFAULT, 1.0F, salt, Optional.empty(), spacing, separation, spreadType);
     }
 
     public int spacing() {
@@ -89,7 +89,7 @@ public class RandomSpreadStructurePlacement extends StructurePlacement {
     }
 
     @Override
-    public StructurePlacementType<?> type() {
-        return StructurePlacementType.RANDOM_SPREAD;
+    public MapCodec<RandomSpreadStructurePlacement> codec() {
+        return CODEC;
     }
 }

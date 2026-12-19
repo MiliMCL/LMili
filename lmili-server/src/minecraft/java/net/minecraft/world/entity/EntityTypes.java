@@ -55,6 +55,7 @@ import net.minecraft.world.entity.boss.enderdragon.EndCrystal;
 import net.minecraft.world.entity.boss.enderdragon.EnderDragon;
 import net.minecraft.world.entity.boss.wither.WitherBoss;
 import net.minecraft.world.entity.decoration.ArmorStand;
+import net.minecraft.world.entity.decoration.Cushion;
 import net.minecraft.world.entity.decoration.GlowItemFrame;
 import net.minecraft.world.entity.decoration.ItemFrame;
 import net.minecraft.world.entity.decoration.LeashFenceKnotEntity;
@@ -66,7 +67,7 @@ import net.minecraft.world.entity.item.PrimedTnt;
 import net.minecraft.world.entity.monster.Blaze;
 import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.entity.monster.ElderGuardian;
-import net.minecraft.world.entity.monster.EnderMan;
+import net.minecraft.world.entity.monster.Enderman;
 import net.minecraft.world.entity.monster.Endermite;
 import net.minecraft.world.entity.monster.Ghast;
 import net.minecraft.world.entity.monster.Giant;
@@ -178,7 +179,7 @@ public class EntityTypes {
             .fireImmune()
             .sized(6.0F, 0.5F)
             .clientTrackingRange(10)
-            .updateInterval(Integer.MAX_VALUE)
+            .noUpdateInterval()
     );
     public static final EntityType<Armadillo> ARMADILLO = register(
         EntityTypeIds.ARMADILLO, EntityType.Builder.of(Armadillo::new, MobCategory.CREATURE).sized(0.7F, 0.65F).eyeHeight(0.26F).clientTrackingRange(10)
@@ -211,7 +212,7 @@ public class EntityTypes {
             .clientTrackingRange(10)
     );
     public static final EntityType<Bat> BAT = register(
-        EntityTypeIds.BAT, EntityType.Builder.of(Bat::new, MobCategory.AMBIENT).sized(0.5F, 0.9F).eyeHeight(0.45F).clientTrackingRange(5)
+        EntityTypeIds.BAT, EntityType.Builder.of(Bat::new, MobCategory.AMBIENT).sized(0.5F, 0.9F).eyeHeight(0.45F).clientTrackingRange(5).dontTrackDeltas()
     );
     public static final EntityType<Bee> BEE = register(
         EntityTypeIds.BEE, EntityType.Builder.of(Bee::new, MobCategory.CREATURE).sized(0.55F, 0.5F).eyeHeight(0.3F).clientTrackingRange(8)
@@ -323,6 +324,15 @@ public class EntityTypes {
     public static final EntityType<Creeper> CREEPER = register(
         EntityTypeIds.CREEPER, EntityType.Builder.of(Creeper::new, MobCategory.MONSTER).sized(0.6F, 1.7F).clientTrackingRange(8).notInPeaceful()
     );
+    public static final EntityType<Cushion> CUSHION = register(
+        EntityTypeIds.CUSHION,
+        EntityType.Builder.of(Cushion::new, MobCategory.MISC)
+            .noLootTable()
+            .sized(1.0F, 0.25F)
+            .clientTrackingRange(10)
+            .updateInterval(Integer.MAX_VALUE)
+            .dontTrackDeltas()
+    );
     public static final EntityType<Boat> DARK_OAK_BOAT = register(
         EntityTypeIds.DARK_OAK_BOAT,
         EntityType.Builder.of(boatFactory(() -> Items.DARK_OAK_BOAT), MobCategory.MISC)
@@ -377,9 +387,9 @@ public class EntityTypes {
             .clientTrackingRange(10)
             .notInPeaceful()
     );
-    public static final EntityType<EnderMan> ENDERMAN = register(
+    public static final EntityType<Enderman> ENDERMAN = register(
         EntityTypeIds.ENDERMAN,
-        EntityType.Builder.of(EnderMan::new, MobCategory.MONSTER)
+        EntityType.Builder.of(Enderman::new, MobCategory.MONSTER)
             .sized(0.6F, 2.9F)
             .eyeHeight(2.55F)
             .passengerAttachments(2.80625F)
@@ -414,7 +424,8 @@ public class EntityTypes {
             .fireImmune()
             .sized(2.0F, 2.0F)
             .clientTrackingRange(16)
-            .updateInterval(Integer.MAX_VALUE)
+            .noUpdateInterval()
+            .dontTrackDeltas()
     );
     public static final EntityType<Evoker> EVOKER = register(
         EntityTypeIds.EVOKER,
@@ -427,7 +438,12 @@ public class EntityTypes {
     );
     public static final EntityType<EvokerFangs> EVOKER_FANGS = register(
         EntityTypeIds.EVOKER_FANGS,
-        EntityType.Builder.<EvokerFangs>of(EvokerFangs::new, MobCategory.MISC).noLootTable().sized(0.5F, 0.8F).clientTrackingRange(6).updateInterval(2)
+        EntityType.Builder.<EvokerFangs>of(EvokerFangs::new, MobCategory.MISC)
+            .noLootTable()
+            .sized(0.5F, 0.8F)
+            .clientTrackingRange(6)
+            .updateInterval(2)
+            .dontTrackDeltas()
     );
     public static final EntityType<ThrownExperienceBottle> EXPERIENCE_BOTTLE = register(
         EntityTypeIds.EXPERIENCE_BOTTLE,
@@ -518,7 +534,8 @@ public class EntityTypes {
             .sized(0.5F, 0.5F)
             .eyeHeight(0.0F)
             .clientTrackingRange(10)
-            .updateInterval(Integer.MAX_VALUE)
+            .noUpdateInterval()
+            .dontTrackDeltas()
     );
     public static final EntityType<GlowSquid> GLOW_SQUID = register(
         EntityTypeIds.GLOW_SQUID,
@@ -593,7 +610,8 @@ public class EntityTypes {
             .sized(0.5F, 0.5F)
             .eyeHeight(0.0F)
             .clientTrackingRange(10)
-            .updateInterval(Integer.MAX_VALUE)
+            .noUpdateInterval()
+            .dontTrackDeltas()
     );
     public static final EntityType<Boat> JUNGLE_BOAT = register(
         EntityTypeIds.JUNGLE_BOAT,
@@ -619,16 +637,12 @@ public class EntityTypes {
             .sized(0.375F, 0.5F)
             .eyeHeight(0.0625F)
             .clientTrackingRange(10)
-            .updateInterval(Integer.MAX_VALUE)
+            .noUpdateInterval()
+            .dontTrackDeltas()
     );
     public static final EntityType<LightningBolt> LIGHTNING_BOLT = register(
         EntityTypeIds.LIGHTNING_BOLT,
-        EntityType.Builder.of(LightningBolt::new, MobCategory.MISC)
-            .noLootTable()
-            .noSave()
-            .sized(0.0F, 0.0F)
-            .clientTrackingRange(16)
-            .updateInterval(Integer.MAX_VALUE)
+        EntityType.Builder.of(LightningBolt::new, MobCategory.MISC).noLootTable().noSave().sized(0.0F, 0.0F).clientTrackingRange(16).noUpdateInterval()
     );
     public static final EntityType<Llama> LLAMA = register(
         EntityTypeIds.LLAMA,
@@ -640,7 +654,12 @@ public class EntityTypes {
     );
     public static final EntityType<LlamaSpit> LLAMA_SPIT = register(
         EntityTypeIds.LLAMA_SPIT,
-        EntityType.Builder.<LlamaSpit>of(LlamaSpit::new, MobCategory.MISC).noLootTable().sized(0.25F, 0.25F).clientTrackingRange(4).updateInterval(10)
+        EntityType.Builder.<LlamaSpit>of(LlamaSpit::new, MobCategory.MISC)
+            .noLootTable()
+            .sized(0.25F, 0.25F)
+            .clientTrackingRange(4)
+            .updateInterval(10)
+            .dontTrackDeltas()
     );
     public static final EntityType<MagmaCube> MAGMA_CUBE = register(
         EntityTypeIds.MAGMA_CUBE,
@@ -729,7 +748,8 @@ public class EntityTypes {
             .noLootTable()
             .sized(0.5F, 0.5F)
             .clientTrackingRange(10)
-            .updateInterval(Integer.MAX_VALUE)
+            .noUpdateInterval()
+            .dontTrackDeltas()
     );
     public static final EntityType<Boat> PALE_OAK_BOAT = register(
         EntityTypeIds.PALE_OAK_BOAT,
@@ -803,6 +823,22 @@ public class EntityTypes {
     public static final EntityType<PolarBear> POLAR_BEAR = register(
         EntityTypeIds.POLAR_BEAR,
         EntityType.Builder.of(PolarBear::new, MobCategory.CREATURE).immuneTo(BlockTags.POLAR_BEAR_IMMUNE_TO).sized(1.4F, 1.4F).clientTrackingRange(10)
+    );
+    public static final EntityType<Boat> POPLAR_BOAT = register(
+        EntityTypeIds.POPLAR_BOAT,
+        EntityType.Builder.of(boatFactory(() -> Items.POPLAR_BOAT), MobCategory.MISC)
+            .noLootTable()
+            .sized(1.375F, 0.5625F)
+            .eyeHeight(0.5625F)
+            .clientTrackingRange(10)
+    );
+    public static final EntityType<ChestBoat> POPLAR_CHEST_BOAT = register(
+        EntityTypeIds.POPLAR_CHEST_BOAT,
+        EntityType.Builder.of(chestBoatFactory(() -> Items.POPLAR_CHEST_BOAT), MobCategory.MISC)
+            .noLootTable()
+            .sized(1.375F, 0.5625F)
+            .eyeHeight(0.5625F)
+            .clientTrackingRange(10)
     );
     public static final EntityType<ThrownSplashPotion> SPLASH_POTION = register(
         EntityTypeIds.SPLASH_POTION,
@@ -1080,6 +1116,7 @@ public class EntityTypes {
             .sized(0.9F, 3.5F)
             .clientTrackingRange(10)
             .notInPeaceful()
+            .dontTrackDeltas()
     );
     public static final EntityType<WitherSkeleton> WITHER_SKELETON = register(
         EntityTypeIds.WITHER_SKELETON,
@@ -1170,6 +1207,7 @@ public class EntityTypes {
             .vehicleAttachment(Avatar.DEFAULT_VEHICLE_ATTACHMENT)
             .clientTrackingRange(32)
             .updateInterval(2)
+            .dontTrackDeltas()
     );
     public static final EntityType<FishingHook> FISHING_BOBBER = register(
         EntityTypeIds.FISHING_BOBBER,

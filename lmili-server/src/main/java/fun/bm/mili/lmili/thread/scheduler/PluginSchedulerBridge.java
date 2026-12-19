@@ -80,6 +80,15 @@ public final class PluginSchedulerBridge {
             LOGGER.warn("[PluginSchedulerBridge] command registration flush failed", t);
         }
         // Mili end
+
+        // Mili start - fix: 装配内容登记权威注册表（内容时间刻与 Nexus 下发的前提）。
+        try {
+            fun.bm.mili.api.Mili.registerContentRegistry(
+                    fun.bm.mili.content.ServerContentRegistry.getInstance());
+        } catch (final Throwable t) {
+            LOGGER.warn("[PluginSchedulerBridge] content registry wiring failed", t);
+        }
+        // Mili end
     }
 
     /** @return true after {@link #init} has been called. */
@@ -295,6 +304,25 @@ public final class PluginSchedulerBridge {
             throw new SecurityException(admission.reason());
         }
 
+        // Mili start - fix：运行期作用域执法 —— 即使守卫放行（身份、配额都合法），
+        // 提交发起者仍可能不在插件声明的 mainClass 闭包内，或以 lmili.system 名义
+        // 伪装提交。该判定只做一次类名查表 + 有限栈扫描，且仅对有明确声明范围的
+        // 插件生效；内部来源不参与（内部组件本身就是受信执行体）。
+        if (source != Source.INTERNAL) {
+            final fun.bm.mili.identity.scope.PluginScopeRegistry.Decision scopeDecision =
+                    fun.bm.mili.identity.scope.PluginScopeRegistry.getInstance().evaluate(owner);
+            if (!scopeDecision.allowed()) {
+                final PluginRuntimeContext scopeCtx = PluginRuntimeContext.forPluginId(owner);
+                if (scopeCtx != null) {
+                    scopeCtx.observability().recordPermissionDenied();
+                }
+                LOGGER.warn("[PluginSchedulerBridge] submission denied by scope enforcement "
+                                + "for {}: {}", owner.value(), scopeDecision.reason());
+                throw new SecurityException(scopeDecision.reason());
+            }
+        }
+        // Mili end
+
         final PluginRuntimeContext ctx = PluginRuntimeContext.forPluginId(owner);
         if (ctx != null) {
             ctx.observability().recordSchedulerRequest();
@@ -397,6 +425,15 @@ public final class PluginSchedulerBridge {
 
         // Clean up the runtime context index
         PluginRuntimeContext.unregisterForPluginId(owner);
+
+        // Mili start - fix: 同步清理该插件登记的内容条目与内容 tick 模板/追踪位置
+        try {
+            fun.bm.mili.content.ServerContentRegistry.getInstance().onPluginUnloaded(owner);
+            fun.bm.mili.content.ContentTickEngine.getInstance().onPluginUnloaded(owner);
+        } catch (final Throwable t) {
+            LOGGER.warn("[PluginSchedulerBridge] content cleanup failed for {}: {}", owner.value(), t.toString());
+        }
+        // Mili end
 
         // Mili start - fix: 同步注销该插件注册的协调器组件，使其 onStop 纳入统一生命周期。
         // 与上下文索引、调度句柄一样，漏掉这一步会让插件组件在卸载后继续运行。

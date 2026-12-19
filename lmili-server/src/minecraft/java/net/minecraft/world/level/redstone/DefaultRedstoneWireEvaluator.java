@@ -6,12 +6,12 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.RedStoneWireBlock;
+import net.minecraft.world.level.block.RedstoneWireBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import org.jspecify.annotations.Nullable;
 
 public class DefaultRedstoneWireEvaluator extends RedstoneWireEvaluator {
-    public DefaultRedstoneWireEvaluator(final RedStoneWireBlock wireBlock) {
+    public DefaultRedstoneWireEvaluator(final RedstoneWireBlock wireBlock) {
         super(wireBlock);
     }
 
@@ -21,14 +21,14 @@ public class DefaultRedstoneWireEvaluator extends RedstoneWireEvaluator {
     ) {
         int targetStrength = this.calculateTargetStrength(level, pos);
         // Paper start - Call BlockRedstoneEvent
-        int previousStrength = state.getValue(RedStoneWireBlock.POWER);
+        int previousStrength = state.getValue(RedstoneWireBlock.POWER);
         if (previousStrength != targetStrength && level.getBlockState(pos) == state) {
             targetStrength = org.bukkit.craftbukkit.event.CraftEventFactory.callRedstoneChange(level, pos, previousStrength, targetStrength).getNewCurrent();
         }
         if (previousStrength != targetStrength) {
             // Paper end - Call BlockRedstoneEvent
             if (level.getBlockState(pos) == state) {
-                level.setBlock(pos, state.setValue(RedStoneWireBlock.POWER, targetStrength), Block.UPDATE_CLIENTS);
+                level.setBlock(pos, state.setValue(RedstoneWireBlock.POWER, targetStrength), Block.UPDATE_CLIENTS);
             }
 
             Set<BlockPos> toUpdate = Sets.newHashSet();

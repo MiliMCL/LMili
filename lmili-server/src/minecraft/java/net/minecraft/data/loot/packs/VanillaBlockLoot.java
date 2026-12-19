@@ -6,15 +6,13 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import net.minecraft.advancements.predicates.ItemPredicate;
 import net.minecraft.advancements.predicates.StatePropertiesPredicate;
-import net.minecraft.core.HolderLookup;
 import net.minecraft.core.component.DataComponents;
-import net.minecraft.core.registries.Registries;
 import net.minecraft.data.loot.BlockLootSubProvider;
+import net.minecraft.data.loot.LootTableSubProvider;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.world.flag.FeatureFlags;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
-import net.minecraft.world.item.enchantment.Enchantment;
 import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.level.ItemLike;
 import net.minecraft.world.level.block.BedBlock;
@@ -33,12 +31,13 @@ import net.minecraft.world.level.block.NetherWartBlock;
 import net.minecraft.world.level.block.PitcherCropBlock;
 import net.minecraft.world.level.block.PotatoBlock;
 import net.minecraft.world.level.block.SeaPickleBlock;
+import net.minecraft.world.level.block.ShelfMushroomBlock;
 import net.minecraft.world.level.block.SnowLayerBlock;
 import net.minecraft.world.level.block.SweetBerryBushBlock;
 import net.minecraft.world.level.block.TntBlock;
 import net.minecraft.world.level.block.state.properties.BedPart;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
-import net.minecraft.world.level.storage.loot.IntRange;
+import net.minecraft.world.level.storage.loot.IntLimit;
 import net.minecraft.world.level.storage.loot.LootContext;
 import net.minecraft.world.level.storage.loot.LootPool;
 import net.minecraft.world.level.storage.loot.LootTable;
@@ -46,20 +45,19 @@ import net.minecraft.world.level.storage.loot.entries.AlternativesEntry;
 import net.minecraft.world.level.storage.loot.entries.DynamicLoot;
 import net.minecraft.world.level.storage.loot.entries.LootItem;
 import net.minecraft.world.level.storage.loot.entries.LootPoolEntryContainer;
-import net.minecraft.world.level.storage.loot.entries.LootPoolSingletonContainer;
+import net.minecraft.world.level.storage.loot.entries.UniformContainerBase;
 import net.minecraft.world.level.storage.loot.functions.ApplyBonusCount;
 import net.minecraft.world.level.storage.loot.functions.CopyComponentsFunction;
 import net.minecraft.world.level.storage.loot.functions.LimitCount;
 import net.minecraft.world.level.storage.loot.functions.SetItemCountFunction;
 import net.minecraft.world.level.storage.loot.parameters.LootContextParams;
 import net.minecraft.world.level.storage.loot.predicates.BonusLevelTableCondition;
-import net.minecraft.world.level.storage.loot.predicates.LootItemBlockStatePropertyCondition;
 import net.minecraft.world.level.storage.loot.predicates.LootItemCondition;
 import net.minecraft.world.level.storage.loot.predicates.LootItemEntityPropertyCondition;
 import net.minecraft.world.level.storage.loot.predicates.LootItemRandomChanceCondition;
+import net.minecraft.world.level.storage.loot.predicates.MatchBlock;
 import net.minecraft.world.level.storage.loot.predicates.MatchTool;
-import net.minecraft.world.level.storage.loot.providers.number.ConstantValue;
-import net.minecraft.world.level.storage.loot.providers.number.UniformGenerator;
+import net.minecraft.world.level.storage.loot.providers.number.ints.ContextIntProviders;
 
 public class VanillaBlockLoot extends BlockLootSubProvider {
     private static final float[] JUNGLE_LEAVES_SAPLING_CHANGES = new float[]{0.025F, 0.027777778F, 0.03125F, 0.041666668F, 0.1F};
@@ -83,14 +81,12 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
         .map(ItemLike::asItem)
         .collect(Collectors.toSet());
 
-    public VanillaBlockLoot(final HolderLookup.Provider registries) {
-        super(EXPLOSION_RESISTANT, FeatureFlags.REGISTRY.allFlags(), registries);
+    public VanillaBlockLoot(final LootTableSubProvider.Context context) {
+        super(EXPLOSION_RESISTANT, FeatureFlags.REGISTRY.allFlags(), context);
     }
 
     @Override
     protected void generate() {
-        HolderLookup.RegistryLookup<Enchantment> enchantments = this.registries.lookupOrThrow(Registries.ENCHANTMENT);
-        HolderLookup.RegistryLookup<Item> items = this.registries.lookupOrThrow(Registries.ITEM);
         this.dropSelf(Blocks.GRANITE);
         this.dropSelf(Blocks.POLISHED_GRANITE);
         this.dropSelf(Blocks.DIORITE);
@@ -108,6 +104,7 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
         this.dropSelf(Blocks.DARK_OAK_PLANKS);
         this.dropSelf(Blocks.PALE_OAK_PLANKS);
         this.dropSelf(Blocks.MANGROVE_PLANKS);
+        this.dropSelf(Blocks.POPLAR_PLANKS);
         this.dropSelf(Blocks.CHERRY_PLANKS);
         this.dropSelf(Blocks.BAMBOO_PLANKS);
         this.dropSelf(Blocks.BAMBOO_MOSAIC);
@@ -119,6 +116,7 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
         this.dropSelf(Blocks.ACACIA_SAPLING);
         this.dropSelf(Blocks.DARK_OAK_SAPLING);
         this.dropSelf(Blocks.PALE_OAK_SAPLING);
+        this.dropSelf(Blocks.POPLAR_SAPLING);
         this.dropSelf(Blocks.CHERRY_SAPLING);
         this.dropSelf(Blocks.SAND);
         this.add(Blocks.SUSPICIOUS_SAND, noDrop());
@@ -131,6 +129,7 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
         this.dropSelf(Blocks.ACACIA_LOG);
         this.dropSelf(Blocks.DARK_OAK_LOG);
         this.dropSelf(Blocks.PALE_OAK_LOG);
+        this.dropSelf(Blocks.POPLAR_LOG);
         this.dropSelf(Blocks.CHERRY_LOG);
         this.dropSelf(Blocks.BAMBOO_BLOCK);
         this.dropSelf(Blocks.STRIPPED_OAK_LOG);
@@ -141,6 +140,7 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
         this.dropSelf(Blocks.STRIPPED_DARK_OAK_LOG);
         this.dropSelf(Blocks.STRIPPED_PALE_OAK_LOG);
         this.dropSelf(Blocks.STRIPPED_MANGROVE_LOG);
+        this.dropSelf(Blocks.STRIPPED_POPLAR_LOG);
         this.dropSelf(Blocks.STRIPPED_CHERRY_LOG);
         this.dropSelf(Blocks.STRIPPED_BAMBOO_BLOCK);
         this.dropSelf(Blocks.STRIPPED_WARPED_STEM);
@@ -153,6 +153,7 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
         this.dropSelf(Blocks.DARK_OAK_WOOD);
         this.dropSelf(Blocks.PALE_OAK_WOOD);
         this.dropSelf(Blocks.MANGROVE_WOOD);
+        this.dropSelf(Blocks.POPLAR_WOOD);
         this.dropSelf(Blocks.CHERRY_WOOD);
         this.dropSelf(Blocks.STRIPPED_OAK_WOOD);
         this.dropSelf(Blocks.STRIPPED_SPRUCE_WOOD);
@@ -162,6 +163,7 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
         this.dropSelf(Blocks.STRIPPED_DARK_OAK_WOOD);
         this.dropSelf(Blocks.STRIPPED_PALE_OAK_WOOD);
         this.dropSelf(Blocks.STRIPPED_MANGROVE_WOOD);
+        this.dropSelf(Blocks.STRIPPED_POPLAR_WOOD);
         this.dropSelf(Blocks.STRIPPED_CHERRY_WOOD);
         this.dropSelf(Blocks.STRIPPED_CRIMSON_HYPHAE);
         this.dropSelf(Blocks.STRIPPED_WARPED_HYPHAE);
@@ -178,6 +180,11 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
         this.dropSelf(Blocks.STICKY_PISTON);
         this.dropSelf(Blocks.PISTON);
         Blocks.WOOL.forEach(x$0 -> this.dropSelf(x$0));
+        Blocks.WOOL_STAIRS.forEach(x$0 -> this.dropSelf(x$0));
+        Blocks.WOOL_SLAB.forEach(block -> {
+            VanillaBlockLoot rec$ = this;
+            this.add(block, x$0 -> rec$.createSlabItemTable(x$0));
+        });
         this.dropSelf(Blocks.DANDELION);
         this.dropSelf(Blocks.GOLDEN_DANDELION);
         this.dropSelf(Blocks.OPEN_EYEBLOSSOM);
@@ -219,6 +226,7 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
         this.dropSelf(Blocks.DARK_OAK_SIGN);
         this.dropSelf(Blocks.PALE_OAK_SIGN);
         this.dropSelf(Blocks.MANGROVE_SIGN);
+        this.dropSelf(Blocks.POPLAR_SIGN);
         this.dropSelf(Blocks.CHERRY_SIGN);
         this.dropSelf(Blocks.BAMBOO_SIGN);
         this.dropSelf(Blocks.OAK_HANGING_SIGN);
@@ -230,6 +238,7 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
         this.dropSelf(Blocks.DARK_OAK_HANGING_SIGN);
         this.dropSelf(Blocks.PALE_OAK_HANGING_SIGN);
         this.dropSelf(Blocks.MANGROVE_HANGING_SIGN);
+        this.dropSelf(Blocks.POPLAR_HANGING_SIGN);
         this.dropSelf(Blocks.CRIMSON_HANGING_SIGN);
         this.dropSelf(Blocks.WARPED_HANGING_SIGN);
         this.dropSelf(Blocks.BAMBOO_HANGING_SIGN);
@@ -246,6 +255,7 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
         this.dropSelf(Blocks.DARK_OAK_PRESSURE_PLATE);
         this.dropSelf(Blocks.PALE_OAK_PRESSURE_PLATE);
         this.dropSelf(Blocks.MANGROVE_PRESSURE_PLATE);
+        this.dropSelf(Blocks.POPLAR_PRESSURE_PLATE);
         this.dropSelf(Blocks.CHERRY_PRESSURE_PLATE);
         this.dropSelf(Blocks.BAMBOO_PRESSURE_PLATE);
         this.dropSelf(Blocks.REDSTONE_TORCH);
@@ -276,6 +286,7 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
         this.dropSelf(Blocks.DARK_OAK_TRAPDOOR);
         this.dropSelf(Blocks.PALE_OAK_TRAPDOOR);
         this.dropSelf(Blocks.MANGROVE_TRAPDOOR);
+        this.dropSelf(Blocks.POPLAR_TRAPDOOR);
         this.dropSelf(Blocks.CHERRY_TRAPDOOR);
         this.dropSelf(Blocks.BAMBOO_TRAPDOOR);
         Blocks.COPPER_TRAPDOOR.forEach(x$0 -> this.dropSelf(x$0));
@@ -318,6 +329,7 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
         this.dropSelf(Blocks.DARK_OAK_BUTTON);
         this.dropSelf(Blocks.PALE_OAK_BUTTON);
         this.dropSelf(Blocks.MANGROVE_BUTTON);
+        this.dropSelf(Blocks.POPLAR_BUTTON);
         this.dropSelf(Blocks.CHERRY_BUTTON);
         this.dropSelf(Blocks.BAMBOO_BUTTON);
         this.dropSelf(Blocks.ANVIL);
@@ -337,6 +349,7 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
         this.dropSelf(Blocks.ACACIA_STAIRS);
         this.dropSelf(Blocks.DARK_OAK_STAIRS);
         this.dropSelf(Blocks.PALE_OAK_STAIRS);
+        this.dropSelf(Blocks.POPLAR_STAIRS);
         this.dropSelf(Blocks.CHERRY_STAIRS);
         this.dropSelf(Blocks.SLIME_BLOCK);
         this.dropSelf(Blocks.IRON_TRAPDOOR);
@@ -364,6 +377,7 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
         this.dropSelf(Blocks.ACACIA_FENCE_GATE);
         this.dropSelf(Blocks.DARK_OAK_FENCE_GATE);
         this.dropSelf(Blocks.PALE_OAK_FENCE_GATE);
+        this.dropSelf(Blocks.POPLAR_FENCE_GATE);
         this.dropSelf(Blocks.CHERRY_FENCE_GATE);
         this.dropSelf(Blocks.SPRUCE_FENCE);
         this.dropSelf(Blocks.BIRCH_FENCE);
@@ -371,6 +385,7 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
         this.dropSelf(Blocks.ACACIA_FENCE);
         this.dropSelf(Blocks.DARK_OAK_FENCE);
         this.dropSelf(Blocks.PALE_OAK_FENCE);
+        this.dropSelf(Blocks.POPLAR_FENCE);
         this.dropSelf(Blocks.CHERRY_FENCE);
         this.dropSelf(Blocks.END_ROD);
         this.dropSelf(Blocks.PURPUR_BLOCK);
@@ -385,6 +400,11 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
         this.dropSelf(Blocks.TARGET);
         Blocks.GLAZED_TERRACOTTA.forEach(x$0 -> this.dropSelf(x$0));
         Blocks.CONCRETE.forEach(x$0 -> this.dropSelf(x$0));
+        Blocks.CONCRETE_STAIRS.forEach(x$0 -> this.dropSelf(x$0));
+        Blocks.CONCRETE_SLAB.forEach(block -> {
+            VanillaBlockLoot rec$ = this;
+            this.add(block, x$0 -> rec$.createSlabItemTable(x$0));
+        });
         Blocks.CONCRETE_POWDER.forEach(x$0 -> this.dropSelf(x$0));
         this.dropSelf(Blocks.KELP);
         this.dropSelf(Blocks.DRIED_KELP_BLOCK);
@@ -581,6 +601,7 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
         Blocks.COPPER_GOLEM_STATUE.forEach(block -> this.add(block, this.createCopperGolemStatueBlock(block)));
         this.dropSelf(Blocks.HEAVY_CORE);
         this.dropSelf(Blocks.FIREFLY_BUSH);
+        this.dropSelf(Blocks.RED_SHRUB);
         this.dropSelf(Blocks.CACTUS_FLOWER);
         this.dropOther(Blocks.FARMLAND, Blocks.DIRT);
         this.dropOther(Blocks.TRIPWIRE, Items.STRING);
@@ -603,11 +624,11 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
         this.add(Blocks.HORN_CORAL_BLOCK, block -> this.createSingleItemTableWithSilkTouch(block, Blocks.DEAD_HORN_CORAL_BLOCK));
         this.add(Blocks.CRIMSON_NYLIUM, block -> this.createSingleItemTableWithSilkTouch(block, Blocks.NETHERRACK));
         this.add(Blocks.WARPED_NYLIUM, block -> this.createSingleItemTableWithSilkTouch(block, Blocks.NETHERRACK));
-        this.add(Blocks.BOOKSHELF, block -> this.createSingleItemTableWithSilkTouch(block, Items.BOOK, ConstantValue.exactly(3.0F)));
-        this.add(Blocks.CLAY, block -> this.createSingleItemTableWithSilkTouch(block, Items.CLAY_BALL, ConstantValue.exactly(4.0F)));
-        this.add(Blocks.ENDER_CHEST, block -> this.createSingleItemTableWithSilkTouch(block, Blocks.OBSIDIAN, ConstantValue.exactly(8.0F)));
-        this.add(Blocks.SNOW_BLOCK, block -> this.createSingleItemTableWithSilkTouch(block, Items.SNOWBALL, ConstantValue.exactly(4.0F)));
-        this.add(Blocks.CHORUS_PLANT, this.createSingleItemTable(Items.CHORUS_FRUIT, UniformGenerator.between(0.0F, 1.0F)));
+        this.add(Blocks.BOOKSHELF, block -> this.createSingleItemTableWithSilkTouch(block, Items.BOOK, ContextIntProviders.exactly(3)));
+        this.add(Blocks.CLAY, block -> this.createSingleItemTableWithSilkTouch(block, Items.CLAY_BALL, ContextIntProviders.exactly(4)));
+        this.add(Blocks.ENDER_CHEST, block -> this.createSingleItemTableWithSilkTouch(block, Blocks.OBSIDIAN, ContextIntProviders.exactly(8)));
+        this.add(Blocks.SNOW_BLOCK, block -> this.createSingleItemTableWithSilkTouch(block, Items.SNOWBALL, ContextIntProviders.exactly(4)));
+        this.add(Blocks.CHORUS_PLANT, this.createSingleItemTable(Items.CHORUS_FRUIT, ContextIntProviders.between(0, 1)));
         this.dropPottedContents(Blocks.POTTED_OAK_SAPLING);
         this.dropPottedContents(Blocks.POTTED_SPRUCE_SAPLING);
         this.dropPottedContents(Blocks.POTTED_BIRCH_SAPLING);
@@ -615,6 +636,7 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
         this.dropPottedContents(Blocks.POTTED_ACACIA_SAPLING);
         this.dropPottedContents(Blocks.POTTED_DARK_OAK_SAPLING);
         this.dropPottedContents(Blocks.POTTED_PALE_OAK_SAPLING);
+        this.dropPottedContents(Blocks.POTTED_POPLAR_SAPLING);
         this.dropPottedContents(Blocks.POTTED_MANGROVE_PROPAGULE);
         this.dropPottedContents(Blocks.POTTED_CHERRY_SAPLING);
         this.dropPottedContents(Blocks.POTTED_FERN);
@@ -655,6 +677,7 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
         this.add(Blocks.DARK_OAK_SLAB, x$0 -> this.createSlabItemTable(x$0));
         this.add(Blocks.PALE_OAK_SLAB, x$0 -> this.createSlabItemTable(x$0));
         this.add(Blocks.MANGROVE_SLAB, x$0 -> this.createSlabItemTable(x$0));
+        this.add(Blocks.POPLAR_SLAB, x$0 -> this.createSlabItemTable(x$0));
         this.add(Blocks.CHERRY_SLAB, x$0 -> this.createSlabItemTable(x$0));
         this.add(Blocks.BAMBOO_SLAB, x$0 -> this.createSlabItemTable(x$0));
         this.add(Blocks.BAMBOO_MOSAIC_SLAB, x$0 -> this.createSlabItemTable(x$0));
@@ -709,6 +732,7 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
         this.add(Blocks.DARK_OAK_DOOR, x$0 -> this.createDoorTable(x$0));
         this.add(Blocks.PALE_OAK_DOOR, x$0 -> this.createDoorTable(x$0));
         this.add(Blocks.MANGROVE_DOOR, x$0 -> this.createDoorTable(x$0));
+        this.add(Blocks.POPLAR_DOOR, x$0 -> this.createDoorTable(x$0));
         this.add(Blocks.CHERRY_DOOR, x$0 -> this.createDoorTable(x$0));
         this.add(Blocks.BAMBOO_DOOR, x$0 -> this.createDoorTable(x$0));
         this.add(Blocks.WARPED_DOOR, x$0 -> this.createDoorTable(x$0));
@@ -719,6 +743,7 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
             this.add(block, x$0 -> rec$.createDoorTable(x$0));
         });
         Blocks.BED.forEach(block -> this.add(block, var2x -> this.createSinglePropConditionTable(block, BedBlock.PART, BedPart.HEAD)));
+        this.add(Blocks.STRAW_BED, block -> this.createSinglePropConditionTable(block, BedBlock.PART, BedPart.HEAD));
         this.add(Blocks.LILAC, block -> this.createSinglePropConditionTable(block, DoublePlantBlock.HALF, DoubleBlockHalf.LOWER));
         this.add(Blocks.SUNFLOWER, block -> this.createSinglePropConditionTable(block, DoublePlantBlock.HALF, DoubleBlockHalf.LOWER));
         this.add(Blocks.PEONY, block -> this.createSinglePropConditionTable(block, DoublePlantBlock.HALF, DoubleBlockHalf.LOWER));
@@ -730,12 +755,13 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
                     this.applyExplosionCondition(
                         Blocks.TNT,
                         LootPool.lootPool()
-                            .setRolls(ConstantValue.exactly(1.0F))
+                            .setRolls(ContextIntProviders.exactly(1))
                             .add(
                                 LootItem.lootTableItem(Blocks.TNT)
                                     .when(
-                                        LootItemBlockStatePropertyCondition.hasBlockStateProperties(Blocks.TNT)
-                                            .setProperties(StatePropertiesPredicate.Builder.properties().hasProperty(TntBlock.UNSTABLE, false))
+                                        MatchBlock.blockMatches(
+                                            this.blocks, Blocks.TNT, StatePropertiesPredicate.Builder.properties().hasProperty(TntBlock.UNSTABLE, false)
+                                        )
                                     )
                             )
                     )
@@ -746,16 +772,39 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
             block -> LootTable.lootTable()
                 .withPool(
                     LootPool.lootPool()
-                        .setRolls(ConstantValue.exactly(1.0F))
+                        .setRolls(ContextIntProviders.exactly(1))
                         .add(
                             (LootPoolEntryContainer.Builder<?>)this.applyExplosionDecay(
                                 block,
                                 LootItem.lootTableItem(Items.COCOA_BEANS)
                                     .apply(
-                                        SetItemCountFunction.setCount(ConstantValue.exactly(3.0F))
+                                        SetItemCountFunction.setCount(ContextIntProviders.exactly(3))
                                             .when(
-                                                LootItemBlockStatePropertyCondition.hasBlockStateProperties(block)
-                                                    .setProperties(StatePropertiesPredicate.Builder.properties().hasProperty(CocoaBlock.AGE, 2))
+                                                MatchBlock.blockMatches(
+                                                    this.blocks, block, StatePropertiesPredicate.Builder.properties().hasProperty(CocoaBlock.AGE, 2)
+                                                )
+                                            )
+                                    )
+                            )
+                        )
+                )
+        );
+        this.add(
+            Blocks.SHELF_MUSHROOM,
+            block -> LootTable.lootTable()
+                .withPool(
+                    LootPool.lootPool()
+                        .setRolls(ContextIntProviders.exactly(1))
+                        .add(
+                            (LootPoolEntryContainer.Builder<?>)this.applyExplosionDecay(
+                                block,
+                                LootItem.lootTableItem(Items.SHELF_MUSHROOM)
+                                    .apply(
+                                        SetItemCountFunction.setCount(ContextIntProviders.exactly(2))
+                                            .when(
+                                                MatchBlock.blockMatches(
+                                                    this.blocks, block, StatePropertiesPredicate.Builder.properties().hasProperty(ShelfMushroomBlock.AGE, 1)
+                                                )
                                             )
                                     )
                             )
@@ -767,19 +816,20 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
             block -> LootTable.lootTable()
                 .withPool(
                     LootPool.lootPool()
-                        .setRolls(ConstantValue.exactly(1.0F))
+                        .setRolls(ContextIntProviders.exactly(1))
                         .add(
                             (LootPoolEntryContainer.Builder<?>)this.applyExplosionDecay(
                                 Blocks.SEA_PICKLE,
                                 LootItem.lootTableItem(block)
                                     .apply(
                                         List.of(2, 3, 4),
-                                        count -> SetItemCountFunction.setCount(ConstantValue.exactly(count.intValue()))
+                                        count -> SetItemCountFunction.setCount(ContextIntProviders.exactly(count))
                                             .when(
-                                                LootItemBlockStatePropertyCondition.hasBlockStateProperties(block)
-                                                    .setProperties(
-                                                        StatePropertiesPredicate.Builder.properties().hasProperty(SeaPickleBlock.PICKLES, count.intValue())
-                                                    )
+                                                MatchBlock.blockMatches(
+                                                    this.blocks,
+                                                    block,
+                                                    StatePropertiesPredicate.Builder.properties().hasProperty(SeaPickleBlock.PICKLES, count.intValue())
+                                                )
                                             )
                                     )
                             )
@@ -793,10 +843,7 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
                 .withPool(
                     LootPool.lootPool()
                         .add(LootItem.lootTableItem(Items.BONE_MEAL))
-                        .when(
-                            LootItemBlockStatePropertyCondition.hasBlockStateProperties(block)
-                                .setProperties(StatePropertiesPredicate.Builder.properties().hasProperty(ComposterBlock.LEVEL, 8))
-                        )
+                        .when(MatchBlock.blockMatches(this.blocks, block, StatePropertiesPredicate.Builder.properties().hasProperty(ComposterBlock.LEVEL, 8)))
                 )
         );
         this.add(Blocks.CAVE_VINES, x$0 -> this.createCaveVinesDrop(x$0));
@@ -836,6 +883,7 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
         this.dropSelf(Blocks.DARK_OAK_SHELF);
         this.dropSelf(Blocks.JUNGLE_SHELF);
         this.dropSelf(Blocks.MANGROVE_SHELF);
+        this.dropSelf(Blocks.POPLAR_SHELF);
         this.dropSelf(Blocks.OAK_SHELF);
         this.dropSelf(Blocks.PALE_OAK_SHELF);
         this.dropSelf(Blocks.SPRUCE_SHELF);
@@ -860,7 +908,7 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
                     this.applyExplosionCondition(
                         block,
                         LootPool.lootPool()
-                            .setRolls(ConstantValue.exactly(1.0F))
+                            .setRolls(ContextIntProviders.exactly(1))
                             .add(
                                 LootItem.lootTableItem(block)
                                     .apply(
@@ -889,18 +937,25 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
         this.add(Blocks.DARK_OAK_LEAVES, block -> this.createOakLeavesDrops(block, Blocks.DARK_OAK_SAPLING, NORMAL_LEAVES_SAPLING_CHANCES));
         this.add(Blocks.PALE_OAK_LEAVES, block -> this.createLeavesDrops(block, Blocks.PALE_OAK_SAPLING, NORMAL_LEAVES_SAPLING_CHANCES));
         this.add(Blocks.CHERRY_LEAVES, block -> this.createLeavesDrops(block, Blocks.CHERRY_SAPLING, NORMAL_LEAVES_SAPLING_CHANCES));
+        this.add(Blocks.RED_POPLAR_LEAVES, block -> this.createLeavesDrops(block, Blocks.POPLAR_SAPLING, NORMAL_LEAVES_SAPLING_CHANCES));
+        this.add(Blocks.ORANGE_POPLAR_LEAVES, block -> this.createLeavesDrops(block, Blocks.POPLAR_SAPLING, NORMAL_LEAVES_SAPLING_CHANCES));
+        this.add(Blocks.YELLOW_POPLAR_LEAVES, block -> this.createLeavesDrops(block, Blocks.POPLAR_SAPLING, NORMAL_LEAVES_SAPLING_CHANCES));
         this.add(Blocks.AZALEA_LEAVES, block -> this.createLeavesDrops(block, Blocks.AZALEA, NORMAL_LEAVES_SAPLING_CHANCES));
         this.add(Blocks.FLOWERING_AZALEA_LEAVES, block -> this.createLeavesDrops(block, Blocks.FLOWERING_AZALEA, NORMAL_LEAVES_SAPLING_CHANCES));
-        LootItemCondition.Builder isBeetrootMaxAge = LootItemBlockStatePropertyCondition.hasBlockStateProperties(Blocks.BEETROOTS)
-            .setProperties(StatePropertiesPredicate.Builder.properties().hasProperty(BeetrootBlock.AGE, 3));
+        LootItemCondition.Builder isBeetrootMaxAge = MatchBlock.blockMatches(
+            this.blocks, Blocks.BEETROOTS, StatePropertiesPredicate.Builder.properties().hasProperty(BeetrootBlock.AGE, 3)
+        );
         this.add(Blocks.BEETROOTS, this.createCropDrops(Blocks.BEETROOTS, Items.BEETROOT, Items.BEETROOT_SEEDS, isBeetrootMaxAge));
-        LootItemCondition.Builder isWheatMaxAge = LootItemBlockStatePropertyCondition.hasBlockStateProperties(Blocks.WHEAT)
-            .setProperties(StatePropertiesPredicate.Builder.properties().hasProperty(CropBlock.AGE, 7));
+        LootItemCondition.Builder isWheatMaxAge = MatchBlock.blockMatches(
+            this.blocks, Blocks.WHEAT, StatePropertiesPredicate.Builder.properties().hasProperty(CropBlock.AGE, 7)
+        );
         this.add(Blocks.WHEAT, this.createCropDrops(Blocks.WHEAT, Items.WHEAT, Items.WHEAT_SEEDS, isWheatMaxAge));
-        LootItemCondition.Builder isCarrotMaxAge = LootItemBlockStatePropertyCondition.hasBlockStateProperties(Blocks.CARROTS)
-            .setProperties(StatePropertiesPredicate.Builder.properties().hasProperty(CarrotBlock.AGE, 7));
-        LootItemCondition.Builder isMangrovePropaguleMaxAge = LootItemBlockStatePropertyCondition.hasBlockStateProperties(Blocks.MANGROVE_PROPAGULE)
-            .setProperties(StatePropertiesPredicate.Builder.properties().hasProperty(MangrovePropaguleBlock.AGE, 4));
+        LootItemCondition.Builder isCarrotMaxAge = MatchBlock.blockMatches(
+            this.blocks, Blocks.CARROTS, StatePropertiesPredicate.Builder.properties().hasProperty(CarrotBlock.AGE, 7)
+        );
+        LootItemCondition.Builder isMangrovePropaguleMaxAge = MatchBlock.blockMatches(
+            this.blocks, Blocks.MANGROVE_PROPAGULE, StatePropertiesPredicate.Builder.properties().hasProperty(MangrovePropaguleBlock.AGE, 4)
+        );
         this.add(
             Blocks.MANGROVE_PROPAGULE,
             this.applyExplosionDecay(
@@ -928,10 +983,11 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
                             .add(
                                 LootItem.lootTableItem(Items.PITCHER_PLANT)
                                     .when(
-                                        LootItemBlockStatePropertyCondition.hasBlockStateProperties(Blocks.PITCHER_PLANT)
-                                            .setProperties(
-                                                StatePropertiesPredicate.Builder.properties().hasProperty(DoublePlantBlock.HALF, DoubleBlockHalf.LOWER)
-                                            )
+                                        MatchBlock.blockMatches(
+                                            this.blocks,
+                                            Blocks.PITCHER_PLANT,
+                                            StatePropertiesPredicate.Builder.properties().hasProperty(DoublePlantBlock.HALF, DoubleBlockHalf.LOWER)
+                                        )
                                     )
                             )
                     )
@@ -948,13 +1004,14 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
                             .when(isCarrotMaxAge)
                             .add(
                                 LootItem.lootTableItem(Items.CARROT)
-                                    .apply(ApplyBonusCount.addBonusBinomialDistributionCount(enchantments.getOrThrow(Enchantments.FORTUNE), 0.5714286F, 3))
+                                    .apply(ApplyBonusCount.addBonusBinomialDistributionCount(this.enchantments.getOrThrow(Enchantments.FORTUNE), 0.5714286F, 3))
                             )
                     )
             )
         );
-        LootItemCondition.Builder isPotatoMaxAge = LootItemBlockStatePropertyCondition.hasBlockStateProperties(Blocks.POTATOES)
-            .setProperties(StatePropertiesPredicate.Builder.properties().hasProperty(PotatoBlock.AGE, 7));
+        LootItemCondition.Builder isPotatoMaxAge = MatchBlock.blockMatches(
+            this.blocks, Blocks.POTATOES, StatePropertiesPredicate.Builder.properties().hasProperty(PotatoBlock.AGE, 7)
+        );
         this.add(
             Blocks.POTATOES,
             this.applyExplosionDecay(
@@ -966,7 +1023,7 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
                             .when(isPotatoMaxAge)
                             .add(
                                 LootItem.lootTableItem(Items.POTATO)
-                                    .apply(ApplyBonusCount.addBonusBinomialDistributionCount(enchantments.getOrThrow(Enchantments.FORTUNE), 0.5714286F, 3))
+                                    .apply(ApplyBonusCount.addBonusBinomialDistributionCount(this.enchantments.getOrThrow(Enchantments.FORTUNE), 0.5714286F, 3))
                             )
                     )
                     .withPool(
@@ -984,22 +1041,24 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
                     .withPool(
                         LootPool.lootPool()
                             .when(
-                                LootItemBlockStatePropertyCondition.hasBlockStateProperties(Blocks.SWEET_BERRY_BUSH)
-                                    .setProperties(StatePropertiesPredicate.Builder.properties().hasProperty(SweetBerryBushBlock.AGE, 3))
+                                MatchBlock.blockMatches(
+                                    this.blocks, Blocks.SWEET_BERRY_BUSH, StatePropertiesPredicate.Builder.properties().hasProperty(SweetBerryBushBlock.AGE, 3)
+                                )
                             )
                             .add(LootItem.lootTableItem(Items.SWEET_BERRIES))
-                            .apply(SetItemCountFunction.setCount(UniformGenerator.between(2.0F, 3.0F)))
-                            .apply(ApplyBonusCount.addUniformBonusCount(enchantments.getOrThrow(Enchantments.FORTUNE)))
+                            .apply(SetItemCountFunction.setCount(ContextIntProviders.between(2, 3)))
+                            .apply(ApplyBonusCount.addUniformBonusCount(this.enchantments.getOrThrow(Enchantments.FORTUNE)))
                     )
                     .withPool(
                         LootPool.lootPool()
                             .when(
-                                LootItemBlockStatePropertyCondition.hasBlockStateProperties(Blocks.SWEET_BERRY_BUSH)
-                                    .setProperties(StatePropertiesPredicate.Builder.properties().hasProperty(SweetBerryBushBlock.AGE, 2))
+                                MatchBlock.blockMatches(
+                                    this.blocks, Blocks.SWEET_BERRY_BUSH, StatePropertiesPredicate.Builder.properties().hasProperty(SweetBerryBushBlock.AGE, 2)
+                                )
                             )
                             .add(LootItem.lootTableItem(Items.SWEET_BERRIES))
-                            .apply(SetItemCountFunction.setCount(UniformGenerator.between(1.0F, 2.0F)))
-                            .apply(ApplyBonusCount.addUniformBonusCount(enchantments.getOrThrow(Enchantments.FORTUNE)))
+                            .apply(SetItemCountFunction.setCount(ContextIntProviders.between(1, 2)))
+                            .apply(ApplyBonusCount.addUniformBonusCount(this.enchantments.getOrThrow(Enchantments.FORTUNE)))
                     )
             )
         );
@@ -1025,8 +1084,8 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
                 (LootPoolEntryContainer.Builder<?>)this.applyExplosionDecay(
                     block,
                     LootItem.lootTableItem(Items.GOLD_NUGGET)
-                        .apply(SetItemCountFunction.setCount(UniformGenerator.between(2.0F, 6.0F)))
-                        .apply(ApplyBonusCount.addOreBonusCount(enchantments.getOrThrow(Enchantments.FORTUNE)))
+                        .apply(SetItemCountFunction.setCount(ContextIntProviders.between(2, 6)))
+                        .apply(ApplyBonusCount.addOreBonusCount(this.enchantments.getOrThrow(Enchantments.FORTUNE)))
                 )
             )
         );
@@ -1043,7 +1102,7 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
             block -> this.createShearsDispatchTable(
                 block,
                 (LootPoolEntryContainer.Builder<?>)this.applyExplosionDecay(
-                    block, LootItem.lootTableItem(Items.STICK).apply(SetItemCountFunction.setCount(UniformGenerator.between(0.0F, 2.0F)))
+                    block, LootItem.lootTableItem(Items.STICK).apply(SetItemCountFunction.setCount(ContextIntProviders.between(0, 2)))
                 )
             )
         );
@@ -1070,9 +1129,9 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
             block -> LootTable.lootTable()
                 .withPool(
                     LootPool.lootPool()
-                        .setRolls(ConstantValue.exactly(1.0F))
+                        .setRolls(ContextIntProviders.exactly(1))
                         .add(
-                            ((LootPoolSingletonContainer.Builder)this.applyExplosionCondition(block, LootItem.lootTableItem(block)))
+                            (LootPoolEntryContainer.Builder<?>)((UniformContainerBase.Builder)this.applyExplosionCondition(block, LootItem.lootTableItem(block)))
                                 .when(LootItemEntityPropertyCondition.entityPresent(LootContext.EntityTarget.THIS))
                         )
                 )
@@ -1086,9 +1145,9 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
                 (LootPoolEntryContainer.Builder<?>)this.applyExplosionDecay(
                     block,
                     LootItem.lootTableItem(Items.GLOWSTONE_DUST)
-                        .apply(SetItemCountFunction.setCount(UniformGenerator.between(2.0F, 4.0F)))
-                        .apply(ApplyBonusCount.addUniformBonusCount(enchantments.getOrThrow(Enchantments.FORTUNE)))
-                        .apply(LimitCount.limitCount(IntRange.range(1, 4)))
+                        .apply(SetItemCountFunction.setCount(ContextIntProviders.between(2, 4)))
+                        .apply(ApplyBonusCount.addUniformBonusCount(this.enchantments.getOrThrow(Enchantments.FORTUNE)))
+                        .apply(LimitCount.limitCount(IntLimit.range(1, 4)))
                 )
             )
         );
@@ -1099,9 +1158,9 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
                 (LootPoolEntryContainer.Builder<?>)this.applyExplosionDecay(
                     block,
                     LootItem.lootTableItem(Items.MELON_SLICE)
-                        .apply(SetItemCountFunction.setCount(UniformGenerator.between(3.0F, 7.0F)))
-                        .apply(ApplyBonusCount.addUniformBonusCount(enchantments.getOrThrow(Enchantments.FORTUNE)))
-                        .apply(LimitCount.limitCount(IntRange.upperBound(9)))
+                        .apply(SetItemCountFunction.setCount(ContextIntProviders.between(3, 7)))
+                        .apply(ApplyBonusCount.addUniformBonusCount(this.enchantments.getOrThrow(Enchantments.FORTUNE)))
+                        .apply(LimitCount.limitCount(IntLimit.upperBound(9)))
                 )
             )
         );
@@ -1114,9 +1173,9 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
                 (LootPoolEntryContainer.Builder<?>)this.applyExplosionDecay(
                     block,
                     LootItem.lootTableItem(Items.PRISMARINE_CRYSTALS)
-                        .apply(SetItemCountFunction.setCount(UniformGenerator.between(2.0F, 3.0F)))
-                        .apply(ApplyBonusCount.addUniformBonusCount(enchantments.getOrThrow(Enchantments.FORTUNE)))
-                        .apply(LimitCount.limitCount(IntRange.range(1, 5)))
+                        .apply(SetItemCountFunction.setCount(ContextIntProviders.between(2, 3)))
+                        .apply(ApplyBonusCount.addUniformBonusCount(this.enchantments.getOrThrow(Enchantments.FORTUNE)))
+                        .apply(LimitCount.limitCount(IntLimit.range(1, 5)))
                 )
             )
         );
@@ -1127,9 +1186,9 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
                 (LootPoolEntryContainer.Builder<?>)this.applyExplosionDecay(
                     block,
                     LootItem.lootTableItem(Items.RESIN_CLUMP)
-                        .apply(SetItemCountFunction.setCount(UniformGenerator.between(1.0F, 3.0F)))
-                        .apply(ApplyBonusCount.addUniformBonusCount(enchantments.getOrThrow(Enchantments.FORTUNE)))
-                        .apply(LimitCount.limitCount(IntRange.upperBound(9)))
+                        .apply(SetItemCountFunction.setCount(ContextIntProviders.between(1, 3)))
+                        .apply(ApplyBonusCount.addUniformBonusCount(this.enchantments.getOrThrow(Enchantments.FORTUNE)))
+                        .apply(LimitCount.limitCount(IntLimit.upperBound(9)))
                 )
             )
         );
@@ -1140,21 +1199,23 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
                     this.applyExplosionDecay(
                         block,
                         LootPool.lootPool()
-                            .setRolls(ConstantValue.exactly(1.0F))
+                            .setRolls(ContextIntProviders.exactly(1))
                             .add(
                                 LootItem.lootTableItem(Items.NETHER_WART)
                                     .apply(
-                                        SetItemCountFunction.setCount(UniformGenerator.between(2.0F, 4.0F))
+                                        SetItemCountFunction.setCount(ContextIntProviders.between(2, 4))
                                             .when(
-                                                LootItemBlockStatePropertyCondition.hasBlockStateProperties(block)
-                                                    .setProperties(StatePropertiesPredicate.Builder.properties().hasProperty(NetherWartBlock.AGE, 3))
+                                                MatchBlock.blockMatches(
+                                                    this.blocks, block, StatePropertiesPredicate.Builder.properties().hasProperty(NetherWartBlock.AGE, 3)
+                                                )
                                             )
                                     )
                                     .apply(
-                                        ApplyBonusCount.addUniformBonusCount(enchantments.getOrThrow(Enchantments.FORTUNE))
+                                        ApplyBonusCount.addUniformBonusCount(this.enchantments.getOrThrow(Enchantments.FORTUNE))
                                             .when(
-                                                LootItemBlockStatePropertyCondition.hasBlockStateProperties(block)
-                                                    .setProperties(StatePropertiesPredicate.Builder.properties().hasProperty(NetherWartBlock.AGE, 3))
+                                                MatchBlock.blockMatches(
+                                                    this.blocks, block, StatePropertiesPredicate.Builder.properties().hasProperty(NetherWartBlock.AGE, 3)
+                                                )
                                             )
                                     )
                             )
@@ -1173,12 +1234,13 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
                                         SnowLayerBlock.LAYERS.getPossibleValues(),
                                         layers -> LootItem.lootTableItem(Items.SNOWBALL)
                                             .when(
-                                                LootItemBlockStatePropertyCondition.hasBlockStateProperties(block)
-                                                    .setProperties(
-                                                        StatePropertiesPredicate.Builder.properties().hasProperty(SnowLayerBlock.LAYERS, layers.intValue())
-                                                    )
+                                                MatchBlock.blockMatches(
+                                                    this.blocks,
+                                                    block,
+                                                    StatePropertiesPredicate.Builder.properties().hasProperty(SnowLayerBlock.LAYERS, layers.intValue())
+                                                )
                                             )
-                                            .apply(SetItemCountFunction.setCount(ConstantValue.exactly(layers.intValue())))
+                                            .apply(SetItemCountFunction.setCount(ContextIntProviders.exactly(layers)))
                                     )
                                     .when(this.doesNotHaveSilkTouch()),
                                 AlternativesEntry.alternatives(
@@ -1186,12 +1248,13 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
                                     layers -> layers == 8
                                         ? LootItem.lootTableItem(Blocks.SNOW_BLOCK)
                                         : LootItem.lootTableItem(Blocks.SNOW)
-                                            .apply(SetItemCountFunction.setCount(ConstantValue.exactly(layers.intValue())))
+                                            .apply(SetItemCountFunction.setCount(ContextIntProviders.exactly(layers)))
                                             .when(
-                                                LootItemBlockStatePropertyCondition.hasBlockStateProperties(block)
-                                                    .setProperties(
-                                                        StatePropertiesPredicate.Builder.properties().hasProperty(SnowLayerBlock.LAYERS, layers.intValue())
-                                                    )
+                                                MatchBlock.blockMatches(
+                                                    this.blocks,
+                                                    block,
+                                                    StatePropertiesPredicate.Builder.properties().hasProperty(SnowLayerBlock.LAYERS, layers.intValue())
+                                                )
                                             )
                                 )
                             )
@@ -1205,7 +1268,7 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
                 this.applyExplosionCondition(
                     block,
                     LootItem.lootTableItem(Items.FLINT)
-                        .when(BonusLevelTableCondition.bonusLevelFlatChance(enchantments.getOrThrow(Enchantments.FORTUNE), 0.1F, 0.14285715F, 0.25F, 1.0F))
+                        .when(BonusLevelTableCondition.bonusLevelFlatChance(this.enchantments.getOrThrow(Enchantments.FORTUNE), 0.1F, 0.14285715F, 0.25F, 1.0F))
                         .otherwise(LootItem.lootTableItem(block))
                 )
             )
@@ -1215,7 +1278,7 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
             block -> this.createSilkTouchDispatchTable(
                 block,
                 (LootPoolEntryContainer.Builder<?>)this.applyExplosionCondition(
-                    block, LootItem.lootTableItem(Items.CHARCOAL).apply(SetItemCountFunction.setCount(ConstantValue.exactly(2.0F)))
+                    block, LootItem.lootTableItem(Items.CHARCOAL).apply(SetItemCountFunction.setCount(ContextIntProviders.exactly(2)))
                 )
             )
         );
@@ -1226,8 +1289,8 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
                 this.applyExplosionCondition(
                     block,
                     LootItem.lootTableItem(Items.GOLD_NUGGET)
-                        .apply(SetItemCountFunction.setCount(UniformGenerator.between(2.0F, 5.0F)))
-                        .when(BonusLevelTableCondition.bonusLevelFlatChance(enchantments.getOrThrow(Enchantments.FORTUNE), 0.1F, 0.14285715F, 0.25F, 1.0F))
+                        .apply(SetItemCountFunction.setCount(ContextIntProviders.between(2, 5)))
+                        .when(BonusLevelTableCondition.bonusLevelFlatChance(this.enchantments.getOrThrow(Enchantments.FORTUNE), 0.1F, 0.14285715F, 0.25F, 1.0F))
                         .otherwise(LootItem.lootTableItem(block))
                 )
             )
@@ -1237,7 +1300,7 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
             block -> this.createSilkTouchDispatchTable(
                 block,
                 (LootPoolEntryContainer.Builder<?>)this.applyExplosionCondition(
-                    block, LootItem.lootTableItem(Items.SOUL_SOIL).apply(SetItemCountFunction.setCount(ConstantValue.exactly(1.0F)))
+                    block, LootItem.lootTableItem(Items.SOUL_SOIL).apply(SetItemCountFunction.setCount(ContextIntProviders.exactly(1)))
                 )
             )
         );
@@ -1246,12 +1309,12 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
             block -> this.createSilkTouchDispatchTable(
                 block,
                 LootItem.lootTableItem(Items.AMETHYST_SHARD)
-                    .apply(SetItemCountFunction.setCount(ConstantValue.exactly(4.0F)))
-                    .apply(ApplyBonusCount.addOreBonusCount(enchantments.getOrThrow(Enchantments.FORTUNE)))
-                    .when(MatchTool.toolMatches(ItemPredicate.Builder.item().of(items, ItemTags.CLUSTER_MAX_HARVESTABLES)))
+                    .apply(SetItemCountFunction.setCount(ContextIntProviders.exactly(4)))
+                    .apply(ApplyBonusCount.addOreBonusCount(this.enchantments.getOrThrow(Enchantments.FORTUNE)))
+                    .when(MatchTool.toolMatches(ItemPredicate.Builder.item().of(this.items, ItemTags.CLUSTER_MAX_HARVESTABLES)))
                     .otherwise(
                         (LootPoolEntryContainer.Builder<?>)this.applyExplosionDecay(
-                            block, LootItem.lootTableItem(Items.AMETHYST_SHARD).apply(SetItemCountFunction.setCount(ConstantValue.exactly(2.0F)))
+                            block, LootItem.lootTableItem(Items.AMETHYST_SHARD).apply(SetItemCountFunction.setCount(ContextIntProviders.exactly(2)))
                         )
                     )
             )
@@ -1319,12 +1382,13 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
         return LootTable.lootTable()
             .withPool(
                 LootPool.lootPool()
-                    .setRolls(ConstantValue.exactly(1.0F))
+                    .setRolls(ContextIntProviders.exactly(1))
                     .add(
                         DynamicLoot.dynamicEntry(DecoratedPotBlock.SHERDS_DYNAMIC_DROP_ID)
                             .when(
-                                LootItemBlockStatePropertyCondition.hasBlockStateProperties(original)
-                                    .setProperties(StatePropertiesPredicate.Builder.properties().hasProperty(DecoratedPotBlock.CRACKED, true))
+                                MatchBlock.blockMatches(
+                                    this.blocks, original, StatePropertiesPredicate.Builder.properties().hasProperty(DecoratedPotBlock.CRACKED, true)
+                                )
                             )
                             .otherwise(
                                 LootItem.lootTableItem(original)
@@ -1347,23 +1411,25 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
                             AlternativesEntry.alternatives(
                                 PitcherCropBlock.AGE.getPossibleValues(),
                                 age -> {
-                                    LootItemBlockStatePropertyCondition.Builder isLowerPart = LootItemBlockStatePropertyCondition.hasBlockStateProperties(
-                                            Blocks.PITCHER_CROP
-                                        )
-                                        .setProperties(StatePropertiesPredicate.Builder.properties().hasProperty(DoublePlantBlock.HALF, DoubleBlockHalf.LOWER));
-                                    LootItemBlockStatePropertyCondition.Builder isAge = LootItemBlockStatePropertyCondition.hasBlockStateProperties(
-                                            Blocks.PITCHER_CROP
-                                        )
-                                        .setProperties(StatePropertiesPredicate.Builder.properties().hasProperty(PitcherCropBlock.AGE, age.intValue()));
+                                    LootItemCondition.Builder isLowerPart = MatchBlock.blockMatches(
+                                        this.blocks,
+                                        Blocks.PITCHER_CROP,
+                                        StatePropertiesPredicate.Builder.properties().hasProperty(DoublePlantBlock.HALF, DoubleBlockHalf.LOWER)
+                                    );
+                                    LootItemCondition.Builder isAge = MatchBlock.blockMatches(
+                                        this.blocks,
+                                        Blocks.PITCHER_CROP,
+                                        StatePropertiesPredicate.Builder.properties().hasProperty(PitcherCropBlock.AGE, age.intValue())
+                                    );
                                     return age == 4
                                         ? LootItem.lootTableItem(Items.PITCHER_PLANT)
                                             .when(isAge)
                                             .when(isLowerPart)
-                                            .apply(SetItemCountFunction.setCount(ConstantValue.exactly(1.0F)))
+                                            .apply(SetItemCountFunction.setCount(ContextIntProviders.exactly(1)))
                                         : LootItem.lootTableItem(Items.PITCHER_POD)
                                             .when(isAge)
                                             .when(isLowerPart)
-                                            .apply(SetItemCountFunction.setCount(ConstantValue.exactly(1.0F)));
+                                            .apply(SetItemCountFunction.setCount(ContextIntProviders.exactly(1)));
                                 }
                             )
                         )
@@ -1377,7 +1443,7 @@ public class VanillaBlockLoot extends BlockLootSubProvider {
                 this.applyExplosionCondition(
                     block,
                     LootPool.lootPool()
-                        .setRolls(ConstantValue.exactly(1.0F))
+                        .setRolls(ContextIntProviders.exactly(1))
                         .add(
                             LootItem.lootTableItem(block)
                                 .apply(CopyComponentsFunction.copyComponentsFromBlockEntity(LootContextParams.BLOCK_ENTITY).include(DataComponents.CUSTOM_NAME))

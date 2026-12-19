@@ -3,6 +3,7 @@ package net.minecraft.world.level.levelgen;
 import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
@@ -28,6 +29,8 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.levelgen.blending.Blender;
+import net.minecraft.world.level.levelgen.densityfunction.SamplerContext;
+import org.jspecify.annotations.Nullable;
 
 public class DebugLevelSource extends ChunkGenerator {
     public static final MapCodec<DebugLevelSource> CODEC = RecordCodecBuilder.mapCodec(
@@ -54,10 +57,6 @@ public class DebugLevelSource extends ChunkGenerator {
     }
 
     @Override
-    public void buildSurface(final WorldGenRegion level, final StructureManager structureManager, final RandomState randomState, final ChunkAccess protoChunk) {
-    }
-
-    @Override
     public void applyBiomeDecoration(final WorldGenLevel level, final ChunkAccess chunk, final StructureManager structureManager) {
         BlockPos.MutableBlockPos blockPos = new BlockPos.MutableBlockPos();
         ChunkPos centerPos = chunk.getPos();
@@ -76,10 +75,16 @@ public class DebugLevelSource extends ChunkGenerator {
     }
 
     @Override
-    public CompletableFuture<ChunkAccess> fillFromNoise(
-        final Blender blender, final RandomState randomState, final StructureManager structureManager, final ChunkAccess centerChunk
+    public CompletableFuture<ChunkAccess> buildTerrain(
+        final ChunkAccess chunk,
+        final Blender blender,
+        final RandomState randomState,
+        final StructureManager structureManager,
+        final BiomeManager biomeManager,
+        final @Nullable WorldGenRegion carverBiomeRegion,
+        final Set<Holder<Biome>> possibleBiomes
     ) {
-        return CompletableFuture.completedFuture(centerChunk);
+        return CompletableFuture.completedFuture(chunk);
     }
 
     @Override
@@ -93,7 +98,7 @@ public class DebugLevelSource extends ChunkGenerator {
     }
 
     @Override
-    public void addDebugScreenInfo(final List<String> result, final RandomState randomState, final BlockPos feetPos) {
+    public void addDebugScreenInfo(final List<String> result, final RandomState randomState, final BlockPos feetPos, final SamplerContext samplerContext) {
     }
 
     public static BlockState getBlockStateFor(int worldX, int worldZ) {
@@ -110,17 +115,6 @@ public class DebugLevelSource extends ChunkGenerator {
         }
 
         return state;
-    }
-
-    @Override
-    public void applyCarvers(
-        final WorldGenRegion region,
-        final long seed,
-        final RandomState randomState,
-        final BiomeManager biomeManager,
-        final StructureManager structureManager,
-        final ChunkAccess chunk
-    ) {
     }
 
     @Override

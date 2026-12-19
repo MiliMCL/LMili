@@ -9,7 +9,6 @@ import net.minecraft.commands.Commands;
 import net.minecraft.commands.arguments.EntityArgument;
 import net.minecraft.commands.arguments.GameModeArgument;
 import net.minecraft.network.chat.Component;
-import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.permissions.PermissionCheck;
 import net.minecraft.server.permissions.Permissions;
@@ -49,13 +48,8 @@ public class GameModeCommand {
 
     private static int setMode(final CommandContext<CommandSourceStack> context, final Collection<ServerPlayer> players, final GameType type) {
         int count = 0;
-        MinecraftServer server = context.getSource().getServer();
 
         for (ServerPlayer player : players) {
-            if (server.isSingleplayerOwner(player.nameAndId())) {
-                server.setDefaultGameType(type);
-            }
-
             ++count; player.getBukkitEntity().taskScheduler.scheduleOrExecute((ServerPlayer newPlayer) -> { // Folia - region threading
             if (setGameMode(context.getSource(), newPlayer, type)) { // Folia - region threading
                 //count++; // Folia - region threading
@@ -79,11 +73,6 @@ public class GameModeCommand {
         org.bukkit.event.player.PlayerGameModeChangeEvent event = player.setGameMode(type, cause, null);
         if (event != null && !event.isCancelled()) {
             // Paper end - Expand PlayerGameModeChangeEvent
-            MinecraftServer server = source.getServer();
-            if (server.isSingleplayerOwner(player.nameAndId())) {
-                server.setDefaultGameType(type);
-            }
-
             logGamemodeChange(source, player, type);
             return true;
             // Paper start - Expand PlayerGameModeChangeEvent

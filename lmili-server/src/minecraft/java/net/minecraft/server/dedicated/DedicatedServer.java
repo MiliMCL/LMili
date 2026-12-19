@@ -294,6 +294,12 @@ public class DedicatedServer extends MinecraftServer implements ServerInterface 
             return false;
         }
 
+        // Lmili start - region threading: 把统一调度器与 Mili.scheduler() 的公共 API
+        // 提到所有插件（含 STARTUP 阶段）启用之前就绪，插件 onEnable 里可以直接提交任务，
+        // 不需要 isSupported() 试探或轮询等待。init() 幂等，initPostWorld 的二次调用短路。
+        io.papermc.paper.threadedregions.RegionizedServer.getInstance().init();
+        // Lmili end
+
         // CraftBukkit start
         this.server.loadPlugins();
         this.server.enablePlugins(org.bukkit.plugin.PluginLoadOrder.STARTUP);
@@ -412,9 +418,9 @@ public class DedicatedServer extends MinecraftServer implements ServerInterface 
     }
 
     @Override
-    public boolean saveAllChunks(final boolean silent, final boolean flush, final boolean force, final boolean close) { // Paper - add close param
+    public boolean saveAllChunks(final boolean silent, final boolean flush, final boolean force, final boolean close) { // Paper - rewrite chunk system - add close param
         this.notificationManager().serverSaveStarted();
-        boolean savedChunks = super.saveAllChunks(silent, flush, force, close); // Paper - add close param
+        boolean savedChunks = super.saveAllChunks(silent, flush, force, close); // Paper - rewrite chunk system - add close param
         this.notificationManager().serverSaveCompleted();
         return savedChunks;
     }
@@ -966,10 +972,12 @@ public class DedicatedServer extends MinecraftServer implements ServerInterface 
         return this.forceGameMode() ? this.worldData.getGameType() : null;
     }
 
+    @Override
     public boolean forceGameMode() {
         return this.settings.getProperties().forceGameMode.get();
     }
 
+    @Override
     public void setForceGameMode(final boolean forceGameMode) {
         this.settings.update(p -> p.forceGameMode.update(this.registryAccess(), forceGameMode));
         this.enforceGameTypeForPlayers(this.getForcedGameType());

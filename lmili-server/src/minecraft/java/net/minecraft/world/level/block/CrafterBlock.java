@@ -1,6 +1,5 @@
 package net.minecraft.world.level.block;
 
-import com.mojang.serialization.MapCodec;
 import java.util.Optional;
 import net.minecraft.advancements.triggers.CriteriaTriggers;
 import net.minecraft.core.BlockPos;
@@ -41,7 +40,6 @@ import net.minecraft.world.phys.Vec3;
 import org.jspecify.annotations.Nullable;
 
 public class CrafterBlock extends BaseEntityBlock {
-    public static final MapCodec<CrafterBlock> CODEC = simpleCodec(CrafterBlock::new);
     public static final BooleanProperty CRAFTING = BlockStateProperties.CRAFTING;
     public static final BooleanProperty TRIGGERED = BlockStateProperties.TRIGGERED;
     private static final EnumProperty<FrontAndTop> ORIENTATION = BlockStateProperties.ORIENTATION;
@@ -53,11 +51,6 @@ public class CrafterBlock extends BaseEntityBlock {
     public CrafterBlock(final BlockBehaviour.Properties properties) {
         super(properties);
         this.registerDefaultState(this.stateDefinition.any().setValue(ORIENTATION, FrontAndTop.NORTH_UP).setValue(TRIGGERED, false).setValue(CRAFTING, false));
-    }
-
-    @Override
-    protected MapCodec<CrafterBlock> codec() {
-        return CODEC;
     }
 
     @Override
@@ -205,7 +198,7 @@ public class CrafterBlock extends BaseEntityBlock {
         ItemStack remaining = results.copy();
         if (into != null && (into instanceof CrafterBlockEntity || results.getCount() > into.getMaxStackSize(results))) {
             // CraftBukkit start - InventoryMoveItemEvent
-            org.bukkit.craftbukkit.inventory.CraftItemStack oitemstack = org.bukkit.craftbukkit.inventory.CraftItemStack.asCraftMirror(remaining);
+            org.bukkit.inventory.ItemStack oitemstack = org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitMirror(remaining);
 
             org.bukkit.inventory.Inventory destinationInventory;
             // Have to special case large chests as they work oddly
@@ -233,7 +226,7 @@ public class CrafterBlock extends BaseEntityBlock {
             }
         } else if (into != null) {
             // CraftBukkit start - InventoryMoveItemEvent
-            org.bukkit.craftbukkit.inventory.CraftItemStack oitemstack = org.bukkit.craftbukkit.inventory.CraftItemStack.asCraftMirror(remaining);
+            org.bukkit.inventory.ItemStack oitemstack = org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitMirror(remaining);
 
             org.bukkit.inventory.Inventory destinationInventory;
             // Have to special case large chests as they work oddly

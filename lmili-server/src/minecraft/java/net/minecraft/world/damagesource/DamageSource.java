@@ -24,6 +24,7 @@ public class DamageSource {
     private org.bukkit.block.@Nullable Block eventBlockDamager; // Relevant block set. damageSourcePosition is only used for bad respawn point explosion or custom damage
     private org.bukkit.block.@Nullable BlockState fromBlockSnapshot; // Captured block snapshot when the eventBlockDamager is not relevant (e.g. for bad respawn point explosions the block is already removed)
     private boolean critical; // Supports arrows and sweeping damage
+    private final net.kyori.adventure.pointer.Pointers damageContext;
 
     public DamageSource knownCause(final org.bukkit.event.entity.EntityDamageEvent.DamageCause cause) {
         final DamageSource damageSource = this.copy();
@@ -90,9 +91,13 @@ public class DamageSource {
         return damageSource;
     }
 
+    public net.kyori.adventure.pointer.Pointers getDamageContext() {
+        return this.damageContext;
+    }
+
     // Cloning the instance lets us return unique instances of DamageSource without affecting constants defined in DamageSources
     private DamageSource copy() {
-        final DamageSource damageSource = new DamageSource(this.type, this.directEntity, this.causingEntity, this.damageSourcePosition);
+        final DamageSource damageSource = new DamageSource(this.type, this.directEntity, this.causingEntity, this.damageSourcePosition, this.damageContext);
         damageSource.knownCause = this.knownCause;
         damageSource.eventEntityDamager = this.eventEntityDamager;
         damageSource.eventBlockDamager = this.eventBlockDamager;
@@ -116,13 +121,22 @@ public class DamageSource {
     }
 
     public DamageSource(
-        final Holder<DamageType> type, final @Nullable Entity directEntity, final @Nullable Entity causingEntity, final @Nullable Vec3 damageSourcePosition
+        final Holder<DamageType> type, final @Nullable Entity directEntity, final @Nullable Entity causingEntity, final @Nullable Vec3 damageSourcePosition, final net.kyori.adventure.pointer.Pointers damageContext // Paper - Add damage context
     ) {
         this.type = type;
         this.causingEntity = causingEntity;
         this.directEntity = directEntity;
         this.damageSourcePosition = damageSourcePosition;
+        // Paper start - Add damage context
+        this.damageContext = damageContext;
     }
+
+    public DamageSource(
+        final Holder<DamageType> type, final @Nullable Entity directEntity, final @Nullable Entity causingEntity, final @Nullable Vec3 damageSourcePosition
+    ) {
+        this(type, directEntity, causingEntity, damageSourcePosition, net.kyori.adventure.pointer.Pointers.empty());
+    }
+    // Paper end - Add damage context
 
     public DamageSource(final Holder<DamageType> type, final @Nullable Entity directEntity, final @Nullable Entity causingEntity) {
         this(type, directEntity, causingEntity, null);

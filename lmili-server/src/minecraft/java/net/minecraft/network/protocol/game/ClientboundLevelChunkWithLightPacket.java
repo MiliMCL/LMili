@@ -2,6 +2,7 @@ package net.minecraft.network.protocol.game;
 
 import java.util.BitSet;
 import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.codec.ByteBufCodecs;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.PacketType;
@@ -10,23 +11,27 @@ import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.lighting.LevelLightEngine;
 import org.jspecify.annotations.Nullable;
 
-public class ClientboundLevelChunkWithLightPacket implements Packet<ClientGamePacketListener> {
-    public static final StreamCodec<RegistryFriendlyByteBuf, ClientboundLevelChunkWithLightPacket> STREAM_CODEC = Packet.codec(
-        ClientboundLevelChunkWithLightPacket::write, ClientboundLevelChunkWithLightPacket::new
+public record ClientboundLevelChunkWithLightPacket(int x, int z, ClientboundLevelChunkPacketData chunkData, ClientboundLightUpdatePacketData lightData)
+    implements Packet<ClientGamePacketListener> {
+    public static final StreamCodec<RegistryFriendlyByteBuf, ClientboundLevelChunkWithLightPacket> STREAM_CODEC = StreamCodec.composite(
+        ByteBufCodecs.INT,
+        ClientboundLevelChunkWithLightPacket::x,
+        ByteBufCodecs.INT,
+        ClientboundLevelChunkWithLightPacket::z,
+        ClientboundLevelChunkPacketData.STREAM_CODEC,
+        ClientboundLevelChunkWithLightPacket::chunkData,
+        ClientboundLightUpdatePacketData.STREAM_CODEC,
+        ClientboundLevelChunkWithLightPacket::lightData,
+        ClientboundLevelChunkWithLightPacket::new
     );
-    private final int x;
-    private final int z;
-    private final ClientboundLevelChunkPacketData chunkData;
-    private final ClientboundLightUpdatePacketData lightData;
     // Paper start - Async-Anti-Xray - Ready flag for the connection, add chunk packet info
-    private volatile boolean ready;
     @Override
     public boolean isReady() {
-        return this.ready;
+        return this.chunkData.isReady();
     }
 
     public void setReady(final boolean ready) {
-        this.ready = ready;
+        this.chunkData.setReady(ready);
     }
     // Paper end - Async-Anti-Xray - Ready flag for the connection, add chunk packet info
 
@@ -49,26 +54,20 @@ public class ClientboundLevelChunkWithLightPacket implements Packet<ClientGamePa
     ) {
         // Paper end - Anti-Xray
         ChunkPos chunkPos = levelChunk.getPos();
-        this.x = chunkPos.x();
-        this.z = chunkPos.z();
-        io.papermc.paper.antixray.ChunkPacketInfo<net.minecraft.world.level.block.state.BlockState> chunkPacketInfo = modifyBlocks ? levelChunk.getLevel().chunkPacketBlockController.getChunkPacketInfo(this, levelChunk) : null; // Paper - Anti-Xray
-        this.chunkData = new ClientboundLevelChunkPacketData(levelChunk, chunkPacketInfo); // Paper - Anti-Xray
-        this.lightData = new ClientboundLightUpdatePacketData(chunkPos, lightEngine, skyChangedLightSectionFilter, blockChangedLightSectionFilter);
-        levelChunk.getLevel().chunkPacketBlockController.modifyBlocks(this, chunkPacketInfo); // Paper - Anti-Xray - Modify blocks
-    }
-
-    private ClientboundLevelChunkWithLightPacket(final RegistryFriendlyByteBuf input) {
-        this.x = input.readInt();
-        this.z = input.readInt();
-        this.chunkData = new ClientboundLevelChunkPacketData(input, this.x, this.z);
-        this.lightData = new ClientboundLightUpdatePacketData(input, this.x, this.z);
-    }
-
-    private void write(final RegistryFriendlyByteBuf output) {
-        output.writeInt(this.x);
-        output.writeInt(this.z);
-        this.chunkData.write(output);
-        this.lightData.write(output);
+        io.papermc.paper.antixray.ChunkPacketInfo<net.minecraft.world.level.block.state.BlockState> chunkPacketInfo = modifyBlocks ? levelChunk.getLevel().chunkPacketBlockController.getChunkPacketInfo(levelChunk) : null; // Paper - Anti-Xray
+        this(
+            chunkPos.x(),
+            chunkPos.z(),
+            new ClientboundLevelChunkPacketData(levelChunk, chunkPacketInfo), // Paper - Anti-Xray
+            new ClientboundLightUpdatePacketData(chunkPos, lightEngine, skyChangedLightSectionFilter, blockChangedLightSectionFilter)
+        );
+        // Paper start - Anti-Xray - Modify blocks
+        if (chunkPacketInfo != null) {
+            chunkPacketInfo.setChunkPacket(this);
+            this.setReady(false);
+        }
+        levelChunk.getLevel().chunkPacketBlockController.modifyBlocks(this, chunkPacketInfo);
+        // Paper end - Anti-Xray - Modify blocks
     }
 
     @Override
@@ -79,22 +78,6 @@ public class ClientboundLevelChunkWithLightPacket implements Packet<ClientGamePa
     @Override
     public void handle(final ClientGamePacketListener listener) {
         listener.handleLevelChunkWithLight(this);
-    }
-
-    public int getX() {
-        return this.x;
-    }
-
-    public int getZ() {
-        return this.z;
-    }
-
-    public ClientboundLevelChunkPacketData getChunkData() {
-        return this.chunkData;
-    }
-
-    public ClientboundLightUpdatePacketData getLightData() {
-        return this.lightData;
     }
 
     // Paper start - Handle oversized block entities in chunks

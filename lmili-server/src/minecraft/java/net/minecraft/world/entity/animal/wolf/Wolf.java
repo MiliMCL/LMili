@@ -542,7 +542,7 @@ public class Wolf extends TamableAnimal implements NeutralMob {
     }
 
     @Override
-    public void handleEntityEvent(final byte id) {
+    public void handleEntityEvent(final @EntityEvent.Value byte id) {
         if (id == EntityEvent.SHAKE_WETNESS) {
             this.isShaking = true;
             this.shakeAnim = 0.0F;

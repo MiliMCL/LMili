@@ -136,7 +136,8 @@ public class Recorder extends Connection {
 
         LayeredRegistryAccess<RegistryLayer> layeredregistryaccess = server.registries();
         DynamicOps<Tag> dynamicOps = layeredregistryaccess.compositeAccess().createSerializationContext(NbtOps.INSTANCE);
-        RegistrySynchronization.packRegistries(dynamicOps, layeredregistryaccess.getAccessFrom(RegistryLayer.WORLDGEN), Set.copyOf(knownPackslist),
+        // Mili - 26.3: RegistryLayer.WORLDGEN 已移除，世界生成注册表并入 WORLD 层（与 SynchronizeRegistriesTask 一致）
+        RegistrySynchronization.packRegistries(dynamicOps, layeredregistryaccess.getAccessFrom(RegistryLayer.WORLD), Set.copyOf(knownPackslist),
                 (key, entries) ->
                         this.savePacket(new ClientboundRegistryDataPacket(key, entries), ConnectionProtocol.CONFIGURATION)
         );

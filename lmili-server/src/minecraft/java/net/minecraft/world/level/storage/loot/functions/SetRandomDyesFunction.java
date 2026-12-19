@@ -4,6 +4,8 @@ import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
+import net.minecraft.core.Holder;
 import net.minecraft.util.RandomSource;
 import net.minecraft.util.Util;
 import net.minecraft.world.item.DyeColor;
@@ -11,17 +13,17 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.DyedItemColor;
 import net.minecraft.world.level.storage.loot.LootContext;
 import net.minecraft.world.level.storage.loot.predicates.LootItemCondition;
-import net.minecraft.world.level.storage.loot.providers.number.NumberProvider;
-import net.minecraft.world.level.storage.loot.providers.number.NumberProviders;
+import net.minecraft.world.level.storage.loot.providers.number.ints.ContextIntProvider;
+import net.minecraft.world.level.storage.loot.providers.number.ints.ContextIntProviders;
 
 public class SetRandomDyesFunction extends LootItemConditionalFunction {
     public static final MapCodec<SetRandomDyesFunction> MAP_CODEC = RecordCodecBuilder.mapCodec(
-        i -> commonFields(i).and(NumberProviders.CODEC.fieldOf("number_of_dyes").forGetter(f -> f.numberOfDyes)).apply(i, SetRandomDyesFunction::new)
+        i -> commonFields(i).and(ContextIntProviders.CODEC.fieldOf("number_of_dyes").forGetter(f -> f.numberOfDyes)).apply(i, SetRandomDyesFunction::new)
     );
-    private final NumberProvider numberOfDyes;
+    private final Holder<ContextIntProvider> numberOfDyes;
 
-    private SetRandomDyesFunction(final List<LootItemCondition> predicates, final NumberProvider numberOfDyes) {
-        super(predicates);
+    private SetRandomDyesFunction(final Optional<Holder<LootItemCondition>> condition, final Holder<ContextIntProvider> numberOfDyes) {
+        super(condition);
         this.numberOfDyes = numberOfDyes;
     }
 
@@ -33,7 +35,7 @@ public class SetRandomDyesFunction extends LootItemConditionalFunction {
     @Override
     public ItemStack run(final ItemStack itemStack, final LootContext context) {
         RandomSource random = context.getRandom();
-        int rolls = this.numberOfDyes.getInt(context);
+        int rolls = this.numberOfDyes.value().getInt(context);
         if (rolls <= 0) {
             return itemStack;
         }
@@ -47,7 +49,7 @@ public class SetRandomDyesFunction extends LootItemConditionalFunction {
         return DyedItemColor.applyDyes(itemStack, dyes);
     }
 
-    public static LootItemConditionalFunction.Builder<?> withCount(final NumberProvider numberOfDyes) {
+    public static LootItemConditionalFunction.Builder<?> withCount(final Holder<ContextIntProvider> numberOfDyes) {
         return simpleBuilder(conditions -> new SetRandomDyesFunction(conditions, numberOfDyes));
     }
 }

@@ -49,7 +49,7 @@ public class PaleMossDecorator extends TreeDecorator {
             BlockPos origin = Collections.min(logs, Comparator.comparingInt(Vec3i::getY));
             if (random.nextFloat() < this.groundProbability) {
                 level.registryAccess()
-                    .lookup(Registries.CONFIGURED_FEATURE)
+                    .lookup(Registries.FEATURE)
                     .flatMap(registry -> registry.get(VegetationFeatures.PALE_MOSS_PATCH))
                     .ifPresent(mossPatch -> mossPatch.value().place(level, level.getLevel().getChunkSource().getGenerator(), random, origin.above()));
             }

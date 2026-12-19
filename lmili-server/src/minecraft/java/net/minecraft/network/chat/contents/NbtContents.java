@@ -61,7 +61,10 @@ public record NbtContents(
         CommandSourceStack source = context.source();
         if (source == null) {
             return Component.empty();
+        } else if (context.resolvedComponentCount().intValue() > context.resolvedComponentLimit()) {
+            return Component.empty();
         } else {
+            context.resolvedComponentCount().increment();
             Stream<Tag> elements = this.dataSource.getData(source).flatMap(t -> {
                 try {
                     return this.nbtPath.compiled().get(t).stream();

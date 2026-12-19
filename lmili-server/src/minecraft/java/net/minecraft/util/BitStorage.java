@@ -7,6 +7,8 @@ public interface BitStorage extends ca.spottedleaf.moonrise.patches.block_counti
 
     void set(int index, int value);
 
+    void fill(int value);
+
     int get(int index);
 
     long[] getRaw();
@@ -24,15 +26,34 @@ public interface BitStorage extends ca.spottedleaf.moonrise.patches.block_counti
     // Paper start - block counting
     // provide default impl in case mods implement this...
     @Override
-    public default it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<it.unimi.dsi.fastutil.shorts.ShortArrayList> moonrise$countEntries() {
-        final it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<it.unimi.dsi.fastutil.shorts.ShortArrayList> ret = new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>();
+    public default java.util.List<ca.spottedleaf.moonrise.patches.block_counting.BlockCountingEntry> moonrise$countBlocks(final net.minecraft.world.level.chunk.Palette<net.minecraft.world.level.block.state.BlockState> palette) {
+        final it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<ca.spottedleaf.moonrise.patches.block_counting.BlockCountingEntry> byPaletteId = new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>();
+        final java.util.List<ca.spottedleaf.moonrise.patches.block_counting.BlockCountingEntry> ret = new java.util.ArrayList<>();
 
         final int size = this.getSize();
         for (int index = 0; index < size; ++index) {
             final int paletteIdx = this.get(index);
-            ret.computeIfAbsent(paletteIdx, (final int key) -> {
-                return new it.unimi.dsi.fastutil.shorts.ShortArrayList();
-            }).add((short)index);
+
+            final ca.spottedleaf.moonrise.patches.block_counting.BlockCountingEntry ifPresent = byPaletteId.get(paletteIdx);
+            if (ifPresent != null) {
+                ++ifPresent.count;
+                if (ifPresent.coords != null) {
+                    ifPresent.coords.add((short)index);
+                }
+            } else {
+                final net.minecraft.world.level.block.state.BlockState state = palette.valueFor(paletteIdx);
+                final it.unimi.dsi.fastutil.shorts.ShortArrayList coords;
+                if (state.isRandomlyTicking()) {
+                    coords = new it.unimi.dsi.fastutil.shorts.ShortArrayList(64);
+                    coords.add((short)index);
+                } else {
+                    coords = null;
+                }
+
+                final ca.spottedleaf.moonrise.patches.block_counting.BlockCountingEntry entry = new ca.spottedleaf.moonrise.patches.block_counting.BlockCountingEntry(1, state, coords);
+                byPaletteId.put(paletteIdx, entry);
+                ret.add(entry);
+            }
         }
 
         return ret;

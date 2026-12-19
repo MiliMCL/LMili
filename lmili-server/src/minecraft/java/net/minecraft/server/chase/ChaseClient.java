@@ -14,7 +14,6 @@ import java.util.Optional;
 import java.util.Scanner;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
-import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.commands.ChaseCommand;
@@ -157,8 +156,6 @@ public class ChaseClient {
                             Vec2.ZERO,
                             level,
                             LevelBasedPermissionSet.OWNER,
-                            "",
-                            CommonComponents.EMPTY,
                             this.server,
                             player
                         );

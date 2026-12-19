@@ -99,7 +99,8 @@ public class PackRepository {
         List<Pack> selectedAndPresent = this.getAvailablePacks(selectedNames).collect(Util.toMutableList());
 
         for (Pack pack : this.available.values()) {
-            if (pack.isRequired() && !selectedAndPresent.contains(pack) && pendingReload) { // Paper - add pendingReload flag to determine required pack loading
+            // Paper - compare IDs without converting plugin pack titles before registries are loaded
+            if (pack.isRequired() && !selectedNames.contains(pack.getId()) && pendingReload) { // Paper - add pendingReload flag to determine required pack loading
                 pack.getDefaultPosition().insert(selectedAndPresent, pack, Pack::selectionConfig, false);
             }
         }
@@ -140,6 +141,6 @@ public class PackRepository {
     }
 
     public List<PackResources> openAllSelected() {
-        return this.selected.stream().map(Pack::open).collect(ImmutableList.toImmutableList());
+        return this.selected.stream().flatMap(Pack::open).collect(ImmutableList.toImmutableList());
     }
 }

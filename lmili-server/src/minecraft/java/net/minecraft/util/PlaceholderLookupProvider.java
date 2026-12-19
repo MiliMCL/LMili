@@ -4,14 +4,12 @@ import com.mojang.serialization.Codec;
 import com.mojang.serialization.DataResult;
 import com.mojang.serialization.DynamicOps;
 import com.mojang.serialization.JavaOps;
-import com.mojang.serialization.Lifecycle;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderGetter;
 import net.minecraft.core.HolderLookup;
-import net.minecraft.core.HolderOwner;
 import net.minecraft.core.HolderSet;
 import net.minecraft.core.Registry;
 import net.minecraft.resources.RegistryOps;
@@ -34,33 +32,20 @@ public class PlaceholderLookupProvider implements HolderGetter.Provider {
     }
 
     public <V> RegistryOps<V> createSerializationContext(final DynamicOps<V> parent) {
-        return RegistryOps.create(
-            parent,
-            new RegistryOps.RegistryInfoLookup() {
-                @Override
-                public <T> Optional<RegistryOps.RegistryInfo<T>> lookup(final ResourceKey<? extends Registry<? extends T>> registryKey) {
-                    return PlaceholderLookupProvider.this.context
-                        .lookup(registryKey)
-                        .map(RegistryOps.RegistryInfo::fromRegistryLookup)
-                        .or(
-                            () -> Optional.of(
-                                new RegistryOps.RegistryInfo<>(
-                                    PlaceholderLookupProvider.this.lookup.castAsOwner(),
-                                    PlaceholderLookupProvider.this.lookup.castAsLookup(),
-                                    Lifecycle.experimental()
-                                )
-                            )
-                        );
-                }
-
-                // Paper start add method to get the value for pre-filling builders in the reg mod API
-                @Override
-                public HolderLookup.Provider lookupForValueCopyViaBuilders() {
-                    return PlaceholderLookupProvider.this.context;
-                }
-                // Paper end - add method to get the value for pre-filling builders in the reg mod API
+        return RegistryOps.create(parent, new RegistryOps.RegistryInfoLookup() {
+            @Override
+            public <T> Optional<HolderGetter<T>> lookup(final ResourceKey<? extends Registry<? extends T>> registryKey) {
+                Optional<HolderGetter<T>> result = PlaceholderLookupProvider.this.context.lookup(registryKey).map(e -> (HolderGetter<T>)e);
+                return result.or(() -> Optional.of(PlaceholderLookupProvider.this.lookup.castAsLookup()));
             }
-        );
+
+            // Paper start add method to get the value for pre-filling builders in the reg mod API
+            @Override
+            public HolderLookup.Provider lookupForValueCopyViaBuilders() {
+                return PlaceholderLookupProvider.this.context;
+            }
+            // Paper end - add method to get the value for pre-filling builders in the reg mod API
+        });
     }
 
     public RegistryContextSwapper createSwapper() {
@@ -77,7 +62,7 @@ public class PlaceholderLookupProvider implements HolderGetter.Provider {
         return !this.holders.isEmpty() || !this.holderSets.isEmpty();
     }
 
-    private class UniversalLookup implements HolderGetter<Object>, HolderOwner<Object> {
+    private class UniversalLookup implements HolderGetter<Object> {
         @Override
         public Optional<Holder.Reference<Object>> get(final ResourceKey<Object> id) {
             return Optional.of(this.getOrCreate(id));
@@ -108,10 +93,6 @@ public class PlaceholderLookupProvider implements HolderGetter.Provider {
 
         public <T> HolderGetter<T> castAsLookup() {
             return (HolderGetter<T>)this;
-        }
-
-        public <T> HolderOwner<T> castAsOwner() {
-            return (HolderOwner<T>)this;
         }
     }
 }

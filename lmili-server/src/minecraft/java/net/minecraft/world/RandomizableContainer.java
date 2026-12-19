@@ -113,7 +113,7 @@ public interface RandomizableContainer extends Container {
     }
 
     default com.destroystokyo.paper.loottable.PaperLootableInventory getLootableInventory() {
-        final org.bukkit.block.Block block = org.bukkit.craftbukkit.block.CraftBlock.at(java.util.Objects.requireNonNull(this.getLevel(), "Cannot manage loot tables on block entities not in world"), this.getBlockPos());
+        org.bukkit.block.Block block = org.bukkit.craftbukkit.block.CraftBlock.at(java.util.Objects.requireNonNull(this.getLevel(), "Cannot manage loot tables on block entities not in world"), this.getBlockPos());
         return (com.destroystokyo.paper.loottable.PaperLootableInventory) block.getState(false);
     }
     // Paper end - LootTable API

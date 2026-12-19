@@ -4,7 +4,7 @@ import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Vec3i;
-import net.minecraft.world.level.WorldGenLevel;
+import net.minecraft.world.level.LevelAccessor;
 import net.minecraft.world.phys.shapes.Shapes;
 
 public record UnobstructedPredicate(Vec3i offset) implements BlockPredicate {
@@ -18,7 +18,7 @@ public record UnobstructedPredicate(Vec3i offset) implements BlockPredicate {
     }
 
     @Override
-    public boolean test(final WorldGenLevel worldGenLevel, final BlockPos pos) {
+    public boolean test(final LevelAccessor worldGenLevel, final BlockPos pos) {
         return worldGenLevel.isUnobstructed(null, Shapes.block().move(pos));
     }
 }

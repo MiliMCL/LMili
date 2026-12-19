@@ -1,6 +1,5 @@
 package net.minecraft.world.level.block;
 
-import com.mojang.serialization.MapCodec;
 import net.minecraft.core.Direction;
 import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.block.state.BlockState;
@@ -13,9 +12,6 @@ public abstract class HorizontalDirectionalBlock extends Block {
     protected HorizontalDirectionalBlock(final BlockBehaviour.Properties properties) {
         super(properties);
     }
-
-    @Override
-    protected abstract MapCodec<? extends HorizontalDirectionalBlock> codec();
 
     @Override
     protected BlockState rotate(final BlockState state, final Rotation rotation) {

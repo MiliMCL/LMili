@@ -18,6 +18,7 @@ public class FoliagePlacerType<P extends FoliagePlacer> {
         "random_spread_foliage_placer", RandomSpreadFoliagePlacer.CODEC
     );
     public static final FoliagePlacerType<CherryFoliagePlacer> CHERRY_FOLIAGE_PLACER = register("cherry_foliage_placer", CherryFoliagePlacer.CODEC);
+    public static final FoliagePlacerType<PoplarFoliagePlacer> POPLAR_FOLIAGE_PLACER = register("poplar_foliage_placer", PoplarFoliagePlacer.CODEC);
     private final MapCodec<P> codec;
 
     private static <P extends FoliagePlacer> FoliagePlacerType<P> register(final String name, final MapCodec<P> codec) {

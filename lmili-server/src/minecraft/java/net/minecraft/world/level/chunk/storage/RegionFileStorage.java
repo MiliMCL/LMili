@@ -4,6 +4,7 @@ import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import net.minecraft.SharedConstants;
 import net.minecraft.nbt.CompoundTag;
@@ -16,7 +17,7 @@ import net.minecraft.world.level.ChunkPos;
 import org.jspecify.annotations.Nullable;
 
 public class RegionFileStorage implements AutoCloseable, ca.spottedleaf.moonrise.patches.chunk_system.io.ChunkSystemRegionFileStorage { // Paper - rewrite chunk system
-    private static final org.slf4j.Logger LOGGER = com.mojang.logging.LogUtils.getLogger(); // Paper
+    private static final org.slf4j.Logger LOGGER = com.mojang.logging.LogUtils.getLogger(); // Paper - rewrite chunk system
     public static final String ANVIL_EXTENSION = ".mca";
     private static final int MAX_CACHE_SIZE = 256;
     private final Long2ObjectLinkedOpenHashMap<abomination.IRegionFile> regionCache = new Long2ObjectLinkedOpenHashMap<>();  // Lmili - Configurable region file format
@@ -24,32 +25,6 @@ public class RegionFileStorage implements AutoCloseable, ca.spottedleaf.moonrise
     private final Path folder;
     private final boolean sync;
 
-    // Paper start - recalculate region file headers
-    private final boolean isChunkData;
-
-    @Nullable
-    public static ChunkPos getRegionFileCoordinates(Path file) {
-        String fileName = file.getFileName().toString();
-        if (!fileName.startsWith("r.") || !fileName.endsWith(getExtensionName())) { // Lmili - Configurable region file format
-            return null;
-        }
-
-        String[] split = fileName.split("\\.");
-
-        if (split.length != 4) {
-            return null;
-        }
-
-        try {
-            int x = Integer.parseInt(split[1]);
-            int z = Integer.parseInt(split[2]);
-
-            return new ChunkPos(x << 5, z << 5);
-        } catch (NumberFormatException ex) {
-            return null;
-        }
-    }
-    // Paper end
     // Paper start - rewrite chunk system
     private static final int REGION_SHIFT = 5;
     private static final int MAX_NON_EXISTING_CACHE = 1024 * 4;
@@ -321,7 +296,7 @@ public class RegionFileStorage implements AutoCloseable, ca.spottedleaf.moonrise
             return;
         }
 
-        writeData.write().run(this.getRegionFile(pos));
+        writeData.write().run(this.getRegionFile(pos)); // Lmili - Configurable region file format
     }
 
     @Override
@@ -330,16 +305,27 @@ public class RegionFileStorage implements AutoCloseable, ca.spottedleaf.moonrise
     ) throws IOException {
         final abomination.IRegionFile regionFile = this.moonrise$getRegionFileIfExists(chunkX, chunkZ);  // Lmili - Configurable region file format
 
-        final DataInputStream input = regionFile == null ? null : regionFile.getChunkDataInputStream(new ChunkPos(chunkX, chunkZ));
+        // retrieve the count after reading under the regionfile lock, so that it matches the header the data was read with
+        final int recalculateCount;
+        final DataInputStream input;
+        if (regionFile == null) {
+            recalculateCount = 0;
+            input = null;
+        } else {
+            synchronized (regionFile) {
+                input = regionFile.getChunkDataInputStream(new ChunkPos(chunkX, chunkZ));
+                recalculateCount = ((ca.spottedleaf.moonrise.patches.chunk_system.storage.ChunkSystemRegionFile)regionFile).moonrise$getRecalculateCount();
+            }
+        }
 
         if (input == null) {
             return new ca.spottedleaf.moonrise.patches.chunk_system.io.MoonriseRegionFileIO.RegionDataController.ReadData(
-                ca.spottedleaf.moonrise.patches.chunk_system.io.MoonriseRegionFileIO.RegionDataController.ReadData.ReadResult.NO_DATA, null, null, regionFile == null ? 0 : regionFile.getRecalculateCount() // Paper - Attempt to recalculate regionfile header if it is corrupt
+                ca.spottedleaf.moonrise.patches.chunk_system.io.MoonriseRegionFileIO.RegionDataController.ReadData.ReadResult.NO_DATA, null, null, recalculateCount
             );
         }
 
         final ca.spottedleaf.moonrise.patches.chunk_system.io.MoonriseRegionFileIO.RegionDataController.ReadData ret = new ca.spottedleaf.moonrise.patches.chunk_system.io.MoonriseRegionFileIO.RegionDataController.ReadData(
-            ca.spottedleaf.moonrise.patches.chunk_system.io.MoonriseRegionFileIO.RegionDataController.ReadData.ReadResult.HAS_DATA, input, null, regionFile.getRecalculateCount() // Paper - Attempt to recalculate regionfile header if it is corrupt
+            ca.spottedleaf.moonrise.patches.chunk_system.io.MoonriseRegionFileIO.RegionDataController.ReadData.ReadResult.HAS_DATA, input, null, recalculateCount
         );
 
         if (!(input instanceof ca.spottedleaf.moonrise.patches.chunk_system.util.stream.ExternalChunkStreamMarker)) {
@@ -355,7 +341,7 @@ public class RegionFileStorage implements AutoCloseable, ca.spottedleaf.moonrise
         }
 
         return new ca.spottedleaf.moonrise.patches.chunk_system.io.MoonriseRegionFileIO.RegionDataController.ReadData(
-            ca.spottedleaf.moonrise.patches.chunk_system.io.MoonriseRegionFileIO.RegionDataController.ReadData.ReadResult.SYNC_READ, null, syncRead, regionFile.getRecalculateCount() // Paper - Attempt to recalculate regionfile header if it is corrupt
+            ca.spottedleaf.moonrise.patches.chunk_system.io.MoonriseRegionFileIO.RegionDataController.ReadData.ReadResult.SYNC_READ, null, syncRead, recalculateCount
         );
     }
 
@@ -364,52 +350,53 @@ public class RegionFileStorage implements AutoCloseable, ca.spottedleaf.moonrise
     public final CompoundTag moonrise$finishRead(
         final int chunkX, final int chunkZ, final ca.spottedleaf.moonrise.patches.chunk_system.io.MoonriseRegionFileIO.RegionDataController.ReadData readData
     ) throws IOException {
+        final CompoundTag ret;
         try {
-            // Paper start - Attempt to recalculate regionfile header if it is corrupt
-            final CompoundTag ret = NbtIo.read(readData.input());
-            if (!this.isChunkData) {
-                return ret;
-            }
-
-            final ChunkPos pos = new ChunkPos(chunkX, chunkZ);
-            final ChunkPos headerChunkPos = SerializableChunkData.getChunkCoordinate(ret);
-            final abomination.IRegionFile regionFile = this.getRegionFile(pos);  // Lmili - Configurable region file format
-
-            if (regionFile.getRecalculateCount() != readData.recalculateCount()) {
-                return null;
-            }
-
-            if (!headerChunkPos.equals(pos)) {
-                LOGGER.error("Attempting to read chunk data at " + pos + " but got chunk data for " + headerChunkPos + " instead! Attempting regionfile recalculation " + regionFile.getPath().toAbsolutePath());
-                if (regionFile.recalculateHeader()) {
-                    return null;
-                }
-
-                LOGGER.error(com.mojang.logging.LogUtils.FATAL_MARKER, "Can't recalculate regionfile header?");
-                return ret;
-            }
-
-            return ret;
-            // Paper end - Attempt to recalculate regionfile header if it is corrupt
+            ret = ca.spottedleaf.moonrise.patches.nbt_rw.FastNBTParser.nbtIoRead(readData.input()); // Paper - Optimize NBT reading/writing
         } finally {
             readData.input().close();
         }
+
+        if (!ca.spottedleaf.moonrise.patches.chunk_system.storage.RegionFileRecovery.isChunkStorage(this.info)) {
+            return ret;
+        }
+
+        final abomination.IRegionFile regionFile = this.moonrise$getRegionFileIfExists(chunkX, chunkZ); // Lmili - Configurable region file format
+        if (regionFile == null || ((ca.spottedleaf.moonrise.patches.chunk_system.storage.ChunkSystemRegionFile)regionFile).moonrise$getRecalculateCount() != readData.recalculateCount()) {
+            // header was recalculated (or the regionfile was removed), so the data may be stale
+            return null;
+        }
+
+        final ChunkPos pos = new ChunkPos(chunkX, chunkZ);
+        final ChunkPos storedPos = ca.spottedleaf.moonrise.patches.chunk_system.storage.RegionFileRecovery.getChunkCoordinate(ret);
+        if (storedPos.equals(pos)) {
+            return ret;
+        }
+
+        LOGGER.error("Attempting to read chunk data at {} but got chunk data for {} instead! Attempting regionfile recalculation for regionfile {}", pos, storedPos, regionFile.getPath().toAbsolutePath());
+        final Boolean recalc = ((ca.spottedleaf.moonrise.patches.chunk_system.storage.ChunkSystemRegionFile)regionFile).moonrise$tryRecalcHeader(readData.recalculateCount());
+        if (recalc == null || recalc.booleanValue()) {
+            // some other thread re-calculated or we re-calculated
+            return null;
+        }
+
+        LOGGER.error("Can't recalculate regionfile header for regionfile {}", regionFile.getPath().toAbsolutePath());
+        return ret;
     }
     // Paper end - rewrite chunk system
-    // Paper start - rewrite chunk system
-    public abomination.IRegionFile getRegionFile(ChunkPos pos) throws IOException {  // Lmili - Configurable region file format
+    // Lmili start - Configurable region file format
+    public abomination.IRegionFile getRegionFile(final ChunkPos pos) throws IOException {  // Lmili - Configurable region file format
         return this.getRegionFile(pos, false);
     }
-    // Paper end - rewrite chunk system
+    // Lmili end
 
     public RegionFileStorage(final RegionStorageInfo info, final Path folder, final boolean sync) {
         this.folder = folder;
         this.sync = sync;
         this.info = info;
-        this.isChunkData = info.dfuType()[0] == net.minecraft.util.datafix.DataFixTypes.CHUNK; // Paper - recalculate region file headers
     }
 
-    @org.jetbrains.annotations.Contract("_, false -> !null") private abomination.@Nullable IRegionFile getRegionFile(final ChunkPos pos, boolean existingOnly) throws IOException { // CraftBukkit // Lmili - Configurable region file format
+    @org.jetbrains.annotations.Contract("_, false -> !null") private abomination.@Nullable IRegionFile getRegionFile(final ChunkPos pos, final boolean existingOnly) throws IOException { // CraftBukkit // Lmili - Configurable region file format
         // Paper start - rewrite chunk system
         if (existingOnly) {
             return this.moonrise$getRegionFileIfExists(pos.x(), pos.z());
@@ -443,83 +430,50 @@ public class RegionFileStorage implements AutoCloseable, ca.spottedleaf.moonrise
         // Paper end - rewrite chunk system
     }
 
-    // Paper start
-    private static void printOversizedLog(String msg, Path file, int x, int z) {
-        LOGGER.error("{} ({} - {},{}) Go clean it up to remove this message. /minecraft:tp {} 128 {} - DO NOT REPORT THIS TO PAPER - You may ask for help on Discord, but do not file an issue. These error messages can not be removed.", msg, file.toString().replaceAll(".+[\\\\/]", ""), x, z, x << 4, z << 4);
-    }
-
-    private static CompoundTag readOversizedChunk(abomination.IRegionFile regionfile, ChunkPos chunkCoordinate) throws IOException {  // Lmili - Configurable region file format
-        synchronized (regionfile) {
-            try (DataInputStream datainputstream = regionfile.getChunkDataInputStream(chunkCoordinate)) {
-                CompoundTag oversizedData = regionfile.getOversizedData(chunkCoordinate.x(), chunkCoordinate.z());
-                CompoundTag chunk = NbtIo.read(datainputstream);
-                if (oversizedData == null) {
-                    return chunk;
-                }
-                CompoundTag oversizedLevel = oversizedData.getCompoundOrEmpty("Level");
-
-                mergeChunkList(chunk.getCompoundOrEmpty("Level"), oversizedLevel, "Entities", "Entities");
-                mergeChunkList(chunk.getCompoundOrEmpty("Level"), oversizedLevel, "TileEntities", "TileEntities");
-
-                return chunk;
-            } catch (Throwable t) {
-                t.printStackTrace();
-                throw t;
-            }
-        }
-    }
-
-    private static void mergeChunkList(CompoundTag level, CompoundTag oversizedLevel, String key, String oversizedKey) {
-        net.minecraft.nbt.ListTag levelList = level.getListOrEmpty(key);
-        net.minecraft.nbt.ListTag oversizedList = oversizedLevel.getListOrEmpty(oversizedKey);
-
-        if (!oversizedList.isEmpty()) {
-            levelList.addAll(oversizedList);
-            level.put(key, levelList);
-        }
-    }
-    // Paper end
-
     public @Nullable CompoundTag read(final ChunkPos pos) throws IOException {
         // CraftBukkit start - SPIGOT-5680: There's no good reason to preemptively create files on read, save that for writing
-        abomination.IRegionFile region = this.getRegionFile(pos, true); // Lmili - Configurable region file format
+        final abomination.IRegionFile region = this.getRegionFile(pos, true); // Lmili - Configurable region file format
         if (region == null) {
             return null;
         }
         // CraftBukkit end
-        // Paper start
-        if (region.isOversized(pos.x(), pos.z())) {
-            printOversizedLog("Loading Oversized Chunk!", region.getPath(), pos.x(), pos.z());
-            return readOversizedChunk(region, pos);
-        }
-        // Paper end
 
+        // Paper start - rewrite chunk system
+        final CompoundTag serialisedChunkData;
         try (DataInputStream regionChunkInputStream = region.getChunkDataInputStream(pos)) {
-            // Paper start - recover from corrupt regionfile header
-            if (regionChunkInputStream == null) {
-                return null;
-            }
-
-            final CompoundTag serialisedChunkData = NbtIo.read(regionChunkInputStream);
-            if (this.isChunkData) {
-                ChunkPos headerChunkPos = SerializableChunkData.getChunkCoordinate(serialisedChunkData);
-                if (!headerChunkPos.equals(pos)) {
-                    LOGGER.error("Attempting to read chunk data at {} but got chunk data for {} instead! Attempting regionfile recalculation for regionfile {}", pos, headerChunkPos, region.getPath().toAbsolutePath());
-                    if (region.recalculateHeader()) {
-                        return this.read(pos);
-                    }
-                    LOGGER.error("Can't recalculate regionfile header, regenerating chunk {} for {}", pos, region.getPath().toAbsolutePath());
-                    return null;
-                }
-            }
-            return serialisedChunkData;
-            // Paper end - recover from corrupt regionfile header
+            serialisedChunkData = regionChunkInputStream == null ? null : ca.spottedleaf.moonrise.patches.nbt_rw.FastNBTParser.nbtIoRead(regionChunkInputStream);
         }
+
+        if (serialisedChunkData == null || !ca.spottedleaf.moonrise.patches.chunk_system.storage.RegionFileRecovery.isChunkStorage(this.info)) {
+            return serialisedChunkData;
+        }
+
+        final ChunkPos storedPos = ca.spottedleaf.moonrise.patches.chunk_system.storage.RegionFileRecovery.getChunkCoordinate(serialisedChunkData);
+        if (storedPos.equals(pos)) {
+            return serialisedChunkData;
+        }
+
+        final abomination.IRegionFile regionFile = this.getRegionFile(pos, true); // Lmili - Configurable region file format
+        if (regionFile == null) {
+            return serialisedChunkData;
+        }
+
+        LOGGER.error("Attempting to read chunk data at {} but got chunk data for {} instead! Attempting regionfile recalculation for regionfile {}", pos, storedPos, regionFile.getPath().toAbsolutePath());
+        if (!((ca.spottedleaf.moonrise.patches.chunk_system.storage.ChunkSystemRegionFile)regionFile).moonrise$recalculateHeader()) {
+            LOGGER.error("Can't recalculate regionfile header for regionfile {}", regionFile.getPath().toAbsolutePath());
+            return serialisedChunkData;
+        }
+
+        // re-read directly, as the recalculated header only points to data at the correct position
+        try (final DataInputStream input = regionFile.getChunkDataInputStream(pos)) {
+            return input == null ? null : ca.spottedleaf.moonrise.patches.nbt_rw.FastNBTParser.nbtIoRead(input);
+        }
+        // Paper end - rewrite chunk system
     }
 
     public void scanChunk(final ChunkPos pos, final StreamTagVisitor scanner) throws IOException {
         // CraftBukkit start - SPIGOT-5680: There's no good reason to preemptively create files on read, save that for writing
-        abomination.IRegionFile region = this.getRegionFile(pos, true); // Lmili - Configurable region file format
+        final abomination.IRegionFile region = this.getRegionFile(pos, true); // Lmili - Configurable region file format
         if (region == null) {
             return;
         }
@@ -533,8 +487,14 @@ public class RegionFileStorage implements AutoCloseable, ca.spottedleaf.moonrise
     }
 
     public void write(final ChunkPos pos, final @Nullable CompoundTag value) throws IOException {
+        // Paper start - rewrite chunk system
+        // if the RegionFile doesn't exist, no point in deleting from it
+        if (value == null && this.moonrise$getRegionFileIfExists(pos.x(), pos.z()) == null) {
+            return;
+        }
+        // Paper end - rewrite chunk system
         if (!SharedConstants.DEBUG_DONT_SAVE_WORLD) {
-            abomination.IRegionFile region = this.getRegionFile(pos, value == null); // CraftBukkit // Paper - rewrite chunk system // Lmili - Configurable region file format
+            final abomination.IRegionFile region = this.getRegionFile(pos, value == null); // CraftBukkit // Paper - rewrite chunk system // Lmili - Configurable region file format
             // Paper start - rewrite chunk system
             if (region == null) {
                 // if the RegionFile doesn't exist, no point in deleting from it
@@ -548,7 +508,6 @@ public class RegionFileStorage implements AutoCloseable, ca.spottedleaf.moonrise
                 DataOutputStream output = region.getChunkDataOutputStream(pos);
                 try { // Paper - Only write if successful
                     NbtIo.write(value, output);
-                    region.setOversized(pos.x(), pos.z(), false); // Paper - We don't do this anymore, mojang stores differently, but clear old meta flag if it exists to get rid of our own meta file once last oversized is gone
                     // Paper start - don't write garbage data to disk if writing serialization fails
                     output.close();
                 } catch (final RegionFileSizeException ex) {

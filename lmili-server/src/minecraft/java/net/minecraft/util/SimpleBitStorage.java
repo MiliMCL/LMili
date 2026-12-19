@@ -1,5 +1,6 @@
 package net.minecraft.util;
 
+import java.util.Arrays;
 import java.util.function.IntConsumer;
 import org.apache.commons.lang3.Validate;
 import org.jspecify.annotations.Nullable;
@@ -327,6 +328,19 @@ public class SimpleBitStorage implements BitStorage {
     }
 
     @Override
+    public final void fill(final int value) { // Paper - Perf: Optimize SimpleBitStorage
+        long cellValue = value & this.mask;
+        int offset = this.bits;
+
+        do {
+            cellValue |= cellValue << offset;
+            offset <<= 1;
+        } while (offset < 64);
+
+        Arrays.fill(this.data, cellValue);
+    }
+
+    @Override
     public final int get(final int index) { // Paper - Perf: Optimize SimpleBitStorage
         // Paper start - optimise bitstorage read/write operations
         final int full = this.magic * index; // 20 bits of magic + 12 bits of index = barely int
@@ -401,15 +415,15 @@ public class SimpleBitStorage implements BitStorage {
 
     // Paper start - block counting
     @Override
-    public final it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<it.unimi.dsi.fastutil.shorts.ShortArrayList> moonrise$countEntries() {
+    public final java.util.List<ca.spottedleaf.moonrise.patches.block_counting.BlockCountingEntry> moonrise$countBlocks(final net.minecraft.world.level.chunk.Palette<net.minecraft.world.level.block.state.BlockState> palette) {
         final int valuesPerLong = this.valuesPerLong;
         final int bits = this.bits;
         final long mask = (1L << bits) - 1L;
         final int size = this.size;
 
         if (bits <= 6) {
-            final it.unimi.dsi.fastutil.shorts.ShortArrayList[] byId = new it.unimi.dsi.fastutil.shorts.ShortArrayList[1 << bits];
-            final it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<it.unimi.dsi.fastutil.shorts.ShortArrayList> ret = new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>(1 << bits);
+            final ca.spottedleaf.moonrise.patches.block_counting.BlockCountingEntry[] byPaletteId = new ca.spottedleaf.moonrise.patches.block_counting.BlockCountingEntry[1 << bits];
+            final java.util.List<ca.spottedleaf.moonrise.patches.block_counting.BlockCountingEntry> ret = new java.util.ArrayList<>(1 << bits);
 
             int index = 0;
 
@@ -420,23 +434,34 @@ public class SimpleBitStorage implements BitStorage {
                     value >>= bits;
                     ++li;
 
-                    final it.unimi.dsi.fastutil.shorts.ShortArrayList coords = byId[paletteIdx];
-                    if (coords != null) {
-                        coords.add((short)index++);
-                        continue;
+                    final ca.spottedleaf.moonrise.patches.block_counting.BlockCountingEntry ifPresent = byPaletteId[paletteIdx];
+                    if (ifPresent != null) {
+                        ++ifPresent.count;
+                        if (ifPresent.coords != null) {
+                            ifPresent.coords.add((short)index);
+                        }
                     } else {
-                        final it.unimi.dsi.fastutil.shorts.ShortArrayList newCoords = new it.unimi.dsi.fastutil.shorts.ShortArrayList(64);
-                        byId[paletteIdx] = newCoords;
-                        newCoords.add((short)index++);
-                        ret.put(paletteIdx, newCoords);
-                        continue;
+                        final net.minecraft.world.level.block.state.BlockState state = palette.valueFor(paletteIdx);
+                        final it.unimi.dsi.fastutil.shorts.ShortArrayList coords;
+                        if (state.isRandomlyTicking()) {
+                            coords = new it.unimi.dsi.fastutil.shorts.ShortArrayList(64);
+                            coords.add((short)index);
+                        } else {
+                            coords = null;
+                        }
+
+                        final ca.spottedleaf.moonrise.patches.block_counting.BlockCountingEntry entry = new ca.spottedleaf.moonrise.patches.block_counting.BlockCountingEntry(1, state, coords);
+                        byPaletteId[paletteIdx] = entry;
+                        ret.add(entry);
                     }
+                    ++index;
                 } while (li < valuesPerLong && index < size);
             }
 
             return ret;
         } else {
-            final it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<it.unimi.dsi.fastutil.shorts.ShortArrayList> ret = new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>(
+            final java.util.List<ca.spottedleaf.moonrise.patches.block_counting.BlockCountingEntry> ret = new java.util.ArrayList<>(1 << 6);
+            final it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<ca.spottedleaf.moonrise.patches.block_counting.BlockCountingEntry> byPaletteId = new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>(
                 1 << 6
             );
 
@@ -449,9 +474,27 @@ public class SimpleBitStorage implements BitStorage {
                     value >>= bits;
                     ++li;
 
-                    ret.computeIfAbsent(paletteIdx, (final int key) -> {
-                        return new it.unimi.dsi.fastutil.shorts.ShortArrayList(64);
-                    }).add((short)index++);
+                    final ca.spottedleaf.moonrise.patches.block_counting.BlockCountingEntry ifPresent = byPaletteId.get(paletteIdx);
+                    if (ifPresent != null) {
+                        ++ifPresent.count;
+                        if (ifPresent.coords != null) {
+                            ifPresent.coords.add((short)index);
+                        }
+                    } else {
+                        final net.minecraft.world.level.block.state.BlockState state = palette.valueFor(paletteIdx);
+                        final it.unimi.dsi.fastutil.shorts.ShortArrayList coords;
+                        if (state.isRandomlyTicking()) {
+                            coords = new it.unimi.dsi.fastutil.shorts.ShortArrayList(64);
+                            coords.add((short)index);
+                        } else {
+                            coords = null;
+                        }
+
+                        final ca.spottedleaf.moonrise.patches.block_counting.BlockCountingEntry entry = new ca.spottedleaf.moonrise.patches.block_counting.BlockCountingEntry(1, state, coords);
+                        byPaletteId.put(paletteIdx, entry);
+                        ret.add(entry);
+                    }
+                    ++index;
                 } while (li < valuesPerLong && index < size);
             }
 

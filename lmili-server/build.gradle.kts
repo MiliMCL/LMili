@@ -24,7 +24,7 @@ kotlin {
 val paperMavenPublicUrl = "https://repo.papermc.io/repository/maven-public/"
 
 dependencies {
-    mache("io.papermc:mache:26.2+build.1")
+    mache("io.papermc:mache:26.3+build.2")
     hyacinthusclip(files(rootProject.layout.projectDirectory.file("libs/hyacinthusclip.jar")))
 }
 
@@ -186,11 +186,15 @@ dependencies {
     }
     // Leaves end - leaves plugin
     // LMili end
-    implementation("ca.spottedleaf:leafpile:1.0.0")
-    implementation("org.jline:jline-terminal-ffm:3.27.1") // use ffm on java 22+
-    implementation("org.jline:jline-terminal-jni:3.27.1") // fall back to jni on java 21
+    implementation(platform("ca.spottedleaf.leafpile:bom:1.3.3"))
+    implementation("ca.spottedleaf.leafpile:common")
+    implementation("ca.spottedleaf.leafpile:concurrentutil")
+    implementation("ca.spottedleaf.leafpile:converter")
+    implementation("ca.spottedleaf.leafpile:ioutil")
+    implementation("ca.spottedleaf.leafpile:profiler")
+    implementation("org.jline:jline-terminal-ffm:4.4.6")
     implementation("net.minecrell:terminalconsoleappender:1.3.0")
-    implementation("net.kyori:adventure-text-serializer-ansi:5.2.0") // version from adventure-bom
+    implementation("net.kyori:adventure-text-serializer-ansi")
 
     /*
       Required to add the missing Log4j2Plugins.dat file from log4j-core

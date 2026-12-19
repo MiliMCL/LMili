@@ -105,7 +105,7 @@ public class Squid extends AgeableWaterCreature {
     }
 
     @Override
-    protected double getDefaultGravity() {
+    public double getDefaultGravity() {
         return 0.08;
     }
 
@@ -212,7 +212,7 @@ public class Squid extends AgeableWaterCreature {
     }
 
     @Override
-    public void handleEntityEvent(final byte id) {
+    public void handleEntityEvent(final @EntityEvent.Value byte id) {
         if (id == EntityEvent.SQUID_ANIM_SYNCH) {
             this.tentacleMovement = 0.0F;
         } else {

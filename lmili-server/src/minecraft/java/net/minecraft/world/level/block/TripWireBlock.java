@@ -1,12 +1,9 @@
 package net.minecraft.world.level.block;
 
-import com.mojang.serialization.MapCodec;
-import com.mojang.serialization.codecs.RecordCodecBuilder;
 import java.util.List;
 import java.util.Map;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.entity.Entity;
@@ -28,9 +25,6 @@ import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.VoxelShape;
 
 public class TripWireBlock extends Block {
-    public static final MapCodec<TripWireBlock> CODEC = RecordCodecBuilder.mapCodec(
-        i -> i.group(BuiltInRegistries.BLOCK.byNameCodec().fieldOf("hook").forGetter(b -> b.hook), propertiesCodec()).apply(i, TripWireBlock::new)
-    );
     public static final BooleanProperty POWERED = BlockStateProperties.POWERED;
     public static final BooleanProperty ATTACHED = BlockStateProperties.ATTACHED;
     public static final BooleanProperty DISARMED = BlockStateProperties.DISARMED;
@@ -43,11 +37,6 @@ public class TripWireBlock extends Block {
     private static final VoxelShape SHAPE_NOT_ATTACHED = Block.column(16.0, 0.0, 8.0);
     private static final int RECHECK_PERIOD = 10;
     private final Block hook;
-
-    @Override
-    public MapCodec<TripWireBlock> codec() {
-        return CODEC;
-    }
 
     public TripWireBlock(final Block hook, final BlockBehaviour.Properties properties) {
         super(properties);
@@ -232,14 +221,14 @@ public class TripWireBlock extends Block {
 
         if (shouldBePressed != wasPressed) {
             state = state.setValue(POWERED, shouldBePressed);
-            level.setBlock(pos, state, Block.UPDATE_ALL);
+            level.setBlockAndUpdate(pos, state);
             this.updateSource(level, pos, state);
         }
 
         if (shouldBePressed) {
-            level.scheduleTick(new BlockPos(pos), this, 10);
+            level.scheduleTick(pos, this, 10);
         } else if (wasPressed) {
-            level.scheduleTick(new BlockPos(pos), this, 0);
+            level.scheduleTick(pos, this, 1);
         }
     }
 

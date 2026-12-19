@@ -8,8 +8,8 @@ public sealed interface InteractionResult
     InteractionResult.Fail,
     InteractionResult.Pass,
     InteractionResult.TryEmptyHandInteraction {
-    InteractionResult.Success SUCCESS = new InteractionResult.Success(InteractionResult.SwingSource.CLIENT, InteractionResult.ItemContext.DEFAULT);
-    InteractionResult.Success SUCCESS_SERVER = new InteractionResult.Success(InteractionResult.SwingSource.SERVER, InteractionResult.ItemContext.DEFAULT);
+    InteractionResult.Success SUCCESS = new InteractionResult.Success(InteractionResult.SwingSource.PREDICTED, InteractionResult.ItemContext.DEFAULT);
+    InteractionResult.Success SUCCESS_SERVER = new InteractionResult.Success(InteractionResult.SwingSource.SERVER_ONLY, InteractionResult.ItemContext.DEFAULT);
     InteractionResult.Success CONSUME = new InteractionResult.Success(InteractionResult.SwingSource.NONE, InteractionResult.ItemContext.DEFAULT);
     InteractionResult.Fail FAIL = new InteractionResult.Fail();
     InteractionResult.Pass PASS = new InteractionResult.Pass();
@@ -31,15 +31,11 @@ public sealed interface InteractionResult
     }
 
     // Paper start - track more context in interaction result
-    record PaperSuccessContext(net.minecraft.core.@Nullable BlockPos placedPos, boolean updatedBlockEntity) {
-        static PaperSuccessContext DEFAULT = new PaperSuccessContext(null, false);
+    record PaperSuccessContext(net.minecraft.core.@Nullable BlockPos placedPos) {
+        static PaperSuccessContext DEFAULT = new PaperSuccessContext(null);
 
         public PaperSuccessContext placedBlockAt(final net.minecraft.core.BlockPos pos) {
-            return new PaperSuccessContext(pos, this.updatedBlockEntity);
-        }
-
-        public PaperSuccessContext updatedBlockEntity(final boolean updatedBlockEntity) {
-            return new PaperSuccessContext(this.placedPos, updatedBlockEntity);
+            return new PaperSuccessContext(pos);
         }
     }
     record Success(InteractionResult.SwingSource swingSource, InteractionResult.ItemContext itemContext, PaperSuccessContext paperSuccessContext) implements InteractionResult {
@@ -51,6 +47,11 @@ public sealed interface InteractionResult
             this(swingSource, itemContext, PaperSuccessContext.DEFAULT);
         }
         // Paper end - track more context in interaction result
+
+        public boolean shouldSwing() {
+            return this.swingSource != InteractionResult.SwingSource.NONE;
+        }
+
         @Override
         public boolean consumesAction() {
             return true;
@@ -75,8 +76,8 @@ public sealed interface InteractionResult
 
     enum SwingSource {
         NONE,
-        CLIENT,
-        SERVER;
+        PREDICTED,
+        SERVER_ONLY;
     }
 
     record TryEmptyHandInteraction() implements InteractionResult {

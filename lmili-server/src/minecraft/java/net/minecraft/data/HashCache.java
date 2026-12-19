@@ -225,7 +225,7 @@ public class HashCache {
                     output.newLine();
                 }
             } catch (IOException e) {
-                HashCache.LOGGER.warn("Unable write cachefile {}: {}", cacheFile, e);
+                HashCache.LOGGER.warn("Unable write cachefile {}", cacheFile, e);
             }
         }
     }

@@ -10,14 +10,16 @@ import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderLookup;
+import net.minecraft.core.HolderSet;
+import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.component.DataComponentType;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.core.registries.codec.RegistryCodecs;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.ByteBufCodecs;
 import net.minecraft.network.codec.StreamCodec;
-import net.minecraft.tags.TagKey;
 import net.minecraft.util.RandomSource;
 import net.minecraft.util.Util;
 import net.minecraft.util.context.ContextMap;
@@ -31,7 +33,6 @@ import net.minecraft.world.item.alchemy.PotionContents;
 import net.minecraft.world.item.component.DyedItemColor;
 import net.minecraft.world.item.crafting.SmithingTrimRecipe;
 import net.minecraft.world.item.equipment.trim.TrimPattern;
-import net.minecraft.world.level.block.entity.FuelValues;
 
 public interface SlotDisplay {
     Codec<SlotDisplay> CODEC = BuiltInRegistries.SLOT_DISPLAY.byNameCodec().dispatch(SlotDisplay::type, SlotDisplay.Type::codec);
@@ -133,9 +134,9 @@ public interface SlotDisplay {
         @Override
         public <T> Stream<T> resolve(final ContextMap context, final DisplayContentsFactory<T> factory) {
             if (factory instanceof DisplayContentsFactory.ForStacks<T> stacks) {
-                FuelValues fuelValues = context.getOptional(SlotDisplayContext.FUEL_VALUES);
-                if (fuelValues != null) {
-                    return fuelValues.fuelItems().stream().map(stacks::forStack);
+                RegistryAccess registries = context.get(SlotDisplayContext.REGISTRIES);
+                if (registries != null) {
+                    return registries.lookupOrThrow(Registries.ITEM).componentLookup().findAll(DataComponents.COOKING_FUEL).stream().map(stacks::forStack);
                 }
             }
 
@@ -348,12 +349,13 @@ public interface SlotDisplay {
         }
     }
 
-    record TagSlotDisplay(TagKey<Item> tag) implements SlotDisplay {
+    record TagSlotDisplay(HolderSet<Item> tag) implements SlotDisplay {
         public static final MapCodec<SlotDisplay.TagSlotDisplay> MAP_CODEC = RecordCodecBuilder.mapCodec(
-            i -> i.group(TagKey.codec(Registries.ITEM).fieldOf("tag").forGetter(SlotDisplay.TagSlotDisplay::tag)).apply(i, SlotDisplay.TagSlotDisplay::new)
+            i -> i.group(RegistryCodecs.holderSet(Registries.ITEM).fieldOf("tag").forGetter(SlotDisplay.TagSlotDisplay::tag))
+                .apply(i, SlotDisplay.TagSlotDisplay::new)
         );
         public static final StreamCodec<RegistryFriendlyByteBuf, SlotDisplay.TagSlotDisplay> STREAM_CODEC = StreamCodec.composite(
-            TagKey.streamCodec(Registries.ITEM), SlotDisplay.TagSlotDisplay::tag, SlotDisplay.TagSlotDisplay::new
+            ByteBufCodecs.holderSet(Registries.ITEM), SlotDisplay.TagSlotDisplay::tag, SlotDisplay.TagSlotDisplay::new
         );
         public static final SlotDisplay.Type<SlotDisplay.TagSlotDisplay> TYPE = new SlotDisplay.Type<>(MAP_CODEC, STREAM_CODEC);
 
@@ -364,14 +366,7 @@ public interface SlotDisplay {
 
         @Override
         public <T> Stream<T> resolve(final ContextMap context, final DisplayContentsFactory<T> factory) {
-            if (factory instanceof DisplayContentsFactory.ForStacks<T> stacks) {
-                HolderLookup.Provider registries = context.getOptional(SlotDisplayContext.REGISTRIES);
-                if (registries != null) {
-                    return registries.lookupOrThrow(Registries.ITEM).get(this.tag).map(t -> t.stream().map(stacks::forStack)).stream().flatMap(s -> s);
-                }
-            }
-
-            return Stream.empty();
+            return factory instanceof DisplayContentsFactory.ForStacks<T> stacks ? this.tag.stream().map(stacks::forStack) : Stream.empty();
         }
     }
 
@@ -396,7 +391,7 @@ public interface SlotDisplay {
         public <T> Stream<T> resolve(final ContextMap context, final DisplayContentsFactory<T> factory) {
             if (factory instanceof DisplayContentsFactory.ForStacks<T> stacks) {
                 List<ItemStack> displayItems = this.display.resolveForStacks(context);
-                Optional<? extends HolderLookup.RegistryLookup<Potion>> potions = Optional.ofNullable(context.getOptional(SlotDisplayContext.REGISTRIES))
+                Optional<? extends HolderLookup.RegistryLookup<Potion>> potions = Optional.ofNullable(context.get(SlotDisplayContext.REGISTRIES))
                     .flatMap(r -> r.lookup(Registries.POTION));
                 return potions.stream().flatMap(HolderLookup::listElements).flatMap(potion -> {
                     PotionContents potionContents = new PotionContents(potion);

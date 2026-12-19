@@ -29,6 +29,25 @@ public class EffectCommands {
     private static final SimpleCommandExceptionType ERROR_CLEAR_SPECIFIC_FAILED = new SimpleCommandExceptionType(
         Component.translatable("commands.effect.clear.specific.failed")
     );
+    private static final CommandResponseTracker.MessagesWithArgs<LivingEntity, MobEffect, Integer> RESPONSE_GIVE = CommandResponseTracker.messages(
+        ERROR_GIVE_FAILED,
+        (entity, var1, effect, duration) -> Component.translatable(
+            "commands.effect.give.success.single", effect.getDisplayName(), entity.getDisplayName(), duration / 20
+        ),
+        (entityCount, var1, effect, duration) -> Component.translatable(
+            "commands.effect.give.success.multiple", effect.getDisplayName(), entityCount, duration / 20
+        )
+    );
+    private static final CommandResponseTracker.Messages<Entity> RESPONSE_CLEAR_ALL = CommandResponseTracker.messages(
+        ERROR_CLEAR_EVERYTHING_FAILED,
+        (entity, var1) -> Component.translatable("commands.effect.clear.everything.success.single", entity.getDisplayName()),
+        (entityCount, var1) -> Component.translatable("commands.effect.clear.everything.success.multiple", entityCount)
+    );
+    private static final CommandResponseTracker.MessagesWithArg<Entity, MobEffect> RESPONSE_CLEAR_SINGLE = CommandResponseTracker.messages(
+        ERROR_CLEAR_SPECIFIC_FAILED,
+        (entity, var1, effect) -> Component.translatable("commands.effect.clear.specific.success.single", effect.getDisplayName(), entity.getDisplayName()),
+        (entityCount, var1, effect) -> Component.translatable("commands.effect.clear.specific.success.multiple", effect.getDisplayName(), entityCount)
+    );
 
     public static void register(final CommandDispatcher<CommandSourceStack> dispatcher, final CommandBuildContext context) {
         dispatcher.register(
@@ -159,21 +178,8 @@ public class EffectCommands {
         final boolean particles
     ) throws CommandSyntaxException {
         MobEffect effect = effectHolder.value();
-        int count = 0;
-        int duration;
-        if (seconds != null) {
-            if (effect.isInstantaneous()) {
-                duration = seconds;
-            } else if (seconds == -1) {
-                duration = -1;
-            } else {
-                duration = seconds * 20;
-            }
-        } else if (effect.isInstantaneous()) {
-            duration = 1;
-        } else {
-            duration = 600;
-        }
+        int duration = computeDurationInTicks(seconds, effect);
+        CommandResponseTracker<LivingEntity> tracker = CommandResponseTracker.create();
 
         for (Entity entity : entities) {
             if (entity instanceof LivingEntity livingEntity) {
@@ -182,92 +188,58 @@ public class EffectCommands {
                 entity.getBukkitEntity().taskScheduler.scheduleOrExecute((LivingEntity newEntity) -> {
                     newEntity.addEffect(instance, source.getEntity(), org.bukkit.event.entity.EntityPotionEffectEvent.Cause.COMMAND);
                 });
+                tracker.track(livingEntity);
                 // Folia end - region threading
-                if (true) { // CraftBukkit // Folia - region threading
-                    count++;
-                }
             }
         }
 
-        if (count == 0) {
-            throw ERROR_GIVE_FAILED.create();
-        }
+        return tracker.sendFeedback(source, true, RESPONSE_GIVE, effect, duration);
+    }
 
-        if (entities.size() == 1) {
-            source.sendSuccess(
-                () -> Component.translatable(
-                    "commands.effect.give.success.single", effect.getDisplayName(), entities.iterator().next().getDisplayName(), duration / 20
-                ),
-                true
-            );
+    private static int computeDurationInTicks(final @Nullable Integer seconds, final MobEffect effect) {
+        if (seconds != null) {
+            if (effect.isInstantaneous()) {
+                return seconds;
+            } else {
+                return seconds == -1 ? -1 : seconds * 20;
+            }
         } else {
-            source.sendSuccess(
-                () -> Component.translatable("commands.effect.give.success.multiple", effect.getDisplayName(), entities.size(), duration / 20), true
-            );
+            return effect.isInstantaneous() ? 1 : 600;
         }
-
-        return count;
     }
 
     private static int clearEffects(final CommandSourceStack source, final Collection<? extends Entity> entities) throws CommandSyntaxException {
-        int count = 0;
+        CommandResponseTracker<LivingEntity> tracker = CommandResponseTracker.create();
 
         for (Entity entity : entities) {
-            if (entity instanceof LivingEntity livingEntity && true) { // CraftBukkit // Folia - region threading
+            if (entity instanceof LivingEntity livingEntity) {
                 // Folia start - region threading
                 entity.getBukkitEntity().taskScheduler.scheduleOrExecute((LivingEntity newEntity) -> {
                     newEntity.removeAllEffects(org.bukkit.event.entity.EntityPotionEffectEvent.Cause.COMMAND);
                 });
+                tracker.track(livingEntity);
                 // Folia end - region threading
-                count++;
             }
         }
 
-        if (count == 0) {
-            throw ERROR_CLEAR_EVERYTHING_FAILED.create();
-        }
-
-        if (entities.size() == 1) {
-            source.sendSuccess(
-                () -> Component.translatable("commands.effect.clear.everything.success.single", entities.iterator().next().getDisplayName()), true
-            );
-        } else {
-            source.sendSuccess(() -> Component.translatable("commands.effect.clear.everything.success.multiple", entities.size()), true);
-        }
-
-        return count;
+        return tracker.sendFeedback(source, true, RESPONSE_CLEAR_ALL);
     }
 
     private static int clearEffect(final CommandSourceStack source, final Collection<? extends Entity> entities, final Holder<MobEffect> effectHolder) throws CommandSyntaxException {
         MobEffect effect = effectHolder.value();
-        int count = 0;
+        CommandResponseTracker<LivingEntity> tracker = CommandResponseTracker.create();
 
         for (Entity entity : entities) {
-            if (entity instanceof LivingEntity livingEntity && true) { // CraftBukkit // Folia - region threading
+            if (entity instanceof LivingEntity livingEntity) {
                 // Folia start - region threading
                 entity.getBukkitEntity().taskScheduler.scheduleOrExecute((LivingEntity newEntity) -> {
-                    livingEntity.removeEffect(effectHolder, org.bukkit.event.entity.EntityPotionEffectEvent.Cause.COMMAND);
+                    newEntity.removeEffect(effectHolder, org.bukkit.event.entity.EntityPotionEffectEvent.Cause.COMMAND);
                 });
+                tracker.track(livingEntity);
                 // Folia end - region threading
-                count++;
             }
         }
 
-        if (count == 0) {
-            throw ERROR_CLEAR_SPECIFIC_FAILED.create();
-        }
-
-        if (entities.size() == 1) {
-            source.sendSuccess(
-                () -> Component.translatable(
-                    "commands.effect.clear.specific.success.single", effect.getDisplayName(), entities.iterator().next().getDisplayName()
-                ),
-                true
-            );
-        } else {
-            source.sendSuccess(() -> Component.translatable("commands.effect.clear.specific.success.multiple", effect.getDisplayName(), entities.size()), true);
-        }
-
-        return count;
+        return tracker.sendFeedback(source, true, RESPONSE_CLEAR_SINGLE, effect);
     }
 }

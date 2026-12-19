@@ -25,7 +25,7 @@ public interface SimpleWaterloggedBlock extends BucketPickup, LiquidBlockContain
     default boolean placeLiquid(final LevelAccessor level, final BlockPos pos, final BlockState state, final FluidState fluidState) {
         if (!state.getValue(BlockStateProperties.WATERLOGGED) && fluidState.is(Fluids.WATER)) {
             if (!level.isClientSide()) {
-                level.setBlock(pos, state.setValue(BlockStateProperties.WATERLOGGED, true), Block.UPDATE_ALL);
+                level.setBlockAndUpdate(pos, state.setValue(BlockStateProperties.WATERLOGGED, true));
                 level.scheduleTick(pos, fluidState.getType(), fluidState.getType().getTickDelay(level));
             }
 
@@ -38,7 +38,7 @@ public interface SimpleWaterloggedBlock extends BucketPickup, LiquidBlockContain
     @Override
     default ItemStack pickupBlock(final @Nullable LivingEntity user, final LevelAccessor level, final BlockPos pos, final BlockState state) {
         if (state.getValue(BlockStateProperties.WATERLOGGED)) {
-            level.setBlock(pos, state.setValue(BlockStateProperties.WATERLOGGED, false), Block.UPDATE_ALL);
+            level.setBlockAndUpdate(pos, state.setValue(BlockStateProperties.WATERLOGGED, false));
             if (!state.canSurvive(level, pos)) {
                 level.destroyBlock(pos, true);
             }

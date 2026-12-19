@@ -183,7 +183,9 @@ public class Painting extends HangingEntity {
         if (level.getGameRules().get(GameRules.ENTITY_DROPS)) {
             this.playSound(SoundEvents.PAINTING_BREAK, 1.0F, 1.0F);
             if (!(causedBy instanceof Player player && player.hasInfiniteMaterials())) {
-                this.spawnAtLocation(level, Items.PAINTING);
+                ItemStack itemStack = new ItemStack(Items.PAINTING);
+                itemStack.set(DataComponents.CUSTOM_NAME, this.getCustomName());
+                this.spawnAtLocation(level, itemStack);
             }
         }
     }

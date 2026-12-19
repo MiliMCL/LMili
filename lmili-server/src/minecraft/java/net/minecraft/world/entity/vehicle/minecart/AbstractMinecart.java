@@ -23,6 +23,7 @@ import net.minecraft.world.entity.EntityDimensions;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.InterpolationHandler;
+import net.minecraft.world.entity.LinearInterpolationHandler;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.MoverType;
 import net.minecraft.world.entity.Pose;
@@ -283,7 +284,7 @@ public abstract class AbstractMinecart extends VehicleEntity {
     }
 
     @Override
-    protected double getDefaultGravity() {
+    public double getDefaultGravity() {
         return this.isInWater() ? 0.005 : 0.04;
     }
 
@@ -388,8 +389,13 @@ public abstract class AbstractMinecart extends VehicleEntity {
     }
 
     @Override
-    public InterpolationHandler getInterpolation() {
-        return this.behavior.getInterpolation();
+    protected InterpolationHandler createInterpolationHandler() {
+        return useExperimentalMovement(this.level()) ? InterpolationHandler.NO_OP : LinearInterpolationHandler.create(this);
+    }
+
+    @Override
+    public void onInterpolationStart(final InterpolationHandler interpolation) {
+        this.behavior.onInterpolationStart(interpolation);
     }
 
     @Override
@@ -426,7 +432,7 @@ public abstract class AbstractMinecart extends VehicleEntity {
     }
 
     @Override
-    protected float getAirDrag() {
+    public float getAirDrag() {
         return 0.95F;
     }
 
@@ -562,13 +568,16 @@ public abstract class AbstractMinecart extends VehicleEntity {
             if (!entity.noPhysics && !this.noPhysics) {
                 if (!this.level().paperConfig().collisions.allowVehicleCollisions && this.level().paperConfig().collisions.onlyPlayersCollide && !(entity instanceof Player)) return; // Paper - Collision option for requiring a player participant
                 if (!this.hasPassenger(entity)) {
-                    // CraftBukkit start
+                    // Paper start - Collision Events
+                    if (io.papermc.paper.event.entity.EntityCollideWithEntityEvent.getHandlerList().getRegisteredListeners().length != 0 &&
+                            !new io.papermc.paper.event.entity.EntityCollideWithEntityEvent(this.getBukkitEntity(), entity.getBukkitEntity()).callEvent()) return;
+
                     org.bukkit.event.vehicle.VehicleEntityCollisionEvent collisionEvent = new org.bukkit.event.vehicle.VehicleEntityCollisionEvent(
                         (org.bukkit.entity.Vehicle) this.getBukkitEntity(),
                         entity.getBukkitEntity()
                     );
                     if (!collisionEvent.callEvent()) return;
-                    // CraftBukkit end
+                    // Paper end - Collision Events
                     double xa = entity.getX() - this.getX();
                     double za = entity.getZ() - this.getZ();
                     double dd = xa * xa + za * za;

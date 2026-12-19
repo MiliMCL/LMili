@@ -9,6 +9,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.stream.Collectors;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.Util;
 import net.minecraft.world.level.ChunkPos;
@@ -19,7 +20,7 @@ import org.slf4j.Logger;
 public class GameTestRunner {
     public static final int DEFAULT_TESTS_PER_ROW = 8;
     private static final Logger LOGGER = LogUtils.getLogger();
-    private final ServerLevel level;
+    private final MinecraftServer server;
     private final GameTestTicker testTicker;
     private final List<GameTestInfo> allTestInfos;
     private ImmutableList<GameTestBatch> batches;
@@ -36,14 +37,14 @@ public class GameTestRunner {
     protected GameTestRunner(
         final GameTestRunner.GameTestBatcher batcher,
         final Collection<GameTestBatch> batches,
-        final ServerLevel level,
+        final MinecraftServer server,
         final GameTestTicker testTicker,
         final GameTestRunner.StructureSpawner existingStructureSpawner,
         final GameTestRunner.StructureSpawner newStructureSpawner,
         final boolean haltOnError,
         final boolean clearBetweenBatches
     ) {
-        this.level = level;
+        this.server = server;
         this.testTicker = testTicker;
         this.testBatcher = batcher;
         this.existingStructureSpawner = existingStructureSpawner;
@@ -90,15 +91,16 @@ public class GameTestRunner {
             if (batchIndex > 0 && this.clearBetweenBatches) {
                 GameTestBatch lastBatch = this.batches.get(batchIndex - 1);
                 lastBatch.gameTestInfos().forEach(gameTestInfo -> {
+                    ServerLevel level = gameTestInfo.getLevel();
                     TestInstanceBlockEntity testInstanceBlockEntity = gameTestInfo.getTestInstanceBlockEntity();
-                    StructureUtils.clearSpaceForStructure(testInstanceBlockEntity.getTestBoundingBox(), this.level);
-                    this.level.destroyBlock(testInstanceBlockEntity.getBlockPos(), false);
+                    StructureUtils.clearSpaceForStructure(testInstanceBlockEntity.getTestBoundingBox(), level);
+                    level.destroyBlock(testInstanceBlockEntity.getBlockPos(), false);
                 });
             }
 
             final GameTestBatch currentBatch = this.batches.get(batchIndex);
-            this.existingStructureSpawner.onBatchStart(this.level);
-            this.newStructureSpawner.onBatchStart(this.level);
+            this.existingStructureSpawner.onBatchStart(this.server);
+            this.newStructureSpawner.onBatchStart(this.server);
             Collection<GameTestInfo> testInfosForThisBatch = this.createStructuresForBatch(currentBatch.gameTestInfos());
             LOGGER.info(
                 "Running test environment '{}' batch {} ({} tests)...",
@@ -107,7 +109,7 @@ public class GameTestRunner {
                 testInfosForThisBatch.size()
             );
             this.endCurrentEnvironment();
-            this.currentEnvironment = TestEnvironmentDefinition.activate(currentBatch.environment().value(), this.level);
+            this.currentEnvironment = TestEnvironmentDefinition.activate(currentBatch.environment().value(), this.server.getLevel(currentBatch.dimension()));
             this.batchListeners.forEach(listener -> listener.testBatchStarting(currentBatch));
             final MultipleTestTracker currentBatchTracker = new MultipleTestTracker();
             testInfosForThisBatch.forEach(currentBatchTracker::addTestToTrack);
@@ -115,8 +117,8 @@ public class GameTestRunner {
                 private void testCompleted(final GameTestInfo testInfo) {
                     if (currentBatchTracker.isDone()) {
                         GameTestRunner.this.batchListeners.forEach(listener -> listener.testBatchFinished(currentBatch));
-                        LongSet forcedChunks = new LongArraySet(GameTestRunner.this.level.getForceLoadedChunks());
-                        forcedChunks.forEach(pos -> GameTestRunner.this.level.setChunkForced(ChunkPos.getX(pos), ChunkPos.getZ(pos), false));
+                        LongSet forcedChunks = new LongArraySet(testInfo.getLevel().getForceLoadedChunks());
+                        forcedChunks.forEach(pos -> testInfo.getLevel().setChunkForced(ChunkPos.getX(pos), ChunkPos.getZ(pos), false));
                         GameTestRunner.this.runBatch(batchIndex + 1);
                     }
                 }
@@ -135,8 +137,8 @@ public class GameTestRunner {
                 public void testFailed(final GameTestInfo testInfo, final GameTestRunner runner) {
                     if (GameTestRunner.this.haltOnError) {
                         GameTestRunner.this.endCurrentEnvironment();
-                        LongSet forcedChunks = new LongArraySet(GameTestRunner.this.level.getForceLoadedChunks());
-                        forcedChunks.forEach(pos -> GameTestRunner.this.level.setChunkForced(ChunkPos.getX(pos), ChunkPos.getZ(pos), false));
+                        LongSet forcedChunks = new LongArraySet(testInfo.getLevel().getForceLoadedChunks());
+                        forcedChunks.forEach(pos -> testInfo.getLevel().setChunkForced(ChunkPos.getX(pos), ChunkPos.getZ(pos), false));
                         GameTestTicker.SINGLETON.clear();
                     } else {
                         this.testCompleted(testInfo);
@@ -184,7 +186,7 @@ public class GameTestRunner {
     }
 
     public static class Builder {
-        private final ServerLevel level;
+        private final MinecraftServer server;
         private final GameTestTicker testTicker = GameTestTicker.SINGLETON;
         private GameTestRunner.GameTestBatcher batcher = GameTestBatchFactory.fromGameTestInfo();
         private GameTestRunner.StructureSpawner existingStructureSpawner = GameTestRunner.StructureSpawner.IN_PLACE;
@@ -193,17 +195,17 @@ public class GameTestRunner {
         private boolean haltOnError = false;
         private boolean clearBetweenBatches = false;
 
-        private Builder(final Collection<GameTestBatch> batches, final ServerLevel level) {
+        private Builder(final Collection<GameTestBatch> batches, final MinecraftServer server) {
             this.batches = batches;
-            this.level = level;
+            this.server = server;
         }
 
-        public static GameTestRunner.Builder fromBatches(final Collection<GameTestBatch> batches, final ServerLevel level) {
-            return new GameTestRunner.Builder(batches, level);
+        public static GameTestRunner.Builder fromBatches(final Collection<GameTestBatch> batches, final MinecraftServer server) {
+            return new GameTestRunner.Builder(batches, server);
         }
 
-        public static GameTestRunner.Builder fromInfo(final Collection<GameTestInfo> tests, final ServerLevel level) {
-            return fromBatches(GameTestBatchFactory.fromGameTestInfo().batch(tests), level);
+        public static GameTestRunner.Builder fromInfo(final Collection<GameTestInfo> tests, final MinecraftServer server) {
+            return fromBatches(GameTestBatchFactory.fromGameTestInfo().batch(tests), server);
         }
 
         public GameTestRunner.Builder haltOnError() {
@@ -235,7 +237,7 @@ public class GameTestRunner {
             return new GameTestRunner(
                 this.batcher,
                 this.batches,
-                this.level,
+                this.server,
                 this.testTicker,
                 this.existingStructureSpawner,
                 this.newStructureSpawner,
@@ -255,7 +257,7 @@ public class GameTestRunner {
 
         Optional<GameTestInfo> spawnStructure(GameTestInfo testInfo);
 
-        default void onBatchStart(final ServerLevel level) {
+        default void onBatchStart(final MinecraftServer server) {
         }
     }
 }

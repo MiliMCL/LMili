@@ -35,7 +35,7 @@ public class LlamaSpit extends Projectile {
     }
 
     @Override
-    protected double getDefaultGravity() {
+    public double getDefaultGravity() {
         return 0.06;
     }
 
@@ -54,7 +54,8 @@ public class LlamaSpit extends Projectile {
         double y = this.getY() + movement.y;
         double z = this.getZ() + movement.z;
         this.updateRotation();
-        if (this.level().getBlockStates(this.getBoundingBox()).noneMatch(BlockBehaviour.BlockStateBase::isAir)) {
+        boolean touchesNoAir = this.level().findBlocksIn(this.getBoundingBox()).filterState(BlockBehaviour.BlockStateBase::isAir).noneMatched();
+        if (touchesNoAir) {
             this.discard(org.bukkit.event.entity.EntityRemoveEvent.Cause.DESPAWN); // CraftBukkit - add Bukkit remove cause
         } else if (this.isInWater()) {
             this.discard(org.bukkit.event.entity.EntityRemoveEvent.Cause.DESPAWN); // CraftBukkit - add Bukkit remove cause
@@ -66,7 +67,7 @@ public class LlamaSpit extends Projectile {
     }
 
     @Override
-    protected float getAirDrag() {
+    public float getAirDrag() {
         return 0.99F;
     }
 

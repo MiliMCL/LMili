@@ -2,7 +2,6 @@ package net.minecraft.world.level.block;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableList.Builder;
-import com.mojang.serialization.MapCodec;
 import java.util.Optional;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -43,7 +42,6 @@ import net.minecraft.world.phys.Vec3;
 import org.jspecify.annotations.Nullable;
 
 public class RespawnAnchorBlock extends Block {
-    public static final MapCodec<RespawnAnchorBlock> CODEC = simpleCodec(RespawnAnchorBlock::new);
     public static final int MIN_CHARGES = 0;
     public static final int MAX_CHARGES = 4;
     public static final IntegerProperty CHARGE = BlockStateProperties.RESPAWN_ANCHOR_CHARGES;
@@ -63,11 +61,6 @@ public class RespawnAnchorBlock extends Block {
         .addAll(RESPAWN_HORIZONTAL_OFFSETS.stream().map(Vec3i::above).iterator())
         .add(new Vec3i(0, 1, 0))
         .build();
-
-    @Override
-    public MapCodec<RespawnAnchorBlock> codec() {
-        return CODEC;
-    }
 
     public RespawnAnchorBlock(final BlockBehaviour.Properties properties) {
         super(properties);
@@ -185,7 +178,7 @@ public class RespawnAnchorBlock extends Block {
 
     public static void charge(final @Nullable Entity sourceEntity, final Level level, final BlockPos pos, final BlockState state) {
         BlockState newState = state.setValue(CHARGE, state.getValue(CHARGE) + 1);
-        level.setBlock(pos, newState, Block.UPDATE_ALL);
+        level.setBlockAndUpdate(pos, newState);
         level.gameEvent(GameEvent.BLOCK_CHANGE, pos, GameEvent.Context.of(sourceEntity, newState));
         level.playSound(null, pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5, SoundEvents.RESPAWN_ANCHOR_CHARGE, SoundSource.BLOCKS, 1.0F, 1.0F);
     }

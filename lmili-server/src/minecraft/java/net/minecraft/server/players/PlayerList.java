@@ -60,6 +60,7 @@ import net.minecraft.network.protocol.game.ClientboundUpdateMobEffectPacket;
 import net.minecraft.network.protocol.game.ClientboundUpdateRecipesPacket;
 import net.minecraft.network.protocol.game.GameProtocols;
 import net.minecraft.network.protocol.status.ServerStatus;
+import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.PlayerAdvancements;
@@ -71,6 +72,7 @@ import net.minecraft.server.network.CommonListenerCookie;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
 import net.minecraft.server.notifications.NotificationService;
 import net.minecraft.server.permissions.LevelBasedPermissionSet;
+import net.minecraft.server.permissions.PermissionLevel;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.stats.ServerStatsCounter;
@@ -115,6 +117,7 @@ public abstract class PlayerList {
     private final MinecraftServer server;
     private final List<ServerPlayer> players = new java.util.concurrent.CopyOnWriteArrayList(); // CraftBukkit - ArrayList -> CopyOnWriteArrayList: Iterator safety
     private final Map<UUID, ServerPlayer> playersByUUID = new java.util.concurrent.ConcurrentHashMap<>(); // Folia - region threading - change to CHM - Note: we do NOT expect concurrency PER KEY!
+    private final Map<NameAndId, PermissionLevel> playerPermissions = Maps.newHashMap();
     private final UserBanList bans;
     private final IpBanList ipBans;
     private final ServerOpList ops;
@@ -127,13 +130,12 @@ public abstract class PlayerList {
     private final LayeredRegistryAccess<RegistryLayer> registries;
     private int viewDistance;
     private int simulationDistance;
-    private boolean allowCommandsForAllPlayers;
     private int sendAllPlayerInfoIn;
     public final List<ServerPlayer> realPlayers = new java.util.concurrent.CopyOnWriteArrayList<>(); // Leaves - replay api
 
     // CraftBukkit start
     private org.bukkit.craftbukkit.CraftServer cserver;
-    private final Map<String,ServerPlayer> playersByName = new java.util.HashMap<>();
+    private final Map<String,ServerPlayer> playersByName = new java.util.concurrent.ConcurrentHashMap<>(); // Folia - region threading - change to CHM - Note: we do NOT expect concurrency PER KEY!
     public @Nullable String collideRuleTeamName; // Paper - Configurable player collision
 
     // Folia start - region threading
@@ -479,6 +481,7 @@ public abstract class PlayerList {
         level = player.level(); // CraftBukkit - Update in case join event changed it
         // CraftBukkit end
         this.sendActivePlayerEffects(player);
+        player.sendPostEffects();
         // Paper - move loading pearls / parent vehicle up
         player.initInventoryMenu();
         this.server.notificationManager().playerJoined(player);
@@ -662,7 +665,7 @@ public abstract class PlayerList {
         // Paper start - Fix kick event leave message not being sent
         return this.remove(player, net.kyori.adventure.text.Component.translatable("multiplayer.player.left", net.kyori.adventure.text.format.NamedTextColor.YELLOW, io.papermc.paper.configuration.GlobalConfiguration.get().messages.useDisplayNameInQuitMessage ? player.getBukkitEntity().displayName() : io.papermc.paper.adventure.PaperAdventure.asAdventure(player.getDisplayName())));
     }
-    public net.kyori.adventure.text.@Nullable Component remove(final ServerPlayer player, final net.kyori.adventure.text.Component leaveMessage) {
+    public net.kyori.adventure.text.@Nullable Component remove(final ServerPlayer player, final net.kyori.adventure.text.@Nullable Component leaveMessage) {
         // Paper end - Fix kick event leave message not being sent
         ServerLevel level = player.level();
         player.awardStat(Stats.LEAVE_GAME);
@@ -692,7 +695,7 @@ public abstract class PlayerList {
         if (!player.containerMenu.getCarried().isEmpty()) {
             net.minecraft.world.item.ItemStack carried = player.containerMenu.getCarried();
             player.containerMenu.setCarried(net.minecraft.world.item.ItemStack.EMPTY);
-            player.drop(carried, false);
+            player.drop(carried, false, net.minecraft.util.Prediction.PREDICTED);
         }
         // Paper end - Drop carried item when player has disconnected
         this.save(player);
@@ -860,11 +863,16 @@ public abstract class PlayerList {
             player.addTag(tag);
         }
 
+        for (Identifier postEffect : serverPlayer.getPostEffects()) {
+            player.addPostEffect(postEffect);
+        }
+
         // Paper start - Once we not reuse the player entity we can remove this.
         if (!keepAllPlayerData) serverPlayer.reset();
         player.setServerLevel(level);
         player.unsetRemoved();
         player.setShiftKeyDown(false);
+        player.connection.restartClientLoadTimerAfterRespawn();
         // Paper end
         Vec3 pos = respawnInfo.position();
         player.snapTo(pos.x, pos.y, pos.z, respawnInfo.yRot(), respawnInfo.xRot());
@@ -884,6 +892,7 @@ public abstract class PlayerList {
         player.connection.send(new ClientboundChangeDifficultyPacket(levelData.getDifficulty(), levelData.isDifficultyLocked()));
         player.connection.send(new ClientboundSetExperiencePacket(player.experienceProgress, player.totalExperience, player.experienceLevel));
         this.sendActivePlayerEffects(player);
+        player.sendPostEffects();
         this.sendLevelInfo(player, level);
         this.sendPlayerPermissionLevel(player);
         level.addRespawnedPlayer(player);
@@ -1160,11 +1169,7 @@ public abstract class PlayerList {
     }
 
     public boolean isOp(final NameAndId nameAndId) {
-        if (this.ops.contains(nameAndId)) {
-            return true;
-        } else {
-            return this.server.isSingleplayerOwner(nameAndId) ? this.server.getWorldData().isAllowCommands() : this.allowCommandsForAllPlayers;
-        }
+        return this.ops.contains(nameAndId) || this.server.isSingleplayerOwner(nameAndId) && this.server.getWorldData().isAllowCommands();
     }
 
     public @Nullable ServerPlayer getPlayerByName(final String name) {
@@ -1263,6 +1268,9 @@ public abstract class PlayerList {
             // player.connection.send(new ClientboundGameEventPacket(ClientboundGameEventPacket.THUNDER_LEVEL_CHANGE, level.getThunderLevel(1.0F)));
             player.setPlayerWeather(org.bukkit.WeatherType.DOWNFALL, false);
             player.updateWeather(-level.rainLevel, level.rainLevel, -level.thunderLevel, level.thunderLevel);
+        } else {
+            player.setPlayerWeather(org.bukkit.WeatherType.CLEAR, false);
+            player.updateWeather(-1.0F, level.rainLevel, -1.0F, level.thunderLevel);
             // CraftBukkit end
         }
 
@@ -1323,10 +1331,6 @@ public abstract class PlayerList {
 
     public MinecraftServer getServer() {
         return this.server;
-    }
-
-    public void setAllowCommandsForAllPlayers(final boolean allowCommands) {
-        this.allowCommandsForAllPlayers = allowCommands;
     }
 
     public void removeAll() {
@@ -1569,9 +1573,5 @@ public abstract class PlayerList {
             player.connection.send(recipes);
             player.getRecipeBook().sendInitialRecipeBook(player);
         }
-    }
-
-    public boolean isAllowCommandsForAllPlayers() {
-        return this.allowCommandsForAllPlayers;
     }
 }

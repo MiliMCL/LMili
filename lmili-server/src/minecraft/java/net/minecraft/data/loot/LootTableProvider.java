@@ -1,114 +1,68 @@
 package net.minecraft.data.loot;
 
-import com.google.common.collect.Sets;
-import com.mojang.logging.LogUtils;
-import com.mojang.serialization.Lifecycle;
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
-import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
-import java.util.function.Function;
+import java.util.stream.Stream;
+import net.minecraft.core.Holder;
 import net.minecraft.core.HolderGetter;
-import net.minecraft.core.HolderLookup;
-import net.minecraft.core.MappedRegistry;
-import net.minecraft.core.RegistrationInfo;
-import net.minecraft.core.RegistryAccess;
-import net.minecraft.core.WritableRegistry;
+import net.minecraft.core.Registry;
 import net.minecraft.core.registries.Registries;
-import net.minecraft.data.CachedOutput;
-import net.minecraft.data.DataProvider;
-import net.minecraft.data.PackOutput;
+import net.minecraft.core.registries.SingleRegistryBootstrap;
+import net.minecraft.data.worldgen.BootstrapContext;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
-import net.minecraft.util.ProblemReporter;
 import net.minecraft.util.Util;
 import net.minecraft.util.context.ContextKeySet;
 import net.minecraft.world.RandomSequence;
 import net.minecraft.world.level.levelgen.RandomSupport;
-import net.minecraft.world.level.storage.loot.LootDataType;
 import net.minecraft.world.level.storage.loot.LootTable;
-import net.minecraft.world.level.storage.loot.ValidationContextSource;
-import org.slf4j.Logger;
 
-public class LootTableProvider implements DataProvider {
-    private static final Logger LOGGER = LogUtils.getLogger();
-    private final PackOutput.PathProvider pathProvider;
+public class LootTableProvider implements SingleRegistryBootstrap<LootTable> {
     private final Set<ResourceKey<LootTable>> requiredTables;
     private final List<LootTableProvider.SubProviderEntry> subProviders;
-    private final CompletableFuture<HolderLookup.Provider> registries;
 
-    public LootTableProvider(
-        final PackOutput output,
-        final Set<ResourceKey<LootTable>> requiredTables,
-        final List<LootTableProvider.SubProviderEntry> subProviders,
-        final CompletableFuture<HolderLookup.Provider> registries
-    ) {
-        this.pathProvider = output.createRegistryElementsPathProvider(Registries.LOOT_TABLE);
+    public LootTableProvider(final Set<ResourceKey<LootTable>> requiredTables, final List<LootTableProvider.SubProviderEntry> subProviders) {
         this.subProviders = subProviders;
         this.requiredTables = requiredTables;
-        this.registries = registries;
     }
 
     @Override
-    public CompletableFuture<?> run(final CachedOutput cache) {
-        return this.registries.thenCompose(registries -> this.run(cache, registries));
-    }
-
-    private CompletableFuture<?> run(final CachedOutput cache, final HolderLookup.Provider registries) {
-        WritableRegistry<LootTable> tables = new MappedRegistry<>(Registries.LOOT_TABLE, Lifecycle.experimental());
+    public void run(final BootstrapContext<LootTable> context) {
         Map<RandomSupport.Seed128bit, Identifier> randomSequenceSeeds = new Object2ObjectOpenHashMap<>();
-        this.subProviders.forEach(subProvider -> subProvider.provider().apply(registries).generate((id, lootTable) -> {
-            Identifier sequenceId = sequenceIdForLootTable(id);
-            Identifier previous = randomSequenceSeeds.put(RandomSequence.seedForKey(sequenceId), sequenceId);
-            if (previous != null) {
-                Util.logAndPauseIfInIde("Loot table random sequence seed collision on " + previous + " and " + id.identifier());
+        HolderGetter<LootTable> lootTables = context.lookup(Registries.LOOT_TABLE);
+        this.requiredTables.forEach(lootTables::get);
+        this.subProviders.forEach(subProvider -> subProvider.bootstrap().create(new LootTableSubProvider.Context() {
+            @Override
+            public Holder.Reference<LootTable> accept(final ResourceKey<LootTable> key, final LootTable.Builder lootTable) {
+                Identifier sequenceId = key.identifier();
+                Identifier previous = randomSequenceSeeds.put(RandomSequence.seedForKey(sequenceId), sequenceId);
+                if (previous != null) {
+                    Util.logAndPauseIfInIde("Loot table random sequence seed collision on " + previous + " and " + key.identifier());
+                }
+
+                LootTable table = lootTable.setRandomSequence(sequenceId).setParamSet(subProvider.paramSet).build();
+                return context.register(key, table);
             }
 
-            lootTable.setRandomSequence(sequenceId);
-            LootTable table = lootTable.setParamSet(subProvider.paramSet).build();
-            tables.register(id, table, RegistrationInfo.BUILT_IN);
-        }));
-        tables.freeze();
-        ProblemReporter.Collector problems = new ProblemReporter.Collector();
-        HolderGetter.Provider validationProvider = new RegistryAccess.ImmutableRegistryAccess(List.of(tables)).freeze();
-        ValidationContextSource validationContext = new ValidationContextSource(problems, validationProvider);
+            @Override
+            public <S> HolderGetter<S> lookup(final ResourceKey<? extends Registry<? extends S>> key) {
+                return context.lookup(key);
+            }
 
-        for (ResourceKey<LootTable> missingTable : Sets.difference(this.requiredTables, tables.registryKeySet())) {
-            problems.report(new LootTableProvider.MissingTableProblem(missingTable));
-        }
-
-        LootDataType.TABLE.runValidation(validationContext, tables);
-        if (!problems.isEmpty()) {
-            problems.forEach((id, problem) -> LOGGER.warn("Found validation problem in {}: {}", id, problem.description()));
-            throw new IllegalStateException("Failed to validate loot tables, see logs");
-        } else {
-            return CompletableFuture.allOf(tables.entrySet().stream().map(entry -> {
-                ResourceKey<LootTable> id = entry.getKey();
-                LootTable table = entry.getValue();
-                Path path = this.pathProvider.json(id.identifier());
-                return DataProvider.saveStable(cache, registries, LootTable.DIRECT_CODEC, table, path);
-            }).toArray(CompletableFuture[]::new));
-        }
+            @Deprecated
+            @Override
+            public <S> Stream<Holder.Reference<S>> listContextElements(final ResourceKey<? extends Registry<? extends S>> key) {
+                return context.listContextElements(key);
+            }
+        }).run());
     }
 
     private static Identifier sequenceIdForLootTable(final ResourceKey<LootTable> id) {
         return id.identifier();
     }
 
-    @Override
-    public final String getName() {
-        return "Loot Tables";
-    }
-
-    public record MissingTableProblem(ResourceKey<LootTable> id) implements ProblemReporter.Problem {
-        @Override
-        public String description() {
-            return "Missing built-in table: " + this.id.identifier();
-        }
-    }
-
-    public record SubProviderEntry(Function<HolderLookup.Provider, LootTableSubProvider> provider, ContextKeySet paramSet) {
+    public record SubProviderEntry(LootTableSubProvider.Factory bootstrap, ContextKeySet paramSet) {
     }
 }

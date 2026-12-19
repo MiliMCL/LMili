@@ -1,9 +1,9 @@
 package net.minecraft.world.level.material;
 
 public enum PushReaction {
-    NORMAL,
-    DESTROY,
-    BLOCK,
-    IGNORE,
-    PUSH_ONLY;
+    PUSH_PULL,
+    PUSH,
+    POPPED,
+    IMMOVEABLE,
+    IGNORE_ENTITY;
 }

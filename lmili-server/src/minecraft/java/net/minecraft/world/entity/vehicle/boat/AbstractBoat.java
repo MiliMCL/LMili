@@ -21,11 +21,14 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityDimensions;
+import net.minecraft.world.entity.EntityEvent;
 import net.minecraft.world.entity.EntitySelector;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.InterpolationHandler;
 import net.minecraft.world.entity.Leashable;
+import net.minecraft.world.entity.LinearInterpolationHandler;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.MoverType;
 import net.minecraft.world.entity.Pose;
 import net.minecraft.world.entity.animal.Animal;
@@ -61,7 +64,6 @@ public abstract class AbstractBoat extends VehicleEntity implements Leashable {
     private final float[] paddlePositions = new float[2];
     private float outOfControlTicks;
     private float deltaRotation;
-    private final InterpolationHandler interpolation = new InterpolationHandler(this, 3);
     private boolean inputLeft;
     private boolean inputRight;
     private boolean inputUp;
@@ -225,8 +227,8 @@ public abstract class AbstractBoat extends VehicleEntity implements Leashable {
     }
 
     @Override
-    public InterpolationHandler getInterpolation() {
-        return this.interpolation;
+    protected InterpolationHandler createInterpolationHandler() {
+        return LinearInterpolationHandler.create(this, 3);
     }
 
     @Override
@@ -257,7 +259,6 @@ public abstract class AbstractBoat extends VehicleEntity implements Leashable {
         }
 
         super.tick();
-        this.interpolation.interpolate();
         if (this.isLocalInstanceAuthoritative()) {
             if (!(this.getFirstPassenger() instanceof Player)) {
                 this.setPaddleState(false, false);
@@ -272,6 +273,7 @@ public abstract class AbstractBoat extends VehicleEntity implements Leashable {
             this.move(MoverType.SELF, this.getDeltaMovement());
         } else {
             this.setDeltaMovement(Vec3.ZERO);
+            this.deltaRotation = 0.0F;
         }
 
         // CraftBukkit start
@@ -366,16 +368,38 @@ public abstract class AbstractBoat extends VehicleEntity implements Leashable {
                 int diff = 60 - bubbleTime - 1;
                 if (diff > 0 && bubbleTime == 0) {
                     this.setBubbleTime(0);
-                    Vec3 movement = this.getDeltaMovement();
                     if (this.bubbleColumnDirectionIsDown) {
-                        this.setDeltaMovement(movement.add(0.0, -0.7, 0.0));
                         this.ejectPassengers();
+                        this.level().broadcastEntityEvent(this, EntityEvent.BOAT_SINK);
                     } else {
-                        this.setDeltaMovement(movement.x, this.hasPassenger(e -> e instanceof Player) ? 2.7 : 0.6, movement.z);
+                        this.level().broadcastEntityEvent(this, EntityEvent.BOAT_LAUNCH);
                     }
+
+                    this.handleBubbleColumnEffect(this.bubbleColumnDirectionIsDown);
                 }
 
                 this.isAboveBubbleColumn = false;
+            }
+        }
+    }
+
+    @Override
+    public void handleEntityEvent(final @EntityEvent.Value byte id) {
+        super.handleEntityEvent(id);
+        if (id == EntityEvent.BOAT_SINK) {
+            this.handleBubbleColumnEffect(true);
+        } else if (id == EntityEvent.BOAT_LAUNCH) {
+            this.handleBubbleColumnEffect(false);
+        }
+    }
+
+    protected void handleBubbleColumnEffect(final boolean dragDown) {
+        if (this.canSimulateMovement()) {
+            Vec3 movement = this.getDeltaMovement();
+            if (dragDown) {
+                this.setDeltaMovement(movement.add(0.0, -0.7, 0.0));
+            } else {
+                this.setDeltaMovement(movement.x, 0.6, movement.z);
             }
         }
     }
@@ -573,7 +597,7 @@ public abstract class AbstractBoat extends VehicleEntity implements Leashable {
     }
 
     @Override
-    protected double getDefaultGravity() {
+    public double getDefaultGravity() {
         return 0.04;
     }
 
@@ -621,7 +645,7 @@ public abstract class AbstractBoat extends VehicleEntity implements Leashable {
     }
 
     @Override
-    protected float getAirDrag() {
+    public float getAirDrag() {
         return 1.0F;
     }
 
@@ -669,14 +693,12 @@ public abstract class AbstractBoat extends VehicleEntity implements Leashable {
     protected void positionRider(final Entity passenger, final Entity.MoveFunction moveFunction) {
         super.positionRider(passenger, moveFunction);
         if (!passenger.is(EntityTypeTags.CAN_TURN_IN_BOATS)) {
-            passenger.setYRot(passenger.getYRot() + this.deltaRotation);
-            passenger.setYHeadRot(passenger.getYHeadRot() + this.deltaRotation);
-            this.clampRotation(passenger);
-            if (passenger instanceof Animal animal && this.getPassengers().size() == this.getMaxPassengers()) {
-                int rotationOffset = passenger.getId() % 2 == 0 ? 90 : 270;
-                passenger.setYBodyRot(animal.yBodyRot + rotationOffset);
-                passenger.setYHeadRot(passenger.getYHeadRot() + rotationOffset);
+            if (passenger.isLocalInstanceAuthoritative()) {
+                passenger.setYRot(passenger.getYRot() + this.deltaRotation);
+                passenger.setYHeadRot(passenger.getYHeadRot() + this.deltaRotation);
             }
+
+            this.clampRotation(passenger);
         }
     }
 
@@ -712,18 +734,32 @@ public abstract class AbstractBoat extends VehicleEntity implements Leashable {
         return super.getDismountLocationForPassenger(passenger);
     }
 
-    protected void clampRotation(final Entity passenger) {
-        passenger.setYBodyRot(this.getYRot());
-        float delta = Mth.wrapDegrees(passenger.getYRot() - this.getYRot());
-        float targetDelta = Mth.clamp(delta, -105.0F, 105.0F);
-        passenger.yRotO += targetDelta - delta;
-        passenger.setYRot(passenger.getYRot() + targetDelta - delta);
-        passenger.setYHeadRot(passenger.getYRot());
+    protected float clampRotation(final Entity passenger) {
+        float passengerBodyYRot = this.calculatePassengerBodyYRot(passenger);
+        passenger.setYBodyRot(passengerBodyYRot);
+        if (passenger instanceof Mob mob) {
+            passenger.setYRot(passengerBodyYRot);
+            mob.clampHeadRotationToBody();
+            return Mth.wrapDegrees(passengerBodyYRot - passenger.getYRot());
+        } else {
+            float delta = Mth.wrapDegrees(passenger.getYRot() - passengerBodyYRot);
+            float maxHeadRotation = 105.0F;
+            float targetDelta = Mth.clamp(delta, -105.0F, 105.0F);
+            passenger.setYRot(passenger.getYRot() + targetDelta - delta);
+            return targetDelta - delta;
+        }
+    }
+
+    private float calculatePassengerBodyYRot(final Entity passenger) {
+        return passenger instanceof Animal && this.getPassengers().size() == this.getMaxPassengers()
+            ? this.getYRot() + (passenger.getId() % 2 == 0 ? 90.0F : 270.0F)
+            : this.getYRot();
     }
 
     @Override
     public void onPassengerTurned(final Entity passenger) {
-        this.clampRotation(passenger);
+        float yDelta = this.clampRotation(passenger);
+        passenger.yRotO += yDelta;
     }
 
     @Override
@@ -804,7 +840,7 @@ public abstract class AbstractBoat extends VehicleEntity implements Leashable {
 
     @Override
     public @Nullable LivingEntity getControllingPassenger() {
-        return this.getFirstPassenger() instanceof LivingEntity passenger ? passenger : super.getControllingPassenger();
+        return this.getFirstPassenger() instanceof Player passenger ? passenger : super.getControllingPassenger();
     }
 
     public void setInput(final boolean left, final boolean right, final boolean up, final boolean down) {

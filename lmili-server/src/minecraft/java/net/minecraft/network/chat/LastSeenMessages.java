@@ -2,12 +2,14 @@ package net.minecraft.network.chat;
 
 import com.google.common.primitives.Ints;
 import com.mojang.serialization.Codec;
+import io.netty.buffer.ByteBuf;
 import java.security.SignatureException;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.List;
 import java.util.Optional;
-import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.network.codec.ByteBufCodecs;
+import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.util.SignatureUpdater;
 
 public record LastSeenMessages(List<MessageSignature> entries) {
@@ -40,14 +42,9 @@ public record LastSeenMessages(List<MessageSignature> entries) {
 
     public record Packed(List<MessageSignature.Packed> entries) {
         public static final LastSeenMessages.Packed EMPTY = new LastSeenMessages.Packed(List.of());
-
-        public Packed(final FriendlyByteBuf input) {
-            this(input.readCollection(FriendlyByteBuf.<List<MessageSignature.Packed>>limitValue(ArrayList::new, 20), MessageSignature.Packed::read));
-        }
-
-        public void write(final FriendlyByteBuf output) {
-            output.writeCollection(this.entries, MessageSignature.Packed::write);
-        }
+        public static final StreamCodec<ByteBuf, LastSeenMessages.Packed> STREAM_CODEC = StreamCodec.composite(
+            MessageSignature.Packed.STREAM_CODEC.apply(ByteBufCodecs.list(20)), LastSeenMessages.Packed::entries, LastSeenMessages.Packed::new
+        );
 
         public Optional<LastSeenMessages> unpack(final MessageSignatureCache cache) {
             List<MessageSignature> unpacked = new ArrayList<>(this.entries.size());
@@ -67,16 +64,15 @@ public record LastSeenMessages(List<MessageSignature> entries) {
 
     public record Update(int offset, BitSet acknowledged, byte checksum) {
         public static final byte IGNORE_CHECKSUM = 0;
-
-        public Update(final FriendlyByteBuf input) {
-            this(input.readVarInt(), input.readFixedBitSet(20), input.readByte());
-        }
-
-        public void write(final FriendlyByteBuf output) {
-            output.writeVarInt(this.offset);
-            output.writeFixedBitSet(this.acknowledged, 20);
-            output.writeByte(this.checksum);
-        }
+        public static final StreamCodec<ByteBuf, LastSeenMessages.Update> STREAM_CODEC = StreamCodec.composite(
+            ByteBufCodecs.VAR_INT,
+            LastSeenMessages.Update::offset,
+            ByteBufCodecs.fixedBitSet(20),
+            LastSeenMessages.Update::acknowledged,
+            ByteBufCodecs.BYTE,
+            LastSeenMessages.Update::checksum,
+            LastSeenMessages.Update::new
+        );
 
         public boolean verifyChecksum(final LastSeenMessages lastSeen) {
             return this.checksum == 0 || this.checksum == lastSeen.computeChecksum();

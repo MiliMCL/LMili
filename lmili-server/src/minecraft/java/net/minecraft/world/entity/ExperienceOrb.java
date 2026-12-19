@@ -42,7 +42,6 @@ public class ExperienceOrb extends Entity {
     private int health = 5;
     public int count = 1;
     private @Nullable Player followingPlayer;
-    private final InterpolationHandler interpolation = new InterpolationHandler(this);
     // Paper start
     public java.util.@Nullable UUID sourceEntityId;
     public java.util.@Nullable UUID triggerEntityId;
@@ -138,13 +137,12 @@ public class ExperienceOrb extends Entity {
     }
 
     @Override
-    protected double getDefaultGravity() {
+    public double getDefaultGravity() {
         return 0.03;
     }
 
     @Override
     public void tick() {
-        this.interpolation.interpolate();
         if (this.firstTick && this.level().isClientSide()) {
             this.firstTick = false;
         } else {
@@ -196,7 +194,7 @@ public class ExperienceOrb extends Entity {
     }
 
     @Override
-    protected float getAirDrag() {
+    public float getAirDrag() {
         return 0.98F;
     }
 
@@ -488,7 +486,12 @@ public class ExperienceOrb extends Entity {
     }
 
     @Override
-    public InterpolationHandler getInterpolation() {
-        return this.interpolation;
+    protected InterpolationHandler createInterpolationHandler() {
+        return LinearInterpolationHandler.create(this);
+    }
+
+    @Override
+    public MoveSimulationType getMoveSimulationType() {
+        return MoveSimulationType.SERVER_AND_CLIENT;
     }
 }

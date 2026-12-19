@@ -1,15 +1,19 @@
 package net.minecraft.world.level.storage.loot.entries;
 
-import com.google.common.collect.ImmutableList;
 import com.mojang.serialization.MapCodec;
 import java.util.List;
+import java.util.Optional;
+import net.minecraft.core.Holder;
+import net.minecraft.world.level.storage.loot.functions.LootItemFunction;
 import net.minecraft.world.level.storage.loot.predicates.LootItemCondition;
 
 public class SequentialEntry extends CompositeEntryBase {
     public static final MapCodec<SequentialEntry> MAP_CODEC = createCodec(SequentialEntry::new);
 
-    public SequentialEntry(final List<LootPoolEntryContainer> children, final List<LootItemCondition> conditions) {
-        super(children, conditions);
+    public SequentialEntry(
+        final List<LootPoolEntryContainer> children, final Optional<Holder<LootItemCondition>> condition, final Optional<Holder<LootItemFunction>> modifier
+    ) {
+        super(children, condition, modifier);
     }
 
     @Override
@@ -39,13 +43,9 @@ public class SequentialEntry extends CompositeEntryBase {
         return new SequentialEntry.Builder(entries);
     }
 
-    public static class Builder extends LootPoolEntryContainer.Builder<SequentialEntry.Builder> {
-        private final ImmutableList.Builder<LootPoolEntryContainer> entries = ImmutableList.builder();
-
+    public static class Builder extends CompositeEntryBase.Builder<SequentialEntry, SequentialEntry.Builder> {
         public Builder(final LootPoolEntryContainer.Builder<?>... entries) {
-            for (LootPoolEntryContainer.Builder<?> entry : entries) {
-                this.entries.add(entry.build());
-            }
+            super(entries);
         }
 
         @Override
@@ -55,13 +55,13 @@ public class SequentialEntry extends CompositeEntryBase {
 
         @Override
         public SequentialEntry.Builder then(final LootPoolEntryContainer.Builder<?> other) {
-            this.entries.add(other.build());
+            this.addEntry(other);
             return this;
         }
 
         @Override
         public LootPoolEntryContainer build() {
-            return new SequentialEntry(this.entries.build(), this.getConditions());
+            return this.build(SequentialEntry::new);
         }
     }
 }

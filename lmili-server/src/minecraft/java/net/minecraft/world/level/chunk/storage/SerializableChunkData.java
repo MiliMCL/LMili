@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.Map.Entry;
 import net.minecraft.Optionull;
 import net.minecraft.core.BlockPos;
@@ -44,7 +45,6 @@ import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.chunk.CarvingMask;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ChunkSource;
 import net.minecraft.world.level.chunk.DataLayer;
@@ -83,7 +83,6 @@ public record SerializableChunkData(
     BlendingData.@Nullable Packed blendingData,
     @Nullable BelowZeroRetrogen belowZeroRetrogen,
     UpgradeData upgradeData,
-    long @Nullable [] carvingMask,
     Map<Heightmap.Types, long[]> heightmaps,
     ChunkAccess.PackedTicks packedTicks,
     @Nullable ShortList[] postProcessingSections,
@@ -120,18 +119,6 @@ public record SerializableChunkData(
         }
     }
     // Paper end - guard against serializing mismatching coordinates
-    // Paper start - Attempt to recalculate regionfile header if it is corrupt
-    // TODO: Check on update
-    public static long getLastWorldSaveTime(final CompoundTag chunkData) {
-        final int dataVersion = NbtUtils.getDataVersion(chunkData);
-        if (dataVersion < 2842) { // Level tag is removed after this version
-            final CompoundTag levelData = chunkData.getCompoundOrEmpty("Level");
-            return levelData.getLongOr("LastUpdate", 0L);
-        } else {
-            return chunkData.getLongOr("LastUpdate", 0L);
-        }
-    }
-    // Paper end - Attempt to recalculate regionfile header if it is corrupt
 
     // Paper start - Do not let the server load chunks from newer versions
     private static final int CURRENT_DATA_VERSION = net.minecraft.SharedConstants.getCurrentVersion().dataVersion().version();
@@ -162,10 +149,9 @@ public record SerializableChunkData(
         boolean lightCorrect = status.isOrAfter(ChunkStatus.LIGHT) && (chunkData.get("isLightOn") != null && chunkData.getIntOr(ca.spottedleaf.moonrise.patches.starlight.util.SaveUtil.STARLIGHT_VERSION_TAG, -1) == ca.spottedleaf.moonrise.patches.starlight.util.SaveUtil.STARLIGHT_LIGHT_VERSION); // Paper - starlight
         BlendingData.Packed blendingData = chunkData.read("blending_data", BlendingData.Packed.CODEC).orElse(null);
         BelowZeroRetrogen belowZeroRetrogen = chunkData.read("below_zero_retrogen", BelowZeroRetrogen.CODEC).orElse(null);
-        long[] carvingMask = chunkData.getLongArray("carving_mask").orElse(null);
         Map<Heightmap.Types, long[]> heightmaps = new EnumMap<>(Heightmap.Types.class);
         chunkData.getCompound("Heightmaps").ifPresent(heightmapsTag -> {
-            for (Heightmap.Types type : status.heightmapsAfter()) {
+            for (Heightmap.Types type : Heightmap.Types.values()) {
                 heightmapsTag.getLongArray(type.getSerializationKey()).ifPresent(longs -> heightmaps.put(type, longs));
             }
         });
@@ -250,7 +236,6 @@ public record SerializableChunkData(
             blendingData,
             belowZeroRetrogen,
             upgradeData,
-            carvingMask,
             heightmaps,
             packedTicks,
             postProcessingSections,
@@ -396,15 +381,11 @@ public record SerializableChunkData(
         // CraftBukkit end
 
         chunk.setLightCorrect(this.lightCorrect);
-        EnumSet<Heightmap.Types> toPrime = EnumSet.noneOf(Heightmap.Types.class);
+        Set<Heightmap.Types> toPrime = EnumSet.copyOf(chunk.getPersistedStatus().heightmapsAfter());
 
-        for (Heightmap.Types type : chunk.getPersistedStatus().heightmapsAfter()) {
-            long[] heightmap = this.heightmaps.get(type);
-            if (heightmap != null) {
-                chunk.setHeightmap(type, heightmap);
-            } else {
-                toPrime.add(type);
-            }
+        for (Entry<Heightmap.Types, long[]> entry : this.heightmaps.entrySet()) {
+            chunk.setHeightmap(entry.getKey(), entry.getValue());
+            toPrime.remove(entry.getKey());
         }
 
         Heightmap.primeHeightmaps(chunk, toPrime);
@@ -432,10 +413,6 @@ public record SerializableChunkData(
             protoChunk.setBlockEntityNbt(blockEntity);
         }
 
-        if (this.carvingMask != null) {
-            protoChunk.setCarvingMask(new CarvingMask(this.carvingMask, chunk.getMinY()));
-        }
-
         return this.loadStarlightLightData(level, protoChunk); // Paper - starlight
     }
 
@@ -455,6 +432,8 @@ public record SerializableChunkData(
         final int maxLightSection = ca.spottedleaf.moonrise.common.util.WorldUtil.getMaxLightSection(level);
         final int minBlockSection = ca.spottedleaf.moonrise.common.util.WorldUtil.getMinSection(level);
 
+        final boolean copy = !ca.spottedleaf.moonrise.patches.chunk_system.scheduling.NewChunkHolder.DO_NOT_COPY_SAVED_DATA.get().booleanValue();
+
         final LevelChunkSection[] chunkSections = chunk.getSections();
         final ca.spottedleaf.moonrise.patches.starlight.light.SWMRNibbleArray[] blockNibbles = ((ca.spottedleaf.moonrise.patches.starlight.chunk.StarlightChunk)chunk).starlight$getBlockNibbles();
         final ca.spottedleaf.moonrise.patches.starlight.light.SWMRNibbleArray[] skyNibbles = ((ca.spottedleaf.moonrise.patches.starlight.chunk.StarlightChunk)chunk).starlight$getSkyNibbles();
@@ -463,7 +442,7 @@ public record SerializableChunkData(
             final int lightSectionIdx = lightSection - minLightSection;
             final int blockSectionIdx = lightSection - minBlockSection;
 
-            final LevelChunkSection chunkSection = (blockSectionIdx >= 0 && blockSectionIdx < chunkSections.length) ? chunkSections[blockSectionIdx].copy() : null;
+            final LevelChunkSection chunkSection = (blockSectionIdx >= 0 && blockSectionIdx < chunkSections.length) ? (copy ? chunkSections[blockSectionIdx].copy() : chunkSections[blockSectionIdx]) : null;
             final ca.spottedleaf.moonrise.patches.starlight.light.SWMRNibbleArray.SaveState blockNibble = blockNibbles[lightSectionIdx].getSaveState();
             final ca.spottedleaf.moonrise.patches.starlight.light.SWMRNibbleArray.SaveState skyNibble = skyNibbles[lightSectionIdx].getSaveState();
 
@@ -499,23 +478,16 @@ public record SerializableChunkData(
         }
 
         List<CompoundTag> entities = new ArrayList<>();
-        long[] carvingMask = null;
         if (chunk.getPersistedStatus().getChunkType() == ChunkType.PROTOCHUNK) {
             ProtoChunk protoChunk = (ProtoChunk)chunk;
             entities.addAll(protoChunk.getEntities());
-            CarvingMask existingMask = protoChunk.getCarvingMask();
-            if (existingMask != null) {
-                carvingMask = existingMask.toArray();
-            }
         }
 
         Map<Heightmap.Types, long[]> heightmaps = new EnumMap<>(Heightmap.Types.class);
 
         for (Entry<Heightmap.Types, Heightmap> entry : chunk.getHeightmaps()) {
-            if (chunk.getPersistedStatus().heightmapsAfter().contains(entry.getKey())) {
-                long[] data = entry.getValue().getRawData();
-                heightmaps.put(entry.getKey(), (long[])data.clone());
-            }
+            long[] data = entry.getValue().getRawData();
+            heightmaps.put(entry.getKey(), (long[])data.clone());
         }
 
         ChunkAccess.PackedTicks ticksForSerialization = chunk.getTicksForSerialization(level.getRedstoneGameTime()); // Folia - region threading
@@ -539,7 +511,6 @@ public record SerializableChunkData(
             Optionull.map(chunk.getBlendingData(), BlendingData::pack),
             chunk.getBelowZeroRetrogen(),
             chunk.getUpgradeData().copy(),
-            carvingMask,
             heightmaps,
             ticksForSerialization,
             postProcessingSections,
@@ -557,7 +528,7 @@ public record SerializableChunkData(
         tag.putInt("xPos", this.chunkPos.x());
         tag.putInt("yPos", this.minSectionY);
         tag.putInt("zPos", this.chunkPos.z());
-        tag.putLong("LastUpdate", this.lastUpdateTime); // Paper - Diff on change
+        tag.putLong("LastUpdate", this.lastUpdateTime);
         tag.putLong("InhabitedTime", this.inhabitedTime);
         tag.putString("Status", BuiltInRegistries.CHUNK_STATUS.getKey(this.chunkStatus).toString());
         tag.storeNullable("blending_data", BlendingData.Packed.CODEC, this.blendingData);
@@ -617,9 +588,6 @@ public record SerializableChunkData(
             ListTag entityTags = new ListTag();
             entityTags.addAll(this.entities);
             tag.put("entities", entityTags);
-            if (this.carvingMask != null) {
-                tag.putLongArray("carving_mask", this.carvingMask);
-            }
         }
 
         saveTicks(tag, this.packedTicks);

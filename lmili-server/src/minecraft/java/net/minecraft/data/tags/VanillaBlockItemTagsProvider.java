@@ -47,6 +47,8 @@ public class VanillaBlockItemTagsProvider extends BlockItemTagsProvider {
             BlockItemIds.CACTUS_FLOWER
         };
         this.tag(BlockItemTags.WOOL).addAll(BlockItemIds.WOOL.asList());
+        this.tag(BlockItemTags.WOOL_STAIRS).addAll(BlockItemIds.WOOL_STAIRS.asList());
+        this.tag(BlockItemTags.WOOL_SLABS).addAll(BlockItemIds.WOOL_SLAB.asList());
         this.tag(BlockItemTags.PLANKS)
             .add(
                 BlockItemIds.OAK_PLANKS,
@@ -60,7 +62,8 @@ public class VanillaBlockItemTagsProvider extends BlockItemTagsProvider {
                 BlockItemIds.WARPED_PLANKS,
                 BlockItemIds.MANGROVE_PLANKS,
                 BlockItemIds.BAMBOO_PLANKS,
-                BlockItemIds.CHERRY_PLANKS
+                BlockItemIds.CHERRY_PLANKS,
+                BlockItemIds.POPLAR_PLANKS
             );
         this.tag(BlockItemTags.STONE_BRICKS)
             .add(BlockItemIds.STONE_BRICKS, BlockItemIds.MOSSY_STONE_BRICKS, BlockItemIds.CRACKED_STONE_BRICKS, BlockItemIds.CHISELED_STONE_BRICKS);
@@ -77,7 +80,8 @@ public class VanillaBlockItemTagsProvider extends BlockItemTagsProvider {
                 BlockItemIds.WARPED_BUTTON,
                 BlockItemIds.MANGROVE_BUTTON,
                 BlockItemIds.BAMBOO_BUTTON,
-                BlockItemIds.CHERRY_BUTTON
+                BlockItemIds.CHERRY_BUTTON,
+                BlockItemIds.POPLAR_BUTTON
             );
         this.tag(BlockItemTags.STONE_BUTTONS).add(BlockItemIds.STONE_BUTTON, BlockItemIds.POLISHED_BLACKSTONE_BUTTON);
         this.tag(BlockItemTags.BUTTONS).addTag(BlockItemTags.WOODEN_BUTTONS).addTag(BlockItemTags.STONE_BUTTONS);
@@ -95,7 +99,8 @@ public class VanillaBlockItemTagsProvider extends BlockItemTagsProvider {
                 BlockItemIds.WARPED_DOOR,
                 BlockItemIds.MANGROVE_DOOR,
                 BlockItemIds.BAMBOO_DOOR,
-                BlockItemIds.CHERRY_DOOR
+                BlockItemIds.CHERRY_DOOR,
+                BlockItemIds.POPLAR_DOOR
             );
         this.tag(BlockItemTags.WOODEN_STAIRS)
             .add(
@@ -110,7 +115,8 @@ public class VanillaBlockItemTagsProvider extends BlockItemTagsProvider {
                 BlockItemIds.WARPED_STAIRS,
                 BlockItemIds.MANGROVE_STAIRS,
                 BlockItemIds.BAMBOO_STAIRS,
-                BlockItemIds.CHERRY_STAIRS
+                BlockItemIds.CHERRY_STAIRS,
+                BlockItemIds.POPLAR_STAIRS
             );
         this.tag(BlockItemTags.WOODEN_SLABS)
             .add(
@@ -125,7 +131,8 @@ public class VanillaBlockItemTagsProvider extends BlockItemTagsProvider {
                 BlockItemIds.WARPED_SLAB,
                 BlockItemIds.MANGROVE_SLAB,
                 BlockItemIds.BAMBOO_SLAB,
-                BlockItemIds.CHERRY_SLAB
+                BlockItemIds.CHERRY_SLAB,
+                BlockItemIds.POPLAR_SLAB
             );
         this.tag(BlockItemTags.WOODEN_FENCES)
             .add(
@@ -140,7 +147,8 @@ public class VanillaBlockItemTagsProvider extends BlockItemTagsProvider {
                 BlockItemIds.WARPED_FENCE,
                 BlockItemIds.MANGROVE_FENCE,
                 BlockItemIds.BAMBOO_FENCE,
-                BlockItemIds.CHERRY_FENCE
+                BlockItemIds.CHERRY_FENCE,
+                BlockItemIds.POPLAR_FENCE
             );
         this.tag(BlockItemTags.FENCE_GATES)
             .add(
@@ -155,7 +163,8 @@ public class VanillaBlockItemTagsProvider extends BlockItemTagsProvider {
                 BlockItemIds.WARPED_FENCE_GATE,
                 BlockItemIds.MANGROVE_FENCE_GATE,
                 BlockItemIds.BAMBOO_FENCE_GATE,
-                BlockItemIds.CHERRY_FENCE_GATE
+                BlockItemIds.CHERRY_FENCE_GATE,
+                BlockItemIds.POPLAR_FENCE_GATE
             );
         this.tag(BlockItemTags.WOODEN_PRESSURE_PLATES)
             .add(
@@ -170,7 +179,8 @@ public class VanillaBlockItemTagsProvider extends BlockItemTagsProvider {
                 BlockItemIds.WARPED_PRESSURE_PLATE,
                 BlockItemIds.MANGROVE_PRESSURE_PLATE,
                 BlockItemIds.BAMBOO_PRESSURE_PLATE,
-                BlockItemIds.CHERRY_PRESSURE_PLATE
+                BlockItemIds.CHERRY_PRESSURE_PLATE,
+                BlockItemIds.POPLAR_PRESSURE_PLATE
             );
         this.tag(BlockItemTags.DOORS).addTag(BlockItemTags.WOODEN_DOORS).addAll(BlockItemIds.COPPER_DOOR.asList()).add(BlockItemIds.IRON_DOOR);
         this.tag(BlockItemTags.SAPLINGS)
@@ -185,7 +195,8 @@ public class VanillaBlockItemTagsProvider extends BlockItemTagsProvider {
                 BlockItemIds.AZALEA,
                 BlockItemIds.FLOWERING_AZALEA,
                 BlockItemIds.MANGROVE_PROPAGULE,
-                BlockItemIds.CHERRY_SAPLING
+                BlockItemIds.CHERRY_SAPLING,
+                BlockItemIds.POPLAR_SAPLING
             );
         this.tag(BlockItemTags.BAMBOO_BLOCKS).add(BlockItemIds.BAMBOO_BLOCK, BlockItemIds.STRIPPED_BAMBOO_BLOCK);
         this.tag(BlockItemTags.OAK_LOGS).add(BlockItemIds.OAK_LOG, BlockItemIds.OAK_WOOD, BlockItemIds.STRIPPED_OAK_LOG, BlockItemIds.STRIPPED_OAK_WOOD);
@@ -201,6 +212,8 @@ public class VanillaBlockItemTagsProvider extends BlockItemTagsProvider {
             .add(BlockItemIds.SPRUCE_LOG, BlockItemIds.SPRUCE_WOOD, BlockItemIds.STRIPPED_SPRUCE_LOG, BlockItemIds.STRIPPED_SPRUCE_WOOD);
         this.tag(BlockItemTags.MANGROVE_LOGS)
             .add(BlockItemIds.MANGROVE_LOG, BlockItemIds.MANGROVE_WOOD, BlockItemIds.STRIPPED_MANGROVE_LOG, BlockItemIds.STRIPPED_MANGROVE_WOOD);
+        this.tag(BlockItemTags.POPLAR_LOGS)
+            .add(BlockItemIds.POPLAR_LOG, BlockItemIds.POPLAR_WOOD, BlockItemIds.STRIPPED_POPLAR_LOG, BlockItemIds.STRIPPED_POPLAR_WOOD);
         this.tag(BlockItemTags.JUNGLE_LOGS)
             .add(BlockItemIds.JUNGLE_LOG, BlockItemIds.JUNGLE_WOOD, BlockItemIds.STRIPPED_JUNGLE_LOG, BlockItemIds.STRIPPED_JUNGLE_WOOD);
         this.tag(BlockItemTags.CHERRY_LOGS)
@@ -219,51 +232,55 @@ public class VanillaBlockItemTagsProvider extends BlockItemTagsProvider {
             .addTag(BlockItemTags.JUNGLE_LOGS)
             .addTag(BlockItemTags.SPRUCE_LOGS)
             .addTag(BlockItemTags.MANGROVE_LOGS)
-            .addTag(BlockItemTags.CHERRY_LOGS);
+            .addTag(BlockItemTags.CHERRY_LOGS)
+            .addTag(BlockItemTags.POPLAR_LOGS);
         this.tag(BlockItemTags.LOGS).addTag(BlockItemTags.LOGS_THAT_BURN).addTag(BlockItemTags.CRIMSON_STEMS).addTag(BlockItemTags.WARPED_STEMS);
         this.tag(BlockItemTags.SAND).add(BlockItemIds.SAND, BlockItemIds.RED_SAND, BlockItemIds.SUSPICIOUS_SAND);
         this.tag(BlockItemTags.SMELTS_TO_GLASS).add(BlockItemIds.SAND, BlockItemIds.RED_SAND);
         this.tag(BlockItemTags.SLABS)
             .addTag(BlockItemTags.WOODEN_SLABS)
-            .add(BlockItemIds.BAMBOO_MOSAIC_SLAB)
             .add(
                 BlockItemIds.STONE_SLAB,
                 BlockItemIds.SMOOTH_STONE_SLAB,
                 BlockItemIds.STONE_BRICK_SLAB,
                 BlockItemIds.SANDSTONE_SLAB,
-                BlockItemIds.PURPUR_SLAB,
+                BlockItemIds.COBBLESTONE_SLAB,
+                BlockItemIds.BRICK_SLAB,
+                BlockItemIds.NETHER_BRICK_SLAB,
                 BlockItemIds.QUARTZ_SLAB,
                 BlockItemIds.RED_SANDSTONE_SLAB,
-                BlockItemIds.BRICK_SLAB,
-                BlockItemIds.COBBLESTONE_SLAB,
-                BlockItemIds.NETHER_BRICK_SLAB,
-                BlockItemIds.PETRIFIED_OAK_SLAB,
                 BlockItemIds.PRISMARINE_SLAB,
                 BlockItemIds.PRISMARINE_BRICK_SLAB,
                 BlockItemIds.DARK_PRISMARINE_SLAB,
-                BlockItemIds.POLISHED_GRANITE_SLAB,
-                BlockItemIds.SMOOTH_RED_SANDSTONE_SLAB,
-                BlockItemIds.MOSSY_STONE_BRICK_SLAB,
-                BlockItemIds.POLISHED_DIORITE_SLAB,
-                BlockItemIds.MOSSY_COBBLESTONE_SLAB,
+                BlockItemIds.PURPUR_SLAB,
                 BlockItemIds.END_STONE_BRICK_SLAB,
-                BlockItemIds.SMOOTH_SANDSTONE_SLAB,
-                BlockItemIds.SMOOTH_QUARTZ_SLAB,
-                BlockItemIds.GRANITE_SLAB,
-                BlockItemIds.ANDESITE_SLAB,
-                BlockItemIds.RED_NETHER_BRICK_SLAB,
-                BlockItemIds.POLISHED_ANDESITE_SLAB,
-                BlockItemIds.DIORITE_SLAB,
+                BlockItemIds.PETRIFIED_OAK_SLAB,
                 BlockItemIds.CUT_SANDSTONE_SLAB,
+                BlockItemIds.SMOOTH_SANDSTONE_SLAB,
                 BlockItemIds.CUT_RED_SANDSTONE_SLAB,
+                BlockItemIds.SMOOTH_RED_SANDSTONE_SLAB,
+                BlockItemIds.SMOOTH_QUARTZ_SLAB,
+                BlockItemIds.MOSSY_COBBLESTONE_SLAB,
+                BlockItemIds.MOSSY_STONE_BRICK_SLAB,
+                BlockItemIds.GRANITE_SLAB,
+                BlockItemIds.POLISHED_GRANITE_SLAB,
+                BlockItemIds.DIORITE_SLAB,
+                BlockItemIds.POLISHED_DIORITE_SLAB,
+                BlockItemIds.ANDESITE_SLAB,
+                BlockItemIds.POLISHED_ANDESITE_SLAB,
+                BlockItemIds.RED_NETHER_BRICK_SLAB,
                 BlockItemIds.BLACKSTONE_SLAB,
-                BlockItemIds.POLISHED_BLACKSTONE_BRICK_SLAB,
                 BlockItemIds.POLISHED_BLACKSTONE_SLAB,
+                BlockItemIds.POLISHED_BLACKSTONE_BRICK_SLAB
+            )
+            .addAll(BlockItemIds.CUT_COPPER_SLAB.asList())
+            .add(
                 BlockItemIds.COBBLED_DEEPSLATE_SLAB,
                 BlockItemIds.POLISHED_DEEPSLATE_SLAB,
-                BlockItemIds.DEEPSLATE_TILE_SLAB,
                 BlockItemIds.DEEPSLATE_BRICK_SLAB,
+                BlockItemIds.DEEPSLATE_TILE_SLAB,
                 BlockItemIds.MUD_BRICK_SLAB,
+                BlockItemIds.BAMBOO_MOSAIC_SLAB,
                 BlockItemIds.TUFF_SLAB,
                 BlockItemIds.POLISHED_TUFF_SLAB,
                 BlockItemIds.TUFF_BRICK_SLAB,
@@ -275,7 +292,7 @@ public class VanillaBlockItemTagsProvider extends BlockItemTagsProvider {
                 BlockItemIds.POLISHED_SULFUR_SLAB,
                 BlockItemIds.SULFUR_BRICK_SLAB
             )
-            .addAll(BlockItemIds.CUT_COPPER_SLAB.asList());
+            .addTag(BlockItemTags.WOOL_SLABS, BlockItemTags.CONCRETE_SLABS);
         this.tag(BlockItemTags.WALLS)
             .add(
                 BlockItemIds.COBBLESTONE_WALL,
@@ -313,41 +330,44 @@ public class VanillaBlockItemTagsProvider extends BlockItemTagsProvider {
             );
         this.tag(BlockItemTags.STAIRS)
             .addTag(BlockItemTags.WOODEN_STAIRS)
-            .add(BlockItemIds.BAMBOO_MOSAIC_STAIRS)
             .add(
                 BlockItemIds.COBBLESTONE_STAIRS,
                 BlockItemIds.SANDSTONE_STAIRS,
-                BlockItemIds.NETHER_BRICK_STAIRS,
-                BlockItemIds.STONE_BRICK_STAIRS,
                 BlockItemIds.BRICK_STAIRS,
-                BlockItemIds.PURPUR_STAIRS,
+                BlockItemIds.STONE_BRICK_STAIRS,
+                BlockItemIds.NETHER_BRICK_STAIRS,
                 BlockItemIds.QUARTZ_STAIRS,
                 BlockItemIds.RED_SANDSTONE_STAIRS,
-                BlockItemIds.PRISMARINE_BRICK_STAIRS,
                 BlockItemIds.PRISMARINE_STAIRS,
+                BlockItemIds.PRISMARINE_BRICK_STAIRS,
                 BlockItemIds.DARK_PRISMARINE_STAIRS,
-                BlockItemIds.POLISHED_GRANITE_STAIRS,
-                BlockItemIds.SMOOTH_RED_SANDSTONE_STAIRS,
-                BlockItemIds.MOSSY_STONE_BRICK_STAIRS,
-                BlockItemIds.POLISHED_DIORITE_STAIRS,
-                BlockItemIds.MOSSY_COBBLESTONE_STAIRS,
+                BlockItemIds.PURPUR_STAIRS,
                 BlockItemIds.END_STONE_BRICK_STAIRS,
                 BlockItemIds.STONE_STAIRS,
                 BlockItemIds.SMOOTH_SANDSTONE_STAIRS,
+                BlockItemIds.SMOOTH_RED_SANDSTONE_STAIRS,
                 BlockItemIds.SMOOTH_QUARTZ_STAIRS,
+                BlockItemIds.MOSSY_COBBLESTONE_STAIRS,
+                BlockItemIds.MOSSY_STONE_BRICK_STAIRS,
                 BlockItemIds.GRANITE_STAIRS,
-                BlockItemIds.ANDESITE_STAIRS,
-                BlockItemIds.RED_NETHER_BRICK_STAIRS,
-                BlockItemIds.POLISHED_ANDESITE_STAIRS,
+                BlockItemIds.POLISHED_GRANITE_STAIRS,
                 BlockItemIds.DIORITE_STAIRS,
+                BlockItemIds.POLISHED_DIORITE_STAIRS,
+                BlockItemIds.ANDESITE_STAIRS,
+                BlockItemIds.POLISHED_ANDESITE_STAIRS,
+                BlockItemIds.RED_NETHER_BRICK_STAIRS,
                 BlockItemIds.BLACKSTONE_STAIRS,
-                BlockItemIds.POLISHED_BLACKSTONE_BRICK_STAIRS,
                 BlockItemIds.POLISHED_BLACKSTONE_STAIRS,
+                BlockItemIds.POLISHED_BLACKSTONE_BRICK_STAIRS
+            )
+            .addAll(BlockItemIds.CUT_COPPER_STAIRS.asList())
+            .add(
                 BlockItemIds.COBBLED_DEEPSLATE_STAIRS,
                 BlockItemIds.POLISHED_DEEPSLATE_STAIRS,
-                BlockItemIds.DEEPSLATE_TILE_STAIRS,
                 BlockItemIds.DEEPSLATE_BRICK_STAIRS,
+                BlockItemIds.DEEPSLATE_TILE_STAIRS,
                 BlockItemIds.MUD_BRICK_STAIRS,
+                BlockItemIds.BAMBOO_MOSAIC_STAIRS,
                 BlockItemIds.TUFF_STAIRS,
                 BlockItemIds.POLISHED_TUFF_STAIRS,
                 BlockItemIds.TUFF_BRICK_STAIRS,
@@ -359,7 +379,7 @@ public class VanillaBlockItemTagsProvider extends BlockItemTagsProvider {
                 BlockItemIds.POLISHED_SULFUR_STAIRS,
                 BlockItemIds.SULFUR_BRICK_STAIRS
             )
-            .addAll(BlockItemIds.CUT_COPPER_STAIRS.asList());
+            .addTag(BlockItemTags.WOOL_STAIRS, BlockItemTags.CONCRETE_STAIRS);
         this.tag(BlockItemTags.ANVIL).add(BlockItemIds.ANVIL, BlockItemIds.CHIPPED_ANVIL, BlockItemIds.DAMAGED_ANVIL);
         this.tag(BlockItemTags.RAILS).add(BlockItemIds.RAIL, BlockItemIds.POWERED_RAIL, BlockItemIds.DETECTOR_RAIL, BlockItemIds.ACTIVATOR_RAIL);
         this.tag(BlockItemTags.LEAVES)
@@ -374,7 +394,10 @@ public class VanillaBlockItemTagsProvider extends BlockItemTagsProvider {
                 BlockItemIds.AZALEA_LEAVES,
                 BlockItemIds.FLOWERING_AZALEA_LEAVES,
                 BlockItemIds.MANGROVE_LEAVES,
-                BlockItemIds.CHERRY_LEAVES
+                BlockItemIds.CHERRY_LEAVES,
+                BlockItemIds.RED_POPLAR_LEAVES,
+                BlockItemIds.ORANGE_POPLAR_LEAVES,
+                BlockItemIds.YELLOW_POPLAR_LEAVES
             );
         this.tag(BlockItemTags.WOODEN_TRAPDOORS)
             .add(
@@ -389,7 +412,8 @@ public class VanillaBlockItemTagsProvider extends BlockItemTagsProvider {
                 BlockItemIds.WARPED_TRAPDOOR,
                 BlockItemIds.MANGROVE_TRAPDOOR,
                 BlockItemIds.BAMBOO_TRAPDOOR,
-                BlockItemIds.CHERRY_TRAPDOOR
+                BlockItemIds.CHERRY_TRAPDOOR,
+                BlockItemIds.POPLAR_TRAPDOOR
             );
         this.tag(BlockItemTags.TRAPDOORS).addTag(BlockItemTags.WOODEN_TRAPDOORS).add(BlockItemIds.IRON_TRAPDOOR).addAll(BlockItemIds.COPPER_TRAPDOOR.asList());
         this.tag(BlockItemTags.SMALL_FLOWERS).add(smallFlowersInteractingWithBees).add(BlockItemIds.CLOSED_EYEBLOSSOM, BlockItemIds.GOLDEN_DANDELION);
@@ -398,7 +422,11 @@ public class VanillaBlockItemTagsProvider extends BlockItemTagsProvider {
         this.tag(BlockItemTags.FENCES).addTag(BlockItemTags.WOODEN_FENCES).add(BlockItemIds.NETHER_BRICK_FENCE);
         this.tag(BlockItemTags.SOUL_FIRE_BASE_BLOCKS).add(BlockItemIds.SOUL_SAND, BlockItemIds.SOUL_SOIL);
         this.tag(BlockItemTags.CANDLES).add(BlockItemIds.CANDLE).addAll(BlockItemIds.DYED_CANDLE.asList());
-        this.tag(BlockItemTags.DAMPENS_VIBRATIONS).addTag(BlockItemTags.WOOL).addTag(BlockItemTags.WOOL_CARPETS);
+        this.tag(BlockItemTags.DAMPENS_VIBRATIONS)
+            .addTag(BlockItemTags.WOOL)
+            .addTag(BlockItemTags.WOOL_CARPETS)
+            .addTag(BlockItemTags.WOOL_SLABS)
+            .addTag(BlockItemTags.WOOL_STAIRS);
         this.tag(BlockItemTags.GOLD_ORES).add(BlockItemIds.GOLD_ORE, BlockItemIds.NETHER_GOLD_ORE, BlockItemIds.DEEPSLATE_GOLD_ORE);
         this.tag(BlockItemTags.IRON_ORES).add(BlockItemIds.IRON_ORE, BlockItemIds.DEEPSLATE_IRON_ORE);
         this.tag(BlockItemTags.DIAMOND_ORES).add(BlockItemIds.DIAMOND_ORE, BlockItemIds.DEEPSLATE_DIAMOND_ORE);
@@ -407,6 +435,16 @@ public class VanillaBlockItemTagsProvider extends BlockItemTagsProvider {
         this.tag(BlockItemTags.COAL_ORES).add(BlockItemIds.COAL_ORE, BlockItemIds.DEEPSLATE_COAL_ORE);
         this.tag(BlockItemTags.EMERALD_ORES).add(BlockItemIds.EMERALD_ORE, BlockItemIds.DEEPSLATE_EMERALD_ORE);
         this.tag(BlockItemTags.COPPER_ORES).add(BlockItemIds.COPPER_ORE, BlockItemIds.DEEPSLATE_COPPER_ORE);
+        this.tag(BlockItemTags.ORES)
+            .addTag(BlockItemTags.COPPER_ORES)
+            .addTag(BlockItemTags.GOLD_ORES)
+            .addTag(BlockItemTags.IRON_ORES)
+            .addTag(BlockItemTags.COAL_ORES)
+            .addTag(BlockItemTags.DIAMOND_ORES)
+            .addTag(BlockItemTags.EMERALD_ORES)
+            .addTag(BlockItemTags.LAPIS_ORES)
+            .addTag(BlockItemTags.REDSTONE_ORES)
+            .add(BlockItemIds.NETHER_QUARTZ_ORE);
         this.tag(BlockItemTags.DIRT).add(BlockItemIds.DIRT, BlockItemIds.COARSE_DIRT, BlockItemIds.ROOTED_DIRT);
         this.tag(BlockItemTags.MUD).add(BlockItemIds.MUD, BlockItemIds.MUDDY_MANGROVE_ROOTS);
         this.tag(BlockItemTags.MOSS_BLOCKS).add(BlockItemIds.MOSS_BLOCK, BlockItemIds.PALE_MOSS_BLOCK);
@@ -414,6 +452,8 @@ public class VanillaBlockItemTagsProvider extends BlockItemTagsProvider {
         this.tag(BlockItemTags.TERRACOTTA).add(BlockItemIds.TERRACOTTA).addAll(BlockItemIds.DYED_TERRACOTTA.asList());
         this.tag(BlockItemTags.GLAZED_TERRACOTTA).addAll(BlockItemIds.GLAZED_TERRACOTTA.asList());
         this.tag(BlockItemTags.CONCRETE).addAll(BlockItemIds.CONCRETE.asList());
+        this.tag(BlockItemTags.CONCRETE_STAIRS).addAll(BlockItemIds.CONCRETE_STAIRS.asList());
+        this.tag(BlockItemTags.CONCRETE_SLABS).addAll(BlockItemIds.CONCRETE_SLAB.asList());
         this.tag(BlockItemTags.CONCRETE_POWDERS).addAll(BlockItemIds.CONCRETE_POWDER.asList());
         this.tag(BlockItemTags.COMPLETES_FIND_TREE_TUTORIAL).addTag(BlockItemTags.LOGS).addTag(BlockItemTags.LEAVES).addTag(BlockItemTags.WART_BLOCKS);
         this.tag(BlockItemTags.SHULKER_BOXES).add(BlockItemIds.SHULKER_BOX).addAll(BlockItemIds.DYED_SHULKER_BOX.asList());
@@ -435,10 +475,21 @@ public class VanillaBlockItemTagsProvider extends BlockItemTagsProvider {
                 BlockItemIds.OAK_SHELF,
                 BlockItemIds.PALE_OAK_SHELF,
                 BlockItemIds.SPRUCE_SHELF,
-                BlockItemIds.WARPED_SHELF
+                BlockItemIds.WARPED_SHELF,
+                BlockItemIds.POPLAR_SHELF
             );
         this.tag(BlockItemTags.LANTERNS).add(BlockItemIds.LANTERN, BlockItemIds.SOUL_LANTERN).addAll(BlockItemIds.COPPER_LANTERN.asList());
         this.tag(BlockItemTags.BARS).add(BlockItemIds.IRON_BARS).addAll(BlockItemIds.COPPER_BARS.asList());
+        this.tag(BlockItemTags.SKULLS)
+            .add(
+                BlockItemIds.PLAYER_HEAD,
+                BlockItemIds.CREEPER_HEAD,
+                BlockItemIds.ZOMBIE_HEAD,
+                BlockItemIds.SKELETON_SKULL,
+                BlockItemIds.WITHER_SKELETON_SKULL,
+                BlockItemIds.DRAGON_HEAD,
+                BlockItemIds.PIGLIN_HEAD
+            );
         this.tag(BlockItemTags.SIGNS)
             .add(
                 BlockItemIds.OAK_SIGN,
@@ -451,6 +502,7 @@ public class VanillaBlockItemTagsProvider extends BlockItemTagsProvider {
                 BlockItemIds.CRIMSON_SIGN,
                 BlockItemIds.WARPED_SIGN,
                 BlockItemIds.MANGROVE_SIGN,
+                BlockItemIds.POPLAR_SIGN,
                 BlockItemIds.BAMBOO_SIGN,
                 BlockItemIds.CHERRY_SIGN
             );
@@ -467,6 +519,7 @@ public class VanillaBlockItemTagsProvider extends BlockItemTagsProvider {
                 BlockItemIds.CRIMSON_HANGING_SIGN,
                 BlockItemIds.WARPED_HANGING_SIGN,
                 BlockItemIds.MANGROVE_HANGING_SIGN,
+                BlockItemIds.POPLAR_HANGING_SIGN,
                 BlockItemIds.BAMBOO_HANGING_SIGN
             );
         this.tag(BlockItemTags.BEE_FOOD).add(smallFlowersInteractingWithBees).add(otherFlowers);

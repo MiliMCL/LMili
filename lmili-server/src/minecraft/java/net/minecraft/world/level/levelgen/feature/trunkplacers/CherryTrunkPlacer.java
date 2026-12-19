@@ -17,7 +17,7 @@ import net.minecraft.util.valueproviders.UniformInt;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.block.RotatedPillarBlock;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.levelgen.feature.configurations.TreeConfiguration;
+import net.minecraft.world.level.levelgen.feature.TreeFeature;
 import net.minecraft.world.level.levelgen.feature.foliageplacers.FoliagePlacer;
 
 public class CherryTrunkPlacer extends TrunkPlacer {
@@ -75,9 +75,9 @@ public class CherryTrunkPlacer extends TrunkPlacer {
         final RandomSource random,
         final int treeHeight,
         final BlockPos origin,
-        final TreeConfiguration config
+        final TreeFeature tree
     ) {
-        placeBelowTrunkBlock(level, trunkSetter, random, origin.below(), config);
+        placeBelowTrunkBlock(level, trunkSetter, random, origin.below(), tree);
         int firstBranchOffsetFromOrigin = Math.max(0, treeHeight - 1 + this.branchStartOffsetFromTop.sample(random));
         int secondBranchOffsetFromOrigin = Math.max(0, treeHeight - 1 + this.secondBranchStartOffsetFromTop.sample(random));
         if (secondBranchOffsetFromOrigin >= firstBranchOffsetFromOrigin) {
@@ -97,7 +97,7 @@ public class CherryTrunkPlacer extends TrunkPlacer {
         }
 
         for (int y = 0; y < trunkHeight; y++) {
-            this.placeLog(level, trunkSetter, random, origin.above(y), config);
+            this.placeLog(level, trunkSetter, random, origin.above(y), tree);
         }
 
         List<FoliagePlacer.FoliageAttachment> attachments = new ArrayList<>();
@@ -115,7 +115,7 @@ public class CherryTrunkPlacer extends TrunkPlacer {
                 random,
                 treeHeight,
                 origin,
-                config,
+                tree,
                 sidewaysStateModifier,
                 treeDirection,
                 firstBranchOffsetFromOrigin,
@@ -131,7 +131,7 @@ public class CherryTrunkPlacer extends TrunkPlacer {
                     random,
                     treeHeight,
                     origin,
-                    config,
+                    tree,
                     sidewaysStateModifier,
                     treeDirection.getOpposite(),
                     secondBranchOffsetFromOrigin,
@@ -150,7 +150,7 @@ public class CherryTrunkPlacer extends TrunkPlacer {
         final RandomSource random,
         final int treeHeight,
         final BlockPos origin,
-        final TreeConfiguration config,
+        final TreeFeature tree,
         final Function<BlockState, BlockState> sidewaysStateModifier,
         final Direction branchDirection,
         final int offsetFromOrigin,
@@ -165,7 +165,7 @@ public class CherryTrunkPlacer extends TrunkPlacer {
         int stepsHorizontally = extendBranchAwayFromTrunk ? 2 : 1;
 
         for (int i = 0; i < stepsHorizontally; i++) {
-            this.placeLog(level, trunkSetter, random, logPos.move(branchDirection), config, sidewaysStateModifier);
+            this.placeLog(level, trunkSetter, random, logPos.move(branchDirection), tree, sidewaysStateModifier);
         }
 
         Direction verticalDirection = branchEndPos.getY() > logPos.getY() ? Direction.UP : Direction.DOWN;
@@ -179,7 +179,7 @@ public class CherryTrunkPlacer extends TrunkPlacer {
             float chanceToGrowVertically = (float)Math.abs(branchEndPos.getY() - logPos.getY()) / distance;
             boolean growVertically = random.nextFloat() < chanceToGrowVertically;
             logPos.move(growVertically ? verticalDirection : branchDirection);
-            this.placeLog(level, trunkSetter, random, logPos, config, growVertically ? Function.identity() : sidewaysStateModifier);
+            this.placeLog(level, trunkSetter, random, logPos, tree, growVertically ? Function.identity() : sidewaysStateModifier);
         }
     }
 }

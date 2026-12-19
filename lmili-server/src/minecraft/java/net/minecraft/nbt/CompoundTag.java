@@ -35,7 +35,34 @@ public final class CompoundTag implements Tag {
             },
             t -> new Dynamic<>(NbtOps.INSTANCE, t.copy())
         );
-    private static final int SELF_SIZE_IN_BYTES = 48;
+    // Paper start - Optimize NBT reading/writing
+    @Override
+    public final void moonrise$writeWithId(final ca.spottedleaf.ioutil.stream.AbstractBufferOutputStream out, final boolean stringFallback) throws IOException {
+        out.writeByte(ca.spottedleaf.moonrise.patches.nbt_rw.NBTConstants.NBT_TAG_MAP);
+        this.moonrise$writeWithoutId(out, stringFallback);
+    }
+
+    @Override
+    public final void moonrise$writeWithIdAndName(final ca.spottedleaf.ioutil.stream.AbstractBufferOutputStream out, final String name, final boolean stringFallback) throws IOException {
+        out.writeByte(ca.spottedleaf.moonrise.patches.nbt_rw.NBTConstants.NBT_TAG_MAP);
+        ca.spottedleaf.moonrise.patches.nbt_rw.FastNBTSerialiser.writeUTF(name, out, stringFallback);
+        this.moonrise$writeWithoutId(out, stringFallback);
+    }
+
+    // note: on change, check ListTag#writeWrapped
+    @Override
+    public final void moonrise$writeWithoutId(final ca.spottedleaf.ioutil.stream.AbstractBufferOutputStream out, final boolean stringFallback) throws IOException {
+        if (!this.tags.isEmpty()) {
+            for (final Map.Entry<String, Tag> entry : this.tags.entrySet()) {
+                ca.spottedleaf.moonrise.patches.nbt_rw.FastNBTSerialiser.writeNamedTag(entry.getValue(), entry.getKey(), out, stringFallback);
+            }
+        }
+
+        out.writeByte(ca.spottedleaf.moonrise.patches.nbt_rw.NBTConstants.NBT_TAG_END);
+    }
+    // Paper end - Optimize NBT reading/writing
+
+    public static final int SELF_SIZE_IN_BYTES = 48; // Paper - Optimize NBT reading/writing
     private static final int MAP_ENTRY_SIZE_IN_BYTES = 32;
     public static final TagType<CompoundTag> TYPE = new TagType.VariableSize<CompoundTag>() {
         @Override
@@ -160,7 +187,7 @@ public final class CompoundTag implements Tag {
     };
     private final Map<String, Tag> tags;
 
-    CompoundTag(final Map<String, Tag> tags) {
+    public CompoundTag(final Map<String, Tag> tags) { // Paper - Optimize NBT reading/writing
         this.tags = tags;
     }
 

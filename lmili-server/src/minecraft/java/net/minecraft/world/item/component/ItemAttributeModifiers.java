@@ -127,7 +127,7 @@ public record ItemAttributeModifiers(List<ItemAttributeModifiers.Entry> modifier
 
     public interface Display {
         Codec<ItemAttributeModifiers.Display> CODEC = ItemAttributeModifiers.Display.Type.CODEC
-            .dispatch("type", ItemAttributeModifiers.Display::type, type -> type.codec);
+            .dispatch(ItemAttributeModifiers.Display::type, type -> type.codec);
         StreamCodec<RegistryFriendlyByteBuf, ItemAttributeModifiers.Display> STREAM_CODEC = ItemAttributeModifiers.Display.Type.STREAM_CODEC
             .<RegistryFriendlyByteBuf>cast()
             .dispatch(ItemAttributeModifiers.Display::type, ItemAttributeModifiers.Display.Type::streamCodec);

@@ -80,7 +80,10 @@ public final class TickRegions implements ThreadedRegionizer.RegionCallbacks<Tic
 
     public static void start() {
         if (started) {
-            throw new IllegalStateException("Already started");
+            // Lmili start - 幂等：调度器已在插件启用前引导完成时直接返回（原实现抛
+            // IllegalStateException，在「提前就绪」启动路径下会误伤）。
+            return;
+            // Lmili end
         }
         started = true;
         scheduler.setThreads(getTickThreads(GlobalConfiguration.get().threadedRegions));

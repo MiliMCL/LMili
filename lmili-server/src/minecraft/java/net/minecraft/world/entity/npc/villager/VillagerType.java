@@ -6,11 +6,11 @@ import java.util.Map;
 import net.minecraft.core.Holder;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.core.registries.codec.RegistryCodecs;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.ByteBufCodecs;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.resources.Identifier;
-import net.minecraft.resources.RegistryFixedCodec;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.util.Util;
 import net.minecraft.world.level.biome.Biome;
@@ -24,7 +24,7 @@ public final class VillagerType {
     public static final ResourceKey<VillagerType> SNOW = createKey("snow");
     public static final ResourceKey<VillagerType> SWAMP = createKey("swamp");
     public static final ResourceKey<VillagerType> TAIGA = createKey("taiga");
-    public static final Codec<Holder<VillagerType>> CODEC = RegistryFixedCodec.create(Registries.VILLAGER_TYPE);
+    public static final Codec<Holder<VillagerType>> CODEC = RegistryCodecs.holder(Registries.VILLAGER_TYPE);
     public static final StreamCodec<RegistryFriendlyByteBuf, Holder<VillagerType>> STREAM_CODEC = ByteBufCodecs.holderRegistry(Registries.VILLAGER_TYPE);
     private static final Map<ResourceKey<Biome>, ResourceKey<VillagerType>> BY_BIOME = Util.make(Maps.newHashMap(), map -> {
         map.put(Biomes.BADLANDS, DESERT);

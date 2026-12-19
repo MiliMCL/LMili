@@ -2,7 +2,6 @@ package net.minecraft.server.commands;
 
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
-import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import com.mojang.brigadier.exceptions.DynamicCommandExceptionType;
 import com.mojang.brigadier.exceptions.SimpleCommandExceptionType;
@@ -14,6 +13,7 @@ import java.util.Optional;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.SharedSuggestionProvider;
+import net.minecraft.commands.arguments.IdentifierArgument;
 import net.minecraft.commands.arguments.TimeArgument;
 import net.minecraft.commands.arguments.item.FunctionArgument;
 import net.minecraft.commands.functions.CommandFunction;
@@ -31,8 +31,8 @@ public class ScheduleCommand {
         s -> Component.translatableEscape("commands.schedule.cleared.failure", s)
     );
     private static final SimpleCommandExceptionType ERROR_MACRO = new SimpleCommandExceptionType(Component.translatableEscape("commands.schedule.macro"));
-    private static final SuggestionProvider<CommandSourceStack> SUGGEST_SCHEDULE = (c, p) -> SharedSuggestionProvider.suggest(
-        c.getSource().getLevel().scheduledEvents.getEventsIds(), p // Paper - Make schedule command per-world
+    private static final SuggestionProvider<CommandSourceStack> SUGGEST_SCHEDULE = (c, p) -> SharedSuggestionProvider.suggestResource(
+        c.getSource().getLevel().scheduledEvents.getEventsIds().stream().map(Identifier::parse), p // Paper - Make schedule command per-world
     );
 
     public static void register(final CommandDispatcher<CommandSourceStack> dispatcher) {
@@ -82,9 +82,9 @@ public class ScheduleCommand {
                 .then(
                     Commands.literal("clear")
                         .then(
-                            Commands.argument("function", StringArgumentType.greedyString())
+                            Commands.argument("function", IdentifierArgument.id())
                                 .suggests(SUGGEST_SCHEDULE)
-                                .executes(c -> remove(c.getSource(), StringArgumentType.getString(c, "function")))
+                                .executes(c -> remove(c.getSource(), IdentifierArgument.getId(c, "function")))
                         )
                 )
         );
@@ -129,13 +129,14 @@ public class ScheduleCommand {
         return Math.floorMod(tickTime, Integer.MAX_VALUE);
     }
 
-    private static int remove(final CommandSourceStack source, final String id) throws CommandSyntaxException {
-        int count = source.getLevel().scheduledEvents.remove(id); // Paper - Make schedule command per-world
+    private static int remove(final CommandSourceStack source, final Identifier id) throws CommandSyntaxException {
+        String stringId = id.toString();
+        int count = source.getLevel().scheduledEvents.remove(stringId); // Paper - Make schedule command per-world
         if (count == 0) {
-            throw ERROR_CANT_REMOVE.create(id);
+            throw ERROR_CANT_REMOVE.create(stringId);
         }
 
-        source.sendSuccess(() -> Component.translatable("commands.schedule.cleared.success", count, id), true);
+        source.sendSuccess(() -> Component.translatable("commands.schedule.cleared.success", count, stringId), true);
         return count;
     }
 }

@@ -12,20 +12,21 @@ import net.minecraft.data.worldgen.placement.OrePlacements;
 import net.minecraft.data.worldgen.placement.TreePlacements;
 import net.minecraft.data.worldgen.placement.VegetationPlacements;
 import net.minecraft.sounds.SoundEvents;
+import net.minecraft.util.ARGB;
 import net.minecraft.world.attribute.AmbientAdditionsSettings;
 import net.minecraft.world.attribute.AmbientMoodSettings;
 import net.minecraft.world.attribute.AmbientParticle;
 import net.minecraft.world.attribute.AmbientSounds;
 import net.minecraft.world.attribute.BackgroundMusic;
 import net.minecraft.world.attribute.EnvironmentAttributes;
+import net.minecraft.world.attribute.modifier.ListModifier;
 import net.minecraft.world.entity.EntityTypes;
-import net.minecraft.world.entity.MobCategory;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeGenerationSettings;
 import net.minecraft.world.level.biome.BiomeSpecialEffects;
 import net.minecraft.world.level.biome.MobSpawnSettings;
 import net.minecraft.world.level.levelgen.GenerationStep;
-import net.minecraft.world.level.levelgen.carver.ConfiguredWorldCarver;
+import net.minecraft.world.level.levelgen.carver.WorldCarver;
 import net.minecraft.world.level.levelgen.placement.PlacedFeature;
 
 public class NetherBiomes {
@@ -37,14 +38,14 @@ public class NetherBiomes {
             .specialEffects(new BiomeSpecialEffects.Builder().waterColor(4159204).build());
     }
 
-    public static Biome netherWastes(final HolderGetter<PlacedFeature> placedFeatures, final HolderGetter<ConfiguredWorldCarver<?>> carvers) {
+    public static Biome netherWastes(final HolderGetter<PlacedFeature> placedFeatures, final HolderGetter<WorldCarver> carvers) {
         MobSpawnSettings mobSpawnSettings = new MobSpawnSettings.Builder()
-            .addSpawn(MobCategory.MONSTER, 50, new MobSpawnSettings.SpawnerData(EntityTypes.GHAST, 4, 4))
-            .addSpawn(MobCategory.MONSTER, 100, new MobSpawnSettings.SpawnerData(EntityTypes.ZOMBIFIED_PIGLIN, 4, 4))
-            .addSpawn(MobCategory.MONSTER, 2, new MobSpawnSettings.SpawnerData(EntityTypes.MAGMA_CUBE, 4, 4))
-            .addSpawn(MobCategory.MONSTER, 1, new MobSpawnSettings.SpawnerData(EntityTypes.ENDERMAN, 4, 4))
-            .addSpawn(MobCategory.MONSTER, 15, new MobSpawnSettings.SpawnerData(EntityTypes.PIGLIN, 4, 4))
-            .addSpawn(MobCategory.CREATURE, 60, new MobSpawnSettings.SpawnerData(EntityTypes.STRIDER, 1, 2))
+            .addSpawn(EntityTypes.GHAST, 50, 4, 4)
+            .addSpawn(EntityTypes.ZOMBIFIED_PIGLIN, 100, 4, 4)
+            .addSpawn(EntityTypes.MAGMA_CUBE, 2, 4, 4)
+            .addSpawn(EntityTypes.ENDERMAN, 1, 4, 4)
+            .addSpawn(EntityTypes.PIGLIN, 15, 4, 4)
+            .addSpawn(EntityTypes.STRIDER, 60, 1, 2)
             .build();
         BiomeGenerationSettings.Builder generation = new BiomeGenerationSettings.Builder(placedFeatures, carvers)
             .addCarver(Carvers.NETHER_CAVE)
@@ -61,7 +62,7 @@ public class NetherBiomes {
             .addFeature(GenerationStep.Decoration.UNDERGROUND_DECORATION, NetherPlacements.SPRING_CLOSED);
         BiomeDefaultFeatures.addNetherDefaultOres(generation);
         return baseBiome()
-            .setAttribute(EnvironmentAttributes.FOG_COLOR, -13432824)
+            .setAttribute(EnvironmentAttributes.FOG_COLOR, ARGB.vector3fFromRGB24(-13432824))
             .setAttribute(EnvironmentAttributes.BACKGROUND_MUSIC, new BackgroundMusic(SoundEvents.MUSIC_BIOME_NETHER_WASTES))
             .setAttribute(
                 EnvironmentAttributes.AMBIENT_SOUNDS,
@@ -76,18 +77,18 @@ public class NetherBiomes {
             .build();
     }
 
-    public static Biome soulSandValley(final HolderGetter<PlacedFeature> placedFeatures, final HolderGetter<ConfiguredWorldCarver<?>> carvers) {
+    public static Biome soulSandValley(final HolderGetter<PlacedFeature> placedFeatures, final HolderGetter<WorldCarver> carvers) {
         double unitCharge = 0.7;
         double energyBudget = 0.15;
         MobSpawnSettings mobSpawnSettings = new MobSpawnSettings.Builder()
-            .addSpawn(MobCategory.MONSTER, 20, new MobSpawnSettings.SpawnerData(EntityTypes.SKELETON, 5, 5))
-            .addSpawn(MobCategory.MONSTER, 50, new MobSpawnSettings.SpawnerData(EntityTypes.GHAST, 4, 4))
-            .addSpawn(MobCategory.MONSTER, 1, new MobSpawnSettings.SpawnerData(EntityTypes.ENDERMAN, 4, 4))
-            .addSpawn(MobCategory.CREATURE, 60, new MobSpawnSettings.SpawnerData(EntityTypes.STRIDER, 1, 2))
-            .addMobCharge(EntityTypes.SKELETON, 0.7, 0.15)
-            .addMobCharge(EntityTypes.GHAST, 0.7, 0.15)
-            .addMobCharge(EntityTypes.ENDERMAN, 0.7, 0.15)
-            .addMobCharge(EntityTypes.STRIDER, 0.7, 0.15)
+            .addSpawn(EntityTypes.SKELETON, 20, 5, 5)
+            .addSpawn(EntityTypes.GHAST, 50, 4, 4)
+            .addSpawn(EntityTypes.ENDERMAN, 1, 4, 4)
+            .addSpawn(EntityTypes.STRIDER, 60, 1, 2)
+            .addMobSpawnCost(EntityTypes.SKELETON, 0.7, 0.15)
+            .addMobSpawnCost(EntityTypes.GHAST, 0.7, 0.15)
+            .addMobSpawnCost(EntityTypes.ENDERMAN, 0.7, 0.15)
+            .addMobSpawnCost(EntityTypes.STRIDER, 0.7, 0.15)
             .build();
         BiomeGenerationSettings.Builder generation = new BiomeGenerationSettings.Builder(placedFeatures, carvers)
             .addCarver(Carvers.NETHER_CAVE)
@@ -104,9 +105,9 @@ public class NetherBiomes {
             .addFeature(GenerationStep.Decoration.UNDERGROUND_DECORATION, OrePlacements.ORE_SOUL_SAND);
         BiomeDefaultFeatures.addNetherDefaultOres(generation);
         return baseBiome()
-            .setAttribute(EnvironmentAttributes.FOG_COLOR, -14989499)
+            .setAttribute(EnvironmentAttributes.FOG_COLOR, ARGB.vector3fFromRGB24(-14989499))
             .setAttribute(EnvironmentAttributes.BACKGROUND_MUSIC, new BackgroundMusic(SoundEvents.MUSIC_BIOME_SOUL_SAND_VALLEY))
-            .setAttribute(EnvironmentAttributes.AMBIENT_PARTICLES, AmbientParticle.of(ParticleTypes.ASH, 0.00625F))
+            .modifyAttribute(EnvironmentAttributes.AMBIENT_PARTICLES, ListModifier.append(), AmbientParticle.of(ParticleTypes.ASH, 0.00625F))
             .setAttribute(
                 EnvironmentAttributes.AMBIENT_SOUNDS,
                 new AmbientSounds(
@@ -120,11 +121,11 @@ public class NetherBiomes {
             .build();
     }
 
-    public static Biome basaltDeltas(final HolderGetter<PlacedFeature> placedFeatures, final HolderGetter<ConfiguredWorldCarver<?>> carvers) {
+    public static Biome basaltDeltas(final HolderGetter<PlacedFeature> placedFeatures, final HolderGetter<WorldCarver> carvers) {
         MobSpawnSettings mobSpawnSettings = new MobSpawnSettings.Builder()
-            .addSpawn(MobCategory.MONSTER, 40, new MobSpawnSettings.SpawnerData(EntityTypes.GHAST, 1, 1))
-            .addSpawn(MobCategory.MONSTER, 100, new MobSpawnSettings.SpawnerData(EntityTypes.MAGMA_CUBE, 2, 5))
-            .addSpawn(MobCategory.CREATURE, 60, new MobSpawnSettings.SpawnerData(EntityTypes.STRIDER, 1, 2))
+            .addSpawn(EntityTypes.GHAST, 40, 1, 1)
+            .addSpawn(EntityTypes.MAGMA_CUBE, 100, 2, 5)
+            .addSpawn(EntityTypes.STRIDER, 60, 1, 2)
             .build();
         BiomeGenerationSettings.Builder generation = new BiomeGenerationSettings.Builder(placedFeatures, carvers)
             .addCarver(Carvers.NETHER_CAVE)
@@ -146,8 +147,8 @@ public class NetherBiomes {
             .addFeature(GenerationStep.Decoration.UNDERGROUND_DECORATION, OrePlacements.ORE_QUARTZ_DELTAS);
         BiomeDefaultFeatures.addAncientDebris(generation);
         return baseBiome()
-            .setAttribute(EnvironmentAttributes.FOG_COLOR, -9937040)
-            .setAttribute(EnvironmentAttributes.AMBIENT_PARTICLES, AmbientParticle.of(ParticleTypes.WHITE_ASH, 0.118093334F))
+            .setAttribute(EnvironmentAttributes.FOG_COLOR, ARGB.vector3fFromRGB24(-9937040))
+            .modifyAttribute(EnvironmentAttributes.AMBIENT_PARTICLES, ListModifier.append(), AmbientParticle.of(ParticleTypes.WHITE_ASH, 0.118093334F))
             .setAttribute(EnvironmentAttributes.BACKGROUND_MUSIC, new BackgroundMusic(SoundEvents.MUSIC_BIOME_BASALT_DELTAS))
             .setAttribute(
                 EnvironmentAttributes.AMBIENT_SOUNDS,
@@ -162,12 +163,12 @@ public class NetherBiomes {
             .build();
     }
 
-    public static Biome crimsonForest(final HolderGetter<PlacedFeature> placedFeatures, final HolderGetter<ConfiguredWorldCarver<?>> carvers) {
+    public static Biome crimsonForest(final HolderGetter<PlacedFeature> placedFeatures, final HolderGetter<WorldCarver> carvers) {
         MobSpawnSettings mobSpawnSettings = new MobSpawnSettings.Builder()
-            .addSpawn(MobCategory.MONSTER, 1, new MobSpawnSettings.SpawnerData(EntityTypes.ZOMBIFIED_PIGLIN, 2, 4))
-            .addSpawn(MobCategory.MONSTER, 9, new MobSpawnSettings.SpawnerData(EntityTypes.HOGLIN, 3, 4))
-            .addSpawn(MobCategory.MONSTER, 5, new MobSpawnSettings.SpawnerData(EntityTypes.PIGLIN, 3, 4))
-            .addSpawn(MobCategory.CREATURE, 60, new MobSpawnSettings.SpawnerData(EntityTypes.STRIDER, 1, 2))
+            .addSpawn(EntityTypes.ZOMBIFIED_PIGLIN, 1, 2, 4)
+            .addSpawn(EntityTypes.HOGLIN, 9, 3, 4)
+            .addSpawn(EntityTypes.PIGLIN, 5, 3, 4)
+            .addSpawn(EntityTypes.STRIDER, 60, 1, 2)
             .build();
         BiomeGenerationSettings.Builder generation = new BiomeGenerationSettings.Builder(placedFeatures, carvers)
             .addCarver(Carvers.NETHER_CAVE)
@@ -184,9 +185,9 @@ public class NetherBiomes {
             .addFeature(GenerationStep.Decoration.VEGETAL_DECORATION, NetherPlacements.CRIMSON_FOREST_VEGETATION);
         BiomeDefaultFeatures.addNetherDefaultOres(generation);
         return baseBiome()
-            .setAttribute(EnvironmentAttributes.FOG_COLOR, -13434109)
+            .setAttribute(EnvironmentAttributes.FOG_COLOR, ARGB.vector3fFromRGB24(-13434109))
             .setAttribute(EnvironmentAttributes.BACKGROUND_MUSIC, new BackgroundMusic(SoundEvents.MUSIC_BIOME_CRIMSON_FOREST))
-            .setAttribute(EnvironmentAttributes.AMBIENT_PARTICLES, AmbientParticle.of(ParticleTypes.CRIMSON_SPORE, 0.025F))
+            .modifyAttribute(EnvironmentAttributes.AMBIENT_PARTICLES, ListModifier.append(), AmbientParticle.of(ParticleTypes.CRIMSON_SPORE, 0.025F))
             .setAttribute(
                 EnvironmentAttributes.AMBIENT_SOUNDS,
                 new AmbientSounds(
@@ -200,11 +201,11 @@ public class NetherBiomes {
             .build();
     }
 
-    public static Biome warpedForest(final HolderGetter<PlacedFeature> placedFeatures, final HolderGetter<ConfiguredWorldCarver<?>> carvers) {
+    public static Biome warpedForest(final HolderGetter<PlacedFeature> placedFeatures, final HolderGetter<WorldCarver> carvers) {
         MobSpawnSettings mobSpawnSettings = new MobSpawnSettings.Builder()
-            .addSpawn(MobCategory.MONSTER, 1, new MobSpawnSettings.SpawnerData(EntityTypes.ENDERMAN, 4, 4))
-            .addSpawn(MobCategory.CREATURE, 60, new MobSpawnSettings.SpawnerData(EntityTypes.STRIDER, 1, 2))
-            .addMobCharge(EntityTypes.ENDERMAN, 1.0, 0.12)
+            .addSpawn(EntityTypes.ENDERMAN, 1, 4, 4)
+            .addSpawn(EntityTypes.STRIDER, 60, 1, 2)
+            .addMobSpawnCost(EntityTypes.ENDERMAN, 1.0, 0.12)
             .build();
         BiomeGenerationSettings.Builder generation = new BiomeGenerationSettings.Builder(placedFeatures, carvers)
             .addCarver(Carvers.NETHER_CAVE)
@@ -223,9 +224,9 @@ public class NetherBiomes {
             .addFeature(GenerationStep.Decoration.VEGETAL_DECORATION, NetherPlacements.TWISTING_VINES);
         BiomeDefaultFeatures.addNetherDefaultOres(generation);
         return baseBiome()
-            .setAttribute(EnvironmentAttributes.FOG_COLOR, -15071974)
+            .setAttribute(EnvironmentAttributes.FOG_COLOR, ARGB.vector3fFromRGB24(-15071974))
             .setAttribute(EnvironmentAttributes.BACKGROUND_MUSIC, new BackgroundMusic(SoundEvents.MUSIC_BIOME_WARPED_FOREST))
-            .setAttribute(EnvironmentAttributes.AMBIENT_PARTICLES, AmbientParticle.of(ParticleTypes.WARPED_SPORE, 0.01428F))
+            .modifyAttribute(EnvironmentAttributes.AMBIENT_PARTICLES, ListModifier.append(), AmbientParticle.of(ParticleTypes.WARPED_SPORE, 0.01428F))
             .setAttribute(
                 EnvironmentAttributes.AMBIENT_SOUNDS,
                 new AmbientSounds(

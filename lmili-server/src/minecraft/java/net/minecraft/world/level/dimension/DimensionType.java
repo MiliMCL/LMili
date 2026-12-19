@@ -8,12 +8,11 @@ import java.util.Optional;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderSet;
-import net.minecraft.core.RegistryCodecs;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.core.registries.codec.RegistryCodecs;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.ByteBufCodecs;
 import net.minecraft.network.codec.StreamCodec;
-import net.minecraft.resources.RegistryFileCodec;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.util.ExtraCodecs;
 import net.minecraft.util.StringRepresentable;
@@ -55,7 +54,7 @@ public record DimensionType(
     public static final Codec<DimensionType> NETWORK_CODEC = createDirectCodec(EnvironmentAttributeMap.NETWORK_CODEC);
     public static final StreamCodec<RegistryFriendlyByteBuf, Holder<DimensionType>> STREAM_CODEC = ByteBufCodecs.holderRegistry(Registries.DIMENSION_TYPE);
     public static final float[] MOON_BRIGHTNESS_PER_PHASE = new float[]{1.0F, 0.75F, 0.5F, 0.25F, 0.0F, 0.25F, 0.5F, 0.75F};
-    public static final Codec<Holder<DimensionType>> CODEC = RegistryFileCodec.create(Registries.DIMENSION_TYPE, DIRECT_CODEC);
+    public static final Codec<Holder<DimensionType>> CODEC = RegistryCodecs.holder(Registries.DIMENSION_TYPE, DIRECT_CODEC);
 
     public DimensionType {
         if (height < 16) {
@@ -91,7 +90,7 @@ public record DimensionType(
                         Codec.intRange(MIN_Y, MAX_Y).fieldOf("min_y").forGetter(DimensionType::minY),
                         Codec.intRange(16, Y_SIZE).fieldOf("height").forGetter(DimensionType::height),
                         Codec.intRange(0, Y_SIZE).fieldOf("logical_height").forGetter(DimensionType::logicalHeight),
-                        RegistryCodecs.homogeneousList(Registries.BLOCK).fieldOf("infiniburn").forGetter(DimensionType::infiniburn),
+                        RegistryCodecs.holderSet(Registries.BLOCK).fieldOf("infiniburn").forGetter(DimensionType::infiniburn),
                         Codec.FLOAT.fieldOf("ambient_light").forGetter(DimensionType::ambientLight),
                         DimensionType.MonsterSettings.CODEC.forGetter(DimensionType::monsterSettings),
                         DimensionType.Skybox.CODEC.optionalFieldOf("skybox", DimensionType.Skybox.OVERWORLD).forGetter(DimensionType::skybox),
@@ -99,7 +98,7 @@ public record DimensionType(
                             .optionalFieldOf("cardinal_light", CardinalLighting.Type.DEFAULT)
                             .forGetter(DimensionType::cardinalLightType),
                         attributeMapCodec.optionalFieldOf("attributes", EnvironmentAttributeMap.EMPTY).forGetter(DimensionType::attributes),
-                        RegistryCodecs.homogeneousList(Registries.TIMELINE).optionalFieldOf("timelines", HolderSet.empty()).forGetter(DimensionType::timelines),
+                        RegistryCodecs.holderSet(Registries.TIMELINE).optionalFieldOf("timelines", HolderSet.empty()).forGetter(DimensionType::timelines),
                         WorldClock.CODEC.optionalFieldOf("default_clock").forGetter(DimensionType::defaultClock)
                     )
                     .apply(i, DimensionType::new)

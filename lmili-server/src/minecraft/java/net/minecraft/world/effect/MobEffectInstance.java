@@ -228,7 +228,7 @@ public class MobEffectInstance implements Comparable<MobEffectInstance> {
 
         int tickCount = this.isInfiniteDuration() ? target.tickCount : this.duration;
         if (this.effect.value().shouldApplyEffectTickThisTick(tickCount, this.amplifier)
-            && new io.papermc.paper.event.entity.EntityEffectTickEvent(target.getBukkitLivingEntity(), org.bukkit.craftbukkit.potion.CraftPotionEffectType.minecraftHolderToBukkit(this.effect), this.amplifier).callEvent() // Paper - Add EntityEffectTickEvent
+            && new io.papermc.paper.event.entity.EntityEffectTickEvent(target.getBukkitEntity(), org.bukkit.craftbukkit.potion.CraftPotionEffectType.minecraftHolderToBukkit(this.effect), this.amplifier).callEvent() // Paper - Add EntityEffectTickEvent
             && !this.effect.value().applyEffectTick(serverLevel, target, this.amplifier)) {
             return false;
         }

@@ -56,11 +56,11 @@ public class EndCrystal extends Entity {
         this.time++;
         this.applyEffectsFromBlocks();
         //this.handlePortal(); // Folia - region threading
-        if (this.level() instanceof ServerLevel) {
+        if (this.level() instanceof ServerLevel serverLevel) {
             BlockPos pos = this.blockPosition();
-            if (((ServerLevel)this.level()).getDragonFight() != null && this.level().getBlockState(pos).isAir()) {
-                if (!org.bukkit.craftbukkit.event.CraftEventFactory.callBlockIgniteEvent(this.level(), pos, this).isCancelled()) { // Paper
-                this.level().setBlockAndUpdate(pos, BaseFireBlock.getState(this.level(), pos));
+            if (serverLevel.getDragonFight() != null && serverLevel.getBlockState(pos).isAir()) {
+                if (!org.bukkit.craftbukkit.event.CraftEventFactory.callBlockIgniteEvent(serverLevel, pos, this).isCancelled()) { // Paper
+                serverLevel.setBlockAndUpdate(pos, BaseFireBlock.getState(serverLevel, pos));
                 } // Paper
             }
         }
@@ -71,7 +71,7 @@ public class EndCrystal extends Entity {
                 || ((ServerLevel) this.level()).getDragonFight() == null
                 || ((ServerLevel) this.level()).getDragonFight().respawnStage == null
                 || ((ServerLevel) this.level()).getDragonFight().respawnStage.ordinal() > net.minecraft.world.level.dimension.end.DragonRespawnStage.SUMMONING_DRAGON.ordinal()) {
-                this.setInvulnerable(false);
+                this.setPermanentlyInvulnerable(false);
                 this.setBeamTarget(null);
             }
         }

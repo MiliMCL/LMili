@@ -4,7 +4,7 @@ import java.io.DataOutput;
 import java.io.IOException;
 import java.util.Optional;
 
-public sealed interface Tag permits CompoundTag, CollectionTag, PrimitiveTag, EndTag {
+public sealed interface Tag extends ca.spottedleaf.moonrise.patches.nbt_rw.FastNBTWrite permits CompoundTag, CollectionTag, PrimitiveTag, EndTag { // Paper - Optimize NBT reading/writing
     int OBJECT_HEADER = 8;
     int ARRAY_HEADER = 12;
     int OBJECT_REFERENCE = 4;

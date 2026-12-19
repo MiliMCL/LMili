@@ -11,6 +11,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
+import net.minecraft.network.protocol.game.ClientboundAddTransientBlockPacket;
 import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
 import net.minecraft.network.syncher.EntityDataAccessor;
 import net.minecraft.network.syncher.EntityDataSerializers;
@@ -27,6 +28,7 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntitySelector;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.MoveSimulationType;
 import net.minecraft.world.entity.MoverType;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.context.DirectionalPlaceContext;
@@ -99,7 +101,7 @@ public class FallingBlockEntity extends Entity {
             state.hasProperty(BlockStateProperties.WATERLOGGED) ? state.setValue(BlockStateProperties.WATERLOGGED, false) : state
         );
         if (!org.bukkit.craftbukkit.event.CraftEventFactory.callEntityChangeBlockEvent(entity, pos, state.getFluidState().createLegacyBlock())) return entity; // CraftBukkit
-        level.setBlock(pos, state.getFluidState().createLegacyBlock(), Block.UPDATE_ALL);
+        level.setBlockAndUpdate(pos, state.getFluidState().createLegacyBlock());
         level.addFreshEntity(entity);
         return entity;
     }
@@ -142,7 +144,7 @@ public class FallingBlockEntity extends Entity {
     }
 
     @Override
-    protected double getDefaultGravity() {
+    public double getDefaultGravity() {
         return 0.04;
     }
 
@@ -213,10 +215,13 @@ public class FallingBlockEntity extends Entity {
                                     return;
                                 }
                                 // CraftBukkit end
-                                if (this.level().setBlock(pos, this.blockState, Block.UPDATE_ALL)) {
+                                if (this.level().setBlockAndUpdate(pos, this.blockState)) {
                                     serverLevel.getChunkSource()
                                         .chunkMap
                                         .sendToTrackingPlayers(this, new ClientboundBlockUpdatePacket(pos, this.level().getBlockState(pos)));
+                                    serverLevel.getChunkSource()
+                                        .chunkMap
+                                        .sendToTrackingPlayers(this, new ClientboundAddTransientBlockPacket(pos, this.level().getBlockState(pos)));
                                     this.discard(org.bukkit.event.entity.EntityRemoveEvent.Cause.DESPAWN); // CraftBukkit - add Bukkit remove cause
                                     if (block instanceof Fallable fallable) {
                                         fallable.onLand(this.level(), pos, this.blockState, currentState, this);
@@ -262,6 +267,7 @@ public class FallingBlockEntity extends Entity {
             }
 
             this.setDeltaMovement(this.getDeltaMovement().scale(this.getAirDrag()));
+            this.setRequiresPrecisePosition(this.horizontalCollision || this.verticalCollision);
         }
     }
 
@@ -386,5 +392,10 @@ public class FallingBlockEntity extends Entity {
         Entity newEntity = super.teleport(transition);
         this.forceTickAfterTeleportToDuplicate = newEntity != null && fromOrToEnd && (io.papermc.paper.configuration.GlobalConfiguration.get().unsupportedSettings.allowUnsafeEndPortalTeleportation || fun.bm.mili.config.modules.fixes.UnsafeTeleportationConfig.enabled); // Paper // Lmili - Unsafe teleportation
         return newEntity;
+    }
+
+    @Override
+    public MoveSimulationType getMoveSimulationType() {
+        return MoveSimulationType.SERVER_AND_CLIENT;
     }
 }

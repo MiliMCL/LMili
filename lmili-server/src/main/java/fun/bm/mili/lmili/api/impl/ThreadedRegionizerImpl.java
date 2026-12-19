@@ -21,7 +21,8 @@ public class ThreadedRegionizerImpl implements ThreadedRegionizer {
         final List<ThreadedRegion> ret = new ArrayList<>();
 
         this.internal.regioniser.computeForAllRegions(region -> {
-            ret.add(region.threadedRegionAPI);
+            // Mili - 26.3：threadedRegionAPI 字段已不存在，直接包装上游 region
+            ret.add(new ThreadedRegionImpl(region));
         });
 
         return ret;
@@ -35,7 +36,8 @@ public class ThreadedRegionizerImpl implements ThreadedRegionizer {
             return null;
         }
 
-        return got.threadedRegionAPI;
+        // Mili - 26.3：threadedRegionAPI 字段已不存在，直接包装上游 region
+        return new ThreadedRegionImpl(got);
     }
 
     @Override
@@ -46,6 +48,7 @@ public class ThreadedRegionizerImpl implements ThreadedRegionizer {
             return null;
         }
 
-        return got.threadedRegionAPI;
+        // Mili - 26.3：threadedRegionAPI 字段已不存在，直接包装上游 region
+        return new ThreadedRegionImpl(got);
     }
 }

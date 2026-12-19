@@ -53,6 +53,7 @@ import net.minecraft.server.commands.BossBarCommands;
 import net.minecraft.server.commands.ChaseCommand;
 import net.minecraft.server.commands.ClearInventoryCommands;
 import net.minecraft.server.commands.CloneCommands;
+import net.minecraft.server.commands.ComputeCommand;
 import net.minecraft.server.commands.DamageCommand;
 import net.minecraft.server.commands.DataPackCommand;
 import net.minecraft.server.commands.DeOpCommands;
@@ -77,7 +78,6 @@ import net.minecraft.server.commands.GameModeCommand;
 import net.minecraft.server.commands.GameRuleCommand;
 import net.minecraft.server.commands.GiveCommand;
 import net.minecraft.server.commands.HelpCommand;
-import net.minecraft.server.commands.ItemCommands;
 import net.minecraft.server.commands.JfrCommand;
 import net.minecraft.server.commands.KickCommand;
 import net.minecraft.server.commands.KillCommand;
@@ -92,6 +92,7 @@ import net.minecraft.server.commands.ParticleCommand;
 import net.minecraft.server.commands.PerfCommand;
 import net.minecraft.server.commands.PlaceCommand;
 import net.minecraft.server.commands.PlaySoundCommand;
+import net.minecraft.server.commands.PostEffectCommand;
 import net.minecraft.server.commands.PublishCommand;
 import net.minecraft.server.commands.RaidCommand;
 import net.minecraft.server.commands.RandomCommand;
@@ -138,6 +139,7 @@ import net.minecraft.server.commands.WeatherCommand;
 import net.minecraft.server.commands.WhitelistCommand;
 import net.minecraft.server.commands.WorldBorderCommand;
 import net.minecraft.server.commands.data.DataCommands;
+import net.minecraft.server.commands.item.ItemCommands;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.permissions.PermissionCheck;
 import net.minecraft.server.permissions.PermissionProviderCheck;
@@ -157,7 +159,7 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 
 public class Commands {
-    public interface RestrictedMarker { } // Paper - restricted api
+    public interface RestrictedMarker { boolean restricted(); } // Paper - restricted api
     public static final String COMMAND_PREFIX = "/";
     private static final ThreadLocal<@Nullable ExecutionContext<CommandSourceStack>> CURRENT_EXECUTION_CONTEXT = new ThreadLocal<>();
     // 无等级上下文（例如控制台/Rcon 命令在世界注册完成前入队、CommandSourceStack 固化了空 level）
@@ -175,6 +177,12 @@ public class Commands {
         @Override
         public @Nullable Identifier suggestionId(final ArgumentCommandNode<CommandSourceStack, ?> node) {
             SuggestionProvider<CommandSourceStack> suggestionProvider = node.getCustomSuggestions();
+            // Paper start - Server-side dimension suggestions
+            if (suggestionProvider == null && node.getType() instanceof net.minecraft.commands.arguments.DimensionArgument
+                && io.papermc.paper.configuration.GlobalConfiguration.get().commands.serverSideDimensionSuggestions) {
+                return SuggestionProviders.getName(SuggestionProviders.ASK_SERVER);
+            }
+            // Paper end - Server-side dimension suggestions
             return suggestionProvider != null ? SuggestionProviders.getName(suggestionProvider) : null;
         }
 
@@ -185,7 +193,7 @@ public class Commands {
 
         @Override
         public boolean isRestricted(final CommandNode<CommandSourceStack> node) {
-            if (node.getRequirement() instanceof RestrictedMarker) return true; // Paper - restricted api
+            if (node.getRequirement() instanceof RestrictedMarker marker) return marker.restricted(); // Paper - restricted api
             Predicate<CommandSourceStack> requirement = node.getRequirement();
             return !requirement.test(this.noPermissionSource);
         }
@@ -204,9 +212,10 @@ public class Commands {
         //BossBarCommands.register(this.dispatcher, context); // Folia - region threading - TODO
         ClearInventoryCommands.register(this.dispatcher, context);
         //CloneCommands.register(this.dispatcher, context); // Folia - region threading - TODO
+        //ComputeCommand.register(this.dispatcher, context); // Folia - region threading - TODO
         DamageCommand.register(this.dispatcher, context);
         if(fun.bm.mili.config.modules.experiment.CommandConfig.data) { // Lmili - Config for data command
-        DataCommands.register(this.dispatcher); // Folia - region threading - TODO // Lmili - Config for data command
+        DataCommands.register(this.dispatcher, context); // Folia - region threading - TODO // Lmili - Config for data command
         } // Lmili - Config for data command
         DataPackCommand.register(this.dispatcher, context); // Folia - region threading - TODO // Lmili - Add back read-only datapack command
         //DebugCommand.register(this.dispatcher); // Folia - region threading - TODO
@@ -234,8 +243,9 @@ public class Commands {
         MsgCommand.register(this.dispatcher);
         SwingCommand.register(this.dispatcher);
         ParticleCommand.register(this.dispatcher, context);
-        PlaceCommand.register(this.dispatcher);
+        PlaceCommand.register(this.dispatcher, context);
         PlaySoundCommand.register(this.dispatcher);
+        PostEffectCommand.register(this.dispatcher);
         RandomCommand.register(this.dispatcher);
         //ReloadCommand.register(this.dispatcher); // Folia - region threading
         RecipeCommand.register(this.dispatcher);
@@ -491,9 +501,10 @@ public class Commands {
         // CraftBukkit start
         // Register Vanilla commands into builtRoot as before
         // Paper start - Perf: Async command map building
-        // Copy root children to avoid concurrent modification during building
-        final java.util.Collection<CommandNode<CommandSourceStack>> commandNodes = new java.util.ArrayList<>(this.dispatcher.getRoot().getChildren());
-        COMMAND_SENDING_POOL.execute(() -> this.sendAsync(player, commandNodes));
+        // Copy root node to avoid concurrent modification during building
+        final RootCommandNode<CommandSourceStack> rootNode = new RootCommandNode<>();
+        this.dispatcher.getRoot().getChildren().forEach(rootNode::addChild);
+        COMMAND_SENDING_POOL.execute(() -> this.sendAsync(player, rootNode));
     }
 
     // Fixed pool, but with discard policy
@@ -507,19 +518,21 @@ public class Commands {
         new java.util.concurrent.ThreadPoolExecutor.DiscardPolicy()
     );
 
-    private void sendAsync(ServerPlayer player, java.util.Collection<CommandNode<CommandSourceStack>> dispatcherRootChildren) {
+    private void sendAsync(ServerPlayer player, RootCommandNode<CommandSourceStack> dispatcherRoot) {
         // Paper end - Perf: Async command map building
         Map<CommandNode<CommandSourceStack>, CommandNode<CommandSourceStack>> playerCommands = new HashMap<>();
         RootCommandNode<CommandSourceStack> root = new RootCommandNode<>();
-        playerCommands.put(this.dispatcher.getRoot(), root);
-        fillUsableCommands(dispatcherRootChildren, root, player.createCommandSourceStack(), playerCommands); // Paper - Perf: Async command map building; pass copy of children
+        // Paper start - Perf: Async command map building; pass copy of root
+        playerCommands.put(dispatcherRoot, root);
+        fillUsableCommands(dispatcherRoot, root, player.createCommandSourceStack(), playerCommands);
+        // Paper end - Perf: Async command map building; pass copy of root
 
         java.util.Collection<String> bukkit = new java.util.LinkedHashSet<>();
-        for (CommandNode node : root.getChildren()) {
+        for (CommandNode<?> node : root.getChildren()) {
             bukkit.add(node.getName());
         }
         // Paper start - Perf: Async command map building
-        new com.destroystokyo.paper.event.brigadier.AsyncPlayerSendCommandsEvent<CommandSourceStack>(player.getBukkitEntity(), (RootCommandNode) root, false).callEvent(); // Paper - Brigadier API
+        new com.destroystokyo.paper.event.brigadier.AsyncPlayerSendCommandsEvent<>(player.getBukkitEntity(), root, false).callEvent(); // Paper - Brigadier API
         // Folia start - region threading
         player.getBukkitEntity().taskScheduler.schedule((ServerPlayer updatedPlayer) -> {
             runSync(updatedPlayer, bukkit, root);
@@ -529,7 +542,7 @@ public class Commands {
 
     private void runSync(ServerPlayer player, java.util.Collection<String> bukkit, RootCommandNode<CommandSourceStack> root) {
         // Paper end - Perf: Async command map building
-        new com.destroystokyo.paper.event.brigadier.AsyncPlayerSendCommandsEvent<CommandSourceStack>(player.getBukkitEntity(), (RootCommandNode) root, true).callEvent(); // Paper - Brigadier API
+        new com.destroystokyo.paper.event.brigadier.AsyncPlayerSendCommandsEvent<>(player.getBukkitEntity(), root, true).callEvent(); // Paper - Brigadier API
         org.bukkit.event.player.PlayerCommandSendEvent event = new org.bukkit.event.player.PlayerCommandSendEvent(player.getBukkitEntity(), new java.util.LinkedHashSet<>(bukkit));
         event.getPlayer().getServer().getPluginManager().callEvent(event);
 
@@ -544,9 +557,9 @@ public class Commands {
     }
 
     private static <S> void fillUsableCommands(
-        final java.util.Collection<CommandNode<S>> children, final CommandNode<S> target, final S commandFilter, final Map<CommandNode<S>, CommandNode<S>> converted // Paper - Perf: Async command map building; pass copy of children
+        final CommandNode<S> source, final CommandNode<S> target, final S commandFilter, final Map<CommandNode<S>, CommandNode<S>> converted
     ) {
-        for (CommandNode<S> child : children) { // Paper - Perf: Async command map building; pass copy of children
+        for (CommandNode<S> child : source.getChildren()) {
             // Paper start - Brigadier API
             if (child.clientNode != null) {
                 child = child.clientNode;
@@ -598,7 +611,7 @@ public class Commands {
                 converted.put(child, node);
                 target.addChild(node);
                 if (!child.getChildren().isEmpty()) {
-                    fillUsableCommands(child.getChildren(), node, commandFilter, converted); // Paper - Perf: Async command map building; pass copy of children
+                    fillUsableCommands(child, node, commandFilter, converted);
                 }
             }
         }
@@ -686,7 +699,7 @@ public class Commands {
     }
 
     public static void validate() {
-        CommandBuildContext context = createValidationContext(VanillaRegistries.createLookup());
+        CommandBuildContext context = createValidationContext(VanillaRegistries.createWorldLookup());
         CommandDispatcher<CommandSourceStack> dispatcher = new Commands(Commands.CommandSelection.ALL, context).getDispatcher();
         RootCommandNode<CommandSourceStack> root = dispatcher.getRoot();
         dispatcher.findAmbiguities(
@@ -711,7 +724,7 @@ public class Commands {
     }
 
     public static CommandSourceStack createCompilationContext(final PermissionSet compilationPermissions) {
-        return new CommandSourceStack(CommandSource.NULL, Vec3.ZERO, Vec2.ZERO, null, compilationPermissions, "", CommonComponents.EMPTY, null, null);
+        return new CommandSourceStack(CommandSource.NULL, Vec3.ZERO, Vec2.ZERO, null, compilationPermissions, CommonComponents.EMPTY, null);
     }
 
     public enum CommandSelection {

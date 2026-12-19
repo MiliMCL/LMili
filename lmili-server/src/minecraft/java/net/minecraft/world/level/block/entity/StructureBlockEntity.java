@@ -1,6 +1,5 @@
 package net.minecraft.world.level.block.entity;
 
-import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -20,6 +19,7 @@ import net.minecraft.util.StringUtil;
 import net.minecraft.util.Util;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.Mirror;
@@ -34,10 +34,12 @@ import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemp
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager;
 import net.minecraft.world.level.storage.ValueInput;
 import net.minecraft.world.level.storage.ValueOutput;
+import org.apache.commons.lang3.mutable.MutableInt;
+import org.apache.commons.lang3.mutable.MutableObject;
 import org.jspecify.annotations.Nullable;
 
 public class StructureBlockEntity extends BlockEntity implements BoundingBoxRenderable {
-    private static final int SCAN_CORNER_BLOCKS_RANGE = 5;
+    private static final int SCAN_CORNER_BLOCKS_RANGE = 80;
     public static final int MAX_OFFSET_PER_AXIS = 48;
     public static final int MAX_SIZE_PER_AXIS = 48;
     public static final String AUTHOR_TAG = "author";
@@ -268,11 +270,7 @@ public class StructureBlockEntity extends BlockEntity implements BoundingBoxRend
         }
 
         BlockPos pos = this.getBlockPos();
-        int radius = 80;
-        BlockPos corner1 = new BlockPos(pos.getX() - 80, this.level.getMinY(), pos.getZ() - 80);
-        BlockPos corner2 = new BlockPos(pos.getX() + 80, this.level.getMaxY(), pos.getZ() + 80);
-        Stream<BlockPos> relatedCorners = this.getRelatedCorners(corner1, corner2);
-        return calculateEnclosingBoundingBox(pos, relatedCorners).filter(bb -> {
+        return getEnclosingBoundingBox(this.level, pos, this.structureName).filter(bb -> {
             int deltaX = bb.maxX() - bb.minX();
             int deltaY = bb.maxY() - bb.minY();
             int deltaZ = bb.maxZ() - bb.minZ();
@@ -289,31 +287,30 @@ public class StructureBlockEntity extends BlockEntity implements BoundingBoxRend
         }).isPresent();
     }
 
-    private Stream<BlockPos> getRelatedCorners(final BlockPos corner1, final BlockPos corner2) {
-        return BlockPos.betweenClosedStream(corner1, corner2)
-            .filter(pos -> this.level.getBlockState(pos).is(Blocks.STRUCTURE_BLOCK))
-            .map(this.level::getBlockEntity)
-            .filter(e -> e instanceof StructureBlockEntity)
-            .map(e -> (StructureBlockEntity)e)
-            .filter(input -> input.mode == StructureMode.CORNER && Objects.equals(this.structureName, input.structureName))
-            .map(BlockEntity::getBlockPos);
-    }
+    private static Optional<BoundingBox> getEnclosingBoundingBox(final Level level, final BlockPos selfPos, final Identifier structureName) {
+        MutableInt cornerCount = new MutableInt();
+        MutableObject<BoundingBox> result = new MutableObject<>();
+        BlockPos corner1 = new BlockPos(selfPos.getX() - 80, level.getMinY(), selfPos.getZ() - 80);
+        BlockPos corner2 = new BlockPos(selfPos.getX() + 80, level.getMaxY(), selfPos.getZ() + 80);
+        level.findBlocksIn(corner1, corner2)
+            .filterState(state -> state.is(Blocks.STRUCTURE_BLOCK))
+            .forEach((pos, var5x) -> level.getBlockEntity(pos, BlockEntityTypes.STRUCTURE_BLOCK).ifPresent(blockEntity -> {
+                if (blockEntity.mode == StructureMode.CORNER && Objects.equals(structureName, blockEntity.structureName)) {
+                    cornerCount.increment();
+                    BoundingBox boundingBox = result.get();
+                    if (boundingBox == null) {
+                        result.setValue(new BoundingBox(pos));
+                    } else {
+                        boundingBox.encapsulate(pos);
+                    }
+                }
+            }));
 
-    private static Optional<BoundingBox> calculateEnclosingBoundingBox(final BlockPos pos, final Stream<BlockPos> relatedCorners) {
-        Iterator<BlockPos> iterator = relatedCorners.iterator();
-        if (!iterator.hasNext()) {
-            return Optional.empty();
-        }
-
-        BlockPos firstCorner = iterator.next();
-        BoundingBox result = new BoundingBox(firstCorner);
-        if (iterator.hasNext()) {
-            iterator.forEachRemaining(result::encapsulate);
-        } else {
-            result.encapsulate(pos);
-        }
-
-        return Optional.of(result);
+        return switch (cornerCount.get().intValue()) {
+            case 0 -> Optional.empty();
+            case 1 -> Optional.of(Objects.requireNonNull(result.get()).encapsulate(selfPos));
+            default -> Optional.of(Objects.requireNonNull(result.get()));
+        };
     }
 
     public boolean saveStructure() {
@@ -339,7 +336,7 @@ public class StructureBlockEntity extends BlockEntity implements BoundingBoxRend
         final boolean saveToDisk,
         final List<Block> ignoreBlocks
     ) {
-        StructureTemplateManager manager = level.getStructureManager();
+        StructureTemplateManager manager = level.getStructureTemplateManager();
 
         StructureTemplate structureTemplate;
         try {
@@ -369,7 +366,7 @@ public class StructureBlockEntity extends BlockEntity implements BoundingBoxRend
 
     public boolean placeStructureIfSameSize(final ServerLevel level) {
         if (this.mode == StructureMode.LOAD && this.structureName != null) {
-            StructureTemplate template = level.getStructureManager().get(this.structureName).orElse(null);
+            StructureTemplate template = level.getStructureTemplateManager().get(this.structureName).orElse(null);
             if (template == null) {
                 return false;
             } else if (template.getSize().equals(this.structureSize)) {
@@ -408,7 +405,7 @@ public class StructureBlockEntity extends BlockEntity implements BoundingBoxRend
     }
 
     private @Nullable StructureTemplate getStructureTemplate(final ServerLevel level) {
-        return this.structureName == null ? null : level.getStructureManager().get(this.structureName).orElse(null);
+        return this.structureName == null ? null : level.getStructureTemplateManager().get(this.structureName).orElse(null);
     }
 
     private void placeStructure(final ServerLevel level, final StructureTemplate template) {
@@ -436,7 +433,7 @@ public class StructureBlockEntity extends BlockEntity implements BoundingBoxRend
     public void unloadStructure() {
         if (this.structureName != null) {
             ServerLevel serverLevel = (ServerLevel)this.level;
-            StructureTemplateManager manager = serverLevel.getStructureManager();
+            StructureTemplateManager manager = serverLevel.getStructureTemplateManager();
             manager.remove(this.structureName);
         }
     }
@@ -444,7 +441,7 @@ public class StructureBlockEntity extends BlockEntity implements BoundingBoxRend
     public boolean isStructureLoadable() {
         if (this.mode == StructureMode.LOAD && !this.level.isClientSide() && this.structureName != null) {
             ServerLevel serverLevel = (ServerLevel)this.level;
-            StructureTemplateManager manager = serverLevel.getStructureManager();
+            StructureTemplateManager manager = serverLevel.getStructureTemplateManager();
 
             try {
                 return manager.get(this.structureName).isPresent();

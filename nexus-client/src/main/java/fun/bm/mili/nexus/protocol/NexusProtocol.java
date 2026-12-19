@@ -25,7 +25,7 @@ public final class NexusProtocol {
     public static final int PROTOCOL_MAJOR = 2;
 
     /** 协议次版本（与服务端一致）。 */
-    public static final int PROTOCOL_MINOR = 2;
+    public static final int PROTOCOL_MINOR = 3;
 
     /** 线格式 version 字节所用的主版本（别名，等价于 {@link #PROTOCOL_MAJOR}）。 */
     public static final int PROTOCOL_VERSION = PROTOCOL_MAJOR;

@@ -272,7 +272,7 @@ public abstract class Animal extends AgeableMob {
     }
 
     @Override
-    public void handleEntityEvent(final byte id) {
+    public void handleEntityEvent(final @EntityEvent.Value byte id) {
         if (id == EntityEvent.IN_LOVE_HEARTS) {
             for (int i = 0; i < 7; i++) {
                 double xa = this.random.nextGaussian() * 0.02;

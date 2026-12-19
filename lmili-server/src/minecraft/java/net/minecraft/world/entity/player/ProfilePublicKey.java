@@ -2,6 +2,7 @@ package net.minecraft.world.entity.player;
 
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
+import io.netty.buffer.ByteBuf;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.security.PublicKey;
@@ -9,9 +10,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.UUID;
-import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.ThrowingComponent;
+import net.minecraft.network.codec.ByteBufCodecs;
+import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.util.Crypt;
 import net.minecraft.util.ExtraCodecs;
 import net.minecraft.util.SignatureValidator;
@@ -44,16 +46,15 @@ public record ProfilePublicKey(ProfilePublicKey.Data data) {
                 )
                 .apply(i, ProfilePublicKey.Data::new)
         );
-
-        public Data(final FriendlyByteBuf input) {
-            this(input.readInstant(), input.readPublicKey(), input.readByteArray(MAX_KEY_SIGNATURE_SIZE));
-        }
-
-        public void write(final FriendlyByteBuf output) {
-            output.writeInstant(this.expiresAt);
-            output.writePublicKey(this.key);
-            output.writeByteArray(this.keySignature);
-        }
+        public static final StreamCodec<ByteBuf, ProfilePublicKey.Data> STREAM_CODEC = StreamCodec.composite(
+            ByteBufCodecs.INSTANT,
+            ProfilePublicKey.Data::expiresAt,
+            ByteBufCodecs.PUBLIC_KEY,
+            ProfilePublicKey.Data::key,
+            ByteBufCodecs.byteArray(4096),
+            ProfilePublicKey.Data::keySignature,
+            ProfilePublicKey.Data::new
+        );
 
         private boolean validateSignature(final SignatureValidator validator, final UUID profileId) {
             return validator.validate(this.signedPayload(profileId), this.keySignature);

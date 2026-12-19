@@ -3,15 +3,15 @@ package net.minecraft.world.level.storage.loot.functions;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
-import java.util.List;
 import java.util.Optional;
 import java.util.Set;
-import net.minecraft.core.HolderLookup;
+import net.minecraft.core.Holder;
+import net.minecraft.core.HolderGetter;
 import net.minecraft.core.HolderSet;
 import net.minecraft.core.RegistryAccess;
-import net.minecraft.core.RegistryCodecs;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.core.registries.codec.RegistryCodecs;
 import net.minecraft.tags.EnchantmentTags;
 import net.minecraft.util.RandomSource;
 import net.minecraft.util.context.ContextKey;
@@ -23,32 +23,32 @@ import net.minecraft.world.level.storage.loot.Validatable;
 import net.minecraft.world.level.storage.loot.ValidationContext;
 import net.minecraft.world.level.storage.loot.parameters.LootContextParams;
 import net.minecraft.world.level.storage.loot.predicates.LootItemCondition;
-import net.minecraft.world.level.storage.loot.providers.number.NumberProvider;
-import net.minecraft.world.level.storage.loot.providers.number.NumberProviders;
+import net.minecraft.world.level.storage.loot.providers.number.ints.ContextIntProvider;
+import net.minecraft.world.level.storage.loot.providers.number.ints.ContextIntProviders;
 
 public class EnchantWithLevelsFunction extends LootItemConditionalFunction {
     public static final MapCodec<EnchantWithLevelsFunction> MAP_CODEC = RecordCodecBuilder.mapCodec(
         i -> commonFields(i)
             .and(
                 i.group(
-                    NumberProviders.CODEC.fieldOf("levels").forGetter(f -> f.levels),
-                    RegistryCodecs.homogeneousList(Registries.ENCHANTMENT).optionalFieldOf("options").forGetter(f -> f.options),
+                    ContextIntProviders.CODEC.fieldOf("levels").forGetter(f -> f.levels),
+                    RegistryCodecs.holderSet(Registries.ENCHANTMENT).optionalFieldOf("options").forGetter(f -> f.options),
                     Codec.BOOL.optionalFieldOf("include_additional_cost_component", false).forGetter(f -> f.includeAdditionalCostComponent)
                 )
             )
             .apply(i, EnchantWithLevelsFunction::new)
     );
-    private final NumberProvider levels;
+    private final Holder<ContextIntProvider> levels;
     private final Optional<HolderSet<Enchantment>> options;
     private final boolean includeAdditionalCostComponent;
 
     private EnchantWithLevelsFunction(
-        final List<LootItemCondition> predicates,
-        final NumberProvider levels,
+        final Optional<Holder<LootItemCondition>> condition,
+        final Holder<ContextIntProvider> levels,
         final Optional<HolderSet<Enchantment>> options,
         final boolean includeAdditionalCostComponent
     ) {
-        super(predicates);
+        super(condition);
         this.levels = levels;
         this.options = options;
         this.includeAdditionalCostComponent = includeAdditionalCostComponent;
@@ -67,14 +67,14 @@ public class EnchantWithLevelsFunction extends LootItemConditionalFunction {
     @Override
     public void validate(final ValidationContext context) {
         super.validate(context);
-        Validatable.validate(context, "levels", this.levels);
+        Validatable.validateHolder(context, "levels", this.levels);
     }
 
     @Override
     public ItemStack run(final ItemStack itemStack, final LootContext context) {
         RandomSource random = context.getRandom();
         RegistryAccess registryAccess = context.getLevel().registryAccess();
-        int enchantmentCost = this.levels.getInt(context);
+        int enchantmentCost = this.levels.value().getInt(context);
         ItemStack result = EnchantmentHelper.enchantItem(random, itemStack, enchantmentCost, registryAccess, this.options);
         if (this.includeAdditionalCostComponent
             && context.hasParameter(LootContextParams.ADDITIONAL_COST_COMPONENT_ALLOWED)
@@ -86,17 +86,16 @@ public class EnchantWithLevelsFunction extends LootItemConditionalFunction {
         return result;
     }
 
-    public static EnchantWithLevelsFunction.Builder enchantWithLevels(final HolderLookup.Provider registries, final NumberProvider levels) {
-        return new EnchantWithLevelsFunction.Builder(levels)
-            .withOptions(registries.lookupOrThrow(Registries.ENCHANTMENT).getOrThrow(EnchantmentTags.ON_RANDOM_LOOT));
+    public static EnchantWithLevelsFunction.Builder enchantWithLevels(final HolderGetter<Enchantment> enchantments, final Holder<ContextIntProvider> levels) {
+        return new EnchantWithLevelsFunction.Builder(levels).withOptions(enchantments.getOrThrow(EnchantmentTags.ON_RANDOM_LOOT));
     }
 
     public static class Builder extends LootItemConditionalFunction.Builder<EnchantWithLevelsFunction.Builder> {
-        private final NumberProvider levels;
+        private final Holder<ContextIntProvider> levels;
         private Optional<HolderSet<Enchantment>> options = Optional.empty();
         private boolean includeAdditionalCostComponent = false;
 
-        public Builder(final NumberProvider levels) {
+        public Builder(final Holder<ContextIntProvider> levels) {
             this.levels = levels;
         }
 
@@ -122,7 +121,7 @@ public class EnchantWithLevelsFunction extends LootItemConditionalFunction {
 
         @Override
         public LootItemFunction build() {
-            return new EnchantWithLevelsFunction(this.getConditions(), this.levels, this.options, this.includeAdditionalCostComponent);
+            return new EnchantWithLevelsFunction(this.getCondition(), this.levels, this.options, this.includeAdditionalCostComponent);
         }
     }
 }

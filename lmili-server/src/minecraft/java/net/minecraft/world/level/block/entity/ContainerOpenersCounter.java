@@ -37,23 +37,17 @@ public abstract class ContainerOpenersCounter {
 
     protected abstract void openerCountChanged(final Level level, final BlockPos pos, final BlockState blockState, int previous, int current);
 
-    // Paper start - delay open/close callbacks
+    // Paper start - delay close callbacks
     public boolean delayCallbacks() {
         return false;
     }
-    // Paper end - delay open/close callbacks
+    // Paper end - delay close callbacks
 
     public abstract boolean isOwnContainer(final Player player);
 
     public void incrementOpeners(
         final LivingEntity entity, final Level level, final BlockPos pos, final BlockState blockState, final double maxInteractionRange
     ) {
-        // Paper start - delay open/close callbacks
-        if (this.delayCallbacks()) {
-            scheduleRecheck(level, pos, blockState, 1);
-            return;
-        }
-        // Paper end - delay open/close callbacks
         int previous = this.openCount++;
 
         // Paper start - Call BlockRedstoneEvent
@@ -78,12 +72,12 @@ public abstract class ContainerOpenersCounter {
     }
 
     public void decrementOpeners(final LivingEntity entity, final Level level, final BlockPos pos, final BlockState blockState) {
-        // Paper start - delay open/close callbacks
+        // Paper start - delay close callbacks
         if (this.delayCallbacks()) {
             scheduleRecheck(level, pos, blockState, 1);
             return;
         }
-        // Paper end - delay open/close callbacks
+        // Paper end - delay close callbacks
         if (this.openCount == 0) return; // Paper - Prevent ContainerOpenersCounter openCount from going negative
         int previous = this.openCount--;
 
@@ -169,11 +163,11 @@ public abstract class ContainerOpenersCounter {
     }
 
     private static void scheduleRecheck(final Level level, final BlockPos blockPos, final BlockState blockState) {
-        // Paper start - delay open/close callbacks
+        // Paper start - delay close callbacks
         scheduleRecheck(level, blockPos, blockState, 5);
     }
     private static void scheduleRecheck(final Level level, final BlockPos blockPos, final BlockState blockState, final int delay) {
         level.scheduleTick(blockPos, blockState.getBlock(), delay);
-        // Paper end - delay open/close callbacks
+        // Paper end - delay close callbacks
     }
 }

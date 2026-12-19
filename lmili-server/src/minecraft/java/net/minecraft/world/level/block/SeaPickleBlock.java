@@ -1,6 +1,5 @@
 package net.minecraft.world.level.block;
 
-import com.mojang.serialization.MapCodec;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
@@ -25,7 +24,6 @@ import net.minecraft.world.phys.shapes.VoxelShape;
 import org.jspecify.annotations.Nullable;
 
 public class SeaPickleBlock extends VegetationBlock implements SimpleWaterloggedBlock, BonemealableBlock {
-    public static final MapCodec<SeaPickleBlock> CODEC = simpleCodec(SeaPickleBlock::new);
     public static final int MAX_PICKLES = 4;
     public static final IntegerProperty PICKLES = BlockStateProperties.PICKLES;
     public static final BooleanProperty WATERLOGGED = BlockStateProperties.WATERLOGGED;
@@ -33,11 +31,6 @@ public class SeaPickleBlock extends VegetationBlock implements SimpleWaterlogged
     private static final VoxelShape SHAPE_TWO = Block.column(10.0, 0.0, 6.0);
     private static final VoxelShape SHAPE_THREE = Block.column(12.0, 0.0, 6.0);
     private static final VoxelShape SHAPE_FOUR = Block.column(12.0, 0.0, 7.0);
-
-    @Override
-    public MapCodec<SeaPickleBlock> codec() {
-        return CODEC;
-    }
 
     protected SeaPickleBlock(final BlockBehaviour.Properties properties) {
         super(properties);
@@ -120,17 +113,17 @@ public class SeaPickleBlock extends VegetationBlock implements SimpleWaterlogged
     }
 
     @Override
-    public boolean isValidBonemealTarget(final LevelReader level, final BlockPos pos, final BlockState state) {
+    public boolean isValidBonemealTarget(final LevelReader level, final BlockPos pos, final BlockState state, final BonemealSource source) {
         return !isDead(state) && level.getBlockState(pos.below()).is(BlockTags.CORAL_BLOCKS);
     }
 
     @Override
-    public boolean isBonemealSuccess(final Level level, final RandomSource random, final BlockPos pos, final BlockState state) {
+    public boolean isBonemealSuccess(final Level level, final RandomSource random, final BlockPos pos, final BlockState state, final BonemealSource source) {
         return true;
     }
 
     @Override
-    public void performBonemeal(final ServerLevel level, final RandomSource random, final BlockPos pos, final BlockState state) {
+    public void performBonemeal(final ServerLevel level, final RandomSource random, final BlockPos pos, final BlockState state, final BonemealSource source) {
         int span = 5;
         int zSpan = 1;
         int height = 2;
@@ -147,7 +140,7 @@ public class SeaPickleBlock extends VegetationBlock implements SimpleWaterlogged
                     if (!position.equals(pos) && random.nextInt(6) == 0 && level.getBlockState(position).is(Blocks.WATER)) {
                         BlockState belowState = level.getBlockState(position.below());
                         if (belowState.is(BlockTags.CORAL_BLOCKS)) {
-                            level.setBlock(position, Blocks.SEA_PICKLE.defaultBlockState().setValue(PICKLES, random.nextInt(4) + 1), Block.UPDATE_ALL);
+                            level.setBlockAndUpdate(position, Blocks.SEA_PICKLE.defaultBlockState().setValue(PICKLES, random.nextInt(4) + 1));
                         }
                     }
                 }

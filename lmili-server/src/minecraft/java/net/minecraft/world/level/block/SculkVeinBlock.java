@@ -1,6 +1,5 @@
 package net.minecraft.world.level.block;
 
-import com.mojang.serialization.MapCodec;
 import java.util.Collection;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -19,16 +18,10 @@ import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.level.material.Fluids;
 
 public class SculkVeinBlock extends MultifaceSpreadeableBlock implements SculkBehaviour {
-    public static final MapCodec<SculkVeinBlock> CODEC = simpleCodec(SculkVeinBlock::new);
     private final MultifaceSpreader veinSpreader = new MultifaceSpreader(new SculkVeinBlock.SculkVeinSpreaderConfig(MultifaceSpreader.DEFAULT_SPREAD_ORDER));
     private final MultifaceSpreader sameSpaceSpreader = new MultifaceSpreader(
         new SculkVeinBlock.SculkVeinSpreaderConfig(MultifaceSpreader.SpreadType.SAME_POSITION)
     );
-
-    @Override
-    public MapCodec<SculkVeinBlock> codec() {
-        return CODEC;
-    }
 
     public SculkVeinBlock(final BlockBehaviour.Properties properties) {
         super(properties);
@@ -62,7 +55,7 @@ public class SculkVeinBlock extends MultifaceSpreadeableBlock implements SculkBe
             newState = newState.setValue(MultifaceBlock.WATERLOGGED, true);
         }
 
-        level.setBlock(pos, newState, Block.UPDATE_ALL);
+        level.setBlockAndUpdate(pos, newState);
         return true;
     }
 
@@ -81,7 +74,7 @@ public class SculkVeinBlock extends MultifaceSpreadeableBlock implements SculkBe
                 state = (fluidState.isEmpty() ? Blocks.AIR : Blocks.WATER).defaultBlockState();
             }
 
-            level.setBlock(pos, state, Block.UPDATE_ALL);
+            level.setBlockAndUpdate(pos, state);
             SculkBehaviour.super.onDischarged(level, state, pos, random);
         }
     }

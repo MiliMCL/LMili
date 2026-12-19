@@ -32,6 +32,7 @@ public interface CaveVines {
                 Block.dropFromBlockInteractLootTable(
                     serverLevel,
                     BuiltInLootTables.HARVEST_CAVE_VINE,
+                    pos,
                     state,
                     level.getBlockEntity(pos),
                     null,

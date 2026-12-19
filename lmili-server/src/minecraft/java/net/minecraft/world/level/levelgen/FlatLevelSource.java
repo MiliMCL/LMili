@@ -3,6 +3,7 @@ package net.minecraft.world.level.levelgen;
 import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Stream;
 import net.minecraft.core.BlockPos;
@@ -14,6 +15,7 @@ import net.minecraft.util.Util;
 import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.NoiseColumn;
 import net.minecraft.world.level.StructureManager;
+import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeManager;
 import net.minecraft.world.level.biome.FixedBiomeSource;
 import net.minecraft.world.level.block.Blocks;
@@ -22,8 +24,10 @@ import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.chunk.ChunkGeneratorStructureState;
 import net.minecraft.world.level.levelgen.blending.Blender;
+import net.minecraft.world.level.levelgen.densityfunction.SamplerContext;
 import net.minecraft.world.level.levelgen.flat.FlatLevelGeneratorSettings;
 import net.minecraft.world.level.levelgen.structure.StructureSet;
+import org.jspecify.annotations.Nullable;
 
 public class FlatLevelSource extends ChunkGenerator {
     public static final MapCodec<FlatLevelSource> CODEC = RecordCodecBuilder.mapCodec(
@@ -42,12 +46,12 @@ public class FlatLevelSource extends ChunkGenerator {
     }
 
     @Override
-    public ChunkGeneratorStructureState createState(final HolderLookup<StructureSet> structureSets, final RandomState randomState, final long levelSeed, final org.spigotmc.SpigotWorldConfig conf) { // Spigot
+    public ChunkGeneratorStructureState createState(final HolderLookup<StructureSet> structureSets, final RandomState randomState, final long levelSeed, final org.spigotmc.SpigotWorldConfig config) { // Spigot
         Stream<Holder<StructureSet>> structures = this.settings
             .structureOverrides()
             .map(HolderSet::stream)
             .orElseGet(() -> structureSets.listElements().map(e -> (Holder<StructureSet>)e));
-        return ChunkGeneratorStructureState.createForFlat(randomState, levelSeed, this.biomeSource, structures, conf); // Spigot
+        return ChunkGeneratorStructureState.createForFlat(randomState, levelSeed, this.getOrigin(randomState), this.biomeSource, structures, config); // Spigot
     }
 
     @Override
@@ -60,31 +64,33 @@ public class FlatLevelSource extends ChunkGenerator {
     }
 
     @Override
-    public void buildSurface(final WorldGenRegion level, final StructureManager structureManager, final RandomState randomState, final ChunkAccess protoChunk) {
-    }
-
-    @Override
     public int getSpawnHeight(final LevelHeightAccessor heightAccessor) {
         return heightAccessor.getMinY() + Math.min(heightAccessor.getHeight(), this.settings.getLayers().size());
     }
 
     @Override
-    public CompletableFuture<ChunkAccess> fillFromNoise(
-        final Blender blender, final RandomState randomState, final StructureManager structureManager, final ChunkAccess centerChunk
+    public CompletableFuture<ChunkAccess> buildTerrain(
+        final ChunkAccess chunk,
+        final Blender blender,
+        final RandomState randomState,
+        final StructureManager structureManager,
+        final BiomeManager biomeManager,
+        final @Nullable WorldGenRegion carverBiomeRegion,
+        final Set<Holder<Biome>> possibleBiomes
     ) {
         List<BlockState> layers = this.settings.getLayers();
         BlockPos.MutableBlockPos blockPos = new BlockPos.MutableBlockPos();
-        Heightmap oceanFloor = centerChunk.getOrCreateHeightmapUnprimed(Heightmap.Types.OCEAN_FLOOR_WG);
-        Heightmap worldSurface = centerChunk.getOrCreateHeightmapUnprimed(Heightmap.Types.WORLD_SURFACE_WG);
+        Heightmap oceanFloor = chunk.getOrCreateHeightmapUnprimed(Heightmap.Types.OCEAN_FLOOR_WG);
+        Heightmap worldSurface = chunk.getOrCreateHeightmapUnprimed(Heightmap.Types.WORLD_SURFACE_WG);
 
-        for (int layerIndex = 0; layerIndex < Math.min(centerChunk.getHeight(), layers.size()); layerIndex++) {
+        for (int layerIndex = 0; layerIndex < Math.min(chunk.getHeight(), layers.size()); layerIndex++) {
             BlockState blockState = layers.get(layerIndex);
             if (blockState != null) {
-                int y = centerChunk.getMinY() + layerIndex;
+                int y = chunk.getMinY() + layerIndex;
 
                 for (int x = 0; x < 16; x++) {
                     for (int z = 0; z < 16; z++) {
-                        centerChunk.setBlockState(blockPos.set(x, y, z), blockState);
+                        chunk.setBlockState(blockPos.set(x, y, z), blockState);
                         oceanFloor.update(x, y, z, blockState);
                         worldSurface.update(x, y, z, blockState);
                     }
@@ -92,7 +98,7 @@ public class FlatLevelSource extends ChunkGenerator {
             }
         }
 
-        return CompletableFuture.completedFuture(centerChunk);
+        return CompletableFuture.completedFuture(chunk);
     }
 
     @Override
@@ -123,18 +129,7 @@ public class FlatLevelSource extends ChunkGenerator {
     }
 
     @Override
-    public void addDebugScreenInfo(final List<String> result, final RandomState randomState, final BlockPos feetPos) {
-    }
-
-    @Override
-    public void applyCarvers(
-        final WorldGenRegion region,
-        final long seed,
-        final RandomState randomState,
-        final BiomeManager biomeManager,
-        final StructureManager structureManager,
-        final ChunkAccess chunk
-    ) {
+    public void addDebugScreenInfo(final List<String> result, final RandomState randomState, final BlockPos feetPos, final SamplerContext samplerContext) {
     }
 
     @Override

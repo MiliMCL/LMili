@@ -237,7 +237,7 @@ public class FireworkRocketEntity extends Projectile implements ItemSupplier {
 
     @Override
     protected void onHitBlock(final BlockHitResult hitResult) {
-        BlockPos pos = new BlockPos(hitResult.getBlockPos());
+        BlockPos pos = hitResult.getBlockPos().immutable();
         this.level().getBlockState(pos).entityInside(this.level(), pos, this, InsideBlockEffectApplier.NOOP, true);
         if (this.level() instanceof ServerLevel level && this.hasExplosion()) {
             // Paper start - Call FireworkExplodeEvent
@@ -300,10 +300,10 @@ public class FireworkRocketEntity extends Projectile implements ItemSupplier {
     }
 
     @Override
-    public void handleEntityEvent(final byte id) {
+    public void handleEntityEvent(final @EntityEvent.Value byte id) {
         if (id == EntityEvent.FIREWORKS_EXPLODE && this.level().isClientSide()) {
             Vec3 movement = this.getDeltaMovement();
-            this.level().createFireworks(this.getX(), this.getY(), this.getZ(), movement.x, movement.y, movement.z, this.getExplosions());
+            this.level().createFireworks(this.getX(), this.getY(), this.getZ(), movement.x, movement.y, movement.z, this.getExplosions(), !this.isSilent());
         }
 
         super.handleEntityEvent(id);

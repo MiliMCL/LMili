@@ -17,7 +17,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
-import java.util.function.Supplier;
+import java.util.function.Predicate;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.network.protocol.Packet;
@@ -64,7 +64,6 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
     public final ChunkMap chunkMap;
     private final SavedDataStorage savedDataStorage;
     private final TicketStorage ticketStorage;
-    //private long lastInhabitedUpdate; // Folia - region threading
     public boolean spawnEnemies = true;
     public boolean spawnFriendlies = true; // Paper - add back spawnFriendlies field
     private static final int CACHE_SIZE = 4;
@@ -73,7 +72,7 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
     private final @Nullable ChunkAccess[] lastChunk = new ChunkAccess[4];
     // Folia - moved to regionised world data
     // Paper start
-    public final ca.spottedleaf.concurrentutil.map.concurrent.longs.ConcurrentChainedLong2ReferenceHashTable<net.minecraft.world.level.chunk.LevelChunk> fullChunks = new ca.spottedleaf.concurrentutil.map.concurrent.longs.ConcurrentChainedLong2ReferenceHashTable<>();
+    public final ca.spottedleaf.concurrentutil.map.concurrent.longs.ConcurrentChainedLong2ReferenceHashTable<net.minecraft.world.level.chunk.LevelChunk> fullChunks = ca.spottedleaf.concurrentutil.map.concurrent.longs.ConcurrentChainedLong2ReferenceHashTable.createWithCapacity(ca.spottedleaf.concurrentutil.map.concurrent.longs.ConcurrentChainedLong2ReferenceHashTable.defaultCapacity(), 0.25f);
     public int getFullChunksCount() {
         return this.fullChunks.size();
     }
@@ -94,6 +93,11 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
     @Override
     public final LevelChunk moonrise$getFullChunkIfLoaded(final int chunkX, final int chunkZ) {
         return this.fullChunks.get(ca.spottedleaf.moonrise.common.util.CoordinateUtils.getChunkKey(chunkX, chunkZ));
+    }
+
+    @Override
+    public void moonrise$chunkHolderUnload(final ca.spottedleaf.moonrise.patches.chunk_system.scheduling.NewChunkHolder chunkHolder) {
+        this.level.getCurrentWorldData().chunkHoldersToBroadcast.remove(chunkHolder.vanillaChunkHolder); // Folia - region threading
     }
 
     private ChunkAccess syncLoad(final int chunkX, final int chunkZ, final ChunkStatus toStatus) {
@@ -197,8 +201,7 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
         final int viewDistance,
         final int simulationDistance,
         final boolean syncWrites,
-        final ChunkStatusUpdateListener chunkStatusListener,
-        final Supplier<SavedDataStorage> overworldDataStorage
+        final ChunkStatusUpdateListener chunkStatusListener
         , final SavedDataStorage savedDataStorage // Paper - initialize SavedDataStorage earlier
     ) {
         this.level = level;
@@ -224,7 +227,6 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
             this,
             generator,
             chunkStatusListener,
-            overworldDataStorage,
             this.ticketStorage,
             viewDistance,
             syncWrites
@@ -353,25 +355,39 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
         Arrays.fill(this.lastChunk, null);
     }
 
-    public CompletableFuture<ChunkResult<ChunkAccess>> getChunkFuture(final int x, final int z, final ChunkStatus targetStatus, final boolean loadOrGenerate) {
+    // Paper start - rewrite chunk system
+    public CompletableFuture<ChunkResult<ChunkAccess>> getChunkFuture(final int chunkX, final int chunkZ,
+                                                                      final ChunkStatus toStatus,
+                                                                      final boolean create) {
         if (true) throw new UnsupportedOperationException(); // Folia - region threading
-        boolean isMainThread = Thread.currentThread() == this.mainThread;
-        CompletableFuture<ChunkResult<ChunkAccess>> serverFuture;
-        if (isMainThread) {
-            serverFuture = this.getChunkFutureMainThread(x, z, targetStatus, loadOrGenerate);
-            this.mainThreadProcessor.managedBlock(serverFuture::isDone);
+        if (ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(this.level, chunkX, chunkZ)) {
+            final CompletableFuture<ChunkResult<ChunkAccess>> ret = this.getChunkFutureInternal(chunkX, chunkZ, toStatus, create, true);
+            this.mainThreadProcessor.managedBlock(ret::isDone);
+            return ret;
         } else {
-            serverFuture = CompletableFuture.<CompletableFuture<ChunkResult<ChunkAccess>>>supplyAsync(
-                    () -> this.getChunkFutureMainThread(x, z, targetStatus, loadOrGenerate), this.mainThreadProcessor
-                )
-                .thenCompose(chunk -> (CompletionStage<ChunkResult<ChunkAccess>>)chunk);
+            final CompletableFuture<ChunkResult<ChunkAccess>> ret = new CompletableFuture<>();
+            ((ca.spottedleaf.moonrise.patches.chunk_system.level.ChunkSystemServerLevel)this.level).moonrise$getChunkTaskScheduler().scheduleChunkTask(chunkX, chunkZ, () -> {
+                ServerChunkCache.this.getChunkFutureInternal(chunkX, chunkZ, toStatus, create, false).whenComplete((c, t) -> {
+                    if (t != null) {
+                        ret.completeExceptionally(t);
+                    } else {
+                        ret.complete(c);
+                    }
+                });
+            });
+            return ret;
         }
-
-        return serverFuture;
     }
 
-    private CompletableFuture<ChunkResult<ChunkAccess>> getChunkFutureMainThread(
-        final int x, final int z, final ChunkStatus targetStatus, final boolean loadOrGenerate
+    public CompletableFuture<ChunkResult<ChunkAccess>> getChunkFutureMainThread(final int chunkX, final int chunkZ,
+                                                                                final ChunkStatus toStatus,
+                                                                                final boolean create) {
+        return this.getChunkFutureInternal(chunkX, chunkZ, toStatus, create, false);
+    }
+
+
+    private CompletableFuture<ChunkResult<ChunkAccess>> getChunkFutureInternal(
+        final int x, final int z, final ChunkStatus targetStatus, final boolean loadOrGenerate, final boolean intendingToBlock
     ) {
         // Paper start - rewrite chunk system
         // Mili start - skip tick thread check for virtual threads
@@ -403,7 +419,7 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
 
             ((ca.spottedleaf.moonrise.patches.chunk_system.level.ChunkSystemServerLevel)this.level).moonrise$getChunkTaskScheduler().scheduleChunkLoad(
                 x, z, targetStatus, true,
-                ca.spottedleaf.concurrentutil.util.Priority.HIGHER,
+                intendingToBlock ? ca.spottedleaf.concurrentutil.util.Priority.BLOCKING : ca.spottedleaf.concurrentutil.util.Priority.NORMAL,
                 complete
             );
 
@@ -412,8 +428,8 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
             // can return now
             return CompletableFuture.completedFuture(ChunkResult.of(ifPresent));
         }
-        // Paper end - rewrite chunk system
     }
+    // Paper end - rewrite chunk system
 
     private boolean chunkAbsent(final @Nullable ChunkHolder chunkHolder, final int targetTicketLevel) {
         throw new UnsupportedOperationException(); // Paper - rewrite chunk system
@@ -537,15 +553,12 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
     private void tickChunks() {
         io.papermc.paper.threadedregions.RegionizedWorldData regionizedWorldData = this.level.getCurrentWorldData(); // Folia - region threading
         final ca.spottedleaf.leafprofiler.RegionizedProfiler.Handle foliaProfiler = io.papermc.paper.threadedregions.TickRegionScheduler.getProfiler(); // Folia - profiler
-        //long time = this.level.getGameTime(); // Folia - region threading
-        long timeDiff = 1L; // Folia - region threading
-        //this.lastInhabitedUpdate = time; // Folia - region threading
         if (!this.level.isDebug()) {
             ProfilerFiller profiler = Profiler.get();
             profiler.push("pollingChunks");
             if (this.level.tickRateManager().runsNormally() && this.level.paperConfig().unsupportedSettings.ticking.chunks) { // Paper - option to disable ticking
                 profiler.push("tickingChunks");
-                this.tickChunks(profiler, timeDiff);
+                this.tickChunks(profiler);
                 profiler.pop();
             }
 
@@ -571,7 +584,7 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
         profiler.pop();
     }
 
-    private void tickChunks(final ProfilerFiller profiler, final long timeDiff) {
+    private void tickChunks(final ProfilerFiller profiler) {
         io.papermc.paper.threadedregions.RegionizedWorldData regionizedWorldData = this.level.getCurrentWorldData(); // Folia - region threading
         final ca.spottedleaf.leafprofiler.RegionizedProfiler.Handle foliaProfiler = io.papermc.paper.threadedregions.TickRegionScheduler.getProfiler(); // Folia - profiler
         profiler.push("naturalSpawnCount");
@@ -594,13 +607,13 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
                 }
                 // Paper end - per player mob spawning backoff
             }
-            spawnCookie = NaturalSpawner.createState(chunkCount, regionizedWorldData.getLoadedEntities(), this::getFullChunk, null, true); // Folia - region threading - note: function only cares about loaded entities, doesn't need all
+            spawnCookie = NaturalSpawner.createState(chunkCount, this.level, this::getFullChunk, null, true);
         } else {
             // Mili start - Global Entities Counter
             if (fun.bm.mili.config.modules.experiment.GlobalEntitiesCounter.enabled) {
                 spawnCookie = fun.bm.mili.utils.entity.EntitiesCounterUtil.runRemainingTasks(level, regionizedWorldData.getLoadedEntities(), this::getFullChunk, !this.level.paperConfig().entities.spawning.perPlayerMobSpawns ? new LocalMobCapCalculator(this.chunkMap) : null, false);
             } else {
-            spawnCookie = NaturalSpawner.createState(chunkCount, regionizedWorldData.getLoadedEntities(), this::getFullChunk, !this.level.paperConfig().entities.spawning.perPlayerMobSpawns ? new LocalMobCapCalculator(this.chunkMap) : null, false); // Folia - region threading - note: function only cares about loaded entities, doesn't need all
+            spawnCookie = NaturalSpawner.createState(chunkCount, this.level, this::getFullChunk, !this.level.paperConfig().entities.spawning.perPlayerMobSpawns ? new LocalMobCapCalculator(this.chunkMap) : null, false); // Folia - region threading - note: function only cares about loaded entities, doesn't need all
             }
             // Mili end - Global Entities Counter
         }
@@ -642,7 +655,7 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
             foliaProfiler.startTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.SPAWN_TICK); try { // Folia - profiler
             foliaProfiler.addCounter(ca.spottedleaf.leafprofiler.LProfilerRegistry.SPAWN_CHUNK_COUNT, (long)spawningChunks.size()); // Folia - profiler
             for (LevelChunk chunk : spawningChunks) {
-                this.tickSpawningChunk(chunk, timeDiff, spawningCategories, spawnCookie);
+                this.tickSpawningChunk(chunk, spawningCategories, spawnCookie);
             }
             } finally { foliaProfiler.stopTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.SPAWN_TICK); } // Folia - profiler
         } finally {
@@ -661,11 +674,9 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
         profiler.pop();
     }
 
-    private void tickSpawningChunk(
-        final LevelChunk chunk, final long timeDiff, final List<MobCategory> spawningCategories, final NaturalSpawner.SpawnState spawnCookie
-    ) {
+    private void tickSpawningChunk(final LevelChunk chunk, final List<MobCategory> spawningCategories, final NaturalSpawner.SpawnState spawnCookie) {
         ChunkPos chunkPos = chunk.getPos();
-        chunk.incrementInhabitedTime(timeDiff);
+        chunk.incrementInhabitedTime();
         if (true) { // Paper - rewrite chunk system
             this.level.tickThunder(chunk);
         }
@@ -802,6 +813,12 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
         this.chunkMap.sendToTrackingPlayers(entity, packet);
     }
 
+    public void sendToTrackingPlayersFiltered(
+        final Entity entity, final Packet<? super ClientGamePacketListener> packet, final Predicate<ServerPlayer> targetPredicate
+    ) {
+        this.chunkMap.sendToTrackingPlayersFiltered(entity, packet, targetPredicate);
+    }
+
     public void setViewDistance(final int newDistance) {
         this.chunkMap.setServerViewDistance(newDistance);
     }
@@ -886,7 +903,7 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
 
         // Folia start - region threading
         @Override
-        public <V> CompletableFuture<V> submit(Supplier<V> task) {
+        public <V> CompletableFuture<V> submit(java.util.function.Supplier<V> task) {
             if (true) {
                 throw new UnsupportedOperationException();
             }

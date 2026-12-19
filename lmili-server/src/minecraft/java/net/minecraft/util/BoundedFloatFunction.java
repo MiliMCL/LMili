@@ -10,23 +10,17 @@ public interface BoundedFloatFunction<C> {
         }
 
         @Override
-        public float minValue() {
-            return Float.NEGATIVE_INFINITY;
-        }
-
-        @Override
-        public float maxValue() {
-            return Float.POSITIVE_INFINITY;
+        public Interval range() {
+            return Interval.INFINITE;
         }
     };
 
     float apply(final C c);
 
-    float minValue();
-
-    float maxValue();
+    Interval range();
 
     static <C> BoundedFloatFunction<C> constant(final float value) {
+        final Interval range = Interval.ofExact(value);
         return new BoundedFloatFunction<C>() {
             @Override
             public float apply(final C c) {
@@ -34,13 +28,8 @@ public interface BoundedFloatFunction<C> {
             }
 
             @Override
-            public float minValue() {
-                return value;
-            }
-
-            @Override
-            public float maxValue() {
-                return value;
+            public Interval range() {
+                return range;
             }
         };
     }
@@ -54,13 +43,8 @@ public interface BoundedFloatFunction<C> {
             }
 
             @Override
-            public float minValue() {
-                return outer.minValue();
-            }
-
-            @Override
-            public float maxValue() {
-                return outer.maxValue();
+            public Interval range() {
+                return outer.range();
             }
         };
     }

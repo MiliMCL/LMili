@@ -3,15 +3,16 @@ package net.minecraft.advancements.triggers;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import java.util.Optional;
-import net.minecraft.advancements.predicates.ContextAwarePredicate;
 import net.minecraft.advancements.predicates.DamageSourcePredicate;
 import net.minecraft.advancements.predicates.entity.EntityPredicate;
+import net.minecraft.core.Holder;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.storage.loot.LootContext;
 import net.minecraft.world.level.storage.loot.Validatable;
 import net.minecraft.world.level.storage.loot.ValidationContextSource;
+import net.minecraft.world.level.storage.loot.predicates.LootItemCondition;
 
 public class KilledTrigger extends SimpleCriterionTrigger<KilledTrigger.TriggerInstance> {
     @Override
@@ -25,12 +26,12 @@ public class KilledTrigger extends SimpleCriterionTrigger<KilledTrigger.TriggerI
     }
 
     public record TriggerInstance(
-        @Override Optional<ContextAwarePredicate> player, Optional<ContextAwarePredicate> entity, Optional<DamageSourcePredicate> killingBlow
+        @Override Optional<Holder<LootItemCondition>> player, Optional<Holder<LootItemCondition>> entity, Optional<DamageSourcePredicate> killingBlow
     ) implements SimpleCriterionTrigger.SimpleInstance {
         public static final Codec<KilledTrigger.TriggerInstance> CODEC = RecordCodecBuilder.create(
             i -> i.group(
-                    EntityPredicate.ADVANCEMENT_CODEC.optionalFieldOf("player").forGetter(KilledTrigger.TriggerInstance::player),
-                    EntityPredicate.ADVANCEMENT_CODEC.optionalFieldOf("entity").forGetter(KilledTrigger.TriggerInstance::entity),
+                    LootItemCondition.CODEC.optionalFieldOf("player").forGetter(KilledTrigger.TriggerInstance::player),
+                    LootItemCondition.CODEC.optionalFieldOf("entity").forGetter(KilledTrigger.TriggerInstance::entity),
                     DamageSourcePredicate.CODEC.optionalFieldOf("killing_blow").forGetter(KilledTrigger.TriggerInstance::killingBlow)
                 )
                 .apply(i, KilledTrigger.TriggerInstance::new)
@@ -133,13 +134,13 @@ public class KilledTrigger extends SimpleCriterionTrigger<KilledTrigger.TriggerI
 
         public boolean matches(final ServerPlayer player, final LootContext entity, final DamageSource killingBlow) {
             return (!this.killingBlow.isPresent() || this.killingBlow.get().matches(player, killingBlow))
-                && (this.entity.isEmpty() || this.entity.get().matches(entity));
+                && (this.entity.isEmpty() || this.entity.get().value().test(entity));
         }
 
         @Override
         public void validate(final ValidationContextSource validator) {
             SimpleCriterionTrigger.SimpleInstance.super.validate(validator);
-            Validatable.validate(validator.entityContext(), "entity", this.entity);
+            Validatable.validateHolder(validator.entityContext(), "entity", this.entity);
         }
     }
 }

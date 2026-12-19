@@ -5,10 +5,14 @@ import com.mojang.logging.LogUtils;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.UnaryOperator;
+import net.minecraft.ChatFormatting;
 import net.minecraft.commands.CommandSource;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
+import net.minecraft.core.component.DataComponentGetter;
+import net.minecraft.core.component.DataComponentMap;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
@@ -22,6 +26,7 @@ import net.minecraft.server.permissions.LevelBasedPermissionSet;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.util.Mth;
+import net.minecraft.util.Unit;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
@@ -39,10 +44,13 @@ public class SignBlockEntity extends BlockEntity {
     private static final int MAX_TEXT_LINE_WIDTH = 90;
     private static final int TEXT_LINE_HEIGHT = 10;
     private static final boolean DEFAULT_IS_WAXED = false;
+    private static final boolean DEFAULT_ALLOW_OP_FEATURES = false;
+    private static final Component CLICK_ACTIONS_DISABLED = Component.translatable("sign.click_actions_disabled").withStyle(ChatFormatting.RED);
     private @Nullable UUID playerWhoMayEdit;
-    private SignText frontText;
-    private SignText backText;
+    private SignText frontText = SignText.EMPTY;
+    private SignText backText = SignText.EMPTY;
     private boolean isWaxed = false;
+    public boolean allowOpFeatures = false;
 
     public SignBlockEntity(final BlockPos worldPosition, final BlockState blockState) {
         this(BlockEntityTypes.SIGN, worldPosition, blockState);
@@ -50,19 +58,14 @@ public class SignBlockEntity extends BlockEntity {
 
     public SignBlockEntity(final BlockEntityType<? extends SignBlockEntity> type, final BlockPos worldPosition, final BlockState blockState) {
         super(type, worldPosition, blockState);
-        this.frontText = this.createDefaultSignText();
-        this.backText = this.createDefaultSignText();
     }
 
-    protected SignText createDefaultSignText() {
-        return new SignText();
-    }
-
-    public boolean isFacingFrontText(final Player player) {
+    public SignTextSlot getSlotPlayerIsFacing(final Player player) {
         // Paper start - More Sign Block API
-        return this.isFacingFrontText(player.getX(), player.getZ());
+        return this.getSlotPlayerIsFacing(player.getX(), player.getZ());
     }
-    public boolean isFacingFrontText(final double x, final double z) {
+
+    public SignTextSlot getSlotPlayerIsFacing(final double x, final double z) {
         // Paper end - More Sign Block API
         if (this.getBlockState().getBlock() instanceof SignBlock sign) {
             Vec3 signPositionOffset = sign.getSignHitboxCenterPosition(this.getBlockState());
@@ -70,22 +73,17 @@ public class SignBlockEntity extends BlockEntity {
             double zd = z - (this.getBlockPos().getZ() + signPositionOffset.z); // Paper - More Sign Block API
             float signYRot = sign.getYRotationDegrees(this.getBlockState());
             float playerYRot = (float)(Mth.atan2(zd, xd) * 180.0F / (float)Math.PI) - 90.0F;
-            return Mth.degreesDifferenceAbs(signYRot, playerYRot) <= 90.0F;
+            return Mth.degreesDifferenceAbs(signYRot, playerYRot) <= 90.0F ? SignTextSlot.FRONT : SignTextSlot.BACK;
         } else {
-            return false;
+            return SignTextSlot.FRONT;
         }
     }
 
-    public SignText getText(final boolean isFrontText) {
-        return isFrontText ? this.frontText : this.backText;
-    }
-
-    public SignText getFrontText() {
-        return this.frontText;
-    }
-
-    public SignText getBackText() {
-        return this.backText;
+    public SignText getText(final SignTextSlot slot) {
+        return switch (slot) {
+            case FRONT -> this.frontText;
+            case BACK -> this.backText;
+        };
     }
 
     public int getTextLineHeight() {
@@ -99,30 +97,29 @@ public class SignBlockEntity extends BlockEntity {
     @Override
     protected void saveAdditional(final ValueOutput output) {
         super.saveAdditional(output);
-        output.store("front_text", SignText.DIRECT_CODEC, this.frontText);
-        output.store("back_text", SignText.DIRECT_CODEC, this.backText);
+        if (this.allowOpFeatures) {
+            output.putBoolean("allow_op_features", this.allowOpFeatures);
+        }
+
+        output.store("front_text", SignText.CODEC, this.frontText);
+        output.store("back_text", SignText.CODEC, this.backText);
         output.putBoolean("is_waxed", this.isWaxed);
     }
 
     @Override
     protected void loadAdditional(final ValueInput input) {
         super.loadAdditional(input);
-        this.frontText = input.read("front_text", SignText.DIRECT_CODEC).map(this::loadLines).orElseGet(SignText::new);
-        this.backText = input.read("back_text", SignText.DIRECT_CODEC).map(this::loadLines).orElseGet(SignText::new);
+        this.allowOpFeatures = input.getBooleanOr("allow_op_features", false);
+        this.frontText = input.read("front_text", SignText.CODEC).map(this::resolveLines).orElse(SignText.EMPTY);
+        this.backText = input.read("back_text", SignText.CODEC).map(this::resolveLines).orElse(SignText.EMPTY);
         this.isWaxed = input.getBooleanOr("is_waxed", false);
     }
 
-    private SignText loadLines(SignText data) {
-        for (int i = 0; i < 4; i++) {
-            Component unfilteredMessage = this.loadLine(data.getMessage(i, false));
-            Component filteredMessage = this.loadLine(data.getMessage(i, true));
-            data = data.setMessage(i, unfilteredMessage, filteredMessage);
-        }
-
-        return data;
+    private SignText resolveLines(final SignText data) {
+        return !this.allowOpFeatures ? data : data.asMutable().modifyLines(this::resolveLine).asImmutable();
     }
 
-    private Component loadLine(final Component component) {
+    private Component resolveLine(final Component component) {
         if (this.level instanceof ServerLevel serverLevel) {
             try {
                 return ComponentUtils.resolve(ResolutionContext.create(createCommandSourceStack(null, serverLevel, this.worldPosition)), component);
@@ -133,9 +130,9 @@ public class SignBlockEntity extends BlockEntity {
         return component;
     }
 
-    public void updateSignText(final Player player, final boolean frontText, final List<FilteredText> lines) {
+    public void updateSignText(final Player player, final SignTextSlot slot, final List<FilteredText> lines) {
         if (!this.isWaxed() && player.getUUID().equals(this.getPlayerWhoMayEdit()) && this.level != null) {
-            this.updateText(text -> this.setMessages(player, lines, text, frontText), frontText); // CraftBukkit
+            this.updateText(text -> updateMessages(lines, text, player.isTextFilteringEnabled(), player, this, slot), slot); // Paper - call SignChangeEvent
             this.setAllowedPlayerEditor(null);
             this.level.sendBlockUpdated(this.getBlockPos(), this.getBlockState(), this.getBlockState(), Block.UPDATE_ALL);
         } else {
@@ -145,121 +142,135 @@ public class SignBlockEntity extends BlockEntity {
         }
     }
 
-    public boolean updateText(final UnaryOperator<SignText> function, final boolean isFrontText) {
-        SignText text = this.getText(isFrontText);
-        return this.setText(function.apply(text), isFrontText);
+    public boolean updateText(final UnaryOperator<SignText> function, final SignTextSlot slot) {
+        SignText currentText = this.getText(slot);
+        SignText newText = function.apply(currentText);
+        if (currentText != newText) {
+            this.setText(newText, slot);
+            return true;
+        } else {
+            return false;
+        }
     }
 
-    private SignText setMessages(final Player player, final List<FilteredText> lines, SignText text, final boolean front) { // CraftBukkit
-        SignText originalText = text; // CraftBukkit
-        for (int i = 0; i < lines.size(); i++) {
-            FilteredText line = lines.get(i);
-            Style currentTextStyle = text.getMessage(i, player.isTextFilteringEnabled()).getStyle();
-            if (player.isTextFilteringEnabled()) {
-                text = text.setMessage(i, Component.literal(net.minecraft.util.StringUtil.filterText(line.filteredOrEmpty())).setStyle(currentTextStyle)); // Paper - filter sign text to chat only
+    private static SignText updateMessages(final List<FilteredText> newLines, final SignText originalText, final boolean shouldFilter, final Player player, final SignBlockEntity signBlockEntity, final SignTextSlot slot) { // Paper - call SignChangeEvent
+        SignText.Mutable result = originalText.asMutable();
+        List<Component> originalLines = originalText.getMessages(shouldFilter);
+
+        for (int i = 0; i < newLines.size(); i++) {
+            FilteredText line = newLines.get(i);
+            Style currentTextStyle = originalLines.get(i).getStyle();
+            if (shouldFilter) {
+                result.setLine(i, Component.literal(net.minecraft.util.StringUtil.filterText(line.filteredOrEmpty())).setStyle(currentTextStyle)); // Paper - filter sign text to chat only
             } else {
-                text = text.setMessage(
+                result.setLine(
                     i, Component.literal(line.raw()).setStyle(currentTextStyle), Component.literal(net.minecraft.util.StringUtil.filterText(line.filteredOrEmpty())).setStyle(currentTextStyle) // Paper - filter sign text to chat only
                 );
             }
         }
 
-        // CraftBukkit start
+        // Paper start - call SignChangeEvent
         org.bukkit.entity.Player apiPlayer = ((net.minecraft.server.level.ServerPlayer) player).getBukkitEntity();
-        List<net.kyori.adventure.text.Component> componentLines = new java.util.ArrayList<>(); // Paper - adventure
+        List<net.kyori.adventure.text.Component> componentLines = new java.util.ArrayList<>();
 
-        for (int i = 0; i < lines.size(); ++i) {
-            componentLines.add(io.papermc.paper.adventure.PaperAdventure.asAdventure(text.getMessage(i, player.isTextFilteringEnabled()))); // Paper - Adventure
+        for (int i = 0; i < newLines.size(); ++i) {
+            componentLines.add(io.papermc.paper.adventure.PaperAdventure.asAdventure(result.getLine(i, shouldFilter)));
         }
 
-        org.bukkit.event.block.SignChangeEvent event = new org.bukkit.event.block.SignChangeEvent(org.bukkit.craftbukkit.block.CraftBlock.at(this.level, this.worldPosition), apiPlayer, new java.util.ArrayList<>(componentLines), (front) ? org.bukkit.block.sign.Side.FRONT : org.bukkit.block.sign.Side.BACK); // Paper - Adventure
+        org.bukkit.event.block.SignChangeEvent event = new org.bukkit.event.block.SignChangeEvent(
+            org.bukkit.craftbukkit.block.CraftBlock.at(signBlockEntity.getLevel(), signBlockEntity.getBlockPos()),
+            apiPlayer,
+            new java.util.ArrayList<>(componentLines),
+            org.bukkit.craftbukkit.block.sign.CraftSignSide.fromVanilla(slot)
+        );
         if (!event.callEvent()) {
             return originalText;
         }
 
-        Component[] components = org.bukkit.craftbukkit.block.CraftSign.sanitizeLines(event.lines()); // Paper - Adventure
+        Component[] components = org.bukkit.craftbukkit.block.CraftSign.sanitizeLines(event.lines());
         for (int i = 0; i < components.length; i++) {
-            if (!java.util.Objects.equals(componentLines.get(i), event.line(i))) { // Paper - Adventure
-                text = text.setMessage(i, components[i]);
+            if (!java.util.Objects.equals(componentLines.get(i), event.line(i))) {
+                result.setLine(i, components[i]);
             }
         }
-        // CraftBukkit end
+        // Paper end - call SignChangeEvent
 
-        return text;
+        return result.asImmutable();
     }
 
-    public boolean setText(final SignText text, final boolean isFrontText) {
-        return isFrontText ? this.setFrontText(text) : this.setBackText(text);
-    }
-
-    private boolean setBackText(final SignText text) {
-        if (text != this.backText) {
-            this.backText = text;
-            this.markUpdated();
-            return true;
-        } else {
-            return false;
+    public void setText(final SignText text, final SignTextSlot slot) {
+        switch (slot) {
+            case FRONT:
+                this.frontText = text;
+                break;
+            case BACK:
+                this.backText = text;
         }
+
+        this.markUpdated();
     }
 
-    private boolean setFrontText(final SignText text) {
-        if (text != this.frontText) {
-            this.frontText = text;
-            this.markUpdated();
-            return true;
-        } else {
-            return false;
-        }
+    public boolean canExecuteClickCommands(final SignTextSlot slot, final Player player) {
+        return this.isWaxed() && this.getText(slot).hasAnyClickCommands(player.isTextFilteringEnabled());
     }
 
-    public boolean canExecuteClickCommands(final boolean isFrontText, final Player player) {
-        return this.isWaxed() && this.getText(isFrontText).hasAnyClickCommands(player);
-    }
-
-    public boolean executeClickCommandsIfPresent(final ServerLevel level, final Player player, final BlockPos pos, final boolean isFrontText) {
+    public boolean executeClickCommandsIfPresent(final ServerLevel level, final Player player, final BlockPos pos, final SignTextSlot slot) {
         boolean hasAnyClickCommand = false;
 
-        for (Component message : this.getText(isFrontText).getMessages(player.isTextFilteringEnabled())) {
+        for (Component message : this.getText(slot).getMessages(player.isTextFilteringEnabled())) {
             Style style = message.getStyle();
             ClickEvent event = style.getClickEvent();
             switch (event) {
                 case ClickEvent.RunCommand command:
-                    // Paper start - Fix commands from signs not firing command events
-                    String commandLine = command.command().startsWith("/") ? command.command() : "/" + command.command();
-                    if (org.spigotmc.SpigotConfig.logCommands) {
-                        LOGGER.info("{} issued server command: {}", player.getScoreboardName(), commandLine);
+                    if (this.allowOpFeatures) {
+                        // Paper start - Fix commands from signs not firing command events
+                        String commandLine = command.command().startsWith("/") ? command.command() : "/" + command.command();
+                        if (org.spigotmc.SpigotConfig.logCommands) {
+                            LOGGER.info("{} issued server command: {}", player.getScoreboardName(), commandLine);
+                        }
+                        final io.papermc.paper.event.player.PlayerSignCommandPreprocessEvent bukkitEvent = new io.papermc.paper.event.player.PlayerSignCommandPreprocessEvent(
+                            (org.bukkit.entity.Player) player.getBukkitEntity(),
+                            commandLine,
+                            new org.bukkit.craftbukkit.util.LazyPlayerSet(level.getServer()),
+                            (org.bukkit.block.Sign) org.bukkit.craftbukkit.block.CraftBlock.at(this.level, this.worldPosition).getState(),
+                            org.bukkit.craftbukkit.block.sign.CraftSignSide.fromVanilla(slot)
+                        );
+                        if (!bukkitEvent.callEvent()) {
+                            return false;
+                        }
+                        level.getServer().getCommands().performPrefixedCommand(createCommandSourceStack(((org.bukkit.craftbukkit.entity.CraftPlayer) bukkitEvent.getPlayer()).getHandle(), level, pos), bukkitEvent.getMessage());
+                        // Paper end - Fix commands from signs not firing command events
                     }
-                    final io.papermc.paper.event.player.PlayerSignCommandPreprocessEvent bukkitEvent = new io.papermc.paper.event.player.PlayerSignCommandPreprocessEvent(
-                        (org.bukkit.entity.Player) player.getBukkitEntity(),
-                        commandLine,
-                        new org.bukkit.craftbukkit.util.LazyPlayerSet(level.getServer()),
-                        (org.bukkit.block.Sign) org.bukkit.craftbukkit.block.CraftBlock.at(this.level, this.worldPosition).getState(),
-                        isFrontText ? org.bukkit.block.sign.Side.FRONT : org.bukkit.block.sign.Side.BACK
-                    );
-                    if (!bukkitEvent.callEvent()) {
-                        return false;
-                    }
-                    level.getServer().getCommands().performPrefixedCommand(createCommandSourceStack(((org.bukkit.craftbukkit.entity.CraftPlayer) bukkitEvent.getPlayer()).getHandle(), level, pos), bukkitEvent.getMessage());
-                    // Paper end - Fix commands from signs not firing command events
+
                     hasAnyClickCommand = true;
                     break;
                 case ClickEvent.ShowDialog dialog:
-                    player.openDialog(dialog.dialog());
+                    if (this.allowOpFeatures) {
+                        player.openDialog(dialog.dialog());
+                    }
+
                     hasAnyClickCommand = true;
                     break;
                 case ClickEvent.Custom custom:
-                    level.getServer().handleCustomClickAction(custom.id(), custom.payload());
+                    if (this.allowOpFeatures) {
+                        level.getServer().handleCustomClickAction(custom.id(), custom.payload());
+                    }
+
                     hasAnyClickCommand = true;
-                    break;
+                    continue;
                 case null:
                 default:
             }
         }
 
+        if (!this.allowOpFeatures && hasAnyClickCommand) {
+            player.sendOverlayMessage(CLICK_ACTIONS_DISABLED);
+        }
+
         return hasAnyClickCommand;
     }
 
-    // CraftBukkit start
+    // Paper start - Fix commands from signs not firing command events
     private final CommandSource commandSource = new CommandSource() {
 
         @Override
@@ -285,12 +296,7 @@ public class SignBlockEntity extends BlockEntity {
             return false;
         }
     };
-
     private CommandSourceStack createCommandSourceStack(final @Nullable Player player, final ServerLevel level, final BlockPos pos) {
-        // CraftBukkit end
-        String textName = player == null ? "Sign" : player.getPlainTextName();
-        Component displayName = player == null ? Component.literal("Sign") : player.getDisplayName();
-        // Paper start - Fix commands from signs not firing command events
         CommandSource commandSource = level.paperConfig().misc.showSignClickCommandFailureMsgsToPlayer ? new io.papermc.paper.commands.DelegatingCommandSource(this.commandSource) {
             @Override
             public void sendSystemMessage(Component message) {
@@ -305,10 +311,11 @@ public class SignBlockEntity extends BlockEntity {
             }
         } : this.commandSource;
         // Paper end - Fix commands from signs not firing command events
-        // CraftBukkit - this
-        return new CommandSourceStack(
-            commandSource, Vec3.atCenterOf(pos), Vec2.ZERO, level, LevelBasedPermissionSet.GAMEMASTER, textName, displayName, level.getServer(), player // Paper - Fix commands from signs not firing command events
-        );
+        return player != null
+            ? new CommandSourceStack(commandSource, Vec3.atCenterOf(pos), Vec2.ZERO, level, LevelBasedPermissionSet.GAMEMASTER, level.getServer(), player)  // Paper - Fix commands from signs not firing command events
+            : new CommandSourceStack(
+                commandSource, Vec3.atCenterOf(pos), Vec2.ZERO, level, LevelBasedPermissionSet.GAMEMASTER, Component.literal("Sign"), level.getServer()  // Paper - Fix commands from signs not firing command events
+            );
     }
 
     @Override
@@ -373,5 +380,31 @@ public class SignBlockEntity extends BlockEntity {
 
     public SoundEvent getSignInteractionFailedSoundEvent() {
         return SoundEvents.WAXED_SIGN_INTERACT_FAIL;
+    }
+
+    @Override
+    protected void applyImplicitComponents(final DataComponentGetter components) {
+        super.applyImplicitComponents(components);
+        this.frontText = components.getOrDefault(DataComponents.SIGN_TEXT_FRONT, SignText.EMPTY);
+        this.backText = components.getOrDefault(DataComponents.SIGN_TEXT_BACK, SignText.EMPTY);
+        this.isWaxed = components.get(DataComponents.WAXED) != null;
+    }
+
+    @Override
+    protected void collectImplicitComponents(final DataComponentMap.Builder components) {
+        super.collectImplicitComponents(components);
+        components.set(DataComponents.SIGN_TEXT_FRONT, this.frontText);
+        components.set(DataComponents.SIGN_TEXT_BACK, this.backText);
+        if (this.isWaxed) {
+            components.set(DataComponents.WAXED, Unit.INSTANCE);
+        }
+    }
+
+    @Override
+    public void removeComponentsFromTag(final ValueOutput output) {
+        super.removeComponentsFromTag(output);
+        output.discard("front_text");
+        output.discard("back_text");
+        output.discard("is_waxed");
     }
 }

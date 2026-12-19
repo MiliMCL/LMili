@@ -41,7 +41,7 @@ public class Snowball extends ThrowableItemProjectile {
     }
 
     @Override
-    public void handleEntityEvent(final byte id) {
+    public void handleEntityEvent(final @EntityEvent.Value byte id) {
         if (id == EntityEvent.DEATH) {
             ParticleOptions particle = this.getParticle();
 

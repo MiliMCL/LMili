@@ -31,7 +31,8 @@ class NexusClientProtocolTest {
     void constantsMatchServerSideAuthoritativeValues() {
         assertEquals("lmili:nexus", NexusProtocol.CHANNEL_ID);
         assertEquals(2, NexusProtocol.PROTOCOL_MAJOR);
-        assertEquals(2, NexusProtocol.PROTOCOL_MINOR);
+        // 与服务端同步递增：2.3 新增内容注册表下发与渲染预加载（REGISTRY_DELTA/RENDER_PRELOAD/RENDER_ACK）。
+        assertEquals(3, NexusProtocol.PROTOCOL_MINOR);
         assertEquals(NexusProtocol.PROTOCOL_MAJOR, NexusProtocol.PROTOCOL_VERSION);
         assertEquals(0x4E585301, NexusProtocol.MAGIC);
         assertEquals(16 * 1024, NexusProtocol.MAX_FRAME_PAYLOAD);

@@ -519,7 +519,7 @@ public class Panda extends Animal {
 
         for (Panda panda : level.getEntitiesOfClass(Panda.class, this.getBoundingBox().inflate(10.0))) {
             if (!panda.isBaby() && panda.onGround() && !panda.isInWater() && panda.canPerformAction()) {
-                if (new com.destroystokyo.paper.event.entity.EntityJumpEvent(getBukkitLivingEntity()).callEvent()) { // Paper - Entity Jump API
+                if (new com.destroystokyo.paper.event.entity.EntityJumpEvent(this.getBukkitEntity()).callEvent()) { // Paper - Entity Jump API
                 panda.jumpFromGround();
                 } else { this.setJumping(false); } // Paper - Entity Jump API; setJumping(false) stops a potential loop
             }
@@ -873,7 +873,7 @@ public class Panda extends Animal {
         @Override
         protected void alertOther(final Mob other, final LivingEntity hurtByMob) {
             if (other instanceof Panda && other.isAggressive()) {
-                other.setTarget(hurtByMob, org.bukkit.event.entity.EntityTargetEvent.TargetReason.TARGET_ATTACKED_ENTITY); // CraftBukkit
+                other.setTarget(hurtByMob, org.bukkit.event.entity.EntityTargetEvent.TargetReason.TARGET_ATTACKED_NEARBY_ENTITY); // CraftBukkit
             }
         }
     }

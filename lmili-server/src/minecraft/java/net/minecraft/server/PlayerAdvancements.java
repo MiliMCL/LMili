@@ -19,6 +19,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.Map.Entry;
@@ -186,11 +187,10 @@ public class PlayerAdvancements {
             result = true;
             if (!wasDone && progress.isDone()) {
                 // Paper start - Add Adventure message to PlayerAdvancementDoneEvent
-                final net.kyori.adventure.text.Component message = holder.value().display().flatMap(info -> {
-                    return java.util.Optional.ofNullable(
-                        info.shouldAnnounceChat() ? io.papermc.paper.adventure.PaperAdventure.asAdventure(info.getType().createAnnouncement(holder, this.player)) : null
-                    );
-                }).orElse(null);
+                final net.kyori.adventure.text.Component message = holder.value().display()
+                    .filter(net.minecraft.advancements.DisplayInfo::announceToChat)
+                    .map(display -> io.papermc.paper.adventure.PaperAdventure.asAdventure(display.type().createAnnouncement(holder, this.player)))
+                    .orElse(null);
                 final org.bukkit.event.player.PlayerAdvancementDoneEvent event = new org.bukkit.event.player.PlayerAdvancementDoneEvent(this.player.getBukkitEntity(), holder.toBukkit(), message);
                 this.player.level().getCraftServer().getPluginManager().callEvent(event); // CraftBukkit
                 // Paper end
@@ -216,10 +216,19 @@ public class PlayerAdvancements {
         boolean result = false;
         AdvancementProgress progress = this.getOrStartProgress(advancement);
         boolean wasDone = progress.isDone();
+
         if (progress.revokeProgress(criterion)) {
+            // Paper start - Add PlayerAdvancementCriterionRevokeEvent
+            if (!new io.papermc.paper.event.player.PlayerAdvancementCriterionRevokeEvent(this.player.getBukkitEntity(), advancement.toBukkit(), criterion).callEvent()) {
+                progress.grantProgress(criterion);
+                return false;
+            }
+            // Paper end - Add PlayerAdvancementCriterionRevokeEvent
+
             this.registerListeners(advancement);
             this.progressChanged.add(advancement);
             result = true;
+            if (wasDone && !progress.isDone()) new io.papermc.paper.event.player.PlayerAdvancementRevokeEvent(this.player.getBukkitEntity(), advancement.toBukkit()).callEvent(); // Paper - Add PlayerAdvancementRevokeEvent
         }
 
         if (wasDone && !progress.isDone()) {
@@ -262,7 +271,7 @@ public class PlayerAdvancements {
     public void flushDirty(final ServerPlayer player, final boolean showAdvancements) {
         if (this.isFirstPacket || !this.rootsToUpdate.isEmpty() || !this.progressChanged.isEmpty()) {
             Map<Identifier, AdvancementProgress> progress = new HashMap<>();
-            Set<AdvancementHolder> added = new java.util.TreeSet<>(java.util.Comparator.comparing(adv -> adv.id().toString())); // Paper - Changed from HashSet to TreeSet ordered alphabetically.
+            Set<AdvancementNode> added = new java.util.TreeSet<>(java.util.Comparator.comparing(node -> node.holder().id().toString())); // Paper - Changed from HashSet to TreeSet ordered alphabetically.
             Set<Identifier> removed = new HashSet<>();
 
             for (AdvancementNode root : this.rootsToUpdate) {
@@ -279,7 +288,10 @@ public class PlayerAdvancements {
 
             this.progressChanged.clear();
             if (!progress.isEmpty() || !added.isEmpty() || !removed.isEmpty()) {
-                player.connection.send(new ClientboundUpdateAdvancementsPacket(this.isFirstPacket, added, removed, progress, showAdvancements));
+                List<ClientboundUpdateAdvancementsPacket.PositionedAdvancement> convertedAdded = added.stream()
+                    .map(ClientboundUpdateAdvancementsPacket.PositionedAdvancement::fromNode)
+                    .toList();
+                player.connection.send(new ClientboundUpdateAdvancementsPacket(this.isFirstPacket, convertedAdded, removed, progress, showAdvancements));
             }
         }
 
@@ -314,12 +326,12 @@ public class PlayerAdvancements {
         this.progress.put(holder, progress);
     }
 
-    private void updateTreeVisibility(final AdvancementNode root, final Set<AdvancementHolder> added, final Set<Identifier> removed) {
+    private void updateTreeVisibility(final AdvancementNode root, final Set<AdvancementNode> added, final Set<Identifier> removed) {
         AdvancementVisibilityEvaluator.evaluateVisibility(root, node -> this.getOrStartProgress(node.holder()).isDone(), (node, shouldBeVisible) -> {
             AdvancementHolder advancement = node.holder();
             if (shouldBeVisible) {
                 if (this.visible.add(advancement)) {
-                    added.add(advancement);
+                    added.add(node);
                     if (this.progress.containsKey(advancement)) {
                         this.progressChanged.add(advancement);
                     }

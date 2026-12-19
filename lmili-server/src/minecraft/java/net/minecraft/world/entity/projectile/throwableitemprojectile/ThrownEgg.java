@@ -35,7 +35,7 @@ public class ThrownEgg extends ThrowableItemProjectile {
     }
 
     @Override
-    public void handleEntityEvent(final byte id) {
+    public void handleEntityEvent(final @EntityEvent.Value byte id) {
         if (id == EntityEvent.DEATH) {
             ItemStack item = this.getItem();
             if (!item.isEmpty()) {

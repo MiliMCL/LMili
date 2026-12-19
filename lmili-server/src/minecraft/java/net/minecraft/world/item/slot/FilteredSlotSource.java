@@ -3,6 +3,7 @@ package net.minecraft.world.item.slot;
 import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import net.minecraft.advancements.predicates.ItemPredicate;
+import net.minecraft.core.Holder;
 
 public class FilteredSlotSource extends TransformedSlotSource {
     public static final MapCodec<FilteredSlotSource> MAP_CODEC = RecordCodecBuilder.mapCodec(
@@ -10,7 +11,7 @@ public class FilteredSlotSource extends TransformedSlotSource {
     );
     private final ItemPredicate filter;
 
-    private FilteredSlotSource(final SlotSource slotSource, final ItemPredicate filter) {
+    private FilteredSlotSource(final Holder<SlotSource> slotSource, final ItemPredicate filter) {
         super(slotSource);
         this.filter = filter;
     }

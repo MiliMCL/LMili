@@ -4,15 +4,16 @@ import com.mojang.serialization.Codec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import java.util.Optional;
 import net.minecraft.advancements.predicates.BlockPredicate;
-import net.minecraft.advancements.predicates.ContextAwarePredicate;
 import net.minecraft.advancements.predicates.ItemPredicate;
 import net.minecraft.advancements.predicates.LocationPredicate;
 import net.minecraft.advancements.predicates.entity.EntityEquipmentPredicate;
 import net.minecraft.advancements.predicates.entity.EntityPredicate;
+import net.minecraft.core.Holder;
 import net.minecraft.core.HolderGetter;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.storage.loot.predicates.LootItemCondition;
 
 public class PlayerTrigger extends SimpleCriterionTrigger<PlayerTrigger.TriggerInstance> {
     @Override
@@ -24,9 +25,9 @@ public class PlayerTrigger extends SimpleCriterionTrigger<PlayerTrigger.TriggerI
         this.trigger(player, t -> true);
     }
 
-    public record TriggerInstance(@Override Optional<ContextAwarePredicate> player) implements SimpleCriterionTrigger.SimpleInstance {
+    public record TriggerInstance(@Override Optional<Holder<LootItemCondition>> player) implements SimpleCriterionTrigger.SimpleInstance {
         public static final Codec<PlayerTrigger.TriggerInstance> CODEC = RecordCodecBuilder.create(
-            i -> i.group(EntityPredicate.ADVANCEMENT_CODEC.optionalFieldOf("player").forGetter(PlayerTrigger.TriggerInstance::player))
+            i -> i.group(LootItemCondition.CODEC.optionalFieldOf("player").forGetter(PlayerTrigger.TriggerInstance::player))
                 .apply(i, PlayerTrigger.TriggerInstance::new)
         );
 

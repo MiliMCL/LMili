@@ -19,6 +19,7 @@ import net.minecraft.world.entity.EntitySpawnRequest;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.SpawnPlacements;
+import net.minecraft.world.item.component.TypedEntityData;
 import net.minecraft.world.level.block.LevelEvent;
 import net.minecraft.world.level.entity.EntityTypeTest;
 import net.minecraft.world.level.gameevent.GameEvent;
@@ -63,6 +64,11 @@ public abstract class BaseSpawner {
     public void setEntityId(final EntityType<?> type, final @Nullable Level level, final RandomSource random, final BlockPos pos) {
         this.getOrCreateNextSpawnData(level, random, pos).getEntityToSpawn().putString("id", BuiltInRegistries.ENTITY_TYPE.getKey(type).toString());
         this.spawnPotentials = WeightedList.of(); // CraftBukkit - SPIGOT-3496, MC-92282
+    }
+
+    public void setEntityData(final TypedEntityData<EntityType<?>> entityData, final @Nullable Level level, final RandomSource random, final BlockPos pos) {
+        SpawnData spawnData = this.getOrCreateNextSpawnData(level, random, pos);
+        entityData.loadInto(spawnData, BuiltInRegistries.ENTITY_TYPE);
     }
 
     public boolean isNearPlayer(final Level level, final BlockPos pos) {

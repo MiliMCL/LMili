@@ -9,10 +9,10 @@ import java.util.stream.Stream;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderSet;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.core.registries.codec.HolderSetCodec;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.ByteBufCodecs;
 import net.minecraft.network.codec.StreamCodec;
-import net.minecraft.resources.HolderSetCodec;
 import net.minecraft.util.ExtraCodecs;
 import net.minecraft.world.entity.player.StackedContents;
 import net.minecraft.world.item.Item;
@@ -33,6 +33,7 @@ public final class Ingredient implements Predicate<ItemStack>, StackedContents.I
     public static final Codec<HolderSet<Item>> NON_AIR_HOLDER_SET_CODEC = HolderSetCodec.create(Registries.ITEM, Item.CODEC, false);
     public static final Codec<Ingredient> CODEC = ExtraCodecs.nonEmptyHolderSet(NON_AIR_HOLDER_SET_CODEC).xmap(Ingredient::new, i -> i.values);
     public final HolderSet<Item> values;
+    public java.util.function.@org.jspecify.annotations.Nullable Predicate<ItemStack> stackPredicate; // Paper - add PredicateChoice
     // CraftBukkit start
     private java.util.@org.jspecify.annotations.Nullable Set<ItemStack> itemStacks; // Paper - Improve exact choice recipe ingredients
 
@@ -83,6 +84,11 @@ public final class Ingredient implements Predicate<ItemStack>, StackedContents.I
 
     @Override
     public boolean test(final ItemStack input) {
+        // Paper start - add PredicateChoice
+        if (this.stackPredicate != null) {
+            return this.stackPredicate.test(input);
+        }
+        // Paper end - add PredicateChoice
         // CraftBukkit start
         if (this.isExact()) {
             return this.itemStacks.contains(input); // Paper - Improve exact choice recipe ingredients (hashing FTW!)
@@ -97,8 +103,18 @@ public final class Ingredient implements Predicate<ItemStack>, StackedContents.I
         return switch (itemOrExact) {
             case io.papermc.paper.inventory.recipe.ItemOrExact.Item(final Holder<Item> item) ->
                 !this.isExact() && this.values.contains(item);
-            case io.papermc.paper.inventory.recipe.ItemOrExact.Exact(final ItemStack exact) ->
-                this.isExact() && this.itemStacks.contains(exact);
+            case io.papermc.paper.inventory.recipe.ItemOrExact.Exact(final ItemStack exact) -> {
+                if (this.stackPredicate != null) {
+                    yield this.stackPredicate.test(exact);
+                }
+                if (this.isExact()) {
+                    yield this.itemStacks.contains(exact);
+                }
+                // A plain, usable item can be routed to the Exact pool because it also matched a
+                // predicate/exact ingredient in the same recipe; a regular ingredient must still be
+                // able to draw from that shared pool (the picker's per-key count keeps it double-count free).
+                yield net.minecraft.world.entity.player.Inventory.isUsableForCrafting(exact) && exact.is(this.values);
+            }
         };
         // Paper end - Improve exact choice recipe ingredients
     }
@@ -135,9 +151,7 @@ public final class Ingredient implements Predicate<ItemStack>, StackedContents.I
             return new SlotDisplay.Composite(this.itemStacks().stream().map(ItemStackTemplate::fromNonEmptyStack).<SlotDisplay>map(SlotDisplay.ItemStackSlotDisplay::new).toList());
         }
         // Paper end - show exact ingredients in recipe book
-        return (SlotDisplay)this.values
-            .unwrap()
-            .map(SlotDisplay.TagSlotDisplay::new, l -> new SlotDisplay.Composite(l.stream().map(Ingredient::displayForSingleItem).toList()));
+        return new SlotDisplay.TagSlotDisplay(this.values);
     }
 
     public static SlotDisplay optionalIngredientToDisplay(final Optional<Ingredient> ingredient) {
@@ -153,5 +167,9 @@ public final class Ingredient implements Predicate<ItemStack>, StackedContents.I
         } else {
             return inputDisplay;
         }
+    }
+
+    public Optional<Holder<Item>> getSingleItem() {
+        return this.values.size() != 1 ? Optional.empty() : Optional.of(this.values.get(0));
     }
 }

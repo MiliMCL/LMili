@@ -3,13 +3,14 @@ package net.minecraft.advancements.triggers;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import java.util.Optional;
-import net.minecraft.advancements.predicates.ContextAwarePredicate;
 import net.minecraft.advancements.predicates.entity.EntityPredicate;
+import net.minecraft.core.Holder;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.storage.loot.LootContext;
 import net.minecraft.world.level.storage.loot.Validatable;
 import net.minecraft.world.level.storage.loot.ValidationContextSource;
+import net.minecraft.world.level.storage.loot.predicates.LootItemCondition;
 
 public class SummonedEntityTrigger extends SimpleCriterionTrigger<SummonedEntityTrigger.TriggerInstance> {
     @Override
@@ -22,12 +23,12 @@ public class SummonedEntityTrigger extends SimpleCriterionTrigger<SummonedEntity
         this.trigger(player, t -> t.matches(context));
     }
 
-    public record TriggerInstance(@Override Optional<ContextAwarePredicate> player, Optional<ContextAwarePredicate> entity)
+    public record TriggerInstance(@Override Optional<Holder<LootItemCondition>> player, Optional<Holder<LootItemCondition>> entity)
         implements SimpleCriterionTrigger.SimpleInstance {
         public static final Codec<SummonedEntityTrigger.TriggerInstance> CODEC = RecordCodecBuilder.create(
             i -> i.group(
-                    EntityPredicate.ADVANCEMENT_CODEC.optionalFieldOf("player").forGetter(SummonedEntityTrigger.TriggerInstance::player),
-                    EntityPredicate.ADVANCEMENT_CODEC.optionalFieldOf("entity").forGetter(SummonedEntityTrigger.TriggerInstance::entity)
+                    LootItemCondition.CODEC.optionalFieldOf("player").forGetter(SummonedEntityTrigger.TriggerInstance::player),
+                    LootItemCondition.CODEC.optionalFieldOf("entity").forGetter(SummonedEntityTrigger.TriggerInstance::entity)
                 )
                 .apply(i, SummonedEntityTrigger.TriggerInstance::new)
         );
@@ -38,13 +39,13 @@ public class SummonedEntityTrigger extends SimpleCriterionTrigger<SummonedEntity
         }
 
         public boolean matches(final LootContext entity) {
-            return this.entity.isEmpty() || this.entity.get().matches(entity);
+            return this.entity.isEmpty() || this.entity.get().value().test(entity);
         }
 
         @Override
         public void validate(final ValidationContextSource validator) {
             SimpleCriterionTrigger.SimpleInstance.super.validate(validator);
-            Validatable.validate(validator.entityContext(), "entity", this.entity);
+            Validatable.validateHolder(validator.entityContext(), "entity", this.entity);
         }
     }
 }

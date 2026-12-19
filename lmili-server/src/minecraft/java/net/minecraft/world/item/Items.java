@@ -9,6 +9,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.core.Registry;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.references.BlockItemId;
 import net.minecraft.references.BlockItemIds;
 import net.minecraft.references.ItemIds;
@@ -20,6 +21,7 @@ import net.minecraft.tags.DamageTypeTags;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.util.Unit;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.EntityTypeIds;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.animal.chicken.ChickenVariants;
@@ -39,7 +41,6 @@ import net.minecraft.world.item.component.Fireworks;
 import net.minecraft.world.item.component.InstrumentComponent;
 import net.minecraft.world.item.component.ItemContainerContents;
 import net.minecraft.world.item.component.MapDecorations;
-import net.minecraft.world.item.component.MapItemColor;
 import net.minecraft.world.item.component.OminousBottleAmplifier;
 import net.minecraft.world.item.component.SuspiciousStewEffects;
 import net.minecraft.world.item.component.Weapon;
@@ -59,9 +60,11 @@ import net.minecraft.world.level.block.LightBlock;
 import net.minecraft.world.level.block.TestBlock;
 import net.minecraft.world.level.block.WeatheringCopperCollection;
 import net.minecraft.world.level.block.entity.BannerPatternLayers;
+import net.minecraft.world.level.block.entity.DecoratedPotPatterns;
 import net.minecraft.world.level.block.entity.PotDecorations;
 import net.minecraft.world.level.block.state.properties.TestBlockMode;
 import net.minecraft.world.level.material.Fluids;
+import net.minecraft.world.level.storage.loot.providers.number.ints.ContextIntProviders;
 import net.minecraft.world.waypoints.Waypoint;
 
 public class Items {
@@ -128,28 +131,94 @@ public class Items {
     public static final Item CRIMSON_NYLIUM = registerBlock(BlockItemIds.CRIMSON_NYLIUM, Blocks.CRIMSON_NYLIUM);
     public static final Item WARPED_NYLIUM = registerBlock(BlockItemIds.WARPED_NYLIUM, Blocks.WARPED_NYLIUM);
     public static final Item COBBLESTONE = registerBlock(BlockItemIds.COBBLESTONE, Blocks.COBBLESTONE);
-    public static final Item OAK_PLANKS = registerBlock(BlockItemIds.OAK_PLANKS, Blocks.OAK_PLANKS);
-    public static final Item SPRUCE_PLANKS = registerBlock(BlockItemIds.SPRUCE_PLANKS, Blocks.SPRUCE_PLANKS);
-    public static final Item BIRCH_PLANKS = registerBlock(BlockItemIds.BIRCH_PLANKS, Blocks.BIRCH_PLANKS);
-    public static final Item JUNGLE_PLANKS = registerBlock(BlockItemIds.JUNGLE_PLANKS, Blocks.JUNGLE_PLANKS);
-    public static final Item ACACIA_PLANKS = registerBlock(BlockItemIds.ACACIA_PLANKS, Blocks.ACACIA_PLANKS);
-    public static final Item CHERRY_PLANKS = registerBlock(BlockItemIds.CHERRY_PLANKS, Blocks.CHERRY_PLANKS);
-    public static final Item DARK_OAK_PLANKS = registerBlock(BlockItemIds.DARK_OAK_PLANKS, Blocks.DARK_OAK_PLANKS);
-    public static final Item PALE_OAK_PLANKS = registerBlock(BlockItemIds.PALE_OAK_PLANKS, Blocks.PALE_OAK_PLANKS);
-    public static final Item MANGROVE_PLANKS = registerBlock(BlockItemIds.MANGROVE_PLANKS, Blocks.MANGROVE_PLANKS);
-    public static final Item BAMBOO_PLANKS = registerBlock(BlockItemIds.BAMBOO_PLANKS, Blocks.BAMBOO_PLANKS);
+    public static final Item OAK_PLANKS = registerBlock(
+        BlockItemIds.OAK_PLANKS, Blocks.OAK_PLANKS, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item SPRUCE_PLANKS = registerBlock(
+        BlockItemIds.SPRUCE_PLANKS, Blocks.SPRUCE_PLANKS, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item BIRCH_PLANKS = registerBlock(
+        BlockItemIds.BIRCH_PLANKS, Blocks.BIRCH_PLANKS, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item JUNGLE_PLANKS = registerBlock(
+        BlockItemIds.JUNGLE_PLANKS, Blocks.JUNGLE_PLANKS, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item ACACIA_PLANKS = registerBlock(
+        BlockItemIds.ACACIA_PLANKS, Blocks.ACACIA_PLANKS, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item CHERRY_PLANKS = registerBlock(
+        BlockItemIds.CHERRY_PLANKS, Blocks.CHERRY_PLANKS, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item DARK_OAK_PLANKS = registerBlock(
+        BlockItemIds.DARK_OAK_PLANKS, Blocks.DARK_OAK_PLANKS, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item PALE_OAK_PLANKS = registerBlock(
+        BlockItemIds.PALE_OAK_PLANKS, Blocks.PALE_OAK_PLANKS, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item MANGROVE_PLANKS = registerBlock(
+        BlockItemIds.MANGROVE_PLANKS, Blocks.MANGROVE_PLANKS, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item POPLAR_PLANKS = registerBlock(
+        BlockItemIds.POPLAR_PLANKS, Blocks.POPLAR_PLANKS, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item BAMBOO_PLANKS = registerBlock(
+        BlockItemIds.BAMBOO_PLANKS, Blocks.BAMBOO_PLANKS, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
     public static final Item CRIMSON_PLANKS = registerBlock(BlockItemIds.CRIMSON_PLANKS, Blocks.CRIMSON_PLANKS);
     public static final Item WARPED_PLANKS = registerBlock(BlockItemIds.WARPED_PLANKS, Blocks.WARPED_PLANKS);
-    public static final Item BAMBOO_MOSAIC = registerBlock(BlockItemIds.BAMBOO_MOSAIC, Blocks.BAMBOO_MOSAIC);
-    public static final Item OAK_SAPLING = registerBlock(BlockItemIds.OAK_SAPLING, Blocks.OAK_SAPLING);
-    public static final Item SPRUCE_SAPLING = registerBlock(BlockItemIds.SPRUCE_SAPLING, Blocks.SPRUCE_SAPLING);
-    public static final Item BIRCH_SAPLING = registerBlock(BlockItemIds.BIRCH_SAPLING, Blocks.BIRCH_SAPLING);
-    public static final Item JUNGLE_SAPLING = registerBlock(BlockItemIds.JUNGLE_SAPLING, Blocks.JUNGLE_SAPLING);
-    public static final Item ACACIA_SAPLING = registerBlock(BlockItemIds.ACACIA_SAPLING, Blocks.ACACIA_SAPLING);
-    public static final Item CHERRY_SAPLING = registerBlock(BlockItemIds.CHERRY_SAPLING, Blocks.CHERRY_SAPLING);
-    public static final Item DARK_OAK_SAPLING = registerBlock(BlockItemIds.DARK_OAK_SAPLING, Blocks.DARK_OAK_SAPLING);
-    public static final Item PALE_OAK_SAPLING = registerBlock(BlockItemIds.PALE_OAK_SAPLING, Blocks.PALE_OAK_SAPLING);
-    public static final Item MANGROVE_PROPAGULE = registerBlock(BlockItemIds.MANGROVE_PROPAGULE, Blocks.MANGROVE_PROPAGULE);
+    public static final Item BAMBOO_MOSAIC = registerBlock(
+        BlockItemIds.BAMBOO_MOSAIC, Blocks.BAMBOO_MOSAIC, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item OAK_SAPLING = registerBlock(
+        BlockItemIds.OAK_SAPLING,
+        Blocks.OAK_SAPLING,
+        new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW).cookingFuel(ContextIntProviders.COOKING_TIME_DRY_PLANTS)
+    );
+    public static final Item SPRUCE_SAPLING = registerBlock(
+        BlockItemIds.SPRUCE_SAPLING,
+        Blocks.SPRUCE_SAPLING,
+        new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW).cookingFuel(ContextIntProviders.COOKING_TIME_DRY_PLANTS)
+    );
+    public static final Item BIRCH_SAPLING = registerBlock(
+        BlockItemIds.BIRCH_SAPLING,
+        Blocks.BIRCH_SAPLING,
+        new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW).cookingFuel(ContextIntProviders.COOKING_TIME_DRY_PLANTS)
+    );
+    public static final Item JUNGLE_SAPLING = registerBlock(
+        BlockItemIds.JUNGLE_SAPLING,
+        Blocks.JUNGLE_SAPLING,
+        new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW).cookingFuel(ContextIntProviders.COOKING_TIME_DRY_PLANTS)
+    );
+    public static final Item ACACIA_SAPLING = registerBlock(
+        BlockItemIds.ACACIA_SAPLING,
+        Blocks.ACACIA_SAPLING,
+        new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW).cookingFuel(ContextIntProviders.COOKING_TIME_DRY_PLANTS)
+    );
+    public static final Item CHERRY_SAPLING = registerBlock(
+        BlockItemIds.CHERRY_SAPLING,
+        Blocks.CHERRY_SAPLING,
+        new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW).cookingFuel(ContextIntProviders.COOKING_TIME_DRY_PLANTS)
+    );
+    public static final Item DARK_OAK_SAPLING = registerBlock(
+        BlockItemIds.DARK_OAK_SAPLING,
+        Blocks.DARK_OAK_SAPLING,
+        new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW).cookingFuel(ContextIntProviders.COOKING_TIME_DRY_PLANTS)
+    );
+    public static final Item PALE_OAK_SAPLING = registerBlock(
+        BlockItemIds.PALE_OAK_SAPLING,
+        Blocks.PALE_OAK_SAPLING,
+        new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW).cookingFuel(ContextIntProviders.COOKING_TIME_DRY_PLANTS)
+    );
+    public static final Item MANGROVE_PROPAGULE = registerBlock(
+        BlockItemIds.MANGROVE_PROPAGULE,
+        Blocks.MANGROVE_PROPAGULE,
+        new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW).cookingFuel(ContextIntProviders.COOKING_TIME_DRY_PLANTS)
+    );
+    public static final Item POPLAR_SAPLING = registerBlock(
+        BlockItemIds.POPLAR_SAPLING,
+        Blocks.POPLAR_SAPLING,
+        new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW).cookingFuel(ContextIntProviders.COOKING_TIME_DRY_PLANTS)
+    );
     public static final Item BEDROCK = registerBlock(BlockItemIds.BEDROCK, Blocks.BEDROCK);
     public static final Item SAND = registerBlock(BlockItemIds.SAND, Blocks.SAND);
     public static final Item SUSPICIOUS_SAND = registerBlock(BlockItemIds.SUSPICIOUS_SAND, Blocks.SUSPICIOUS_SAND);
@@ -175,7 +244,9 @@ public class Items {
     public static final Item NETHER_GOLD_ORE = registerBlock(BlockItemIds.NETHER_GOLD_ORE, Blocks.NETHER_GOLD_ORE);
     public static final Item NETHER_QUARTZ_ORE = registerBlock(BlockItemIds.NETHER_QUARTZ_ORE, Blocks.NETHER_QUARTZ_ORE);
     public static final Item ANCIENT_DEBRIS = registerBlock(BlockItemIds.ANCIENT_DEBRIS, Blocks.ANCIENT_DEBRIS, new Item.Properties().fireResistant());
-    public static final Item COAL_BLOCK = registerBlock(BlockItemIds.COAL_BLOCK, Blocks.COAL_BLOCK);
+    public static final Item COAL_BLOCK = registerBlock(
+        BlockItemIds.COAL_BLOCK, Blocks.COAL_BLOCK, new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_COAL_BLOCK)
+    );
     public static final Item RAW_IRON_BLOCK = registerBlock(BlockItemIds.RAW_IRON_BLOCK, Blocks.RAW_IRON_BLOCK);
     public static final Item RAW_COPPER_BLOCK = registerBlock(BlockItemIds.RAW_COPPER_BLOCK, Blocks.RAW_COPPER_BLOCK);
     public static final Item RAW_GOLD_BLOCK = registerBlock(BlockItemIds.RAW_GOLD_BLOCK, Blocks.RAW_GOLD_BLOCK);
@@ -201,65 +272,184 @@ public class Items {
     public static final WeatheringCopperCollection<Item> CUT_COPPER_SLAB = WeatheringCopperCollection.registerItems(
         BlockItemIds.CUT_COPPER_SLAB, Blocks.CUT_COPPER_SLAB, Items::registerBlock
     );
-    public static final Item OAK_LOG = registerBlock(BlockItemIds.OAK_LOG, Blocks.OAK_LOG);
-    public static final Item SPRUCE_LOG = registerBlock(BlockItemIds.SPRUCE_LOG, Blocks.SPRUCE_LOG);
-    public static final Item BIRCH_LOG = registerBlock(BlockItemIds.BIRCH_LOG, Blocks.BIRCH_LOG);
-    public static final Item JUNGLE_LOG = registerBlock(BlockItemIds.JUNGLE_LOG, Blocks.JUNGLE_LOG);
-    public static final Item ACACIA_LOG = registerBlock(BlockItemIds.ACACIA_LOG, Blocks.ACACIA_LOG);
-    public static final Item CHERRY_LOG = registerBlock(BlockItemIds.CHERRY_LOG, Blocks.CHERRY_LOG);
-    public static final Item PALE_OAK_LOG = registerBlock(BlockItemIds.PALE_OAK_LOG, Blocks.PALE_OAK_LOG);
-    public static final Item DARK_OAK_LOG = registerBlock(BlockItemIds.DARK_OAK_LOG, Blocks.DARK_OAK_LOG);
-    public static final Item MANGROVE_LOG = registerBlock(BlockItemIds.MANGROVE_LOG, Blocks.MANGROVE_LOG);
-    public static final Item MANGROVE_ROOTS = registerBlock(BlockItemIds.MANGROVE_ROOTS, Blocks.MANGROVE_ROOTS);
+    public static final Item OAK_LOG = registerBlock(BlockItemIds.OAK_LOG, Blocks.OAK_LOG, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS));
+    public static final Item SPRUCE_LOG = registerBlock(
+        BlockItemIds.SPRUCE_LOG, Blocks.SPRUCE_LOG, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item BIRCH_LOG = registerBlock(
+        BlockItemIds.BIRCH_LOG, Blocks.BIRCH_LOG, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item JUNGLE_LOG = registerBlock(
+        BlockItemIds.JUNGLE_LOG, Blocks.JUNGLE_LOG, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item ACACIA_LOG = registerBlock(
+        BlockItemIds.ACACIA_LOG, Blocks.ACACIA_LOG, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item CHERRY_LOG = registerBlock(
+        BlockItemIds.CHERRY_LOG, Blocks.CHERRY_LOG, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item PALE_OAK_LOG = registerBlock(
+        BlockItemIds.PALE_OAK_LOG, Blocks.PALE_OAK_LOG, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item DARK_OAK_LOG = registerBlock(
+        BlockItemIds.DARK_OAK_LOG, Blocks.DARK_OAK_LOG, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item MANGROVE_LOG = registerBlock(
+        BlockItemIds.MANGROVE_LOG, Blocks.MANGROVE_LOG, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item POPLAR_LOG = registerBlock(
+        BlockItemIds.POPLAR_LOG, Blocks.POPLAR_LOG, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item MANGROVE_ROOTS = registerBlock(
+        BlockItemIds.MANGROVE_ROOTS,
+        Blocks.MANGROVE_ROOTS,
+        new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW).cookingFuel(ContextIntProviders.COOKING_TIME_ROOTS)
+    );
     public static final Item MUDDY_MANGROVE_ROOTS = registerBlock(BlockItemIds.MUDDY_MANGROVE_ROOTS, Blocks.MUDDY_MANGROVE_ROOTS);
     public static final Item CRIMSON_STEM = registerBlock(BlockItemIds.CRIMSON_STEM, Blocks.CRIMSON_STEM);
     public static final Item WARPED_STEM = registerBlock(BlockItemIds.WARPED_STEM, Blocks.WARPED_STEM);
-    public static final Item BAMBOO_BLOCK = registerBlock(BlockItemIds.BAMBOO_BLOCK, Blocks.BAMBOO_BLOCK);
-    public static final Item STRIPPED_OAK_LOG = registerBlock(BlockItemIds.STRIPPED_OAK_LOG, Blocks.STRIPPED_OAK_LOG);
-    public static final Item STRIPPED_SPRUCE_LOG = registerBlock(BlockItemIds.STRIPPED_SPRUCE_LOG, Blocks.STRIPPED_SPRUCE_LOG);
-    public static final Item STRIPPED_BIRCH_LOG = registerBlock(BlockItemIds.STRIPPED_BIRCH_LOG, Blocks.STRIPPED_BIRCH_LOG);
-    public static final Item STRIPPED_JUNGLE_LOG = registerBlock(BlockItemIds.STRIPPED_JUNGLE_LOG, Blocks.STRIPPED_JUNGLE_LOG);
-    public static final Item STRIPPED_ACACIA_LOG = registerBlock(BlockItemIds.STRIPPED_ACACIA_LOG, Blocks.STRIPPED_ACACIA_LOG);
-    public static final Item STRIPPED_CHERRY_LOG = registerBlock(BlockItemIds.STRIPPED_CHERRY_LOG, Blocks.STRIPPED_CHERRY_LOG);
-    public static final Item STRIPPED_DARK_OAK_LOG = registerBlock(BlockItemIds.STRIPPED_DARK_OAK_LOG, Blocks.STRIPPED_DARK_OAK_LOG);
-    public static final Item STRIPPED_PALE_OAK_LOG = registerBlock(BlockItemIds.STRIPPED_PALE_OAK_LOG, Blocks.STRIPPED_PALE_OAK_LOG);
-    public static final Item STRIPPED_MANGROVE_LOG = registerBlock(BlockItemIds.STRIPPED_MANGROVE_LOG, Blocks.STRIPPED_MANGROVE_LOG);
+    public static final Item BAMBOO_BLOCK = registerBlock(
+        BlockItemIds.BAMBOO_BLOCK, Blocks.BAMBOO_BLOCK, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item STRIPPED_OAK_LOG = registerBlock(
+        BlockItemIds.STRIPPED_OAK_LOG, Blocks.STRIPPED_OAK_LOG, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item STRIPPED_SPRUCE_LOG = registerBlock(
+        BlockItemIds.STRIPPED_SPRUCE_LOG, Blocks.STRIPPED_SPRUCE_LOG, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item STRIPPED_BIRCH_LOG = registerBlock(
+        BlockItemIds.STRIPPED_BIRCH_LOG, Blocks.STRIPPED_BIRCH_LOG, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item STRIPPED_JUNGLE_LOG = registerBlock(
+        BlockItemIds.STRIPPED_JUNGLE_LOG, Blocks.STRIPPED_JUNGLE_LOG, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item STRIPPED_ACACIA_LOG = registerBlock(
+        BlockItemIds.STRIPPED_ACACIA_LOG, Blocks.STRIPPED_ACACIA_LOG, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item STRIPPED_CHERRY_LOG = registerBlock(
+        BlockItemIds.STRIPPED_CHERRY_LOG, Blocks.STRIPPED_CHERRY_LOG, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item STRIPPED_DARK_OAK_LOG = registerBlock(
+        BlockItemIds.STRIPPED_DARK_OAK_LOG, Blocks.STRIPPED_DARK_OAK_LOG, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item STRIPPED_PALE_OAK_LOG = registerBlock(
+        BlockItemIds.STRIPPED_PALE_OAK_LOG, Blocks.STRIPPED_PALE_OAK_LOG, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item STRIPPED_MANGROVE_LOG = registerBlock(
+        BlockItemIds.STRIPPED_MANGROVE_LOG, Blocks.STRIPPED_MANGROVE_LOG, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item STRIPPED_POPLAR_LOG = registerBlock(
+        BlockItemIds.STRIPPED_POPLAR_LOG, Blocks.STRIPPED_POPLAR_LOG, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
     public static final Item STRIPPED_CRIMSON_STEM = registerBlock(BlockItemIds.STRIPPED_CRIMSON_STEM, Blocks.STRIPPED_CRIMSON_STEM);
     public static final Item STRIPPED_WARPED_STEM = registerBlock(BlockItemIds.STRIPPED_WARPED_STEM, Blocks.STRIPPED_WARPED_STEM);
-    public static final Item STRIPPED_OAK_WOOD = registerBlock(BlockItemIds.STRIPPED_OAK_WOOD, Blocks.STRIPPED_OAK_WOOD);
-    public static final Item STRIPPED_SPRUCE_WOOD = registerBlock(BlockItemIds.STRIPPED_SPRUCE_WOOD, Blocks.STRIPPED_SPRUCE_WOOD);
-    public static final Item STRIPPED_BIRCH_WOOD = registerBlock(BlockItemIds.STRIPPED_BIRCH_WOOD, Blocks.STRIPPED_BIRCH_WOOD);
-    public static final Item STRIPPED_JUNGLE_WOOD = registerBlock(BlockItemIds.STRIPPED_JUNGLE_WOOD, Blocks.STRIPPED_JUNGLE_WOOD);
-    public static final Item STRIPPED_ACACIA_WOOD = registerBlock(BlockItemIds.STRIPPED_ACACIA_WOOD, Blocks.STRIPPED_ACACIA_WOOD);
-    public static final Item STRIPPED_CHERRY_WOOD = registerBlock(BlockItemIds.STRIPPED_CHERRY_WOOD, Blocks.STRIPPED_CHERRY_WOOD);
-    public static final Item STRIPPED_DARK_OAK_WOOD = registerBlock(BlockItemIds.STRIPPED_DARK_OAK_WOOD, Blocks.STRIPPED_DARK_OAK_WOOD);
-    public static final Item STRIPPED_PALE_OAK_WOOD = registerBlock(BlockItemIds.STRIPPED_PALE_OAK_WOOD, Blocks.STRIPPED_PALE_OAK_WOOD);
-    public static final Item STRIPPED_MANGROVE_WOOD = registerBlock(BlockItemIds.STRIPPED_MANGROVE_WOOD, Blocks.STRIPPED_MANGROVE_WOOD);
+    public static final Item STRIPPED_OAK_WOOD = registerBlock(
+        BlockItemIds.STRIPPED_OAK_WOOD, Blocks.STRIPPED_OAK_WOOD, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item STRIPPED_SPRUCE_WOOD = registerBlock(
+        BlockItemIds.STRIPPED_SPRUCE_WOOD, Blocks.STRIPPED_SPRUCE_WOOD, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item STRIPPED_BIRCH_WOOD = registerBlock(
+        BlockItemIds.STRIPPED_BIRCH_WOOD, Blocks.STRIPPED_BIRCH_WOOD, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item STRIPPED_JUNGLE_WOOD = registerBlock(
+        BlockItemIds.STRIPPED_JUNGLE_WOOD, Blocks.STRIPPED_JUNGLE_WOOD, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item STRIPPED_ACACIA_WOOD = registerBlock(
+        BlockItemIds.STRIPPED_ACACIA_WOOD, Blocks.STRIPPED_ACACIA_WOOD, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item STRIPPED_CHERRY_WOOD = registerBlock(
+        BlockItemIds.STRIPPED_CHERRY_WOOD, Blocks.STRIPPED_CHERRY_WOOD, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item STRIPPED_DARK_OAK_WOOD = registerBlock(
+        BlockItemIds.STRIPPED_DARK_OAK_WOOD, Blocks.STRIPPED_DARK_OAK_WOOD, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item STRIPPED_PALE_OAK_WOOD = registerBlock(
+        BlockItemIds.STRIPPED_PALE_OAK_WOOD, Blocks.STRIPPED_PALE_OAK_WOOD, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item STRIPPED_MANGROVE_WOOD = registerBlock(
+        BlockItemIds.STRIPPED_MANGROVE_WOOD, Blocks.STRIPPED_MANGROVE_WOOD, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item STRIPPED_POPLAR_WOOD = registerBlock(
+        BlockItemIds.STRIPPED_POPLAR_WOOD, Blocks.STRIPPED_POPLAR_WOOD, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
     public static final Item STRIPPED_CRIMSON_HYPHAE = registerBlock(BlockItemIds.STRIPPED_CRIMSON_HYPHAE, Blocks.STRIPPED_CRIMSON_HYPHAE);
     public static final Item STRIPPED_WARPED_HYPHAE = registerBlock(BlockItemIds.STRIPPED_WARPED_HYPHAE, Blocks.STRIPPED_WARPED_HYPHAE);
-    public static final Item STRIPPED_BAMBOO_BLOCK = registerBlock(BlockItemIds.STRIPPED_BAMBOO_BLOCK, Blocks.STRIPPED_BAMBOO_BLOCK);
-    public static final Item OAK_WOOD = registerBlock(BlockItemIds.OAK_WOOD, Blocks.OAK_WOOD);
-    public static final Item SPRUCE_WOOD = registerBlock(BlockItemIds.SPRUCE_WOOD, Blocks.SPRUCE_WOOD);
-    public static final Item BIRCH_WOOD = registerBlock(BlockItemIds.BIRCH_WOOD, Blocks.BIRCH_WOOD);
-    public static final Item JUNGLE_WOOD = registerBlock(BlockItemIds.JUNGLE_WOOD, Blocks.JUNGLE_WOOD);
-    public static final Item ACACIA_WOOD = registerBlock(BlockItemIds.ACACIA_WOOD, Blocks.ACACIA_WOOD);
-    public static final Item CHERRY_WOOD = registerBlock(BlockItemIds.CHERRY_WOOD, Blocks.CHERRY_WOOD);
-    public static final Item PALE_OAK_WOOD = registerBlock(BlockItemIds.PALE_OAK_WOOD, Blocks.PALE_OAK_WOOD);
-    public static final Item DARK_OAK_WOOD = registerBlock(BlockItemIds.DARK_OAK_WOOD, Blocks.DARK_OAK_WOOD);
-    public static final Item MANGROVE_WOOD = registerBlock(BlockItemIds.MANGROVE_WOOD, Blocks.MANGROVE_WOOD);
+    public static final Item STRIPPED_BAMBOO_BLOCK = registerBlock(
+        BlockItemIds.STRIPPED_BAMBOO_BLOCK, Blocks.STRIPPED_BAMBOO_BLOCK, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item OAK_WOOD = registerBlock(BlockItemIds.OAK_WOOD, Blocks.OAK_WOOD, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS));
+    public static final Item SPRUCE_WOOD = registerBlock(
+        BlockItemIds.SPRUCE_WOOD, Blocks.SPRUCE_WOOD, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item BIRCH_WOOD = registerBlock(
+        BlockItemIds.BIRCH_WOOD, Blocks.BIRCH_WOOD, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item JUNGLE_WOOD = registerBlock(
+        BlockItemIds.JUNGLE_WOOD, Blocks.JUNGLE_WOOD, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item ACACIA_WOOD = registerBlock(
+        BlockItemIds.ACACIA_WOOD, Blocks.ACACIA_WOOD, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item CHERRY_WOOD = registerBlock(
+        BlockItemIds.CHERRY_WOOD, Blocks.CHERRY_WOOD, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item PALE_OAK_WOOD = registerBlock(
+        BlockItemIds.PALE_OAK_WOOD, Blocks.PALE_OAK_WOOD, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item DARK_OAK_WOOD = registerBlock(
+        BlockItemIds.DARK_OAK_WOOD, Blocks.DARK_OAK_WOOD, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item MANGROVE_WOOD = registerBlock(
+        BlockItemIds.MANGROVE_WOOD, Blocks.MANGROVE_WOOD, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item POPLAR_WOOD = registerBlock(
+        BlockItemIds.POPLAR_WOOD, Blocks.POPLAR_WOOD, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
     public static final Item CRIMSON_HYPHAE = registerBlock(BlockItemIds.CRIMSON_HYPHAE, Blocks.CRIMSON_HYPHAE);
     public static final Item WARPED_HYPHAE = registerBlock(BlockItemIds.WARPED_HYPHAE, Blocks.WARPED_HYPHAE);
-    public static final Item OAK_LEAVES = registerBlock(BlockItemIds.OAK_LEAVES, Blocks.OAK_LEAVES);
-    public static final Item SPRUCE_LEAVES = registerBlock(BlockItemIds.SPRUCE_LEAVES, Blocks.SPRUCE_LEAVES);
-    public static final Item BIRCH_LEAVES = registerBlock(BlockItemIds.BIRCH_LEAVES, Blocks.BIRCH_LEAVES);
-    public static final Item JUNGLE_LEAVES = registerBlock(BlockItemIds.JUNGLE_LEAVES, Blocks.JUNGLE_LEAVES);
-    public static final Item ACACIA_LEAVES = registerBlock(BlockItemIds.ACACIA_LEAVES, Blocks.ACACIA_LEAVES);
-    public static final Item CHERRY_LEAVES = registerBlock(BlockItemIds.CHERRY_LEAVES, Blocks.CHERRY_LEAVES);
-    public static final Item DARK_OAK_LEAVES = registerBlock(BlockItemIds.DARK_OAK_LEAVES, Blocks.DARK_OAK_LEAVES);
-    public static final Item PALE_OAK_LEAVES = registerBlock(BlockItemIds.PALE_OAK_LEAVES, Blocks.PALE_OAK_LEAVES);
-    public static final Item MANGROVE_LEAVES = registerBlock(BlockItemIds.MANGROVE_LEAVES, Blocks.MANGROVE_LEAVES);
-    public static final Item AZALEA_LEAVES = registerBlock(BlockItemIds.AZALEA_LEAVES, Blocks.AZALEA_LEAVES);
-    public static final Item FLOWERING_AZALEA_LEAVES = registerBlock(BlockItemIds.FLOWERING_AZALEA_LEAVES, Blocks.FLOWERING_AZALEA_LEAVES);
+    public static final Item OAK_LEAVES = registerBlock(
+        BlockItemIds.OAK_LEAVES, Blocks.OAK_LEAVES, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW)
+    );
+    public static final Item SPRUCE_LEAVES = registerBlock(
+        BlockItemIds.SPRUCE_LEAVES, Blocks.SPRUCE_LEAVES, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW)
+    );
+    public static final Item BIRCH_LEAVES = registerBlock(
+        BlockItemIds.BIRCH_LEAVES, Blocks.BIRCH_LEAVES, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW)
+    );
+    public static final Item JUNGLE_LEAVES = registerBlock(
+        BlockItemIds.JUNGLE_LEAVES, Blocks.JUNGLE_LEAVES, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW)
+    );
+    public static final Item ACACIA_LEAVES = registerBlock(
+        BlockItemIds.ACACIA_LEAVES, Blocks.ACACIA_LEAVES, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW)
+    );
+    public static final Item CHERRY_LEAVES = registerBlock(
+        BlockItemIds.CHERRY_LEAVES, Blocks.CHERRY_LEAVES, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW)
+    );
+    public static final Item DARK_OAK_LEAVES = registerBlock(
+        BlockItemIds.DARK_OAK_LEAVES, Blocks.DARK_OAK_LEAVES, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW)
+    );
+    public static final Item PALE_OAK_LEAVES = registerBlock(
+        BlockItemIds.PALE_OAK_LEAVES, Blocks.PALE_OAK_LEAVES, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW)
+    );
+    public static final Item MANGROVE_LEAVES = registerBlock(
+        BlockItemIds.MANGROVE_LEAVES, Blocks.MANGROVE_LEAVES, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW)
+    );
+    public static final Item RED_POPLAR_LEAVES = registerBlock(
+        BlockItemIds.RED_POPLAR_LEAVES, Blocks.RED_POPLAR_LEAVES, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW)
+    );
+    public static final Item ORANGE_POPLAR_LEAVES = registerBlock(
+        BlockItemIds.ORANGE_POPLAR_LEAVES, Blocks.ORANGE_POPLAR_LEAVES, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW)
+    );
+    public static final Item YELLOW_POPLAR_LEAVES = registerBlock(
+        BlockItemIds.YELLOW_POPLAR_LEAVES, Blocks.YELLOW_POPLAR_LEAVES, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW)
+    );
+    public static final Item AZALEA_LEAVES = registerBlock(
+        BlockItemIds.AZALEA_LEAVES, Blocks.AZALEA_LEAVES, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW)
+    );
+    public static final Item FLOWERING_AZALEA_LEAVES = registerBlock(
+        BlockItemIds.FLOWERING_AZALEA_LEAVES, Blocks.FLOWERING_AZALEA_LEAVES, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW_MEDIUM)
+    );
     public static final Item SPONGE = registerBlock(BlockItemIds.SPONGE, Blocks.SPONGE);
     public static final Item WET_SPONGE = registerBlock(BlockItemIds.WET_SPONGE, Blocks.WET_SPONGE);
     public static final Item GLASS = registerBlock(BlockItemIds.GLASS, Blocks.GLASS);
@@ -269,73 +459,214 @@ public class Items {
     public static final Item CHISELED_SANDSTONE = registerBlock(BlockItemIds.CHISELED_SANDSTONE, Blocks.CHISELED_SANDSTONE);
     public static final Item CUT_SANDSTONE = registerBlock(BlockItemIds.CUT_SANDSTONE, Blocks.CUT_SANDSTONE);
     public static final Item COBWEB = registerBlock(BlockItemIds.COBWEB, Blocks.COBWEB);
-    public static final Item SHORT_GRASS = registerBlock(BlockItemIds.SHORT_GRASS, Blocks.SHORT_GRASS);
-    public static final Item FERN = registerBlock(BlockItemIds.FERN, Blocks.FERN);
-    public static final Item BUSH = registerBlock(BlockItemIds.BUSH, Blocks.BUSH);
-    public static final Item AZALEA = registerBlock(BlockItemIds.AZALEA, Blocks.AZALEA);
-    public static final Item FLOWERING_AZALEA = registerBlock(BlockItemIds.FLOWERING_AZALEA, Blocks.FLOWERING_AZALEA);
-    public static final Item DEAD_BUSH = registerBlock(BlockItemIds.DEAD_BUSH, Blocks.DEAD_BUSH);
-    public static final Item FIREFLY_BUSH = registerBlock(BlockItemIds.FIREFLY_BUSH, Blocks.FIREFLY_BUSH);
-    public static final Item DRY_SHORT_GRASS = registerBlock(BlockItemIds.SHORT_DRY_GRASS, Blocks.SHORT_DRY_GRASS);
-    public static final Item DRY_TALL_GRASS = registerBlock(BlockItemIds.TALL_DRY_GRASS, Blocks.TALL_DRY_GRASS);
-    public static final Item SEAGRASS = registerBlock(BlockItemIds.SEAGRASS, Blocks.SEAGRASS);
-    public static final Item SEA_PICKLE = registerBlock(BlockItemIds.SEA_PICKLE, Blocks.SEA_PICKLE);
-    public static final ColorCollection<Item> WOOL = ColorCollection.registerBlockItems(
-        BlockItemIds.WOOL, Blocks.WOOL, (id, block, var2) -> registerBlock(id, block)
+    public static final Item SHORT_GRASS = registerBlock(
+        BlockItemIds.SHORT_GRASS, Blocks.SHORT_GRASS, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW)
     );
-    public static final Item DANDELION = registerBlock(BlockItemIds.DANDELION, Blocks.DANDELION);
+    public static final Item FERN = registerBlock(BlockItemIds.FERN, Blocks.FERN, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM));
+    public static final Item BUSH = registerBlock(BlockItemIds.BUSH, Blocks.BUSH, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW));
+    public static final Item RED_SHRUB = registerBlock(
+        BlockItemIds.RED_SHRUB, Blocks.RED_SHRUB, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW)
+    );
+    public static final Item AZALEA = registerBlock(
+        BlockItemIds.AZALEA,
+        Blocks.AZALEA,
+        new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM).cookingFuel(ContextIntProviders.COOKING_TIME_DRY_PLANTS)
+    );
+    public static final Item FLOWERING_AZALEA = registerBlock(
+        BlockItemIds.FLOWERING_AZALEA,
+        Blocks.FLOWERING_AZALEA,
+        new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM_HIGH).cookingFuel(ContextIntProviders.COOKING_TIME_DRY_PLANTS)
+    );
+    public static final Item DEAD_BUSH = registerBlock(
+        BlockItemIds.DEAD_BUSH, Blocks.DEAD_BUSH, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_DRY_PLANTS)
+    );
+    public static final Item FIREFLY_BUSH = registerBlock(
+        BlockItemIds.FIREFLY_BUSH, Blocks.FIREFLY_BUSH, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW)
+    );
+    public static final Item DRY_SHORT_GRASS = registerBlock(
+        BlockItemIds.SHORT_DRY_GRASS,
+        Blocks.SHORT_DRY_GRASS,
+        new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW).cookingFuel(ContextIntProviders.COOKING_TIME_DRY_PLANTS)
+    );
+    public static final Item DRY_TALL_GRASS = registerBlock(
+        BlockItemIds.TALL_DRY_GRASS,
+        Blocks.TALL_DRY_GRASS,
+        new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW).cookingFuel(ContextIntProviders.COOKING_TIME_DRY_PLANTS)
+    );
+    public static final Item SEAGRASS = registerBlock(
+        BlockItemIds.SEAGRASS, Blocks.SEAGRASS, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW)
+    );
+    public static final Item SEA_PICKLE = registerBlock(
+        BlockItemIds.SEA_PICKLE, Blocks.SEA_PICKLE, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM)
+    );
+    public static final ColorCollection<Item> WOOL = ColorCollection.registerBlockItems(
+        BlockItemIds.WOOL, Blocks.WOOL, (id, block, var2) -> registerBlock(id, block, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOL))
+    );
+    public static final ColorCollection<Item> WOOL_STAIRS = ColorCollection.registerBlockItems(
+        BlockItemIds.WOOL_STAIRS, Blocks.WOOL_STAIRS, (id, block, var2) -> registerBlock(id, block, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOL))
+    );
+    public static final ColorCollection<Item> WOOL_SLAB = ColorCollection.registerBlockItems(
+        BlockItemIds.WOOL_SLAB,
+        Blocks.WOOL_SLAB,
+        (id, block, var2) -> registerBlock(id, block, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOL_SLABS))
+    );
+    public static final Item DANDELION = registerBlock(
+        BlockItemIds.DANDELION, Blocks.DANDELION, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM)
+    );
     public static final Item GOLDEN_DANDELION = registerBlock(BlockItemIds.GOLDEN_DANDELION, Blocks.GOLDEN_DANDELION);
-    public static final Item OPEN_EYEBLOSSOM = registerBlock(BlockItemIds.OPEN_EYEBLOSSOM, Blocks.OPEN_EYEBLOSSOM);
-    public static final Item CLOSED_EYEBLOSSOM = registerBlock(BlockItemIds.CLOSED_EYEBLOSSOM, Blocks.CLOSED_EYEBLOSSOM);
-    public static final Item POPPY = registerBlock(BlockItemIds.POPPY, Blocks.POPPY);
-    public static final Item BLUE_ORCHID = registerBlock(BlockItemIds.BLUE_ORCHID, Blocks.BLUE_ORCHID);
-    public static final Item ALLIUM = registerBlock(BlockItemIds.ALLIUM, Blocks.ALLIUM);
-    public static final Item AZURE_BLUET = registerBlock(BlockItemIds.AZURE_BLUET, Blocks.AZURE_BLUET);
-    public static final Item RED_TULIP = registerBlock(BlockItemIds.RED_TULIP, Blocks.RED_TULIP);
-    public static final Item ORANGE_TULIP = registerBlock(BlockItemIds.ORANGE_TULIP, Blocks.ORANGE_TULIP);
-    public static final Item WHITE_TULIP = registerBlock(BlockItemIds.WHITE_TULIP, Blocks.WHITE_TULIP);
-    public static final Item PINK_TULIP = registerBlock(BlockItemIds.PINK_TULIP, Blocks.PINK_TULIP);
-    public static final Item OXEYE_DAISY = registerBlock(BlockItemIds.OXEYE_DAISY, Blocks.OXEYE_DAISY);
-    public static final Item CORNFLOWER = registerBlock(BlockItemIds.CORNFLOWER, Blocks.CORNFLOWER);
-    public static final Item LILY_OF_THE_VALLEY = registerBlock(BlockItemIds.LILY_OF_THE_VALLEY, Blocks.LILY_OF_THE_VALLEY);
-    public static final Item WITHER_ROSE = registerBlock(BlockItemIds.WITHER_ROSE, Blocks.WITHER_ROSE);
-    public static final Item TORCHFLOWER = registerBlock(BlockItemIds.TORCHFLOWER, Blocks.TORCHFLOWER);
-    public static final Item PITCHER_PLANT = registerBlock(BlockItemIds.PITCHER_PLANT, Blocks.PITCHER_PLANT);
-    public static final Item SPORE_BLOSSOM = registerBlock(BlockItemIds.SPORE_BLOSSOM, Blocks.SPORE_BLOSSOM);
-    public static final Item BROWN_MUSHROOM = registerBlock(BlockItemIds.BROWN_MUSHROOM, Blocks.BROWN_MUSHROOM);
-    public static final Item RED_MUSHROOM = registerBlock(BlockItemIds.RED_MUSHROOM, Blocks.RED_MUSHROOM);
-    public static final Item CRIMSON_FUNGUS = registerBlock(BlockItemIds.CRIMSON_FUNGUS, Blocks.CRIMSON_FUNGUS);
-    public static final Item WARPED_FUNGUS = registerBlock(BlockItemIds.WARPED_FUNGUS, Blocks.WARPED_FUNGUS);
-    public static final Item CRIMSON_ROOTS = registerBlock(BlockItemIds.CRIMSON_ROOTS, Blocks.CRIMSON_ROOTS);
-    public static final Item WARPED_ROOTS = registerBlock(BlockItemIds.WARPED_ROOTS, Blocks.WARPED_ROOTS);
-    public static final Item NETHER_SPROUTS = registerBlock(BlockItemIds.NETHER_SPROUTS, Blocks.NETHER_SPROUTS);
-    public static final Item WEEPING_VINES = registerBlock(BlockItemIds.WEEPING_VINES, Blocks.WEEPING_VINES);
-    public static final Item TWISTING_VINES = registerBlock(BlockItemIds.TWISTING_VINES, Blocks.TWISTING_VINES);
-    public static final Item SUGAR_CANE = registerBlock(BlockItemIds.SUGAR_CANE, Blocks.SUGAR_CANE);
-    public static final Item KELP = registerBlock(BlockItemIds.KELP, Blocks.KELP);
-    public static final Item PINK_PETALS = registerBlock(BlockItemIds.PINK_PETALS, Blocks.PINK_PETALS);
-    public static final Item WILDFLOWERS = registerBlock(BlockItemIds.WILDFLOWERS, Blocks.WILDFLOWERS);
-    public static final Item LEAF_LITTER = registerBlock(BlockItemIds.LEAF_LITTER, Blocks.LEAF_LITTER);
-    public static final Item MOSS_CARPET = registerBlock(BlockItemIds.MOSS_CARPET, Blocks.MOSS_CARPET);
-    public static final Item MOSS_BLOCK = registerBlock(BlockItemIds.MOSS_BLOCK, Blocks.MOSS_BLOCK);
-    public static final Item PALE_MOSS_CARPET = registerBlock(BlockItemIds.PALE_MOSS_CARPET, Blocks.PALE_MOSS_CARPET);
-    public static final Item PALE_HANGING_MOSS = registerBlock(BlockItemIds.PALE_HANGING_MOSS, Blocks.PALE_HANGING_MOSS);
-    public static final Item PALE_MOSS_BLOCK = registerBlock(BlockItemIds.PALE_MOSS_BLOCK, Blocks.PALE_MOSS_BLOCK);
-    public static final Item HANGING_ROOTS = registerBlock(BlockItemIds.HANGING_ROOTS, Blocks.HANGING_ROOTS);
-    public static final Item BIG_DRIPLEAF = registerBlock(BlockItemIds.BIG_DRIPLEAF, Blocks.BIG_DRIPLEAF, Blocks.BIG_DRIPLEAF_STEM);
-    public static final Item SMALL_DRIPLEAF = registerBlock(BlockItemIds.SMALL_DRIPLEAF, Blocks.SMALL_DRIPLEAF, DoubleHighBlockItem::new);
-    public static final Item BAMBOO = registerBlock(BlockItemIds.BAMBOO, Blocks.BAMBOO);
-    public static final Item OAK_SLAB = registerBlock(BlockItemIds.OAK_SLAB, Blocks.OAK_SLAB);
-    public static final Item SPRUCE_SLAB = registerBlock(BlockItemIds.SPRUCE_SLAB, Blocks.SPRUCE_SLAB);
-    public static final Item BIRCH_SLAB = registerBlock(BlockItemIds.BIRCH_SLAB, Blocks.BIRCH_SLAB);
-    public static final Item JUNGLE_SLAB = registerBlock(BlockItemIds.JUNGLE_SLAB, Blocks.JUNGLE_SLAB);
-    public static final Item ACACIA_SLAB = registerBlock(BlockItemIds.ACACIA_SLAB, Blocks.ACACIA_SLAB);
-    public static final Item CHERRY_SLAB = registerBlock(BlockItemIds.CHERRY_SLAB, Blocks.CHERRY_SLAB);
-    public static final Item DARK_OAK_SLAB = registerBlock(BlockItemIds.DARK_OAK_SLAB, Blocks.DARK_OAK_SLAB);
-    public static final Item PALE_OAK_SLAB = registerBlock(BlockItemIds.PALE_OAK_SLAB, Blocks.PALE_OAK_SLAB);
-    public static final Item MANGROVE_SLAB = registerBlock(BlockItemIds.MANGROVE_SLAB, Blocks.MANGROVE_SLAB);
-    public static final Item BAMBOO_SLAB = registerBlock(BlockItemIds.BAMBOO_SLAB, Blocks.BAMBOO_SLAB);
-    public static final Item BAMBOO_MOSAIC_SLAB = registerBlock(BlockItemIds.BAMBOO_MOSAIC_SLAB, Blocks.BAMBOO_MOSAIC_SLAB);
+    public static final Item OPEN_EYEBLOSSOM = registerBlock(
+        BlockItemIds.OPEN_EYEBLOSSOM, Blocks.OPEN_EYEBLOSSOM, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM)
+    );
+    public static final Item CLOSED_EYEBLOSSOM = registerBlock(
+        BlockItemIds.CLOSED_EYEBLOSSOM, Blocks.CLOSED_EYEBLOSSOM, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM)
+    );
+    public static final Item POPPY = registerBlock(BlockItemIds.POPPY, Blocks.POPPY, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM));
+    public static final Item BLUE_ORCHID = registerBlock(
+        BlockItemIds.BLUE_ORCHID, Blocks.BLUE_ORCHID, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM)
+    );
+    public static final Item ALLIUM = registerBlock(
+        BlockItemIds.ALLIUM, Blocks.ALLIUM, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM)
+    );
+    public static final Item AZURE_BLUET = registerBlock(
+        BlockItemIds.AZURE_BLUET, Blocks.AZURE_BLUET, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM)
+    );
+    public static final Item RED_TULIP = registerBlock(
+        BlockItemIds.RED_TULIP, Blocks.RED_TULIP, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM)
+    );
+    public static final Item ORANGE_TULIP = registerBlock(
+        BlockItemIds.ORANGE_TULIP, Blocks.ORANGE_TULIP, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM)
+    );
+    public static final Item WHITE_TULIP = registerBlock(
+        BlockItemIds.WHITE_TULIP, Blocks.WHITE_TULIP, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM)
+    );
+    public static final Item PINK_TULIP = registerBlock(
+        BlockItemIds.PINK_TULIP, Blocks.PINK_TULIP, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM)
+    );
+    public static final Item OXEYE_DAISY = registerBlock(
+        BlockItemIds.OXEYE_DAISY, Blocks.OXEYE_DAISY, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM)
+    );
+    public static final Item CORNFLOWER = registerBlock(
+        BlockItemIds.CORNFLOWER, Blocks.CORNFLOWER, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM)
+    );
+    public static final Item LILY_OF_THE_VALLEY = registerBlock(
+        BlockItemIds.LILY_OF_THE_VALLEY, Blocks.LILY_OF_THE_VALLEY, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM)
+    );
+    public static final Item WITHER_ROSE = registerBlock(
+        BlockItemIds.WITHER_ROSE, Blocks.WITHER_ROSE, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM)
+    );
+    public static final Item TORCHFLOWER = registerBlock(
+        BlockItemIds.TORCHFLOWER, Blocks.TORCHFLOWER, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM_HIGH)
+    );
+    public static final Item PITCHER_PLANT = registerBlock(
+        BlockItemIds.PITCHER_PLANT, Blocks.PITCHER_PLANT, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM_HIGH)
+    );
+    public static final Item SPORE_BLOSSOM = registerBlock(
+        BlockItemIds.SPORE_BLOSSOM, Blocks.SPORE_BLOSSOM, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM)
+    );
+    public static final Item BROWN_MUSHROOM = registerBlock(
+        BlockItemIds.BROWN_MUSHROOM, Blocks.BROWN_MUSHROOM, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM)
+    );
+    public static final Item RED_MUSHROOM = registerBlock(
+        BlockItemIds.RED_MUSHROOM, Blocks.RED_MUSHROOM, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM)
+    );
+    public static final Item SHELF_MUSHROOM = registerBlock(
+        BlockItemIds.SHELF_MUSHROOM, Blocks.SHELF_MUSHROOM, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM)
+    );
+    public static final Item CRIMSON_FUNGUS = registerBlock(
+        BlockItemIds.CRIMSON_FUNGUS, Blocks.CRIMSON_FUNGUS, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM)
+    );
+    public static final Item WARPED_FUNGUS = registerBlock(
+        BlockItemIds.WARPED_FUNGUS, Blocks.WARPED_FUNGUS, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM)
+    );
+    public static final Item CRIMSON_ROOTS = registerBlock(
+        BlockItemIds.CRIMSON_ROOTS, Blocks.CRIMSON_ROOTS, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM)
+    );
+    public static final Item WARPED_ROOTS = registerBlock(
+        BlockItemIds.WARPED_ROOTS, Blocks.WARPED_ROOTS, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM)
+    );
+    public static final Item NETHER_SPROUTS = registerBlock(
+        BlockItemIds.NETHER_SPROUTS, Blocks.NETHER_SPROUTS, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW_MEDIUM)
+    );
+    public static final Item WEEPING_VINES = registerBlock(
+        BlockItemIds.WEEPING_VINES, Blocks.WEEPING_VINES, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW_MEDIUM)
+    );
+    public static final Item TWISTING_VINES = registerBlock(
+        BlockItemIds.TWISTING_VINES, Blocks.TWISTING_VINES, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW_MEDIUM)
+    );
+    public static final Item SUGAR_CANE = registerBlock(
+        BlockItemIds.SUGAR_CANE, Blocks.SUGAR_CANE, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW_MEDIUM)
+    );
+    public static final Item KELP = registerBlock(BlockItemIds.KELP, Blocks.KELP, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW));
+    public static final Item PINK_PETALS = registerBlock(
+        BlockItemIds.PINK_PETALS, Blocks.PINK_PETALS, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW)
+    );
+    public static final Item WILDFLOWERS = registerBlock(
+        BlockItemIds.WILDFLOWERS, Blocks.WILDFLOWERS, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW)
+    );
+    public static final Item LEAF_LITTER = registerBlock(
+        BlockItemIds.LEAF_LITTER,
+        Blocks.LEAF_LITTER,
+        new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW).cookingFuel(ContextIntProviders.COOKING_TIME_DRY_PLANTS)
+    );
+    public static final Item MOSS_CARPET = registerBlock(
+        BlockItemIds.MOSS_CARPET, Blocks.MOSS_CARPET, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW)
+    );
+    public static final Item MOSS_BLOCK = registerBlock(
+        BlockItemIds.MOSS_BLOCK, Blocks.MOSS_BLOCK, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM)
+    );
+    public static final Item PALE_MOSS_CARPET = registerBlock(
+        BlockItemIds.PALE_MOSS_CARPET, Blocks.PALE_MOSS_CARPET, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW)
+    );
+    public static final Item PALE_HANGING_MOSS = registerBlock(
+        BlockItemIds.PALE_HANGING_MOSS, Blocks.PALE_HANGING_MOSS, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW)
+    );
+    public static final Item PALE_MOSS_BLOCK = registerBlock(
+        BlockItemIds.PALE_MOSS_BLOCK, Blocks.PALE_MOSS_BLOCK, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM)
+    );
+    public static final Item HANGING_ROOTS = registerBlock(
+        BlockItemIds.HANGING_ROOTS, Blocks.HANGING_ROOTS, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW)
+    );
+    public static final Item BIG_DRIPLEAF = registerBlock(
+        BlockItemIds.BIG_DRIPLEAF, Blocks.BIG_DRIPLEAF, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM), Blocks.BIG_DRIPLEAF_STEM
+    );
+    public static final Item SMALL_DRIPLEAF = registerBlock(
+        BlockItemIds.SMALL_DRIPLEAF, Blocks.SMALL_DRIPLEAF, DoubleHighBlockItem::new, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW)
+    );
+    public static final Item BAMBOO = registerBlock(BlockItemIds.BAMBOO, Blocks.BAMBOO, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_BAMBOO));
+    public static final Item OAK_SLAB = registerBlock(BlockItemIds.OAK_SLAB, Blocks.OAK_SLAB, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_SLABS));
+    public static final Item SPRUCE_SLAB = registerBlock(
+        BlockItemIds.SPRUCE_SLAB, Blocks.SPRUCE_SLAB, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_SLABS)
+    );
+    public static final Item BIRCH_SLAB = registerBlock(
+        BlockItemIds.BIRCH_SLAB, Blocks.BIRCH_SLAB, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_SLABS)
+    );
+    public static final Item JUNGLE_SLAB = registerBlock(
+        BlockItemIds.JUNGLE_SLAB, Blocks.JUNGLE_SLAB, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_SLABS)
+    );
+    public static final Item ACACIA_SLAB = registerBlock(
+        BlockItemIds.ACACIA_SLAB, Blocks.ACACIA_SLAB, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_SLABS)
+    );
+    public static final Item CHERRY_SLAB = registerBlock(
+        BlockItemIds.CHERRY_SLAB, Blocks.CHERRY_SLAB, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_SLABS)
+    );
+    public static final Item DARK_OAK_SLAB = registerBlock(
+        BlockItemIds.DARK_OAK_SLAB, Blocks.DARK_OAK_SLAB, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_SLABS)
+    );
+    public static final Item PALE_OAK_SLAB = registerBlock(
+        BlockItemIds.PALE_OAK_SLAB, Blocks.PALE_OAK_SLAB, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_SLABS)
+    );
+    public static final Item MANGROVE_SLAB = registerBlock(
+        BlockItemIds.MANGROVE_SLAB, Blocks.MANGROVE_SLAB, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_SLABS)
+    );
+    public static final Item POPLAR_SLAB = registerBlock(
+        BlockItemIds.POPLAR_SLAB, Blocks.POPLAR_SLAB, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_SLABS)
+    );
+    public static final Item BAMBOO_SLAB = registerBlock(
+        BlockItemIds.BAMBOO_SLAB, Blocks.BAMBOO_SLAB, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_SLABS)
+    );
+    public static final Item BAMBOO_MOSAIC_SLAB = registerBlock(
+        BlockItemIds.BAMBOO_MOSAIC_SLAB, Blocks.BAMBOO_MOSAIC_SLAB, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_SLABS)
+    );
     public static final Item CRIMSON_SLAB = registerBlock(BlockItemIds.CRIMSON_SLAB, Blocks.CRIMSON_SLAB);
     public static final Item WARPED_SLAB = registerBlock(BlockItemIds.WARPED_SLAB, Blocks.WARPED_SLAB);
     public static final Item STONE_SLAB = registerBlock(BlockItemIds.STONE_SLAB, Blocks.STONE_SLAB);
@@ -361,49 +692,80 @@ public class Items {
     public static final Item SMOOTH_STONE = registerBlock(BlockItemIds.SMOOTH_STONE, Blocks.SMOOTH_STONE);
     public static final Item BRICKS = registerBlock(BlockItemIds.BRICKS, Blocks.BRICKS);
     public static final Item ACACIA_SHELF = registerBlock(
-        BlockItemIds.ACACIA_SHELF, Blocks.ACACIA_SHELF, p -> p.component(DataComponents.CONTAINER, ItemContainerContents.EMPTY)
+        BlockItemIds.ACACIA_SHELF,
+        Blocks.ACACIA_SHELF,
+        p -> p.component(DataComponents.CONTAINER, ItemContainerContents.EMPTY).cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
     );
     public static final Item BAMBOO_SHELF = registerBlock(
-        BlockItemIds.BAMBOO_SHELF, Blocks.BAMBOO_SHELF, p -> p.component(DataComponents.CONTAINER, ItemContainerContents.EMPTY)
+        BlockItemIds.BAMBOO_SHELF,
+        Blocks.BAMBOO_SHELF,
+        p -> p.component(DataComponents.CONTAINER, ItemContainerContents.EMPTY).cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
     );
     public static final Item BIRCH_SHELF = registerBlock(
-        BlockItemIds.BIRCH_SHELF, Blocks.BIRCH_SHELF, p -> p.component(DataComponents.CONTAINER, ItemContainerContents.EMPTY)
+        BlockItemIds.BIRCH_SHELF,
+        Blocks.BIRCH_SHELF,
+        p -> p.component(DataComponents.CONTAINER, ItemContainerContents.EMPTY).cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
     );
     public static final Item CHERRY_SHELF = registerBlock(
-        BlockItemIds.CHERRY_SHELF, Blocks.CHERRY_SHELF, p -> p.component(DataComponents.CONTAINER, ItemContainerContents.EMPTY)
+        BlockItemIds.CHERRY_SHELF,
+        Blocks.CHERRY_SHELF,
+        p -> p.component(DataComponents.CONTAINER, ItemContainerContents.EMPTY).cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
     );
     public static final Item CRIMSON_SHELF = registerBlock(
         BlockItemIds.CRIMSON_SHELF, Blocks.CRIMSON_SHELF, p -> p.component(DataComponents.CONTAINER, ItemContainerContents.EMPTY)
     );
     public static final Item DARK_OAK_SHELF = registerBlock(
-        BlockItemIds.DARK_OAK_SHELF, Blocks.DARK_OAK_SHELF, p -> p.component(DataComponents.CONTAINER, ItemContainerContents.EMPTY)
+        BlockItemIds.DARK_OAK_SHELF,
+        Blocks.DARK_OAK_SHELF,
+        p -> p.component(DataComponents.CONTAINER, ItemContainerContents.EMPTY).cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
     );
     public static final Item JUNGLE_SHELF = registerBlock(
-        BlockItemIds.JUNGLE_SHELF, Blocks.JUNGLE_SHELF, p -> p.component(DataComponents.CONTAINER, ItemContainerContents.EMPTY)
+        BlockItemIds.JUNGLE_SHELF,
+        Blocks.JUNGLE_SHELF,
+        p -> p.component(DataComponents.CONTAINER, ItemContainerContents.EMPTY).cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
     );
     public static final Item MANGROVE_SHELF = registerBlock(
-        BlockItemIds.MANGROVE_SHELF, Blocks.MANGROVE_SHELF, p -> p.component(DataComponents.CONTAINER, ItemContainerContents.EMPTY)
+        BlockItemIds.MANGROVE_SHELF,
+        Blocks.MANGROVE_SHELF,
+        p -> p.component(DataComponents.CONTAINER, ItemContainerContents.EMPTY).cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item POPLAR_SHELF = registerBlock(
+        BlockItemIds.POPLAR_SHELF,
+        Blocks.POPLAR_SHELF,
+        p -> p.component(DataComponents.CONTAINER, ItemContainerContents.EMPTY).cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
     );
     public static final Item OAK_SHELF = registerBlock(
-        BlockItemIds.OAK_SHELF, Blocks.OAK_SHELF, p -> p.component(DataComponents.CONTAINER, ItemContainerContents.EMPTY)
+        BlockItemIds.OAK_SHELF,
+        Blocks.OAK_SHELF,
+        p -> p.component(DataComponents.CONTAINER, ItemContainerContents.EMPTY).cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
     );
     public static final Item PALE_OAK_SHELF = registerBlock(
-        BlockItemIds.PALE_OAK_SHELF, Blocks.PALE_OAK_SHELF, p -> p.component(DataComponents.CONTAINER, ItemContainerContents.EMPTY)
+        BlockItemIds.PALE_OAK_SHELF,
+        Blocks.PALE_OAK_SHELF,
+        p -> p.component(DataComponents.CONTAINER, ItemContainerContents.EMPTY).cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
     );
     public static final Item SPRUCE_SHELF = registerBlock(
-        BlockItemIds.SPRUCE_SHELF, Blocks.SPRUCE_SHELF, p -> p.component(DataComponents.CONTAINER, ItemContainerContents.EMPTY)
+        BlockItemIds.SPRUCE_SHELF,
+        Blocks.SPRUCE_SHELF,
+        p -> p.component(DataComponents.CONTAINER, ItemContainerContents.EMPTY).cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
     );
     public static final Item WARPED_SHELF = registerBlock(
         BlockItemIds.WARPED_SHELF, Blocks.WARPED_SHELF, p -> p.component(DataComponents.CONTAINER, ItemContainerContents.EMPTY)
     );
-    public static final Item BOOKSHELF = registerBlock(BlockItemIds.BOOKSHELF, Blocks.BOOKSHELF);
+    public static final Item BOOKSHELF = registerBlock(
+        BlockItemIds.BOOKSHELF, Blocks.BOOKSHELF, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
     public static final Item CHISELED_BOOKSHELF = registerBlock(
-        BlockItemIds.CHISELED_BOOKSHELF, Blocks.CHISELED_BOOKSHELF, p -> p.component(DataComponents.CONTAINER, ItemContainerContents.EMPTY)
+        BlockItemIds.CHISELED_BOOKSHELF,
+        Blocks.CHISELED_BOOKSHELF,
+        p -> p.component(DataComponents.CONTAINER, ItemContainerContents.EMPTY).cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
     );
     public static final Item DECORATED_POT = registerBlock(
         BlockItemIds.DECORATED_POT,
         Blocks.DECORATED_POT,
-        new Item.Properties().component(DataComponents.POT_DECORATIONS, PotDecorations.EMPTY).component(DataComponents.CONTAINER, ItemContainerContents.EMPTY)
+        new Item.Properties()
+            .delayedComponent(DataComponents.POT_DECORATIONS, context -> PotDecorations.allBrick(context.lookupOrThrow(Registries.ITEM)))
+            .component(DataComponents.CONTAINER, ItemContainerContents.EMPTY)
     );
     public static final Item MOSSY_COBBLESTONE = registerBlock(BlockItemIds.MOSSY_COBBLESTONE, Blocks.MOSSY_COBBLESTONE);
     public static final Item OBSIDIAN = registerBlock(BlockItemIds.OBSIDIAN, Blocks.OBSIDIAN);
@@ -418,34 +780,69 @@ public class Items {
     public static final Item PURPUR_STAIRS = registerBlock(BlockItemIds.PURPUR_STAIRS, Blocks.PURPUR_STAIRS);
     public static final Item SPAWNER = registerBlock(BlockItemIds.SPAWNER, Blocks.SPAWNER);
     public static final Item CREAKING_HEART = registerBlock(BlockItemIds.CREAKING_HEART, Blocks.CREAKING_HEART);
-    public static final Item CHEST = registerBlock(BlockItemIds.CHEST, Blocks.CHEST, p -> p.component(DataComponents.CONTAINER, ItemContainerContents.EMPTY));
-    public static final Item CRAFTING_TABLE = registerBlock(BlockItemIds.CRAFTING_TABLE, Blocks.CRAFTING_TABLE);
+    public static final Item CHEST = registerBlock(
+        BlockItemIds.CHEST,
+        Blocks.CHEST,
+        p -> p.component(DataComponents.CONTAINER, ItemContainerContents.EMPTY).cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item CRAFTING_TABLE = registerBlock(
+        BlockItemIds.CRAFTING_TABLE, Blocks.CRAFTING_TABLE, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
     public static final Item FARMLAND = registerBlock(BlockItemIds.FARMLAND, Blocks.FARMLAND);
     public static final Item FURNACE = registerBlock(
         BlockItemIds.FURNACE, Blocks.FURNACE, p -> p.component(DataComponents.CONTAINER, ItemContainerContents.EMPTY)
     );
-    public static final Item LADDER = registerBlock(BlockItemIds.LADDER, Blocks.LADDER);
+    public static final Item LADDER = registerBlock(BlockItemIds.LADDER, Blocks.LADDER, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS));
     public static final Item COBBLESTONE_STAIRS = registerBlock(BlockItemIds.COBBLESTONE_STAIRS, Blocks.COBBLESTONE_STAIRS);
     public static final Item SNOW = registerBlock(BlockItemIds.SNOW, Blocks.SNOW);
     public static final Item ICE = registerBlock(BlockItemIds.ICE, Blocks.ICE);
     public static final Item SNOW_BLOCK = registerBlock(BlockItemIds.SNOW_BLOCK, Blocks.SNOW_BLOCK);
-    public static final Item CACTUS = registerBlock(BlockItemIds.CACTUS, Blocks.CACTUS);
-    public static final Item CACTUS_FLOWER = registerBlock(BlockItemIds.CACTUS_FLOWER, Blocks.CACTUS_FLOWER);
+    public static final Item CACTUS = registerBlock(
+        BlockItemIds.CACTUS, Blocks.CACTUS, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW_MEDIUM)
+    );
+    public static final Item CACTUS_FLOWER = registerBlock(
+        BlockItemIds.CACTUS_FLOWER, Blocks.CACTUS_FLOWER, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW)
+    );
     public static final Item CLAY = registerBlock(BlockItemIds.CLAY, Blocks.CLAY);
-    public static final Item JUKEBOX = registerBlock(BlockItemIds.JUKEBOX, Blocks.JUKEBOX);
-    public static final Item OAK_FENCE = registerBlock(BlockItemIds.OAK_FENCE, Blocks.OAK_FENCE);
-    public static final Item SPRUCE_FENCE = registerBlock(BlockItemIds.SPRUCE_FENCE, Blocks.SPRUCE_FENCE);
-    public static final Item BIRCH_FENCE = registerBlock(BlockItemIds.BIRCH_FENCE, Blocks.BIRCH_FENCE);
-    public static final Item JUNGLE_FENCE = registerBlock(BlockItemIds.JUNGLE_FENCE, Blocks.JUNGLE_FENCE);
-    public static final Item ACACIA_FENCE = registerBlock(BlockItemIds.ACACIA_FENCE, Blocks.ACACIA_FENCE);
-    public static final Item CHERRY_FENCE = registerBlock(BlockItemIds.CHERRY_FENCE, Blocks.CHERRY_FENCE);
-    public static final Item DARK_OAK_FENCE = registerBlock(BlockItemIds.DARK_OAK_FENCE, Blocks.DARK_OAK_FENCE);
-    public static final Item PALE_OAK_FENCE = registerBlock(BlockItemIds.PALE_OAK_FENCE, Blocks.PALE_OAK_FENCE);
-    public static final Item MANGROVE_FENCE = registerBlock(BlockItemIds.MANGROVE_FENCE, Blocks.MANGROVE_FENCE);
-    public static final Item BAMBOO_FENCE = registerBlock(BlockItemIds.BAMBOO_FENCE, Blocks.BAMBOO_FENCE);
+    public static final Item JUKEBOX = registerBlock(BlockItemIds.JUKEBOX, Blocks.JUKEBOX, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS));
+    public static final Item OAK_FENCE = registerBlock(
+        BlockItemIds.OAK_FENCE, Blocks.OAK_FENCE, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item SPRUCE_FENCE = registerBlock(
+        BlockItemIds.SPRUCE_FENCE, Blocks.SPRUCE_FENCE, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item BIRCH_FENCE = registerBlock(
+        BlockItemIds.BIRCH_FENCE, Blocks.BIRCH_FENCE, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item JUNGLE_FENCE = registerBlock(
+        BlockItemIds.JUNGLE_FENCE, Blocks.JUNGLE_FENCE, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item ACACIA_FENCE = registerBlock(
+        BlockItemIds.ACACIA_FENCE, Blocks.ACACIA_FENCE, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item CHERRY_FENCE = registerBlock(
+        BlockItemIds.CHERRY_FENCE, Blocks.CHERRY_FENCE, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item DARK_OAK_FENCE = registerBlock(
+        BlockItemIds.DARK_OAK_FENCE, Blocks.DARK_OAK_FENCE, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item PALE_OAK_FENCE = registerBlock(
+        BlockItemIds.PALE_OAK_FENCE, Blocks.PALE_OAK_FENCE, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item MANGROVE_FENCE = registerBlock(
+        BlockItemIds.MANGROVE_FENCE, Blocks.MANGROVE_FENCE, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item POPLAR_FENCE = registerBlock(
+        BlockItemIds.POPLAR_FENCE, Blocks.POPLAR_FENCE, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item BAMBOO_FENCE = registerBlock(
+        BlockItemIds.BAMBOO_FENCE, Blocks.BAMBOO_FENCE, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
     public static final Item CRIMSON_FENCE = registerBlock(BlockItemIds.CRIMSON_FENCE, Blocks.CRIMSON_FENCE);
     public static final Item WARPED_FENCE = registerBlock(BlockItemIds.WARPED_FENCE, Blocks.WARPED_FENCE);
-    public static final Item PUMPKIN = registerBlock(BlockItemIds.PUMPKIN, Blocks.PUMPKIN);
+    public static final Item PUMPKIN = registerBlock(
+        BlockItemIds.PUMPKIN, Blocks.PUMPKIN, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM)
+    );
     public static final Item CARVED_PUMPKIN = registerBlock(
         BlockItemIds.CARVED_PUMPKIN,
         Blocks.CARVED_PUMPKIN,
@@ -454,6 +851,7 @@ public class Items {
                 DataComponents.EQUIPPABLE,
                 Equippable.builder(EquipmentSlot.HEAD).setSwappable(false).setCameraOverlay(Identifier.withDefaultNamespace("misc/pumpkinblur")).build()
             )
+            .compostable(ContextIntProviders.COMPOSTABLE_MEDIUM)
     );
     public static final Item JACK_O_LANTERN = registerBlock(BlockItemIds.JACK_O_LANTERN, Blocks.JACK_O_LANTERN);
     public static final Item NETHERRACK = registerBlock(BlockItemIds.NETHERRACK, Blocks.NETHERRACK);
@@ -488,9 +886,15 @@ public class Items {
     public static final Item CRACKED_DEEPSLATE_TILES = registerBlock(BlockItemIds.CRACKED_DEEPSLATE_TILES, Blocks.CRACKED_DEEPSLATE_TILES);
     public static final Item CHISELED_DEEPSLATE = registerBlock(BlockItemIds.CHISELED_DEEPSLATE, Blocks.CHISELED_DEEPSLATE);
     public static final Item REINFORCED_DEEPSLATE = registerBlock(BlockItemIds.REINFORCED_DEEPSLATE, Blocks.REINFORCED_DEEPSLATE);
-    public static final Item BROWN_MUSHROOM_BLOCK = registerBlock(BlockItemIds.BROWN_MUSHROOM_BLOCK, Blocks.BROWN_MUSHROOM_BLOCK);
-    public static final Item RED_MUSHROOM_BLOCK = registerBlock(BlockItemIds.RED_MUSHROOM_BLOCK, Blocks.RED_MUSHROOM_BLOCK);
-    public static final Item MUSHROOM_STEM = registerBlock(BlockItemIds.MUSHROOM_STEM, Blocks.MUSHROOM_STEM);
+    public static final Item BROWN_MUSHROOM_BLOCK = registerBlock(
+        BlockItemIds.BROWN_MUSHROOM_BLOCK, Blocks.BROWN_MUSHROOM_BLOCK, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM_HIGH)
+    );
+    public static final Item RED_MUSHROOM_BLOCK = registerBlock(
+        BlockItemIds.RED_MUSHROOM_BLOCK, Blocks.RED_MUSHROOM_BLOCK, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM_HIGH)
+    );
+    public static final Item MUSHROOM_STEM = registerBlock(
+        BlockItemIds.MUSHROOM_STEM, Blocks.MUSHROOM_STEM, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM)
+    );
     public static final Item IRON_BARS = registerBlock(BlockItemIds.IRON_BARS, Blocks.IRON_BARS);
     public static final WeatheringCopperCollection<Item> COPPER_BARS = WeatheringCopperCollection.registerItems(
         BlockItemIds.COPPER_BARS, Blocks.COPPER_BARS, Items::registerBlock
@@ -500,9 +904,11 @@ public class Items {
         BlockItemIds.COPPER_CHAIN, Blocks.COPPER_CHAIN, Items::registerBlock
     );
     public static final Item GLASS_PANE = registerBlock(BlockItemIds.GLASS_PANE, Blocks.GLASS_PANE);
-    public static final Item MELON = registerBlock(BlockItemIds.MELON, Blocks.MELON);
-    public static final Item VINE = registerBlock(BlockItemIds.VINE, Blocks.VINE);
-    public static final Item GLOW_LICHEN = registerBlock(BlockItemIds.GLOW_LICHEN, Blocks.GLOW_LICHEN);
+    public static final Item MELON = registerBlock(BlockItemIds.MELON, Blocks.MELON, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM));
+    public static final Item VINE = registerBlock(BlockItemIds.VINE, Blocks.VINE, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW_MEDIUM));
+    public static final Item GLOW_LICHEN = registerBlock(
+        BlockItemIds.GLOW_LICHEN, Blocks.GLOW_LICHEN, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW_MEDIUM)
+    );
     public static final Item RESIN_CLUMP = registerItem(BlockItemIds.RESIN_CLUMP, createBlockItemWithCustomItemName(Blocks.RESIN_CLUMP));
     public static final Item RESIN_BLOCK = registerBlock(BlockItemIds.RESIN_BLOCK, Blocks.RESIN_BLOCK);
     public static final Item RESIN_BRICKS = registerBlock(BlockItemIds.RESIN_BRICKS, Blocks.RESIN_BRICKS);
@@ -514,7 +920,9 @@ public class Items {
     public static final Item STONE_BRICK_STAIRS = registerBlock(BlockItemIds.STONE_BRICK_STAIRS, Blocks.STONE_BRICK_STAIRS);
     public static final Item MUD_BRICK_STAIRS = registerBlock(BlockItemIds.MUD_BRICK_STAIRS, Blocks.MUD_BRICK_STAIRS);
     public static final Item MYCELIUM = registerBlock(BlockItemIds.MYCELIUM, Blocks.MYCELIUM);
-    public static final Item LILY_PAD = registerBlock(BlockItemIds.LILY_PAD, Blocks.LILY_PAD, PlaceOnWaterBlockItem::new);
+    public static final Item LILY_PAD = registerBlock(
+        BlockItemIds.LILY_PAD, Blocks.LILY_PAD, PlaceOnWaterBlockItem::new, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM)
+    );
     public static final Item NETHER_BRICKS = registerBlock(BlockItemIds.NETHER_BRICKS, Blocks.NETHER_BRICKS);
     public static final Item CRACKED_NETHER_BRICKS = registerBlock(BlockItemIds.CRACKED_NETHER_BRICKS, Blocks.CRACKED_NETHER_BRICKS);
     public static final Item CHISELED_NETHER_BRICKS = registerBlock(BlockItemIds.CHISELED_NETHER_BRICKS, Blocks.CHISELED_NETHER_BRICKS);
@@ -532,17 +940,42 @@ public class Items {
     public static final Item SANDSTONE_STAIRS = registerBlock(BlockItemIds.SANDSTONE_STAIRS, Blocks.SANDSTONE_STAIRS);
     public static final Item ENDER_CHEST = registerBlock(BlockItemIds.ENDER_CHEST, Blocks.ENDER_CHEST);
     public static final Item EMERALD_BLOCK = registerBlock(BlockItemIds.EMERALD_BLOCK, Blocks.EMERALD_BLOCK);
-    public static final Item OAK_STAIRS = registerBlock(BlockItemIds.OAK_STAIRS, Blocks.OAK_STAIRS);
-    public static final Item SPRUCE_STAIRS = registerBlock(BlockItemIds.SPRUCE_STAIRS, Blocks.SPRUCE_STAIRS);
-    public static final Item BIRCH_STAIRS = registerBlock(BlockItemIds.BIRCH_STAIRS, Blocks.BIRCH_STAIRS);
-    public static final Item JUNGLE_STAIRS = registerBlock(BlockItemIds.JUNGLE_STAIRS, Blocks.JUNGLE_STAIRS);
-    public static final Item ACACIA_STAIRS = registerBlock(BlockItemIds.ACACIA_STAIRS, Blocks.ACACIA_STAIRS);
-    public static final Item CHERRY_STAIRS = registerBlock(BlockItemIds.CHERRY_STAIRS, Blocks.CHERRY_STAIRS);
-    public static final Item DARK_OAK_STAIRS = registerBlock(BlockItemIds.DARK_OAK_STAIRS, Blocks.DARK_OAK_STAIRS);
-    public static final Item PALE_OAK_STAIRS = registerBlock(BlockItemIds.PALE_OAK_STAIRS, Blocks.PALE_OAK_STAIRS);
-    public static final Item MANGROVE_STAIRS = registerBlock(BlockItemIds.MANGROVE_STAIRS, Blocks.MANGROVE_STAIRS);
-    public static final Item BAMBOO_STAIRS = registerBlock(BlockItemIds.BAMBOO_STAIRS, Blocks.BAMBOO_STAIRS);
-    public static final Item BAMBOO_MOSAIC_STAIRS = registerBlock(BlockItemIds.BAMBOO_MOSAIC_STAIRS, Blocks.BAMBOO_MOSAIC_STAIRS);
+    public static final Item OAK_STAIRS = registerBlock(
+        BlockItemIds.OAK_STAIRS, Blocks.OAK_STAIRS, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item SPRUCE_STAIRS = registerBlock(
+        BlockItemIds.SPRUCE_STAIRS, Blocks.SPRUCE_STAIRS, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item BIRCH_STAIRS = registerBlock(
+        BlockItemIds.BIRCH_STAIRS, Blocks.BIRCH_STAIRS, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item JUNGLE_STAIRS = registerBlock(
+        BlockItemIds.JUNGLE_STAIRS, Blocks.JUNGLE_STAIRS, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item ACACIA_STAIRS = registerBlock(
+        BlockItemIds.ACACIA_STAIRS, Blocks.ACACIA_STAIRS, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item CHERRY_STAIRS = registerBlock(
+        BlockItemIds.CHERRY_STAIRS, Blocks.CHERRY_STAIRS, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item DARK_OAK_STAIRS = registerBlock(
+        BlockItemIds.DARK_OAK_STAIRS, Blocks.DARK_OAK_STAIRS, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item PALE_OAK_STAIRS = registerBlock(
+        BlockItemIds.PALE_OAK_STAIRS, Blocks.PALE_OAK_STAIRS, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item MANGROVE_STAIRS = registerBlock(
+        BlockItemIds.MANGROVE_STAIRS, Blocks.MANGROVE_STAIRS, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item POPLAR_STAIRS = registerBlock(
+        BlockItemIds.POPLAR_STAIRS, Blocks.POPLAR_STAIRS, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item BAMBOO_STAIRS = registerBlock(
+        BlockItemIds.BAMBOO_STAIRS, Blocks.BAMBOO_STAIRS, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item BAMBOO_MOSAIC_STAIRS = registerBlock(
+        BlockItemIds.BAMBOO_MOSAIC_STAIRS, Blocks.BAMBOO_MOSAIC_STAIRS, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
     public static final Item CRIMSON_STAIRS = registerBlock(BlockItemIds.CRIMSON_STAIRS, Blocks.CRIMSON_STAIRS);
     public static final Item WARPED_STAIRS = registerBlock(BlockItemIds.WARPED_STAIRS, Blocks.WARPED_STAIRS);
     public static final Item COMMAND_BLOCK = registerBlock(
@@ -588,21 +1021,37 @@ public class Items {
         Blocks.LIGHT,
         p -> p.rarity(Rarity.EPIC).component(DataComponents.BLOCK_STATE, BlockItemStateProperties.EMPTY.with(LightBlock.LEVEL, 15))
     );
-    public static final Item HAY_BLOCK = registerBlock(BlockItemIds.HAY_BLOCK, Blocks.HAY_BLOCK);
+    public static final Item HAY_BLOCK = registerBlock(
+        BlockItemIds.HAY_BLOCK, Blocks.HAY_BLOCK, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM_HIGH)
+    );
     public static final ColorCollection<Item> CARPET = ColorCollection.registerBlockItems(
         BlockItemIds.CARPET,
         Blocks.CARPET,
-        (id, block, color) -> registerBlock(id, block, p -> p.component(DataComponents.EQUIPPABLE, Equippable.llamaSwag(color)))
+        (id, block, color) -> registerBlock(
+            id, block, p -> p.component(DataComponents.EQUIPPABLE, Equippable.llamaSwag(color)).cookingFuel(ContextIntProviders.COOKING_TIME_WOOL_CARPETS)
+        )
     );
     public static final Item TERRACOTTA = registerBlock(BlockItemIds.TERRACOTTA, Blocks.TERRACOTTA);
     public static final Item PACKED_ICE = registerBlock(BlockItemIds.PACKED_ICE, Blocks.PACKED_ICE);
     public static final Item DIRT_PATH = registerBlock(BlockItemIds.DIRT_PATH, Blocks.DIRT_PATH);
-    public static final Item SUNFLOWER = registerBlock(BlockItemIds.SUNFLOWER, Blocks.SUNFLOWER, DoubleHighBlockItem::new);
-    public static final Item LILAC = registerBlock(BlockItemIds.LILAC, Blocks.LILAC, DoubleHighBlockItem::new);
-    public static final Item ROSE_BUSH = registerBlock(BlockItemIds.ROSE_BUSH, Blocks.ROSE_BUSH, DoubleHighBlockItem::new);
-    public static final Item PEONY = registerBlock(BlockItemIds.PEONY, Blocks.PEONY, DoubleHighBlockItem::new);
-    public static final Item TALL_GRASS = registerBlock(BlockItemIds.TALL_GRASS, Blocks.TALL_GRASS, DoubleHighBlockItem::new);
-    public static final Item LARGE_FERN = registerBlock(BlockItemIds.LARGE_FERN, Blocks.LARGE_FERN, DoubleHighBlockItem::new);
+    public static final Item SUNFLOWER = registerBlock(
+        BlockItemIds.SUNFLOWER, Blocks.SUNFLOWER, DoubleHighBlockItem::new, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM)
+    );
+    public static final Item LILAC = registerBlock(
+        BlockItemIds.LILAC, Blocks.LILAC, DoubleHighBlockItem::new, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM)
+    );
+    public static final Item ROSE_BUSH = registerBlock(
+        BlockItemIds.ROSE_BUSH, Blocks.ROSE_BUSH, DoubleHighBlockItem::new, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM)
+    );
+    public static final Item PEONY = registerBlock(
+        BlockItemIds.PEONY, Blocks.PEONY, DoubleHighBlockItem::new, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM)
+    );
+    public static final Item TALL_GRASS = registerBlock(
+        BlockItemIds.TALL_GRASS, Blocks.TALL_GRASS, DoubleHighBlockItem::new, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW_MEDIUM)
+    );
+    public static final Item LARGE_FERN = registerBlock(
+        BlockItemIds.LARGE_FERN, Blocks.LARGE_FERN, DoubleHighBlockItem::new, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM)
+    );
     public static final ColorCollection<Item> STAINED_GLASS = ColorCollection.registerBlockItems(
         BlockItemIds.STAINED_GLASS, Blocks.STAINED_GLASS, (id, block, var2) -> registerBlock(id, block)
     );
@@ -627,8 +1076,12 @@ public class Items {
         BlockItemIds.CHAIN_COMMAND_BLOCK, Blocks.CHAIN_COMMAND_BLOCK, GameMasterBlockItem::new, new Item.Properties().rarity(Rarity.EPIC)
     );
     public static final Item MAGMA_BLOCK = registerBlock(BlockItemIds.MAGMA_BLOCK, Blocks.MAGMA_BLOCK);
-    public static final Item NETHER_WART_BLOCK = registerBlock(BlockItemIds.NETHER_WART_BLOCK, Blocks.NETHER_WART_BLOCK);
-    public static final Item WARPED_WART_BLOCK = registerBlock(BlockItemIds.WARPED_WART_BLOCK, Blocks.WARPED_WART_BLOCK);
+    public static final Item NETHER_WART_BLOCK = registerBlock(
+        BlockItemIds.NETHER_WART_BLOCK, Blocks.NETHER_WART_BLOCK, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM_HIGH)
+    );
+    public static final Item WARPED_WART_BLOCK = registerBlock(
+        BlockItemIds.WARPED_WART_BLOCK, Blocks.WARPED_WART_BLOCK, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM_HIGH)
+    );
     public static final Item RED_NETHER_BRICKS = registerBlock(BlockItemIds.RED_NETHER_BRICKS, Blocks.RED_NETHER_BRICKS);
     public static final Item BONE_BLOCK = registerBlock(BlockItemIds.BONE_BLOCK, Blocks.BONE_BLOCK);
     public static final Item STRUCTURE_VOID = registerBlock(BlockItemIds.STRUCTURE_VOID, Blocks.STRUCTURE_VOID, new Item.Properties().rarity(Rarity.EPIC));
@@ -645,6 +1098,12 @@ public class Items {
     );
     public static final ColorCollection<Item> CONCRETE = ColorCollection.registerBlockItems(
         BlockItemIds.CONCRETE, Blocks.CONCRETE, (id, block, var2) -> registerBlock(id, block)
+    );
+    public static final ColorCollection<Item> CONCRETE_STAIRS = ColorCollection.registerBlockItems(
+        BlockItemIds.CONCRETE_STAIRS, Blocks.CONCRETE_STAIRS, (id, block, var2) -> registerBlock(id, block)
+    );
+    public static final ColorCollection<Item> CONCRETE_SLAB = ColorCollection.registerBlockItems(
+        BlockItemIds.CONCRETE_SLAB, Blocks.CONCRETE_SLAB, (id, block, var2) -> registerBlock(id, block)
     );
     public static final ColorCollection<Item> CONCRETE_POWDER = ColorCollection.registerBlockItems(
         BlockItemIds.CONCRETE_POWDER, Blocks.CONCRETE_POWDER, (id, block, var2) -> registerBlock(id, block)
@@ -749,7 +1208,9 @@ public class Items {
     public static final Item POLISHED_DEEPSLATE_SLAB = registerBlock(BlockItemIds.POLISHED_DEEPSLATE_SLAB, Blocks.POLISHED_DEEPSLATE_SLAB);
     public static final Item DEEPSLATE_BRICK_SLAB = registerBlock(BlockItemIds.DEEPSLATE_BRICK_SLAB, Blocks.DEEPSLATE_BRICK_SLAB);
     public static final Item DEEPSLATE_TILE_SLAB = registerBlock(BlockItemIds.DEEPSLATE_TILE_SLAB, Blocks.DEEPSLATE_TILE_SLAB);
-    public static final Item SCAFFOLDING = registerBlock(BlockItemIds.SCAFFOLDING, Blocks.SCAFFOLDING, ScaffoldingBlockItem::new);
+    public static final Item SCAFFOLDING = registerBlock(
+        BlockItemIds.SCAFFOLDING, Blocks.SCAFFOLDING, (block, p) -> new ScaffoldingBlockItem(block, p.cookingFuel(ContextIntProviders.COOKING_TIME_BAMBOO))
+    );
     public static final Item REDSTONE = registerItem(
         BlockItemIds.REDSTONE_DUST, createBlockItemWithCustomItemName(Blocks.REDSTONE_WIRE), new Item.Properties().trimMaterial(TrimMaterials.REDSTONE)
     );
@@ -771,34 +1232,63 @@ public class Items {
     public static final Item DROPPER = registerBlock(
         BlockItemIds.DROPPER, Blocks.DROPPER, p -> p.component(DataComponents.CONTAINER, ItemContainerContents.EMPTY)
     );
-    public static final Item LECTERN = registerBlock(BlockItemIds.LECTERN, Blocks.LECTERN);
+    public static final Item LECTERN = registerBlock(BlockItemIds.LECTERN, Blocks.LECTERN, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS));
     public static final Item TARGET = registerBlock(BlockItemIds.TARGET, Blocks.TARGET);
     public static final Item LEVER = registerBlock(BlockItemIds.LEVER, Blocks.LEVER);
     public static final WeatheringCopperCollection<Item> LIGHTNING_ROD = WeatheringCopperCollection.registerItems(
         BlockItemIds.LIGHTNING_ROD, Blocks.LIGHTNING_ROD, Items::registerBlock
     );
-    public static final Item DAYLIGHT_DETECTOR = registerBlock(BlockItemIds.DAYLIGHT_DETECTOR, Blocks.DAYLIGHT_DETECTOR);
+    public static final Item DAYLIGHT_DETECTOR = registerBlock(
+        BlockItemIds.DAYLIGHT_DETECTOR, Blocks.DAYLIGHT_DETECTOR, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
     public static final Item SCULK_SENSOR = registerBlock(BlockItemIds.SCULK_SENSOR, Blocks.SCULK_SENSOR);
     public static final Item CALIBRATED_SCULK_SENSOR = registerBlock(BlockItemIds.CALIBRATED_SCULK_SENSOR, Blocks.CALIBRATED_SCULK_SENSOR);
     public static final Item TRIPWIRE_HOOK = registerBlock(BlockItemIds.TRIPWIRE_HOOK, Blocks.TRIPWIRE_HOOK);
     public static final Item TRAPPED_CHEST = registerBlock(
-        BlockItemIds.TRAPPED_CHEST, Blocks.TRAPPED_CHEST, p -> p.component(DataComponents.CONTAINER, ItemContainerContents.EMPTY)
+        BlockItemIds.TRAPPED_CHEST,
+        Blocks.TRAPPED_CHEST,
+        p -> p.component(DataComponents.CONTAINER, ItemContainerContents.EMPTY).cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
     );
     public static final Item TNT = registerBlock(BlockItemIds.TNT, Blocks.TNT);
     public static final Item REDSTONE_LAMP = registerBlock(BlockItemIds.REDSTONE_LAMP, Blocks.REDSTONE_LAMP);
-    public static final Item NOTE_BLOCK = registerBlock(BlockItemIds.NOTE_BLOCK, Blocks.NOTE_BLOCK);
+    public static final Item NOTE_BLOCK = registerBlock(
+        BlockItemIds.NOTE_BLOCK, Blocks.NOTE_BLOCK, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
     public static final Item STONE_BUTTON = registerBlock(BlockItemIds.STONE_BUTTON, Blocks.STONE_BUTTON);
     public static final Item POLISHED_BLACKSTONE_BUTTON = registerBlock(BlockItemIds.POLISHED_BLACKSTONE_BUTTON, Blocks.POLISHED_BLACKSTONE_BUTTON);
-    public static final Item OAK_BUTTON = registerBlock(BlockItemIds.OAK_BUTTON, Blocks.OAK_BUTTON);
-    public static final Item SPRUCE_BUTTON = registerBlock(BlockItemIds.SPRUCE_BUTTON, Blocks.SPRUCE_BUTTON);
-    public static final Item BIRCH_BUTTON = registerBlock(BlockItemIds.BIRCH_BUTTON, Blocks.BIRCH_BUTTON);
-    public static final Item JUNGLE_BUTTON = registerBlock(BlockItemIds.JUNGLE_BUTTON, Blocks.JUNGLE_BUTTON);
-    public static final Item ACACIA_BUTTON = registerBlock(BlockItemIds.ACACIA_BUTTON, Blocks.ACACIA_BUTTON);
-    public static final Item CHERRY_BUTTON = registerBlock(BlockItemIds.CHERRY_BUTTON, Blocks.CHERRY_BUTTON);
-    public static final Item DARK_OAK_BUTTON = registerBlock(BlockItemIds.DARK_OAK_BUTTON, Blocks.DARK_OAK_BUTTON);
-    public static final Item PALE_OAK_BUTTON = registerBlock(BlockItemIds.PALE_OAK_BUTTON, Blocks.PALE_OAK_BUTTON);
-    public static final Item MANGROVE_BUTTON = registerBlock(BlockItemIds.MANGROVE_BUTTON, Blocks.MANGROVE_BUTTON);
-    public static final Item BAMBOO_BUTTON = registerBlock(BlockItemIds.BAMBOO_BUTTON, Blocks.BAMBOO_BUTTON);
+    public static final Item OAK_BUTTON = registerBlock(
+        BlockItemIds.OAK_BUTTON, Blocks.OAK_BUTTON, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_EXTRA_SMALL)
+    );
+    public static final Item SPRUCE_BUTTON = registerBlock(
+        BlockItemIds.SPRUCE_BUTTON, Blocks.SPRUCE_BUTTON, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_EXTRA_SMALL)
+    );
+    public static final Item BIRCH_BUTTON = registerBlock(
+        BlockItemIds.BIRCH_BUTTON, Blocks.BIRCH_BUTTON, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_EXTRA_SMALL)
+    );
+    public static final Item JUNGLE_BUTTON = registerBlock(
+        BlockItemIds.JUNGLE_BUTTON, Blocks.JUNGLE_BUTTON, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_EXTRA_SMALL)
+    );
+    public static final Item ACACIA_BUTTON = registerBlock(
+        BlockItemIds.ACACIA_BUTTON, Blocks.ACACIA_BUTTON, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_EXTRA_SMALL)
+    );
+    public static final Item CHERRY_BUTTON = registerBlock(
+        BlockItemIds.CHERRY_BUTTON, Blocks.CHERRY_BUTTON, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_EXTRA_SMALL)
+    );
+    public static final Item DARK_OAK_BUTTON = registerBlock(
+        BlockItemIds.DARK_OAK_BUTTON, Blocks.DARK_OAK_BUTTON, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_EXTRA_SMALL)
+    );
+    public static final Item PALE_OAK_BUTTON = registerBlock(
+        BlockItemIds.PALE_OAK_BUTTON, Blocks.PALE_OAK_BUTTON, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_EXTRA_SMALL)
+    );
+    public static final Item MANGROVE_BUTTON = registerBlock(
+        BlockItemIds.MANGROVE_BUTTON, Blocks.MANGROVE_BUTTON, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_EXTRA_SMALL)
+    );
+    public static final Item POPLAR_BUTTON = registerBlock(
+        BlockItemIds.POPLAR_BUTTON, Blocks.POPLAR_BUTTON, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_EXTRA_SMALL)
+    );
+    public static final Item BAMBOO_BUTTON = registerBlock(
+        BlockItemIds.BAMBOO_BUTTON, Blocks.BAMBOO_BUTTON, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_EXTRA_SMALL)
+    );
     public static final Item CRIMSON_BUTTON = registerBlock(BlockItemIds.CRIMSON_BUTTON, Blocks.CRIMSON_BUTTON);
     public static final Item WARPED_BUTTON = registerBlock(BlockItemIds.WARPED_BUTTON, Blocks.WARPED_BUTTON);
     public static final Item STONE_PRESSURE_PLATE = registerBlock(BlockItemIds.STONE_PRESSURE_PLATE, Blocks.STONE_PRESSURE_PLATE);
@@ -807,60 +1297,172 @@ public class Items {
     );
     public static final Item LIGHT_WEIGHTED_PRESSURE_PLATE = registerBlock(BlockItemIds.LIGHT_WEIGHTED_PRESSURE_PLATE, Blocks.LIGHT_WEIGHTED_PRESSURE_PLATE);
     public static final Item HEAVY_WEIGHTED_PRESSURE_PLATE = registerBlock(BlockItemIds.HEAVY_WEIGHTED_PRESSURE_PLATE, Blocks.HEAVY_WEIGHTED_PRESSURE_PLATE);
-    public static final Item OAK_PRESSURE_PLATE = registerBlock(BlockItemIds.OAK_PRESSURE_PLATE, Blocks.OAK_PRESSURE_PLATE);
-    public static final Item SPRUCE_PRESSURE_PLATE = registerBlock(BlockItemIds.SPRUCE_PRESSURE_PLATE, Blocks.SPRUCE_PRESSURE_PLATE);
-    public static final Item BIRCH_PRESSURE_PLATE = registerBlock(BlockItemIds.BIRCH_PRESSURE_PLATE, Blocks.BIRCH_PRESSURE_PLATE);
-    public static final Item JUNGLE_PRESSURE_PLATE = registerBlock(BlockItemIds.JUNGLE_PRESSURE_PLATE, Blocks.JUNGLE_PRESSURE_PLATE);
-    public static final Item ACACIA_PRESSURE_PLATE = registerBlock(BlockItemIds.ACACIA_PRESSURE_PLATE, Blocks.ACACIA_PRESSURE_PLATE);
-    public static final Item CHERRY_PRESSURE_PLATE = registerBlock(BlockItemIds.CHERRY_PRESSURE_PLATE, Blocks.CHERRY_PRESSURE_PLATE);
-    public static final Item DARK_OAK_PRESSURE_PLATE = registerBlock(BlockItemIds.DARK_OAK_PRESSURE_PLATE, Blocks.DARK_OAK_PRESSURE_PLATE);
-    public static final Item PALE_OAK_PRESSURE_PLATE = registerBlock(BlockItemIds.PALE_OAK_PRESSURE_PLATE, Blocks.PALE_OAK_PRESSURE_PLATE);
-    public static final Item MANGROVE_PRESSURE_PLATE = registerBlock(BlockItemIds.MANGROVE_PRESSURE_PLATE, Blocks.MANGROVE_PRESSURE_PLATE);
-    public static final Item BAMBOO_PRESSURE_PLATE = registerBlock(BlockItemIds.BAMBOO_PRESSURE_PLATE, Blocks.BAMBOO_PRESSURE_PLATE);
+    public static final Item OAK_PRESSURE_PLATE = registerBlock(
+        BlockItemIds.OAK_PRESSURE_PLATE, Blocks.OAK_PRESSURE_PLATE, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item SPRUCE_PRESSURE_PLATE = registerBlock(
+        BlockItemIds.SPRUCE_PRESSURE_PLATE, Blocks.SPRUCE_PRESSURE_PLATE, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item BIRCH_PRESSURE_PLATE = registerBlock(
+        BlockItemIds.BIRCH_PRESSURE_PLATE, Blocks.BIRCH_PRESSURE_PLATE, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item JUNGLE_PRESSURE_PLATE = registerBlock(
+        BlockItemIds.JUNGLE_PRESSURE_PLATE, Blocks.JUNGLE_PRESSURE_PLATE, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item ACACIA_PRESSURE_PLATE = registerBlock(
+        BlockItemIds.ACACIA_PRESSURE_PLATE, Blocks.ACACIA_PRESSURE_PLATE, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item CHERRY_PRESSURE_PLATE = registerBlock(
+        BlockItemIds.CHERRY_PRESSURE_PLATE, Blocks.CHERRY_PRESSURE_PLATE, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item DARK_OAK_PRESSURE_PLATE = registerBlock(
+        BlockItemIds.DARK_OAK_PRESSURE_PLATE, Blocks.DARK_OAK_PRESSURE_PLATE, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item PALE_OAK_PRESSURE_PLATE = registerBlock(
+        BlockItemIds.PALE_OAK_PRESSURE_PLATE, Blocks.PALE_OAK_PRESSURE_PLATE, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item MANGROVE_PRESSURE_PLATE = registerBlock(
+        BlockItemIds.MANGROVE_PRESSURE_PLATE, Blocks.MANGROVE_PRESSURE_PLATE, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item POPLAR_PRESSURE_PLATE = registerBlock(
+        BlockItemIds.POPLAR_PRESSURE_PLATE, Blocks.POPLAR_PRESSURE_PLATE, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item BAMBOO_PRESSURE_PLATE = registerBlock(
+        BlockItemIds.BAMBOO_PRESSURE_PLATE, Blocks.BAMBOO_PRESSURE_PLATE, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
     public static final Item CRIMSON_PRESSURE_PLATE = registerBlock(BlockItemIds.CRIMSON_PRESSURE_PLATE, Blocks.CRIMSON_PRESSURE_PLATE);
     public static final Item WARPED_PRESSURE_PLATE = registerBlock(BlockItemIds.WARPED_PRESSURE_PLATE, Blocks.WARPED_PRESSURE_PLATE);
     public static final Item IRON_DOOR = registerBlock(BlockItemIds.IRON_DOOR, Blocks.IRON_DOOR, DoubleHighBlockItem::new);
-    public static final Item OAK_DOOR = registerBlock(BlockItemIds.OAK_DOOR, Blocks.OAK_DOOR, DoubleHighBlockItem::new);
-    public static final Item SPRUCE_DOOR = registerBlock(BlockItemIds.SPRUCE_DOOR, Blocks.SPRUCE_DOOR, DoubleHighBlockItem::new);
-    public static final Item BIRCH_DOOR = registerBlock(BlockItemIds.BIRCH_DOOR, Blocks.BIRCH_DOOR, DoubleHighBlockItem::new);
-    public static final Item JUNGLE_DOOR = registerBlock(BlockItemIds.JUNGLE_DOOR, Blocks.JUNGLE_DOOR, DoubleHighBlockItem::new);
-    public static final Item ACACIA_DOOR = registerBlock(BlockItemIds.ACACIA_DOOR, Blocks.ACACIA_DOOR, DoubleHighBlockItem::new);
-    public static final Item CHERRY_DOOR = registerBlock(BlockItemIds.CHERRY_DOOR, Blocks.CHERRY_DOOR, DoubleHighBlockItem::new);
-    public static final Item DARK_OAK_DOOR = registerBlock(BlockItemIds.DARK_OAK_DOOR, Blocks.DARK_OAK_DOOR, DoubleHighBlockItem::new);
-    public static final Item PALE_OAK_DOOR = registerBlock(BlockItemIds.PALE_OAK_DOOR, Blocks.PALE_OAK_DOOR, DoubleHighBlockItem::new);
-    public static final Item MANGROVE_DOOR = registerBlock(BlockItemIds.MANGROVE_DOOR, Blocks.MANGROVE_DOOR, DoubleHighBlockItem::new);
-    public static final Item BAMBOO_DOOR = registerBlock(BlockItemIds.BAMBOO_DOOR, Blocks.BAMBOO_DOOR, DoubleHighBlockItem::new);
+    public static final Item OAK_DOOR = registerBlock(
+        BlockItemIds.OAK_DOOR, Blocks.OAK_DOOR, (block, p) -> new DoubleHighBlockItem(block, p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_LARGE))
+    );
+    public static final Item SPRUCE_DOOR = registerBlock(
+        BlockItemIds.SPRUCE_DOOR,
+        Blocks.SPRUCE_DOOR,
+        (block, p) -> new DoubleHighBlockItem(block, p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_LARGE))
+    );
+    public static final Item BIRCH_DOOR = registerBlock(
+        BlockItemIds.BIRCH_DOOR,
+        Blocks.BIRCH_DOOR,
+        (block, p) -> new DoubleHighBlockItem(block, p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_LARGE))
+    );
+    public static final Item JUNGLE_DOOR = registerBlock(
+        BlockItemIds.JUNGLE_DOOR,
+        Blocks.JUNGLE_DOOR,
+        (block, p) -> new DoubleHighBlockItem(block, p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_LARGE))
+    );
+    public static final Item ACACIA_DOOR = registerBlock(
+        BlockItemIds.ACACIA_DOOR,
+        Blocks.ACACIA_DOOR,
+        (block, p) -> new DoubleHighBlockItem(block, p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_LARGE))
+    );
+    public static final Item CHERRY_DOOR = registerBlock(
+        BlockItemIds.CHERRY_DOOR,
+        Blocks.CHERRY_DOOR,
+        (block, p) -> new DoubleHighBlockItem(block, p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_LARGE))
+    );
+    public static final Item DARK_OAK_DOOR = registerBlock(
+        BlockItemIds.DARK_OAK_DOOR,
+        Blocks.DARK_OAK_DOOR,
+        (block, p) -> new DoubleHighBlockItem(block, p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_LARGE))
+    );
+    public static final Item PALE_OAK_DOOR = registerBlock(
+        BlockItemIds.PALE_OAK_DOOR,
+        Blocks.PALE_OAK_DOOR,
+        (block, p) -> new DoubleHighBlockItem(block, p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_LARGE))
+    );
+    public static final Item MANGROVE_DOOR = registerBlock(
+        BlockItemIds.MANGROVE_DOOR,
+        Blocks.MANGROVE_DOOR,
+        (block, p) -> new DoubleHighBlockItem(block, p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_LARGE))
+    );
+    public static final Item POPLAR_DOOR = registerBlock(
+        BlockItemIds.POPLAR_DOOR,
+        Blocks.POPLAR_DOOR,
+        (block, p) -> new DoubleHighBlockItem(block, p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_LARGE))
+    );
+    public static final Item BAMBOO_DOOR = registerBlock(
+        BlockItemIds.BAMBOO_DOOR,
+        Blocks.BAMBOO_DOOR,
+        (block, p) -> new DoubleHighBlockItem(block, p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_LARGE))
+    );
     public static final Item CRIMSON_DOOR = registerBlock(BlockItemIds.CRIMSON_DOOR, Blocks.CRIMSON_DOOR, DoubleHighBlockItem::new);
     public static final Item WARPED_DOOR = registerBlock(BlockItemIds.WARPED_DOOR, Blocks.WARPED_DOOR, DoubleHighBlockItem::new);
     public static final WeatheringCopperCollection<Item> COPPER_DOOR = WeatheringCopperCollection.registerItems(
         BlockItemIds.COPPER_DOOR, Blocks.COPPER_DOOR, (id, block) -> registerBlock(id, block, DoubleHighBlockItem::new)
     );
     public static final Item IRON_TRAPDOOR = registerBlock(BlockItemIds.IRON_TRAPDOOR, Blocks.IRON_TRAPDOOR);
-    public static final Item OAK_TRAPDOOR = registerBlock(BlockItemIds.OAK_TRAPDOOR, Blocks.OAK_TRAPDOOR);
-    public static final Item SPRUCE_TRAPDOOR = registerBlock(BlockItemIds.SPRUCE_TRAPDOOR, Blocks.SPRUCE_TRAPDOOR);
-    public static final Item BIRCH_TRAPDOOR = registerBlock(BlockItemIds.BIRCH_TRAPDOOR, Blocks.BIRCH_TRAPDOOR);
-    public static final Item JUNGLE_TRAPDOOR = registerBlock(BlockItemIds.JUNGLE_TRAPDOOR, Blocks.JUNGLE_TRAPDOOR);
-    public static final Item ACACIA_TRAPDOOR = registerBlock(BlockItemIds.ACACIA_TRAPDOOR, Blocks.ACACIA_TRAPDOOR);
-    public static final Item CHERRY_TRAPDOOR = registerBlock(BlockItemIds.CHERRY_TRAPDOOR, Blocks.CHERRY_TRAPDOOR);
-    public static final Item DARK_OAK_TRAPDOOR = registerBlock(BlockItemIds.DARK_OAK_TRAPDOOR, Blocks.DARK_OAK_TRAPDOOR);
-    public static final Item PALE_OAK_TRAPDOOR = registerBlock(BlockItemIds.PALE_OAK_TRAPDOOR, Blocks.PALE_OAK_TRAPDOOR);
-    public static final Item MANGROVE_TRAPDOOR = registerBlock(BlockItemIds.MANGROVE_TRAPDOOR, Blocks.MANGROVE_TRAPDOOR);
-    public static final Item BAMBOO_TRAPDOOR = registerBlock(BlockItemIds.BAMBOO_TRAPDOOR, Blocks.BAMBOO_TRAPDOOR);
+    public static final Item OAK_TRAPDOOR = registerBlock(
+        BlockItemIds.OAK_TRAPDOOR, Blocks.OAK_TRAPDOOR, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item SPRUCE_TRAPDOOR = registerBlock(
+        BlockItemIds.SPRUCE_TRAPDOOR, Blocks.SPRUCE_TRAPDOOR, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item BIRCH_TRAPDOOR = registerBlock(
+        BlockItemIds.BIRCH_TRAPDOOR, Blocks.BIRCH_TRAPDOOR, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item JUNGLE_TRAPDOOR = registerBlock(
+        BlockItemIds.JUNGLE_TRAPDOOR, Blocks.JUNGLE_TRAPDOOR, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item ACACIA_TRAPDOOR = registerBlock(
+        BlockItemIds.ACACIA_TRAPDOOR, Blocks.ACACIA_TRAPDOOR, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item CHERRY_TRAPDOOR = registerBlock(
+        BlockItemIds.CHERRY_TRAPDOOR, Blocks.CHERRY_TRAPDOOR, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item DARK_OAK_TRAPDOOR = registerBlock(
+        BlockItemIds.DARK_OAK_TRAPDOOR, Blocks.DARK_OAK_TRAPDOOR, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item PALE_OAK_TRAPDOOR = registerBlock(
+        BlockItemIds.PALE_OAK_TRAPDOOR, Blocks.PALE_OAK_TRAPDOOR, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item MANGROVE_TRAPDOOR = registerBlock(
+        BlockItemIds.MANGROVE_TRAPDOOR, Blocks.MANGROVE_TRAPDOOR, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item POPLAR_TRAPDOOR = registerBlock(
+        BlockItemIds.POPLAR_TRAPDOOR, Blocks.POPLAR_TRAPDOOR, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item BAMBOO_TRAPDOOR = registerBlock(
+        BlockItemIds.BAMBOO_TRAPDOOR, Blocks.BAMBOO_TRAPDOOR, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
     public static final Item CRIMSON_TRAPDOOR = registerBlock(BlockItemIds.CRIMSON_TRAPDOOR, Blocks.CRIMSON_TRAPDOOR);
     public static final Item WARPED_TRAPDOOR = registerBlock(BlockItemIds.WARPED_TRAPDOOR, Blocks.WARPED_TRAPDOOR);
     public static final WeatheringCopperCollection<Item> COPPER_TRAPDOOR = WeatheringCopperCollection.registerItems(
         BlockItemIds.COPPER_TRAPDOOR, Blocks.COPPER_TRAPDOOR, Items::registerBlock
     );
-    public static final Item OAK_FENCE_GATE = registerBlock(BlockItemIds.OAK_FENCE_GATE, Blocks.OAK_FENCE_GATE);
-    public static final Item SPRUCE_FENCE_GATE = registerBlock(BlockItemIds.SPRUCE_FENCE_GATE, Blocks.SPRUCE_FENCE_GATE);
-    public static final Item BIRCH_FENCE_GATE = registerBlock(BlockItemIds.BIRCH_FENCE_GATE, Blocks.BIRCH_FENCE_GATE);
-    public static final Item JUNGLE_FENCE_GATE = registerBlock(BlockItemIds.JUNGLE_FENCE_GATE, Blocks.JUNGLE_FENCE_GATE);
-    public static final Item ACACIA_FENCE_GATE = registerBlock(BlockItemIds.ACACIA_FENCE_GATE, Blocks.ACACIA_FENCE_GATE);
-    public static final Item CHERRY_FENCE_GATE = registerBlock(BlockItemIds.CHERRY_FENCE_GATE, Blocks.CHERRY_FENCE_GATE);
-    public static final Item DARK_OAK_FENCE_GATE = registerBlock(BlockItemIds.DARK_OAK_FENCE_GATE, Blocks.DARK_OAK_FENCE_GATE);
-    public static final Item PALE_OAK_FENCE_GATE = registerBlock(BlockItemIds.PALE_OAK_FENCE_GATE, Blocks.PALE_OAK_FENCE_GATE);
-    public static final Item MANGROVE_FENCE_GATE = registerBlock(BlockItemIds.MANGROVE_FENCE_GATE, Blocks.MANGROVE_FENCE_GATE);
-    public static final Item BAMBOO_FENCE_GATE = registerBlock(BlockItemIds.BAMBOO_FENCE_GATE, Blocks.BAMBOO_FENCE_GATE);
+    public static final Item OAK_FENCE_GATE = registerBlock(
+        BlockItemIds.OAK_FENCE_GATE, Blocks.OAK_FENCE_GATE, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item SPRUCE_FENCE_GATE = registerBlock(
+        BlockItemIds.SPRUCE_FENCE_GATE, Blocks.SPRUCE_FENCE_GATE, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item BIRCH_FENCE_GATE = registerBlock(
+        BlockItemIds.BIRCH_FENCE_GATE, Blocks.BIRCH_FENCE_GATE, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item JUNGLE_FENCE_GATE = registerBlock(
+        BlockItemIds.JUNGLE_FENCE_GATE, Blocks.JUNGLE_FENCE_GATE, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item ACACIA_FENCE_GATE = registerBlock(
+        BlockItemIds.ACACIA_FENCE_GATE, Blocks.ACACIA_FENCE_GATE, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item CHERRY_FENCE_GATE = registerBlock(
+        BlockItemIds.CHERRY_FENCE_GATE, Blocks.CHERRY_FENCE_GATE, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item DARK_OAK_FENCE_GATE = registerBlock(
+        BlockItemIds.DARK_OAK_FENCE_GATE, Blocks.DARK_OAK_FENCE_GATE, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item PALE_OAK_FENCE_GATE = registerBlock(
+        BlockItemIds.PALE_OAK_FENCE_GATE, Blocks.PALE_OAK_FENCE_GATE, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item MANGROVE_FENCE_GATE = registerBlock(
+        BlockItemIds.MANGROVE_FENCE_GATE, Blocks.MANGROVE_FENCE_GATE, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item POPLAR_FENCE_GATE = registerBlock(
+        BlockItemIds.POPLAR_FENCE_GATE, Blocks.POPLAR_FENCE_GATE, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item BAMBOO_FENCE_GATE = registerBlock(
+        BlockItemIds.BAMBOO_FENCE_GATE, Blocks.BAMBOO_FENCE_GATE, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
     public static final Item CRIMSON_FENCE_GATE = registerBlock(BlockItemIds.CRIMSON_FENCE_GATE, Blocks.CRIMSON_FENCE_GATE);
     public static final Item WARPED_FENCE_GATE = registerBlock(BlockItemIds.WARPED_FENCE_GATE, Blocks.WARPED_FENCE_GATE);
     public static final Item POWERED_RAIL = registerBlock(BlockItemIds.POWERED_RAIL, Blocks.POWERED_RAIL);
@@ -907,51 +1509,111 @@ public class Items {
             )
             .repairable(PHANTOM_MEMBRANE)
     );
-    public static final Item OAK_BOAT = registerItem(ItemIds.OAK_BOAT, p -> new BoatItem(EntityTypes.OAK_BOAT, p), new Item.Properties().stacksTo(1));
+    public static final Item OAK_BOAT = registerItem(
+        ItemIds.OAK_BOAT, p -> new BoatItem(EntityTypes.OAK_BOAT, p), new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_BOATS).stacksTo(1)
+    );
     public static final Item OAK_CHEST_BOAT = registerItem(
-        ItemIds.OAK_CHEST_BOAT, p -> new BoatItem(EntityTypes.OAK_CHEST_BOAT, p), new Item.Properties().stacksTo(1)
+        ItemIds.OAK_CHEST_BOAT,
+        p -> new BoatItem(EntityTypes.OAK_CHEST_BOAT, p),
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_BOATS).stacksTo(1)
     );
-    public static final Item SPRUCE_BOAT = registerItem(ItemIds.SPRUCE_BOAT, p -> new BoatItem(EntityTypes.SPRUCE_BOAT, p), new Item.Properties().stacksTo(1));
+    public static final Item SPRUCE_BOAT = registerItem(
+        ItemIds.SPRUCE_BOAT,
+        p -> new BoatItem(EntityTypes.SPRUCE_BOAT, p),
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_BOATS).stacksTo(1)
+    );
     public static final Item SPRUCE_CHEST_BOAT = registerItem(
-        ItemIds.SPRUCE_CHEST_BOAT, p -> new BoatItem(EntityTypes.SPRUCE_CHEST_BOAT, p), new Item.Properties().stacksTo(1)
+        ItemIds.SPRUCE_CHEST_BOAT,
+        p -> new BoatItem(EntityTypes.SPRUCE_CHEST_BOAT, p),
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_BOATS).stacksTo(1)
     );
-    public static final Item BIRCH_BOAT = registerItem(ItemIds.BIRCH_BOAT, p -> new BoatItem(EntityTypes.BIRCH_BOAT, p), new Item.Properties().stacksTo(1));
+    public static final Item BIRCH_BOAT = registerItem(
+        ItemIds.BIRCH_BOAT, p -> new BoatItem(EntityTypes.BIRCH_BOAT, p), new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_BOATS).stacksTo(1)
+    );
     public static final Item BIRCH_CHEST_BOAT = registerItem(
-        ItemIds.BIRCH_CHEST_BOAT, p -> new BoatItem(EntityTypes.BIRCH_CHEST_BOAT, p), new Item.Properties().stacksTo(1)
+        ItemIds.BIRCH_CHEST_BOAT,
+        p -> new BoatItem(EntityTypes.BIRCH_CHEST_BOAT, p),
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_BOATS).stacksTo(1)
     );
-    public static final Item JUNGLE_BOAT = registerItem(ItemIds.JUNGLE_BOAT, p -> new BoatItem(EntityTypes.JUNGLE_BOAT, p), new Item.Properties().stacksTo(1));
+    public static final Item JUNGLE_BOAT = registerItem(
+        ItemIds.JUNGLE_BOAT,
+        p -> new BoatItem(EntityTypes.JUNGLE_BOAT, p),
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_BOATS).stacksTo(1)
+    );
     public static final Item JUNGLE_CHEST_BOAT = registerItem(
-        ItemIds.JUNGLE_CHEST_BOAT, p -> new BoatItem(EntityTypes.JUNGLE_CHEST_BOAT, p), new Item.Properties().stacksTo(1)
+        ItemIds.JUNGLE_CHEST_BOAT,
+        p -> new BoatItem(EntityTypes.JUNGLE_CHEST_BOAT, p),
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_BOATS).stacksTo(1)
     );
-    public static final Item ACACIA_BOAT = registerItem(ItemIds.ACACIA_BOAT, p -> new BoatItem(EntityTypes.ACACIA_BOAT, p), new Item.Properties().stacksTo(1));
+    public static final Item ACACIA_BOAT = registerItem(
+        ItemIds.ACACIA_BOAT,
+        p -> new BoatItem(EntityTypes.ACACIA_BOAT, p),
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_BOATS).stacksTo(1)
+    );
     public static final Item ACACIA_CHEST_BOAT = registerItem(
-        ItemIds.ACACIA_CHEST_BOAT, p -> new BoatItem(EntityTypes.ACACIA_CHEST_BOAT, p), new Item.Properties().stacksTo(1)
+        ItemIds.ACACIA_CHEST_BOAT,
+        p -> new BoatItem(EntityTypes.ACACIA_CHEST_BOAT, p),
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_BOATS).stacksTo(1)
     );
-    public static final Item CHERRY_BOAT = registerItem(ItemIds.CHERRY_BOAT, p -> new BoatItem(EntityTypes.CHERRY_BOAT, p), new Item.Properties().stacksTo(1));
+    public static final Item CHERRY_BOAT = registerItem(
+        ItemIds.CHERRY_BOAT,
+        p -> new BoatItem(EntityTypes.CHERRY_BOAT, p),
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_BOATS).stacksTo(1)
+    );
     public static final Item CHERRY_CHEST_BOAT = registerItem(
-        ItemIds.CHERRY_CHEST_BOAT, p -> new BoatItem(EntityTypes.CHERRY_CHEST_BOAT, p), new Item.Properties().stacksTo(1)
+        ItemIds.CHERRY_CHEST_BOAT,
+        p -> new BoatItem(EntityTypes.CHERRY_CHEST_BOAT, p),
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_BOATS).stacksTo(1)
     );
     public static final Item DARK_OAK_BOAT = registerItem(
-        ItemIds.DARK_OAK_BOAT, p -> new BoatItem(EntityTypes.DARK_OAK_BOAT, p), new Item.Properties().stacksTo(1)
+        ItemIds.DARK_OAK_BOAT,
+        p -> new BoatItem(EntityTypes.DARK_OAK_BOAT, p),
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_BOATS).stacksTo(1)
     );
     public static final Item DARK_OAK_CHEST_BOAT = registerItem(
-        ItemIds.DARK_OAK_CHEST_BOAT, p -> new BoatItem(EntityTypes.DARK_OAK_CHEST_BOAT, p), new Item.Properties().stacksTo(1)
+        ItemIds.DARK_OAK_CHEST_BOAT,
+        p -> new BoatItem(EntityTypes.DARK_OAK_CHEST_BOAT, p),
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_BOATS).stacksTo(1)
     );
     public static final Item PALE_OAK_BOAT = registerItem(
-        ItemIds.PALE_OAK_BOAT, p -> new BoatItem(EntityTypes.PALE_OAK_BOAT, p), new Item.Properties().stacksTo(1)
+        ItemIds.PALE_OAK_BOAT,
+        p -> new BoatItem(EntityTypes.PALE_OAK_BOAT, p),
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_BOATS).stacksTo(1)
     );
     public static final Item PALE_OAK_CHEST_BOAT = registerItem(
-        ItemIds.PALE_OAK_CHEST_BOAT, p -> new BoatItem(EntityTypes.PALE_OAK_CHEST_BOAT, p), new Item.Properties().stacksTo(1)
+        ItemIds.PALE_OAK_CHEST_BOAT,
+        p -> new BoatItem(EntityTypes.PALE_OAK_CHEST_BOAT, p),
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_BOATS).stacksTo(1)
     );
     public static final Item MANGROVE_BOAT = registerItem(
-        ItemIds.MANGROVE_BOAT, p -> new BoatItem(EntityTypes.MANGROVE_BOAT, p), new Item.Properties().stacksTo(1)
+        ItemIds.MANGROVE_BOAT,
+        p -> new BoatItem(EntityTypes.MANGROVE_BOAT, p),
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_BOATS).stacksTo(1)
     );
     public static final Item MANGROVE_CHEST_BOAT = registerItem(
-        ItemIds.MANGROVE_CHEST_BOAT, p -> new BoatItem(EntityTypes.MANGROVE_CHEST_BOAT, p), new Item.Properties().stacksTo(1)
+        ItemIds.MANGROVE_CHEST_BOAT,
+        p -> new BoatItem(EntityTypes.MANGROVE_CHEST_BOAT, p),
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_BOATS).stacksTo(1)
     );
-    public static final Item BAMBOO_RAFT = registerItem(ItemIds.BAMBOO_RAFT, p -> new BoatItem(EntityTypes.BAMBOO_RAFT, p), new Item.Properties().stacksTo(1));
+    public static final Item POPLAR_BOAT = registerItem(
+        ItemIds.POPLAR_BOAT,
+        p -> new BoatItem(EntityTypes.POPLAR_BOAT, p),
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_BOATS).stacksTo(1)
+    );
+    public static final Item POPLAR_CHEST_BOAT = registerItem(
+        ItemIds.POPLAR_CHEST_BOAT,
+        p -> new BoatItem(EntityTypes.POPLAR_CHEST_BOAT, p),
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_BOATS).stacksTo(1)
+    );
+    public static final Item BAMBOO_RAFT = registerItem(
+        ItemIds.BAMBOO_RAFT,
+        p -> new BoatItem(EntityTypes.BAMBOO_RAFT, p),
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_BOATS).stacksTo(1)
+    );
     public static final Item BAMBOO_CHEST_RAFT = registerItem(
-        ItemIds.BAMBOO_CHEST_RAFT, p -> new BoatItem(EntityTypes.BAMBOO_CHEST_RAFT, p), new Item.Properties().stacksTo(1)
+        ItemIds.BAMBOO_CHEST_RAFT,
+        p -> new BoatItem(EntityTypes.BAMBOO_CHEST_RAFT, p),
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_BOATS).stacksTo(1)
     );
     public static final Item STRUCTURE_BLOCK = registerBlock(
         BlockItemIds.STRUCTURE_BLOCK, Blocks.STRUCTURE_BLOCK, GameMasterBlockItem::new, new Item.Properties().rarity(Rarity.EPIC)
@@ -975,12 +1637,14 @@ public class Items {
     public static final Item ARMADILLO_SCUTE = registerItem(ItemIds.ARMADILLO_SCUTE);
     public static final Item WOLF_ARMOR = registerItem(ItemIds.WOLF_ARMOR, new Item.Properties().wolfArmor(ArmorMaterials.ARMADILLO_SCUTE));
     public static final Item FLINT_AND_STEEL = registerItem(ItemIds.FLINT_AND_STEEL, FlintAndSteelItem::new, new Item.Properties().durability(64));
-    public static final Item BOWL = registerItem(ItemIds.BOWL);
-    public static final Item APPLE = registerItem(ItemIds.APPLE, new Item.Properties().food(Foods.APPLE));
-    public static final Item BOW = registerItem(ItemIds.BOW, BowItem::new, new Item.Properties().durability(384).enchantable(1));
+    public static final Item BOWL = registerItem(ItemIds.BOWL, new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_EXTRA_SMALL));
+    public static final Item APPLE = registerItem(ItemIds.APPLE, new Item.Properties().food(Foods.APPLE).compostable(ContextIntProviders.COMPOSTABLE_MEDIUM));
+    public static final Item BOW = registerItem(
+        ItemIds.BOW, BowItem::new, new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_SMALL).durability(384).enchantable(1)
+    );
     public static final Item ARROW = registerItem(ItemIds.ARROW, ArrowItem::new);
-    public static final Item COAL = registerItem(ItemIds.COAL);
-    public static final Item CHARCOAL = registerItem(ItemIds.CHARCOAL);
+    public static final Item COAL = registerItem(ItemIds.COAL, new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_COAL));
+    public static final Item CHARCOAL = registerItem(ItemIds.CHARCOAL, new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_COAL));
     public static final Item DIAMOND = registerItem(ItemIds.DIAMOND, new Item.Properties().trimMaterial(TrimMaterials.DIAMOND));
     public static final Item EMERALD = registerItem(ItemIds.EMERALD, new Item.Properties().trimMaterial(TrimMaterials.EMERALD));
     public static final Item LAPIS_LAZULI = registerItem(ItemIds.LAPIS_LAZULI, new Item.Properties().trimMaterial(TrimMaterials.LAPIS));
@@ -996,61 +1660,71 @@ public class Items {
         ItemIds.NETHERITE_INGOT, new Item.Properties().fireResistant().trimMaterial(TrimMaterials.NETHERITE)
     );
     public static final Item NETHERITE_SCRAP = registerItem(ItemIds.NETHERITE_SCRAP, new Item.Properties().fireResistant());
-    public static final Item WOODEN_SWORD = registerItem(ItemIds.WOODEN_SWORD, new Item.Properties().sword(ToolMaterial.WOOD, 3.0F, -2.4F));
-    public static final Item WOODEN_SHOVEL = registerItem(ItemIds.WOODEN_SHOVEL, p -> new ShovelItem(ToolMaterial.WOOD, 1.5F, -3.0F, p));
-    public static final Item WOODEN_PICKAXE = registerItem(ItemIds.WOODEN_PICKAXE, new Item.Properties().pickaxe(ToolMaterial.WOOD, 1.0F, -2.8F));
-    public static final Item WOODEN_AXE = registerItem(ItemIds.WOODEN_AXE, p -> new AxeItem(ToolMaterial.WOOD, 6.0F, -3.2F, p));
-    public static final Item WOODEN_HOE = registerItem(ItemIds.WOODEN_HOE, p -> new HoeItem(ToolMaterial.WOOD, 0.0F, -3.0F, p));
+    public static final Item WOODEN_SWORD = registerItem(
+        ItemIds.WOODEN_SWORD, new Item.Properties().sword(ToolMaterial.WOOD, 3.0F, -2.4F).cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_LARGE)
+    );
+    public static final Item WOODEN_SHOVEL = registerItem(
+        ItemIds.WOODEN_SHOVEL, new Item.Properties().shovel(ToolMaterial.WOOD, 1.5F, -3.0F).cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_LARGE)
+    );
+    public static final Item WOODEN_PICKAXE = registerItem(
+        ItemIds.WOODEN_PICKAXE, new Item.Properties().pickaxe(ToolMaterial.WOOD, 1.0F, -2.8F).cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_LARGE)
+    );
+    public static final Item WOODEN_AXE = registerItem(
+        ItemIds.WOODEN_AXE, new Item.Properties().axe(ToolMaterial.WOOD, 6.0F, -3.2F).cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_LARGE)
+    );
+    public static final Item WOODEN_HOE = registerItem(
+        ItemIds.WOODEN_HOE, new Item.Properties().hoe(ToolMaterial.WOOD, 0.0F, -3.0F).cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_LARGE)
+    );
     public static final Item COPPER_SWORD = registerItem(ItemIds.COPPER_SWORD, new Item.Properties().sword(ToolMaterial.COPPER, 3.0F, -2.4F));
-    public static final Item COPPER_SHOVEL = registerItem(ItemIds.COPPER_SHOVEL, p -> new ShovelItem(ToolMaterial.COPPER, 1.5F, -3.0F, p));
+    public static final Item COPPER_SHOVEL = registerItem(ItemIds.COPPER_SHOVEL, new Item.Properties().shovel(ToolMaterial.COPPER, 1.5F, -3.0F));
     public static final Item COPPER_PICKAXE = registerItem(ItemIds.COPPER_PICKAXE, new Item.Properties().pickaxe(ToolMaterial.COPPER, 1.0F, -2.8F));
-    public static final Item COPPER_AXE = registerItem(ItemIds.COPPER_AXE, p -> new AxeItem(ToolMaterial.COPPER, 7.0F, -3.2F, p));
-    public static final Item COPPER_HOE = registerItem(ItemIds.COPPER_HOE, p -> new HoeItem(ToolMaterial.COPPER, -1.0F, -2.0F, p));
+    public static final Item COPPER_AXE = registerItem(ItemIds.COPPER_AXE, new Item.Properties().axe(ToolMaterial.COPPER, 7.0F, -3.2F));
+    public static final Item COPPER_HOE = registerItem(ItemIds.COPPER_HOE, new Item.Properties().hoe(ToolMaterial.COPPER, -1.0F, -2.0F));
     public static final Item STONE_SWORD = registerItem(ItemIds.STONE_SWORD, new Item.Properties().sword(ToolMaterial.STONE, 3.0F, -2.4F));
-    public static final Item STONE_SHOVEL = registerItem(ItemIds.STONE_SHOVEL, p -> new ShovelItem(ToolMaterial.STONE, 1.5F, -3.0F, p));
+    public static final Item STONE_SHOVEL = registerItem(ItemIds.STONE_SHOVEL, new Item.Properties().shovel(ToolMaterial.STONE, 1.5F, -3.0F));
     public static final Item STONE_PICKAXE = registerItem(ItemIds.STONE_PICKAXE, new Item.Properties().pickaxe(ToolMaterial.STONE, 1.0F, -2.8F));
-    public static final Item STONE_AXE = registerItem(ItemIds.STONE_AXE, p -> new AxeItem(ToolMaterial.STONE, 7.0F, -3.2F, p));
-    public static final Item STONE_HOE = registerItem(ItemIds.STONE_HOE, p -> new HoeItem(ToolMaterial.STONE, -1.0F, -2.0F, p));
+    public static final Item STONE_AXE = registerItem(ItemIds.STONE_AXE, new Item.Properties().axe(ToolMaterial.STONE, 7.0F, -3.2F));
+    public static final Item STONE_HOE = registerItem(ItemIds.STONE_HOE, new Item.Properties().hoe(ToolMaterial.STONE, -1.0F, -2.0F));
     public static final Item GOLDEN_SWORD = registerItem(ItemIds.GOLDEN_SWORD, new Item.Properties().sword(ToolMaterial.GOLD, 3.0F, -2.4F));
-    public static final Item GOLDEN_SHOVEL = registerItem(ItemIds.GOLDEN_SHOVEL, p -> new ShovelItem(ToolMaterial.GOLD, 1.5F, -3.0F, p));
+    public static final Item GOLDEN_SHOVEL = registerItem(ItemIds.GOLDEN_SHOVEL, new Item.Properties().shovel(ToolMaterial.GOLD, 1.5F, -3.0F));
     public static final Item GOLDEN_PICKAXE = registerItem(ItemIds.GOLDEN_PICKAXE, new Item.Properties().pickaxe(ToolMaterial.GOLD, 1.0F, -2.8F));
-    public static final Item GOLDEN_AXE = registerItem(ItemIds.GOLDEN_AXE, p -> new AxeItem(ToolMaterial.GOLD, 6.0F, -3.0F, p));
-    public static final Item GOLDEN_HOE = registerItem(ItemIds.GOLDEN_HOE, p -> new HoeItem(ToolMaterial.GOLD, 0.0F, -3.0F, p));
+    public static final Item GOLDEN_AXE = registerItem(ItemIds.GOLDEN_AXE, new Item.Properties().axe(ToolMaterial.GOLD, 6.0F, -3.0F));
+    public static final Item GOLDEN_HOE = registerItem(ItemIds.GOLDEN_HOE, new Item.Properties().hoe(ToolMaterial.GOLD, 0.0F, -3.0F));
     public static final Item IRON_SWORD = registerItem(ItemIds.IRON_SWORD, new Item.Properties().sword(ToolMaterial.IRON, 3.0F, -2.4F));
-    public static final Item IRON_SHOVEL = registerItem(ItemIds.IRON_SHOVEL, p -> new ShovelItem(ToolMaterial.IRON, 1.5F, -3.0F, p));
+    public static final Item IRON_SHOVEL = registerItem(ItemIds.IRON_SHOVEL, new Item.Properties().shovel(ToolMaterial.IRON, 1.5F, -3.0F));
     public static final Item IRON_PICKAXE = registerItem(ItemIds.IRON_PICKAXE, new Item.Properties().pickaxe(ToolMaterial.IRON, 1.0F, -2.8F));
-    public static final Item IRON_AXE = registerItem(ItemIds.IRON_AXE, p -> new AxeItem(ToolMaterial.IRON, 6.0F, -3.1F, p));
-    public static final Item IRON_HOE = registerItem(ItemIds.IRON_HOE, p -> new HoeItem(ToolMaterial.IRON, -2.0F, -1.0F, p));
+    public static final Item IRON_AXE = registerItem(ItemIds.IRON_AXE, new Item.Properties().axe(ToolMaterial.IRON, 6.0F, -3.1F));
+    public static final Item IRON_HOE = registerItem(ItemIds.IRON_HOE, new Item.Properties().hoe(ToolMaterial.IRON, -2.0F, -1.0F));
     public static final Item DIAMOND_SWORD = registerItem(ItemIds.DIAMOND_SWORD, new Item.Properties().sword(ToolMaterial.DIAMOND, 3.0F, -2.4F));
-    public static final Item DIAMOND_SHOVEL = registerItem(ItemIds.DIAMOND_SHOVEL, p -> new ShovelItem(ToolMaterial.DIAMOND, 1.5F, -3.0F, p));
+    public static final Item DIAMOND_SHOVEL = registerItem(ItemIds.DIAMOND_SHOVEL, new Item.Properties().shovel(ToolMaterial.DIAMOND, 1.5F, -3.0F));
     public static final Item DIAMOND_PICKAXE = registerItem(ItemIds.DIAMOND_PICKAXE, new Item.Properties().pickaxe(ToolMaterial.DIAMOND, 1.0F, -2.8F));
-    public static final Item DIAMOND_AXE = registerItem(ItemIds.DIAMOND_AXE, p -> new AxeItem(ToolMaterial.DIAMOND, 5.0F, -3.0F, p));
-    public static final Item DIAMOND_HOE = registerItem(ItemIds.DIAMOND_HOE, p -> new HoeItem(ToolMaterial.DIAMOND, -3.0F, 0.0F, p));
+    public static final Item DIAMOND_AXE = registerItem(ItemIds.DIAMOND_AXE, new Item.Properties().axe(ToolMaterial.DIAMOND, 5.0F, -3.0F));
+    public static final Item DIAMOND_HOE = registerItem(ItemIds.DIAMOND_HOE, new Item.Properties().hoe(ToolMaterial.DIAMOND, -3.0F, 0.0F));
     public static final Item NETHERITE_SWORD = registerItem(
         ItemIds.NETHERITE_SWORD, new Item.Properties().sword(ToolMaterial.NETHERITE, 3.0F, -2.4F).fireResistant()
     );
     public static final Item NETHERITE_SHOVEL = registerItem(
-        ItemIds.NETHERITE_SHOVEL, p -> new ShovelItem(ToolMaterial.NETHERITE, 1.5F, -3.0F, p), new Item.Properties().fireResistant()
+        ItemIds.NETHERITE_SHOVEL, new Item.Properties().shovel(ToolMaterial.NETHERITE, 1.5F, -3.0F).fireResistant()
     );
     public static final Item NETHERITE_PICKAXE = registerItem(
         ItemIds.NETHERITE_PICKAXE, new Item.Properties().pickaxe(ToolMaterial.NETHERITE, 1.0F, -2.8F).fireResistant()
     );
-    public static final Item NETHERITE_AXE = registerItem(
-        ItemIds.NETHERITE_AXE, p -> new AxeItem(ToolMaterial.NETHERITE, 5.0F, -3.0F, p), new Item.Properties().fireResistant()
-    );
-    public static final Item NETHERITE_HOE = registerItem(
-        ItemIds.NETHERITE_HOE, p -> new HoeItem(ToolMaterial.NETHERITE, -4.0F, 0.0F, p), new Item.Properties().fireResistant()
-    );
-    public static final Item STICK = registerItem(ItemIds.STICK);
+    public static final Item NETHERITE_AXE = registerItem(ItemIds.NETHERITE_AXE, new Item.Properties().axe(ToolMaterial.NETHERITE, 5.0F, -3.0F).fireResistant());
+    public static final Item NETHERITE_HOE = registerItem(ItemIds.NETHERITE_HOE, new Item.Properties().hoe(ToolMaterial.NETHERITE, -4.0F, 0.0F).fireResistant());
+    public static final Item STICK = registerItem(ItemIds.STICK, new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_DRY_PLANTS));
     public static final Item MUSHROOM_STEW = registerItem(
         ItemIds.MUSHROOM_STEW, new Item.Properties().stacksTo(1).food(Foods.MUSHROOM_STEW).usingConvertsTo(BOWL)
     );
     public static final Item STRING = registerItem(BlockItemIds.TRIPWIRE, createBlockItemWithCustomItemName(Blocks.TRIPWIRE));
     public static final Item FEATHER = registerItem(ItemIds.FEATHER);
     public static final Item GUNPOWDER = registerItem(ItemIds.GUNPOWDER);
-    public static final Item WHEAT_SEEDS = registerItem(BlockItemIds.WHEAT_CROP, createBlockItemWithCustomItemName(Blocks.WHEAT));
-    public static final Item WHEAT = registerItem(ItemIds.WHEAT);
-    public static final Item BREAD = registerItem(ItemIds.BREAD, new Item.Properties().food(Foods.BREAD));
+    public static final Item WHEAT_SEEDS = registerItem(
+        BlockItemIds.WHEAT_CROP, createBlockItemWithCustomItemName(Blocks.WHEAT), new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW)
+    );
+    public static final Item WHEAT = registerItem(ItemIds.WHEAT, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM));
+    public static final Item BREAD = registerItem(
+        ItemIds.BREAD, new Item.Properties().food(Foods.BREAD).villagerFood(4).compostable(ContextIntProviders.COMPOSTABLE_MEDIUM_HIGH)
+    );
     public static final Item LEATHER_HELMET = registerItem(
         ItemIds.LEATHER_HELMET, new Item.Properties().humanoidArmor(ArmorMaterials.LEATHER, ArmorType.HELMET)
     );
@@ -1130,119 +1804,169 @@ public class Items {
             .component(DataComponents.ENCHANTMENT_GLINT_OVERRIDE, true)
     );
     public static final Item OAK_SIGN = registerBlock(
-        BlockItemIds.OAK_SIGN, Blocks.OAK_SIGN, (b, p) -> new SignItem(b, Blocks.OAK_WALL_SIGN, p), new Item.Properties().stacksTo(16)
+        BlockItemIds.OAK_SIGN,
+        Blocks.OAK_SIGN,
+        (b, p) -> new StandingAndWallBlockItem(b, Blocks.OAK_WALL_SIGN, Direction.DOWN, p),
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_LARGE).stacksTo(16).signText()
     );
     public static final Item SPRUCE_SIGN = registerBlock(
-        BlockItemIds.SPRUCE_SIGN, Blocks.SPRUCE_SIGN, (b, p) -> new SignItem(b, Blocks.SPRUCE_WALL_SIGN, p), new Item.Properties().stacksTo(16)
+        BlockItemIds.SPRUCE_SIGN,
+        Blocks.SPRUCE_SIGN,
+        (b, p) -> new StandingAndWallBlockItem(b, Blocks.SPRUCE_WALL_SIGN, Direction.DOWN, p),
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_LARGE).stacksTo(16).signText()
     );
     public static final Item BIRCH_SIGN = registerBlock(
-        BlockItemIds.BIRCH_SIGN, Blocks.BIRCH_SIGN, (b, p) -> new SignItem(b, Blocks.BIRCH_WALL_SIGN, p), new Item.Properties().stacksTo(16)
+        BlockItemIds.BIRCH_SIGN,
+        Blocks.BIRCH_SIGN,
+        (b, p) -> new StandingAndWallBlockItem(b, Blocks.BIRCH_WALL_SIGN, Direction.DOWN, p),
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_LARGE).stacksTo(16).signText()
     );
     public static final Item JUNGLE_SIGN = registerBlock(
-        BlockItemIds.JUNGLE_SIGN, Blocks.JUNGLE_SIGN, (b, p) -> new SignItem(b, Blocks.JUNGLE_WALL_SIGN, p), new Item.Properties().stacksTo(16)
+        BlockItemIds.JUNGLE_SIGN,
+        Blocks.JUNGLE_SIGN,
+        (b, p) -> new StandingAndWallBlockItem(b, Blocks.JUNGLE_WALL_SIGN, Direction.DOWN, p),
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_LARGE).stacksTo(16).signText()
     );
     public static final Item ACACIA_SIGN = registerBlock(
-        BlockItemIds.ACACIA_SIGN, Blocks.ACACIA_SIGN, (b, p) -> new SignItem(b, Blocks.ACACIA_WALL_SIGN, p), new Item.Properties().stacksTo(16)
+        BlockItemIds.ACACIA_SIGN,
+        Blocks.ACACIA_SIGN,
+        (b, p) -> new StandingAndWallBlockItem(b, Blocks.ACACIA_WALL_SIGN, Direction.DOWN, p),
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_LARGE).stacksTo(16).signText()
     );
     public static final Item CHERRY_SIGN = registerBlock(
-        BlockItemIds.CHERRY_SIGN, Blocks.CHERRY_SIGN, (b, p) -> new SignItem(b, Blocks.CHERRY_WALL_SIGN, p), new Item.Properties().stacksTo(16)
+        BlockItemIds.CHERRY_SIGN,
+        Blocks.CHERRY_SIGN,
+        (b, p) -> new StandingAndWallBlockItem(b, Blocks.CHERRY_WALL_SIGN, Direction.DOWN, p),
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_LARGE).stacksTo(16).signText()
     );
     public static final Item DARK_OAK_SIGN = registerBlock(
-        BlockItemIds.DARK_OAK_SIGN, Blocks.DARK_OAK_SIGN, (b, p) -> new SignItem(b, Blocks.DARK_OAK_WALL_SIGN, p), new Item.Properties().stacksTo(16)
+        BlockItemIds.DARK_OAK_SIGN,
+        Blocks.DARK_OAK_SIGN,
+        (b, p) -> new StandingAndWallBlockItem(b, Blocks.DARK_OAK_WALL_SIGN, Direction.DOWN, p),
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_LARGE).stacksTo(16).signText()
     );
     public static final Item PALE_OAK_SIGN = registerBlock(
-        BlockItemIds.PALE_OAK_SIGN, Blocks.PALE_OAK_SIGN, (b, p) -> new SignItem(b, Blocks.PALE_OAK_WALL_SIGN, p), new Item.Properties().stacksTo(16)
+        BlockItemIds.PALE_OAK_SIGN,
+        Blocks.PALE_OAK_SIGN,
+        (b, p) -> new StandingAndWallBlockItem(b, Blocks.PALE_OAK_WALL_SIGN, Direction.DOWN, p),
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_LARGE).stacksTo(16).signText()
     );
     public static final Item MANGROVE_SIGN = registerBlock(
-        BlockItemIds.MANGROVE_SIGN, Blocks.MANGROVE_SIGN, (b, p) -> new SignItem(b, Blocks.MANGROVE_WALL_SIGN, p), new Item.Properties().stacksTo(16)
+        BlockItemIds.MANGROVE_SIGN,
+        Blocks.MANGROVE_SIGN,
+        (b, p) -> new StandingAndWallBlockItem(b, Blocks.MANGROVE_WALL_SIGN, Direction.DOWN, p),
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_LARGE).stacksTo(16).signText()
+    );
+    public static final Item POPLAR_SIGN = registerBlock(
+        BlockItemIds.POPLAR_SIGN,
+        Blocks.POPLAR_SIGN,
+        (b, p) -> new StandingAndWallBlockItem(b, Blocks.POPLAR_WALL_SIGN, Direction.DOWN, p),
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_LARGE).stacksTo(16).signText()
     );
     public static final Item BAMBOO_SIGN = registerBlock(
-        BlockItemIds.BAMBOO_SIGN, Blocks.BAMBOO_SIGN, (b, p) -> new SignItem(b, Blocks.BAMBOO_WALL_SIGN, p), new Item.Properties().stacksTo(16)
+        BlockItemIds.BAMBOO_SIGN,
+        Blocks.BAMBOO_SIGN,
+        (b, p) -> new StandingAndWallBlockItem(b, Blocks.BAMBOO_WALL_SIGN, Direction.DOWN, p),
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_LARGE).stacksTo(16).signText()
     );
     public static final Item CRIMSON_SIGN = registerBlock(
-        BlockItemIds.CRIMSON_SIGN, Blocks.CRIMSON_SIGN, (b, p) -> new SignItem(b, Blocks.CRIMSON_WALL_SIGN, p), new Item.Properties().stacksTo(16)
+        BlockItemIds.CRIMSON_SIGN,
+        Blocks.CRIMSON_SIGN,
+        (b, p) -> new StandingAndWallBlockItem(b, Blocks.CRIMSON_WALL_SIGN, Direction.DOWN, p),
+        new Item.Properties().stacksTo(16).signText()
     );
     public static final Item WARPED_SIGN = registerBlock(
-        BlockItemIds.WARPED_SIGN, Blocks.WARPED_SIGN, (b, p) -> new SignItem(b, Blocks.WARPED_WALL_SIGN, p), new Item.Properties().stacksTo(16)
+        BlockItemIds.WARPED_SIGN,
+        Blocks.WARPED_SIGN,
+        (b, p) -> new StandingAndWallBlockItem(b, Blocks.WARPED_WALL_SIGN, Direction.DOWN, p),
+        new Item.Properties().stacksTo(16).signText()
     );
     public static final Item OAK_HANGING_SIGN = registerBlock(
         BlockItemIds.OAK_HANGING_SIGN,
         Blocks.OAK_HANGING_SIGN,
         (b, p) -> new HangingSignItem(b, Blocks.OAK_WALL_HANGING_SIGN, p),
-        new Item.Properties().stacksTo(16)
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_HANGING_SIGNS).stacksTo(16).signText()
     );
     public static final Item SPRUCE_HANGING_SIGN = registerBlock(
         BlockItemIds.SPRUCE_HANGING_SIGN,
         Blocks.SPRUCE_HANGING_SIGN,
         (b, p) -> new HangingSignItem(b, Blocks.SPRUCE_WALL_HANGING_SIGN, p),
-        new Item.Properties().stacksTo(16)
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_HANGING_SIGNS).stacksTo(16).signText()
     );
     public static final Item BIRCH_HANGING_SIGN = registerBlock(
         BlockItemIds.BIRCH_HANGING_SIGN,
         Blocks.BIRCH_HANGING_SIGN,
         (b, p) -> new HangingSignItem(b, Blocks.BIRCH_WALL_HANGING_SIGN, p),
-        new Item.Properties().stacksTo(16)
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_HANGING_SIGNS).stacksTo(16).signText()
     );
     public static final Item JUNGLE_HANGING_SIGN = registerBlock(
         BlockItemIds.JUNGLE_HANGING_SIGN,
         Blocks.JUNGLE_HANGING_SIGN,
         (b, p) -> new HangingSignItem(b, Blocks.JUNGLE_WALL_HANGING_SIGN, p),
-        new Item.Properties().stacksTo(16)
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_HANGING_SIGNS).stacksTo(16).signText()
     );
     public static final Item ACACIA_HANGING_SIGN = registerBlock(
         BlockItemIds.ACACIA_HANGING_SIGN,
         Blocks.ACACIA_HANGING_SIGN,
         (b, p) -> new HangingSignItem(b, Blocks.ACACIA_WALL_HANGING_SIGN, p),
-        new Item.Properties().stacksTo(16)
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_HANGING_SIGNS).stacksTo(16).signText()
     );
     public static final Item CHERRY_HANGING_SIGN = registerBlock(
         BlockItemIds.CHERRY_HANGING_SIGN,
         Blocks.CHERRY_HANGING_SIGN,
         (b, p) -> new HangingSignItem(b, Blocks.CHERRY_WALL_HANGING_SIGN, p),
-        new Item.Properties().stacksTo(16)
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_HANGING_SIGNS).stacksTo(16).signText()
     );
     public static final Item DARK_OAK_HANGING_SIGN = registerBlock(
         BlockItemIds.DARK_OAK_HANGING_SIGN,
         Blocks.DARK_OAK_HANGING_SIGN,
         (b, p) -> new HangingSignItem(b, Blocks.DARK_OAK_WALL_HANGING_SIGN, p),
-        new Item.Properties().stacksTo(16)
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_HANGING_SIGNS).stacksTo(16).signText()
     );
     public static final Item PALE_OAK_HANGING_SIGN = registerBlock(
         BlockItemIds.PALE_OAK_HANGING_SIGN,
         Blocks.PALE_OAK_HANGING_SIGN,
         (b, p) -> new HangingSignItem(b, Blocks.PALE_OAK_WALL_HANGING_SIGN, p),
-        new Item.Properties().stacksTo(16)
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_HANGING_SIGNS).stacksTo(16).signText()
     );
     public static final Item MANGROVE_HANGING_SIGN = registerBlock(
         BlockItemIds.MANGROVE_HANGING_SIGN,
         Blocks.MANGROVE_HANGING_SIGN,
         (b, p) -> new HangingSignItem(b, Blocks.MANGROVE_WALL_HANGING_SIGN, p),
-        new Item.Properties().stacksTo(16)
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_HANGING_SIGNS).stacksTo(16).signText()
+    );
+    public static final Item POPLAR_HANGING_SIGN = registerBlock(
+        BlockItemIds.POPLAR_HANGING_SIGN,
+        Blocks.POPLAR_HANGING_SIGN,
+        (b, p) -> new HangingSignItem(b, Blocks.POPLAR_WALL_HANGING_SIGN, p),
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_HANGING_SIGNS).stacksTo(16).signText()
     );
     public static final Item BAMBOO_HANGING_SIGN = registerBlock(
         BlockItemIds.BAMBOO_HANGING_SIGN,
         Blocks.BAMBOO_HANGING_SIGN,
         (b, p) -> new HangingSignItem(b, Blocks.BAMBOO_WALL_HANGING_SIGN, p),
-        new Item.Properties().stacksTo(16)
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_HANGING_SIGNS).stacksTo(16).signText()
     );
     public static final Item CRIMSON_HANGING_SIGN = registerBlock(
         BlockItemIds.CRIMSON_HANGING_SIGN,
         Blocks.CRIMSON_HANGING_SIGN,
         (b, p) -> new HangingSignItem(b, Blocks.CRIMSON_WALL_HANGING_SIGN, p),
-        new Item.Properties().stacksTo(16)
+        new Item.Properties().stacksTo(16).signText()
     );
     public static final Item WARPED_HANGING_SIGN = registerBlock(
         BlockItemIds.WARPED_HANGING_SIGN,
         Blocks.WARPED_HANGING_SIGN,
         (b, p) -> new HangingSignItem(b, Blocks.WARPED_WALL_HANGING_SIGN, p),
-        new Item.Properties().stacksTo(16)
+        new Item.Properties().stacksTo(16).signText()
     );
     public static final Item BUCKET = registerItem(ItemIds.BUCKET, p -> new BucketItem(Fluids.EMPTY, p), new Item.Properties().stacksTo(16));
     public static final Item WATER_BUCKET = registerItem(
         ItemIds.WATER_BUCKET, p -> new BucketItem(Fluids.WATER, p), new Item.Properties().craftRemainder(BUCKET).stacksTo(1)
     );
     public static final Item LAVA_BUCKET = registerItem(
-        ItemIds.LAVA_BUCKET, p -> new BucketItem(Fluids.LAVA, p), new Item.Properties().craftRemainder(BUCKET).stacksTo(1)
+        ItemIds.LAVA_BUCKET,
+        p -> new BucketItem(Fluids.LAVA, p),
+        new Item.Properties().craftRemainder(BUCKET).cookingFuel(ContextIntProviders.COOKING_TIME_LAVA_BUCKET).stacksTo(1)
     );
     public static final Item POWDER_SNOW_BUCKET = registerItem(
         BlockItemIds.POWDER_SNOW,
@@ -1292,7 +2016,11 @@ public class Items {
     );
     public static final Item BRICK = registerItem(ItemIds.BRICK);
     public static final Item CLAY_BALL = registerItem(ItemIds.CLAY_BALL);
-    public static final Item DRIED_KELP_BLOCK = registerBlock(BlockItemIds.DRIED_KELP_BLOCK, Blocks.DRIED_KELP_BLOCK);
+    public static final Item DRIED_KELP_BLOCK = registerBlock(
+        BlockItemIds.DRIED_KELP_BLOCK,
+        Blocks.DRIED_KELP_BLOCK,
+        new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW_MEDIUM).cookingFuel(ContextIntProviders.COOKING_TIME_DRIED_KELP_BLOCK)
+    );
     public static final Item PAPER = registerItem(ItemIds.PAPER);
     public static final Item BOOK = registerItem(ItemIds.BOOK, new Item.Properties().enchantable(1));
     public static final Item SLIME_BALL = registerItem(ItemIds.SLIME_BALL);
@@ -1314,7 +2042,17 @@ public class Items {
         ItemIds.DYED_BUNDLE,
         (name, var1) -> registerItem(name, BundleItem::new, new Item.Properties().stacksTo(1).component(DataComponents.BUNDLE_CONTENTS, BundleContents.EMPTY))
     );
-    public static final Item FISHING_ROD = registerItem(ItemIds.FISHING_ROD, FishingRodItem::new, new Item.Properties().durability(64).enchantable(1));
+    public static final ColorCollection<Item> CUSHION = ColorCollection.registerItems(
+        ItemIds.CUSHION,
+        (name, color) -> registerItem(
+            name, p -> new CushionItem(p.stacksTo(16).component(DataComponents.CUSHION_COLOR, color).cookingFuel(ContextIntProviders.COOKING_TIME_WOOL_SLABS))
+        )
+    );
+    public static final Item FISHING_ROD = registerItem(
+        ItemIds.FISHING_ROD,
+        FishingRodItem::new,
+        new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_SMALL).durability(64).enchantable(1)
+    );
     public static final Item CLOCK = registerItem(ItemIds.CLOCK);
     public static final Item SPYGLASS = registerItem(ItemIds.SPYGLASS, SpyglassItem::new, new Item.Properties().stacksTo(1));
     public static final Item GLOWSTONE_DUST = registerItem(ItemIds.GLOWSTONE_DUST);
@@ -1326,43 +2064,80 @@ public class Items {
     public static final Item COOKED_SALMON = registerItem(ItemIds.COOKED_SALMON, new Item.Properties().food(Foods.COOKED_SALMON));
     public static final Item INK_SAC = registerItem(ItemIds.INK_SAC, InkSacItem::new);
     public static final Item GLOW_INK_SAC = registerItem(ItemIds.GLOW_INK_SAC, GlowInkSacItem::new);
-    public static final Item COCOA_BEANS = registerItem(BlockItemIds.COCOA_CROP, createBlockItemWithCustomItemName(Blocks.COCOA));
+    public static final Item COCOA_BEANS = registerItem(
+        BlockItemIds.COCOA_CROP, createBlockItemWithCustomItemName(Blocks.COCOA), new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM)
+    );
     public static final ColorCollection<Item> DYE = ColorCollection.registerItems(
         ItemIds.DYE, (id, color) -> registerItem(id, DyeItem::new, new Item.Properties().component(DataComponents.DYE, color))
     );
     public static final Item BONE_MEAL = registerItem(ItemIds.BONE_MEAL, BoneMealItem::new);
     public static final Item BONE = registerItem(ItemIds.BONE);
     public static final Item SUGAR = registerItem(ItemIds.SUGAR);
-    public static final Item CAKE = registerBlock(BlockItemIds.CAKE, Blocks.CAKE, new Item.Properties().stacksTo(1));
-    public static final ColorCollection<Item> BED = ColorCollection.registerBlockItems(
-        BlockItemIds.BED, Blocks.BED, (id, block, var2) -> registerBlock(id, block, BedItem::new, new Item.Properties().stacksTo(1))
+    public static final Item CAKE = registerBlock(
+        BlockItemIds.CAKE, Blocks.CAKE, new Item.Properties().stacksTo(1).compostable(ContextIntProviders.COMPOSTABLE_ALWAYS_ADD_ONE)
     );
-    public static final Item COOKIE = registerItem(ItemIds.COOKIE, new Item.Properties().food(Foods.COOKIE));
+    public static final ColorCollection<Item> BED = ColorCollection.registerBlockItems(
+        BlockItemIds.BED, Blocks.BED, (id, block, var2) -> registerBlock(id, block, new Item.Properties().stacksTo(1))
+    );
+    public static final Item STRAW_BED = registerBlock(
+        BlockItemIds.STRAW_BED, Blocks.STRAW_BED, new Item.Properties().stacksTo(16).compostable(ContextIntProviders.COMPOSTABLE_MEDIUM_HIGH)
+    );
+    public static final Item COOKIE = registerItem(
+        ItemIds.COOKIE, new Item.Properties().food(Foods.COOKIE).compostable(ContextIntProviders.COMPOSTABLE_MEDIUM_HIGH)
+    );
     public static final Item CRAFTER = registerBlock(
         BlockItemIds.CRAFTER, Blocks.CRAFTER, p -> p.component(DataComponents.CONTAINER, ItemContainerContents.EMPTY)
     );
-    public static final Item FILLED_MAP = registerItem(
-        ItemIds.FILLED_MAP,
-        MapItem::new,
-        new Item.Properties().component(DataComponents.MAP_COLOR, MapItemColor.DEFAULT).component(DataComponents.MAP_DECORATIONS, MapDecorations.EMPTY)
-    );
+    public static final Item FILLED_MAP = registerItem(ItemIds.FILLED_MAP, MapItem::new, mapProperties());
+    public static final Item OCEAN_MONUMENT_MAP = registerItem(ItemIds.OCEAN_MONUMENT_MAP, MapItem::new, mapProperties());
+    public static final Item WOODLAND_MANSION_MAP = registerItem(ItemIds.WOODLAND_MANSION_MAP, MapItem::new, mapProperties());
+    public static final Item BURIED_TRIAL_CHAMBERS_MAP = registerItem(ItemIds.BURIED_TRIAL_CHAMBERS_MAP, MapItem::new, mapProperties());
+    public static final Item JUNGLE_PYRAMID_MAP = registerItem(ItemIds.JUNGLE_PYRAMID_MAP, MapItem::new, mapProperties());
+    public static final Item SWAMP_HUT_MAP = registerItem(ItemIds.SWAMP_HUT_MAP, MapItem::new, mapProperties());
+    public static final Item DESERT_VILLAGE_MAP = registerItem(ItemIds.DESERT_VILLAGE_MAP, MapItem::new, mapProperties());
+    public static final Item PLAINS_VILLAGE_MAP = registerItem(ItemIds.PLAINS_VILLAGE_MAP, MapItem::new, mapProperties());
+    public static final Item SAVANNA_VILLAGE_MAP = registerItem(ItemIds.SAVANNA_VILLAGE_MAP, MapItem::new, mapProperties());
+    public static final Item SNOWY_VILLAGE_MAP = registerItem(ItemIds.SNOWY_VILLAGE_MAP, MapItem::new, mapProperties());
+    public static final Item TAIGA_VILLAGE_MAP = registerItem(ItemIds.TAIGA_VILLAGE_MAP, MapItem::new, mapProperties());
+    public static final Item BURIED_TREASURE_MAP = registerItem(ItemIds.BURIED_TREASURE_MAP, MapItem::new, mapProperties());
+    public static final Item BURIED_ANCIENT_CITY_MAP = registerItem(ItemIds.BURIED_ANCIENT_CITY_MAP, MapItem::new, mapProperties());
+    public static final Item BURIED_MINESHAFT_MAP = registerItem(ItemIds.BURIED_MINESHAFT_MAP, MapItem::new, mapProperties());
+    public static final Item DESERT_PYRAMID_MAP = registerItem(ItemIds.DESERT_PYRAMID_MAP, MapItem::new, mapProperties());
+    public static final Item ABANDONED_CAMP_MAP = registerItem(ItemIds.ABANDONED_CAMP_MAP, MapItem::new, mapProperties());
+    public static final Item WARM_OCEAN_RUINS_MAP = registerItem(ItemIds.WARM_OCEAN_RUINS_MAP, MapItem::new, mapProperties());
     public static final Item SHEARS = registerItem(
         ItemIds.SHEARS, ShearsItem::new, new Item.Properties().durability(238).component(DataComponents.TOOL, ShearsItem.createToolProperties())
     );
-    public static final Item MELON_SLICE = registerItem(ItemIds.MELON_SLICE, new Item.Properties().food(Foods.MELON_SLICE));
-    public static final Item DRIED_KELP = registerItem(ItemIds.DRIED_KELP, new Item.Properties().food(Foods.DRIED_KELP, Consumables.DRIED_KELP));
-    public static final Item PUMPKIN_SEEDS = registerItem(BlockItemIds.PUMPKIN_CROP.item(), createBlockItemWithCustomItemName(Blocks.PUMPKIN_STEM));
-    public static final Item MELON_SEEDS = registerItem(BlockItemIds.MELON_CROP.item(), createBlockItemWithCustomItemName(Blocks.MELON_STEM));
+    public static final Item MELON_SLICE = registerItem(
+        ItemIds.MELON_SLICE, new Item.Properties().food(Foods.MELON_SLICE).compostable(ContextIntProviders.COMPOSTABLE_LOW_MEDIUM)
+    );
+    public static final Item DRIED_KELP = registerItem(
+        ItemIds.DRIED_KELP, new Item.Properties().food(Foods.DRIED_KELP, Consumables.DRIED_KELP).compostable(ContextIntProviders.COMPOSTABLE_LOW)
+    );
+    public static final Item PUMPKIN_SEEDS = registerItem(
+        BlockItemIds.PUMPKIN_CROP.item(),
+        createBlockItemWithCustomItemName(Blocks.PUMPKIN_STEM),
+        new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW)
+    );
+    public static final Item MELON_SEEDS = registerItem(
+        BlockItemIds.MELON_CROP.item(),
+        createBlockItemWithCustomItemName(Blocks.MELON_STEM),
+        new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW)
+    );
     public static final Item BEEF = registerItem(ItemIds.BEEF, new Item.Properties().food(Foods.BEEF));
     public static final Item COOKED_BEEF = registerItem(ItemIds.COOKED_BEEF, new Item.Properties().food(Foods.COOKED_BEEF));
     public static final Item CHICKEN = registerItem(ItemIds.CHICKEN, new Item.Properties().food(Foods.CHICKEN, Consumables.CHICKEN));
     public static final Item COOKED_CHICKEN = registerItem(ItemIds.COOKED_CHICKEN, new Item.Properties().food(Foods.COOKED_CHICKEN));
     public static final Item ROTTEN_FLESH = registerItem(ItemIds.ROTTEN_FLESH, new Item.Properties().food(Foods.ROTTEN_FLESH, Consumables.ROTTEN_FLESH));
     public static final Item ENDER_PEARL = registerItem(ItemIds.ENDER_PEARL, EnderpearlItem::new, new Item.Properties().stacksTo(16).useCooldown(1.0F));
-    public static final Item BLAZE_ROD = registerItem(ItemIds.BLAZE_ROD);
+    public static final Item BLAZE_ROD = registerItem(ItemIds.BLAZE_ROD, new Item.Properties().cookingFuel(ContextIntProviders.COOKING_TIME_BLAZE_ROD));
     public static final Item GHAST_TEAR = registerItem(ItemIds.GHAST_TEAR);
     public static final Item GOLD_NUGGET = registerItem(ItemIds.GOLD_NUGGET);
-    public static final Item NETHER_WART = registerItem(BlockItemIds.NETHER_WART, createBlockItemWithCustomItemName(Blocks.NETHER_WART));
+    public static final Item NETHER_WART = registerItem(
+        BlockItemIds.NETHER_WART,
+        createBlockItemWithCustomItemName(Blocks.NETHER_WART),
+        new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM)
+    );
     public static final Item GLASS_BOTTLE = registerItem(ItemIds.GLASS_BOTTLE, BottleItem::new);
     public static final Item POTION = registerItem(
         ItemIds.POTION,
@@ -1375,7 +2150,7 @@ public class Items {
     );
     public static final Item SPIDER_EYE = registerItem(ItemIds.SPIDER_EYE, new Item.Properties().food(Foods.SPIDER_EYE, Consumables.SPIDER_EYE));
     public static final Item FERMENTED_SPIDER_EYE = registerItem(ItemIds.FERMENTED_SPIDER_EYE);
-    public static final Item BLAZE_POWDER = registerItem(ItemIds.BLAZE_POWDER);
+    public static final Item BLAZE_POWDER = registerItem(ItemIds.BLAZE_POWDER, new Item.Properties().brewingFuel(ContextIntProviders.BREWING_DEFAULT_USES));
     public static final Item MAGMA_CREAM = registerItem(ItemIds.MAGMA_CREAM);
     public static final Item BREWING_STAND = registerBlock(
         BlockItemIds.BREWING_STAND, Blocks.BREWING_STAND, p -> p.component(DataComponents.CONTAINER, ItemContainerContents.EMPTY)
@@ -1505,12 +2280,18 @@ public class Items {
     public static final Item GLOW_ITEM_FRAME = registerItem(ItemIds.GLOW_ITEM_FRAME, p -> new ItemFrameItem(EntityTypes.GLOW_ITEM_FRAME, p));
     public static final Item FLOWER_POT = registerBlock(BlockItemIds.FLOWER_POT, Blocks.FLOWER_POT);
     public static final Item CARROT = registerItem(
-        BlockItemIds.CARROT_CROP, createBlockItemWithCustomItemName(Blocks.CARROTS), new Item.Properties().food(Foods.CARROT)
+        BlockItemIds.CARROT_CROP,
+        createBlockItemWithCustomItemName(Blocks.CARROTS),
+        new Item.Properties().food(Foods.CARROT).villagerFood(1).compostable(ContextIntProviders.COMPOSTABLE_MEDIUM)
     );
     public static final Item POTATO = registerItem(
-        BlockItemIds.POTATO_CROP, createBlockItemWithCustomItemName(Blocks.POTATOES), new Item.Properties().food(Foods.POTATO)
+        BlockItemIds.POTATO_CROP,
+        createBlockItemWithCustomItemName(Blocks.POTATOES),
+        new Item.Properties().food(Foods.POTATO).villagerFood(1).compostable(ContextIntProviders.COMPOSTABLE_MEDIUM)
     );
-    public static final Item BAKED_POTATO = registerItem(ItemIds.BAKED_POTATO, new Item.Properties().food(Foods.BAKED_POTATO));
+    public static final Item BAKED_POTATO = registerItem(
+        ItemIds.BAKED_POTATO, new Item.Properties().food(Foods.BAKED_POTATO).compostable(ContextIntProviders.COMPOSTABLE_MEDIUM_HIGH)
+    );
     public static final Item POISONOUS_POTATO = registerItem(
         ItemIds.POISONOUS_POTATO, new Item.Properties().food(Foods.POISONOUS_POTATO, Consumables.POISONOUS_POTATO)
     );
@@ -1520,7 +2301,7 @@ public class Items {
         BlockItemIds.SKELETON_SKULL,
         Blocks.SKELETON_SKULL,
         (b, p) -> new StandingAndWallBlockItem(b, Blocks.SKELETON_WALL_SKULL, Direction.DOWN, Waypoint.addHideAttribute(p)),
-        new Item.Properties().rarity(Rarity.UNCOMMON).equippableUnswappable(EquipmentSlot.HEAD)
+        new Item.Properties().rarity(Rarity.UNCOMMON).equippableUnswappable(EquipmentSlot.HEAD).loweredMobVisibility(EntityTypeIds.SKELETON)
     );
     public static final Item WITHER_SKELETON_SKULL = registerBlock(
         BlockItemIds.WITHER_SKELETON_SKULL,
@@ -1538,13 +2319,13 @@ public class Items {
         BlockItemIds.ZOMBIE_HEAD,
         Blocks.ZOMBIE_HEAD,
         (b, p) -> new StandingAndWallBlockItem(b, Blocks.ZOMBIE_WALL_HEAD, Direction.DOWN, Waypoint.addHideAttribute(p)),
-        new Item.Properties().rarity(Rarity.UNCOMMON).equippableUnswappable(EquipmentSlot.HEAD)
+        new Item.Properties().rarity(Rarity.UNCOMMON).equippableUnswappable(EquipmentSlot.HEAD).loweredMobVisibility(EntityTypeIds.ZOMBIE)
     );
     public static final Item CREEPER_HEAD = registerBlock(
         BlockItemIds.CREEPER_HEAD,
         Blocks.CREEPER_HEAD,
         (b, p) -> new StandingAndWallBlockItem(b, Blocks.CREEPER_WALL_HEAD, Direction.DOWN, Waypoint.addHideAttribute(p)),
-        new Item.Properties().rarity(Rarity.UNCOMMON).equippableUnswappable(EquipmentSlot.HEAD)
+        new Item.Properties().rarity(Rarity.UNCOMMON).equippableUnswappable(EquipmentSlot.HEAD).loweredMobVisibility(EntityTypeIds.CREEPER)
     );
     public static final Item DRAGON_HEAD = registerBlock(
         BlockItemIds.DRAGON_HEAD,
@@ -1556,7 +2337,10 @@ public class Items {
         BlockItemIds.PIGLIN_HEAD,
         Blocks.PIGLIN_HEAD,
         (b, p) -> new StandingAndWallBlockItem(b, Blocks.PIGLIN_WALL_HEAD, Direction.DOWN, Waypoint.addHideAttribute(p)),
-        new Item.Properties().rarity(Rarity.UNCOMMON).equippableUnswappable(EquipmentSlot.HEAD)
+        new Item.Properties()
+            .rarity(Rarity.UNCOMMON)
+            .equippableUnswappable(EquipmentSlot.HEAD)
+            .loweredMobVisibility(EntityTypeIds.PIGLIN, EntityTypeIds.PIGLIN_BRUTE)
     );
     public static final Item NETHER_STAR = registerItem(
         ItemIds.NETHER_STAR,
@@ -1565,7 +2349,9 @@ public class Items {
             .component(DataComponents.ENCHANTMENT_GLINT_OVERRIDE, true)
             .delayedComponent(DataComponents.DAMAGE_RESISTANT, context -> new DamageResistant(context.getOrThrow(DamageTypeTags.IS_EXPLOSION)))
     );
-    public static final Item PUMPKIN_PIE = registerItem(ItemIds.PUMPKIN_PIE, new Item.Properties().food(Foods.PUMPKIN_PIE));
+    public static final Item PUMPKIN_PIE = registerItem(
+        ItemIds.PUMPKIN_PIE, new Item.Properties().food(Foods.PUMPKIN_PIE).compostable(ContextIntProviders.COMPOSTABLE_ALWAYS_ADD_ONE)
+    );
     public static final Item FIREWORK_ROCKET = registerItem(
         ItemIds.FIREWORK_ROCKET, FireworkRocketItem::new, new Item.Properties().component(DataComponents.FIREWORKS, new Fireworks(1, List.of()))
     );
@@ -1610,7 +2396,10 @@ public class Items {
             id,
             block,
             (b, p) -> new BannerItem(b, Blocks.WALL_BANNER.pick(color), p),
-            new Item.Properties().stacksTo(16).component(DataComponents.BANNER_PATTERNS, BannerPatternLayers.EMPTY)
+            new Item.Properties()
+                .cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+                .stacksTo(16)
+                .component(DataComponents.BANNER_PATTERNS, BannerPatternLayers.EMPTY)
         )
     );
     public static final Item END_CRYSTAL = registerItem(
@@ -1620,10 +2409,22 @@ public class Items {
         ItemIds.CHORUS_FRUIT, new Item.Properties().food(Foods.CHORUS_FRUIT, Consumables.CHORUS_FRUIT).useCooldown(1.0F)
     );
     public static final Item POPPED_CHORUS_FRUIT = registerItem(ItemIds.POPPED_CHORUS_FRUIT);
-    public static final Item TORCHFLOWER_SEEDS = registerItem(BlockItemIds.TORCHFLOWER_CROP, createBlockItemWithCustomItemName(Blocks.TORCHFLOWER_CROP));
-    public static final Item PITCHER_POD = registerItem(BlockItemIds.PITCHER_CROP, createBlockItemWithCustomItemName(Blocks.PITCHER_CROP));
-    public static final Item BEETROOT = registerItem(ItemIds.BEETROOT, new Item.Properties().food(Foods.BEETROOT));
-    public static final Item BEETROOT_SEEDS = registerItem(BlockItemIds.BEETROOT_CROP, createBlockItemWithCustomItemName(Blocks.BEETROOTS));
+    public static final Item TORCHFLOWER_SEEDS = registerItem(
+        BlockItemIds.TORCHFLOWER_CROP,
+        createBlockItemWithCustomItemName(Blocks.TORCHFLOWER_CROP),
+        new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW)
+    );
+    public static final Item PITCHER_POD = registerItem(
+        BlockItemIds.PITCHER_CROP,
+        createBlockItemWithCustomItemName(Blocks.PITCHER_CROP),
+        new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW)
+    );
+    public static final Item BEETROOT = registerItem(
+        ItemIds.BEETROOT, new Item.Properties().food(Foods.BEETROOT).villagerFood(1).compostable(ContextIntProviders.COMPOSTABLE_MEDIUM)
+    );
+    public static final Item BEETROOT_SEEDS = registerItem(
+        BlockItemIds.BEETROOT_CROP, createBlockItemWithCustomItemName(Blocks.BEETROOTS), new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_LOW)
+    );
     public static final Item BEETROOT_SOUP = registerItem(
         ItemIds.BEETROOT_SOUP, new Item.Properties().stacksTo(1).food(Foods.BEETROOT_SOUP).usingConvertsTo(BOWL)
     );
@@ -1668,7 +2469,10 @@ public class Items {
             .component(DataComponents.BREAK_SOUND, SoundEvents.SHIELD_BREAK)
     );
     public static final Item WOODEN_SPEAR = registerItem(
-        ItemIds.WOODEN_SPEAR, new Item.Properties().spear(ToolMaterial.WOOD, 0.65F, 0.7F, 0.75F, 5.0F, 14.0F, 10.0F, 5.1F, 15.0F, 4.6F)
+        ItemIds.WOODEN_SPEAR,
+        new Item.Properties()
+            .cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_LARGE)
+            .spear(ToolMaterial.WOOD, 0.65F, 0.7F, 0.75F, 5.0F, 14.0F, 10.0F, 5.1F, 15.0F, 4.6F)
     );
     public static final Item STONE_SPEAR = registerItem(
         ItemIds.STONE_SPEAR, new Item.Properties().spear(ToolMaterial.STONE, 0.75F, 0.82F, 0.7F, 4.5F, 13.0F, 9.0F, 5.1F, 13.75F, 4.6F)
@@ -1797,7 +2601,12 @@ public class Items {
     public static final Item CROSSBOW = registerItem(
         ItemIds.CROSSBOW,
         CrossbowItem::new,
-        new Item.Properties().stacksTo(1).durability(465).component(DataComponents.CHARGED_PROJECTILES, ChargedProjectiles.EMPTY).enchantable(1)
+        new Item.Properties()
+            .cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_ITEMS_SMALL)
+            .stacksTo(1)
+            .durability(465)
+            .component(DataComponents.CHARGED_PROJECTILES, ChargedProjectiles.EMPTY)
+            .enchantable(1)
     );
     public static final Item SUSPICIOUS_STEW = registerItem(
         ItemIds.SUSPICIOUS_STEW,
@@ -1807,7 +2616,7 @@ public class Items {
             .component(DataComponents.SUSPICIOUS_STEW_EFFECTS, SuspiciousStewEffects.EMPTY)
             .usingConvertsTo(BOWL)
     );
-    public static final Item LOOM = registerBlock(BlockItemIds.LOOM, Blocks.LOOM);
+    public static final Item LOOM = registerBlock(BlockItemIds.LOOM, Blocks.LOOM, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS));
     public static final Item FLOWER_BANNER_PATTERN = registerItem(
         ItemIds.FLOWER_BANNER_PATTERN,
         new Item.Properties()
@@ -1882,16 +2691,28 @@ public class Items {
             .stacksTo(1)
             .delayedComponent(DataComponents.INSTRUMENT, context -> new InstrumentComponent(context.getOrThrow(Instruments.PONDER_GOAT_HORN)))
     );
-    public static final Item COMPOSTER = registerBlock(BlockItemIds.COMPOSTER, Blocks.COMPOSTER);
-    public static final Item BARREL = registerBlock(BlockItemIds.BARREL, Blocks.BARREL, p -> p.component(DataComponents.CONTAINER, ItemContainerContents.EMPTY));
+    public static final Item COMPOSTER = registerBlock(
+        BlockItemIds.COMPOSTER, Blocks.COMPOSTER, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item BARREL = registerBlock(
+        BlockItemIds.BARREL,
+        Blocks.BARREL,
+        p -> p.component(DataComponents.CONTAINER, ItemContainerContents.EMPTY).cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
     public static final Item SMOKER = registerBlock(BlockItemIds.SMOKER, Blocks.SMOKER, p -> p.component(DataComponents.CONTAINER, ItemContainerContents.EMPTY));
     public static final Item BLAST_FURNACE = registerBlock(
         BlockItemIds.BLAST_FURNACE, Blocks.BLAST_FURNACE, p -> p.component(DataComponents.CONTAINER, ItemContainerContents.EMPTY)
     );
-    public static final Item CARTOGRAPHY_TABLE = registerBlock(BlockItemIds.CARTOGRAPHY_TABLE, Blocks.CARTOGRAPHY_TABLE);
-    public static final Item FLETCHING_TABLE = registerBlock(BlockItemIds.FLETCHING_TABLE, Blocks.FLETCHING_TABLE);
+    public static final Item CARTOGRAPHY_TABLE = registerBlock(
+        BlockItemIds.CARTOGRAPHY_TABLE, Blocks.CARTOGRAPHY_TABLE, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
+    public static final Item FLETCHING_TABLE = registerBlock(
+        BlockItemIds.FLETCHING_TABLE, Blocks.FLETCHING_TABLE, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
     public static final Item GRINDSTONE = registerBlock(BlockItemIds.GRINDSTONE, Blocks.GRINDSTONE);
-    public static final Item SMITHING_TABLE = registerBlock(BlockItemIds.SMITHING_TABLE, Blocks.SMITHING_TABLE);
+    public static final Item SMITHING_TABLE = registerBlock(
+        BlockItemIds.SMITHING_TABLE, Blocks.SMITHING_TABLE, p -> p.cookingFuel(ContextIntProviders.COOKING_TIME_WOOD_BLOCKS)
+    );
     public static final Item STONECUTTER = registerBlock(BlockItemIds.STONECUTTER, Blocks.STONECUTTER);
     public static final Item BELL = registerBlock(BlockItemIds.BELL, Blocks.BELL);
     public static final Item LANTERN = registerBlock(BlockItemIds.LANTERN, Blocks.LANTERN);
@@ -1900,10 +2721,14 @@ public class Items {
         BlockItemIds.COPPER_LANTERN, Blocks.COPPER_LANTERN, Items::registerBlock
     );
     public static final Item SWEET_BERRIES = registerItem(
-        BlockItemIds.SWEET_BERRY_CROP, createBlockItemWithCustomItemName(Blocks.SWEET_BERRY_BUSH), new Item.Properties().food(Foods.SWEET_BERRIES)
+        BlockItemIds.SWEET_BERRY_CROP,
+        createBlockItemWithCustomItemName(Blocks.SWEET_BERRY_BUSH),
+        new Item.Properties().food(Foods.SWEET_BERRIES).compostable(ContextIntProviders.COMPOSTABLE_LOW)
     );
     public static final Item GLOW_BERRIES = registerItem(
-        BlockItemIds.GLOW_BERRY_CROP, createBlockItemWithCustomItemName(Blocks.CAVE_VINES), new Item.Properties().food(Foods.GLOW_BERRIES)
+        BlockItemIds.GLOW_BERRY_CROP,
+        createBlockItemWithCustomItemName(Blocks.CAVE_VINES),
+        new Item.Properties().food(Foods.GLOW_BERRIES).compostable(ContextIntProviders.COMPOSTABLE_LOW)
     );
     public static final Item CAMPFIRE = registerBlock(
         BlockItemIds.CAMPFIRE, Blocks.CAMPFIRE, p -> p.component(DataComponents.CONTAINER, ItemContainerContents.EMPTY)
@@ -1911,7 +2736,9 @@ public class Items {
     public static final Item SOUL_CAMPFIRE = registerBlock(
         BlockItemIds.SOUL_CAMPFIRE, Blocks.SOUL_CAMPFIRE, p -> p.component(DataComponents.CONTAINER, ItemContainerContents.EMPTY)
     );
-    public static final Item SHROOMLIGHT = registerBlock(BlockItemIds.SHROOMLIGHT, Blocks.SHROOMLIGHT);
+    public static final Item SHROOMLIGHT = registerBlock(
+        BlockItemIds.SHROOMLIGHT, Blocks.SHROOMLIGHT, new Item.Properties().compostable(ContextIntProviders.COMPOSTABLE_MEDIUM)
+    );
     public static final Item HONEYCOMB = registerItem(ItemIds.HONEYCOMB, HoneycombItem::new);
     public static final Item BEE_NEST = registerBlock(
         BlockItemIds.BEE_NEST,
@@ -2024,29 +2851,75 @@ public class Items {
     public static final Item BOLT_ARMOR_TRIM_SMITHING_TEMPLATE = registerItem(
         ItemIds.BOLT_ARMOR_TRIM_SMITHING_TEMPLATE, SmithingTemplateItem::createArmorTrimTemplate, new Item.Properties().rarity(Rarity.UNCOMMON)
     );
-    public static final Item ANGLER_POTTERY_SHERD = registerItem(ItemIds.ANGLER_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON));
-    public static final Item ARCHER_POTTERY_SHERD = registerItem(ItemIds.ARCHER_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON));
-    public static final Item ARMS_UP_POTTERY_SHERD = registerItem(ItemIds.ARMS_UP_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON));
-    public static final Item BLADE_POTTERY_SHERD = registerItem(ItemIds.BLADE_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON));
-    public static final Item BREWER_POTTERY_SHERD = registerItem(ItemIds.BREWER_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON));
-    public static final Item BURN_POTTERY_SHERD = registerItem(ItemIds.BURN_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON));
-    public static final Item DANGER_POTTERY_SHERD = registerItem(ItemIds.DANGER_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON));
-    public static final Item EXPLORER_POTTERY_SHERD = registerItem(ItemIds.EXPLORER_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON));
-    public static final Item FLOW_POTTERY_SHERD = registerItem(ItemIds.FLOW_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON));
-    public static final Item FRIEND_POTTERY_SHERD = registerItem(ItemIds.FRIEND_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON));
-    public static final Item GUSTER_POTTERY_SHERD = registerItem(ItemIds.GUSTER_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON));
-    public static final Item HEART_POTTERY_SHERD = registerItem(ItemIds.HEART_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON));
-    public static final Item HEARTBREAK_POTTERY_SHERD = registerItem(ItemIds.HEARTBREAK_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON));
-    public static final Item HOWL_POTTERY_SHERD = registerItem(ItemIds.HOWL_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON));
-    public static final Item MINER_POTTERY_SHERD = registerItem(ItemIds.MINER_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON));
-    public static final Item MOURNER_POTTERY_SHERD = registerItem(ItemIds.MOURNER_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON));
-    public static final Item PLENTY_POTTERY_SHERD = registerItem(ItemIds.PLENTY_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON));
-    public static final Item PRIZE_POTTERY_SHERD = registerItem(ItemIds.PRIZE_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON));
-    public static final Item SCRAPE_POTTERY_SHERD = registerItem(ItemIds.SCRAPE_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON));
-    public static final Item SHEAF_POTTERY_SHERD = registerItem(ItemIds.SHEAF_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON));
-    public static final Item SHELTER_POTTERY_SHERD = registerItem(ItemIds.SHELTER_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON));
-    public static final Item SKULL_POTTERY_SHERD = registerItem(ItemIds.SKULL_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON));
-    public static final Item SNORT_POTTERY_SHERD = registerItem(ItemIds.SNORT_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON));
+    public static final Item ANGLER_POTTERY_SHERD = registerItem(
+        ItemIds.ANGLER_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON).potPattern(DecoratedPotPatterns.ANGLER)
+    );
+    public static final Item ARCHER_POTTERY_SHERD = registerItem(
+        ItemIds.ARCHER_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON).potPattern(DecoratedPotPatterns.ARCHER)
+    );
+    public static final Item ARMS_UP_POTTERY_SHERD = registerItem(
+        ItemIds.ARMS_UP_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON).potPattern(DecoratedPotPatterns.ARMS_UP)
+    );
+    public static final Item BLADE_POTTERY_SHERD = registerItem(
+        ItemIds.BLADE_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON).potPattern(DecoratedPotPatterns.BLADE)
+    );
+    public static final Item BREWER_POTTERY_SHERD = registerItem(
+        ItemIds.BREWER_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON).potPattern(DecoratedPotPatterns.BREWER)
+    );
+    public static final Item BURN_POTTERY_SHERD = registerItem(
+        ItemIds.BURN_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON).potPattern(DecoratedPotPatterns.BURN)
+    );
+    public static final Item DANGER_POTTERY_SHERD = registerItem(
+        ItemIds.DANGER_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON).potPattern(DecoratedPotPatterns.DANGER)
+    );
+    public static final Item EXPLORER_POTTERY_SHERD = registerItem(
+        ItemIds.EXPLORER_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON).potPattern(DecoratedPotPatterns.EXPLORER)
+    );
+    public static final Item FLOW_POTTERY_SHERD = registerItem(
+        ItemIds.FLOW_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON).potPattern(DecoratedPotPatterns.FLOW)
+    );
+    public static final Item FRIEND_POTTERY_SHERD = registerItem(
+        ItemIds.FRIEND_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON).potPattern(DecoratedPotPatterns.FRIEND)
+    );
+    public static final Item GUSTER_POTTERY_SHERD = registerItem(
+        ItemIds.GUSTER_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON).potPattern(DecoratedPotPatterns.GUSTER)
+    );
+    public static final Item HEART_POTTERY_SHERD = registerItem(
+        ItemIds.HEART_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON).potPattern(DecoratedPotPatterns.HEART)
+    );
+    public static final Item HEARTBREAK_POTTERY_SHERD = registerItem(
+        ItemIds.HEARTBREAK_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON).potPattern(DecoratedPotPatterns.HEARTBREAK)
+    );
+    public static final Item HOWL_POTTERY_SHERD = registerItem(
+        ItemIds.HOWL_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON).potPattern(DecoratedPotPatterns.HOWL)
+    );
+    public static final Item MINER_POTTERY_SHERD = registerItem(
+        ItemIds.MINER_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON).potPattern(DecoratedPotPatterns.MINER)
+    );
+    public static final Item MOURNER_POTTERY_SHERD = registerItem(
+        ItemIds.MOURNER_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON).potPattern(DecoratedPotPatterns.MOURNER)
+    );
+    public static final Item PLENTY_POTTERY_SHERD = registerItem(
+        ItemIds.PLENTY_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON).potPattern(DecoratedPotPatterns.PLENTY)
+    );
+    public static final Item PRIZE_POTTERY_SHERD = registerItem(
+        ItemIds.PRIZE_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON).potPattern(DecoratedPotPatterns.PRIZE)
+    );
+    public static final Item SCRAPE_POTTERY_SHERD = registerItem(
+        ItemIds.SCRAPE_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON).potPattern(DecoratedPotPatterns.SCRAPE)
+    );
+    public static final Item SHEAF_POTTERY_SHERD = registerItem(
+        ItemIds.SHEAF_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON).potPattern(DecoratedPotPatterns.SHEAF)
+    );
+    public static final Item SHELTER_POTTERY_SHERD = registerItem(
+        ItemIds.SHELTER_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON).potPattern(DecoratedPotPatterns.SHELTER)
+    );
+    public static final Item SKULL_POTTERY_SHERD = registerItem(
+        ItemIds.SKULL_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON).potPattern(DecoratedPotPatterns.SKULL)
+    );
+    public static final Item SNORT_POTTERY_SHERD = registerItem(
+        ItemIds.SNORT_POTTERY_SHERD, new Item.Properties().rarity(Rarity.UNCOMMON).potPattern(DecoratedPotPatterns.SNORT)
+    );
     public static final WeatheringCopperCollection<Item> COPPER_GRATE = WeatheringCopperCollection.registerItems(
         BlockItemIds.COPPER_GRATE, Blocks.COPPER_GRATE, Items::registerBlock
     );
@@ -2108,6 +2981,16 @@ public class Items {
         return item;
     }
 
+    private static Item registerBlock(final BlockItemId id, final Block block, final Item.Properties properties, final Block... alternatives) {
+        Item item = registerBlock(id, block, properties);
+
+        for (Block alternative : alternatives) {
+            Item.BY_BLOCK.put(alternative, item);
+        }
+
+        return item;
+    }
+
     private static Item registerBlock(final BlockItemId id, final Block block, final BiFunction<Block, Item.Properties, Item> itemFactory) {
         return registerBlock(id, block, itemFactory, new Item.Properties());
     }
@@ -2136,6 +3019,10 @@ public class Items {
 
     private static Item registerItem(final BlockItemId id, final Function<Item.Properties, Item> itemFactory, final Item.Properties properties) {
         return registerItem(id.item(), itemFactory, properties);
+    }
+
+    private static Item.Properties mapProperties() {
+        return new Item.Properties().component(DataComponents.MAP_DECORATIONS, MapDecorations.EMPTY);
     }
 
     private static Item registerItem(final ResourceKey<Item> id, final Function<Item.Properties, Item> itemFactory, final Item.Properties properties) {

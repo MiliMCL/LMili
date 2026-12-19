@@ -99,7 +99,7 @@ public interface SideChainPartBlock {
     private void setPart(final LevelAccessor level, final BlockPos pos, final SideChainPart newPart) {
         BlockState state = level.getBlockState(pos);
         if (this.getSideChainPart(state) != newPart) {
-            level.setBlock(pos, this.setSideChainPart(state, newPart), Block.UPDATE_ALL);
+            level.setBlockAndUpdate(pos, this.setSideChainPart(state, newPart));
         }
     }
 

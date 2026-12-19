@@ -37,6 +37,22 @@ public class EmptyNotificationService implements NotificationService {
     }
 
     @Override
+    public void worldUpgradeStarted() {
+    }
+
+    @Override
+    public void worldUpgradeProgress(final float progressPercentage) {
+    }
+
+    @Override
+    public void worldUpgradeFinished() {
+    }
+
+    @Override
+    public void worldUpgradeFailed(final String reason) {
+    }
+
+    @Override
     public void playerOped(final ServerOpListEntry operator) {
     }
 

@@ -5,13 +5,13 @@ import com.mojang.serialization.codecs.RecordCodecBuilder;
 import java.util.Optional;
 import net.minecraft.core.Holder;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.core.registries.codec.RegistryCodecs;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.ComponentSerialization;
 import net.minecraft.network.codec.ByteBufCodecs;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.resources.Identifier;
-import net.minecraft.resources.RegistryFixedCodec;
 import net.minecraft.util.ExtraCodecs;
 
 public record PaintingVariant(int width, int height, Identifier assetId, Optional<Component> title, Optional<Component> author) {
@@ -38,7 +38,7 @@ public record PaintingVariant(int width, int height, Identifier assetId, Optiona
         PaintingVariant::author,
         PaintingVariant::new
     );
-    public static final Codec<Holder<PaintingVariant>> CODEC = RegistryFixedCodec.create(Registries.PAINTING_VARIANT);
+    public static final Codec<Holder<PaintingVariant>> CODEC = RegistryCodecs.holder(Registries.PAINTING_VARIANT);
     public static final StreamCodec<RegistryFriendlyByteBuf, Holder<PaintingVariant>> STREAM_CODEC = ByteBufCodecs.holder(
         Registries.PAINTING_VARIANT, DIRECT_STREAM_CODEC
     );

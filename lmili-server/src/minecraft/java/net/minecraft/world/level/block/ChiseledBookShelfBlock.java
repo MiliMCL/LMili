@@ -1,6 +1,5 @@
 package net.minecraft.world.level.block;
 
-import com.mojang.serialization.MapCodec;
 import java.util.List;
 import java.util.OptionalInt;
 import net.minecraft.core.BlockPos;
@@ -11,6 +10,7 @@ import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.stats.Stats;
 import net.minecraft.tags.ItemTags;
+import net.minecraft.util.Prediction;
 import net.minecraft.world.Containers;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
@@ -32,7 +32,6 @@ import net.minecraft.world.phys.BlockHitResult;
 import org.jspecify.annotations.Nullable;
 
 public class ChiseledBookShelfBlock extends BaseEntityBlock implements SelectableSlotContainer {
-    public static final MapCodec<ChiseledBookShelfBlock> CODEC = simpleCodec(ChiseledBookShelfBlock::new);
     public static final EnumProperty<Direction> FACING = HorizontalDirectionalBlock.FACING;
     public static final BooleanProperty SLOT_0_OCCUPIED = BlockStateProperties.SLOT_0_OCCUPIED;
     public static final BooleanProperty SLOT_1_OCCUPIED = BlockStateProperties.SLOT_1_OCCUPIED;
@@ -45,11 +44,6 @@ public class ChiseledBookShelfBlock extends BaseEntityBlock implements Selectabl
     public static final List<BooleanProperty> SLOT_OCCUPIED_PROPERTIES = List.of(
         SLOT_0_OCCUPIED, SLOT_1_OCCUPIED, SLOT_2_OCCUPIED, SLOT_3_OCCUPIED, SLOT_4_OCCUPIED, SLOT_5_OCCUPIED
     );
-
-    @Override
-    public MapCodec<ChiseledBookShelfBlock> codec() {
-        return CODEC;
-    }
 
     @Override
     public int getRows() {
@@ -152,7 +146,7 @@ public class ChiseledBookShelfBlock extends BaseEntityBlock implements Selectabl
                 : SoundEvents.CHISELED_BOOKSHELF_PICKUP;
             level.playSound(null, pos, soundEvent, SoundSource.BLOCKS, 1.0F, 1.0F);
             if (!player.getInventory().add(retrievedBook)) {
-                player.drop(retrievedBook, false);
+                player.drop(retrievedBook, false, Prediction.SERVER_ONLY);
             }
 
             level.gameEvent(player, GameEvent.BLOCK_CHANGE, pos);

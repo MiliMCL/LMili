@@ -56,7 +56,7 @@ public class ShulkerBullet extends Projectile {
         this.finalTarget = EntityReference.of(target);
         this.currentMoveDirection = Direction.UP;
         this.selectNextMoveDirection(invalidStartAxis, target);
-        this.projectileSource = owner.getBukkitLivingEntity(); // CraftBukkit
+        this.projectileSource = owner.getBukkitEntity(); // CraftBukkit
     }
 
     // CraftBukkit start
@@ -196,7 +196,7 @@ public class ShulkerBullet extends Projectile {
     }
 
     @Override
-    protected double getDefaultGravity() {
+    public double getDefaultGravity() {
         return 0.04;
     }
 
@@ -313,6 +313,11 @@ public class ShulkerBullet extends Projectile {
         super.onHitBlock(hitResult);
         ((ServerLevel)this.level()).sendParticles(ParticleTypes.EXPLOSION, this.getX(), this.getY(), this.getZ(), 2, 0.2, 0.2, 0.2, 0.0);
         this.playSound(SoundEvents.SHULKER_BULLET_HIT, 1.0F, 1.0F);
+    }
+
+    @Override
+    protected void onRedirectProjectile(final Projectile hitProjectile) {
+        hitProjectile.deflect(ProjectileDeflection.MOMENTUM_DEFLECT, this, this.owner, true, 1.0);
     }
 
     private void destroy() {

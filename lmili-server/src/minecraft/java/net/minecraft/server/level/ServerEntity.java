@@ -26,15 +26,21 @@ import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEquipmentPacket;
 import net.minecraft.network.protocol.game.ClientboundSetPassengersPacket;
 import net.minecraft.network.protocol.game.ClientboundUpdateAttributesPacket;
+import net.minecraft.network.protocol.game.MovementPacket;
+import net.minecraft.network.protocol.game.VecDelta;
 import net.minecraft.network.protocol.game.VecDeltaCodec;
 import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.InterpolationTracker;
 import net.minecraft.world.entity.Leashable;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.PositionPath;
+import net.minecraft.world.entity.UpdateInterval;
 import net.minecraft.world.entity.ai.attributes.AttributeInstance;
 import net.minecraft.world.entity.decoration.ItemFrame;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.projectile.arrow.AbstractArrow;
 import net.minecraft.world.entity.projectile.hurtingprojectile.AbstractHurtingProjectile;
 import net.minecraft.world.entity.vehicle.minecart.AbstractMinecart;
@@ -55,9 +61,10 @@ public class ServerEntity {
     private static final int FORCED_TELEPORT_PERIOD = 400;
     private final ServerLevel level;
     private final Entity entity;
-    private final int updateInterval;
+    private final UpdateInterval updateInterval;
     private final boolean trackDelta;
     private final ServerEntity.Synchronizer synchronizer;
+    private final InterpolationTracker interpolationTracker;
     private final VecDeltaCodec positionCodec = new VecDeltaCodec();
     private byte lastSentYRot;
     private byte lastSentXRot;
@@ -70,9 +77,18 @@ public class ServerEntity {
     private boolean wasOnGround;
     private @Nullable List<SynchedEntityData.DataValue<?>> trackedDataValues;
     private final Set<net.minecraft.server.network.ServerPlayerConnection> trackedPlayers; // Paper
+    // Paper start - Rework map holder tracking
+    private final Set<ServerPlayer> mapFrameViewers = new it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet<>();
+    private @Nullable MapId viewedMapId;
+    // Paper end - Rework map holder tracking
 
     public ServerEntity(
-        final ServerLevel level, final Entity entity, final int updateInterval, final boolean trackDelta, final ServerEntity.Synchronizer synchronizer, final Set<net.minecraft.server.network.ServerPlayerConnection> trackedPlayers // Paper
+        final ServerLevel level,
+        final Entity entity,
+        final UpdateInterval updateInterval,
+        final boolean trackDelta,
+        final ServerEntity.Synchronizer synchronizer
+        , final Set<net.minecraft.server.network.ServerPlayerConnection> trackedPlayers // Paper
     ) {
         this.trackedPlayers = trackedPlayers; // Paper
         this.level = level;
@@ -80,6 +96,7 @@ public class ServerEntity {
         this.entity = entity;
         this.updateInterval = updateInterval;
         this.trackDelta = trackDelta;
+        this.interpolationTracker = entity.getInterpolation().interpolationTracker();
         this.positionCodec.setBase(entity.trackingPosition());
         this.lastSentMovement = entity.getDeltaMovement();
         this.lastSentYRot = Mth.packDegrees(entity.getYRot());
@@ -97,6 +114,16 @@ public class ServerEntity {
     // Paper end - fix desync when a player is added to the tracker
 
     public void sendChanges() {
+        // Mili start - network-optimizer: 实体跟踪节流。
+        // 农场/红石机械会让大量实体每 tick 都产生跟踪更新包；按实体 UUID 限制发送频率可显著降低
+        // 发包量与 CPU。仅在「显式启用网络优化器」且 entity-track-send-rate-limit > 0ms 时生效，
+        // 被丢弃的增量会在下一 tick 补发；首次同步(forceStateResync)永不被节流，避免玩家看到错位。
+        if (fun.bm.mili.config.modules.optimizations.NetworkOptimizerConfig.enabled
+                && !this.forceStateResync
+                && fun.bm.mili.utils.network.NetworkOptimizer.shouldThrottleEntityTrack(this.entity.getUUID())) {
+            return;
+        }
+        // Mili end
         // Paper start - optimise collisions
         if (((ca.spottedleaf.moonrise.patches.chunk_system.entity.ChunkSystemEntity)this.entity).moonrise$isHardColliding()) {
             this.teleportDelay = 9999;
@@ -105,10 +132,7 @@ public class ServerEntity {
         this.entity.updateDataBeforeSync();
         List<Entity> passengers = this.entity.getPassengers();
         if (!passengers.equals(this.lastPassengers)) {
-            this.synchronizer
-                .sendToTrackingPlayersFiltered(
-                    new ClientboundSetPassengersPacket(this.entity), player -> passengers.contains(player) == this.lastPassengers.contains(player)
-                );
+            this.synchronizer.sendToTrackingPlayers(new ClientboundSetPassengersPacket(this.entity));
             // Paper start - Allow riding players
             if (this.entity instanceof ServerPlayer player) {
                 player.connection.send(new ClientboundSetPassengersPacket(this.entity));
@@ -118,31 +142,32 @@ public class ServerEntity {
         }
 
         if (!this.trackedPlayers.isEmpty() && this.entity instanceof ItemFrame frame /*&& this.tickCount % 10 == 0*/) { // CraftBukkit - moved tickCount below // Paper - Perf: Only tick item frames if players can see it
+            this.updateFrameMapViewers(); // Paper - Rework map holder tracking
             ItemStack itemStack = frame.getItem();
             if (this.level.paperConfig().maps.itemFrameCursorUpdateInterval > 0 && this.tickCount % this.level.paperConfig().maps.itemFrameCursorUpdateInterval == 0 && itemStack.getItem() instanceof MapItem) { // CraftBukkit - Moved this.tickCounter % 10 logic here so item frames do not enter the other blocks // Paper - Make item frame map cursor update interval configurable
                 MapId id = frame.cachedMapId; // Paper - Perf: Cache map ids on item frames
                 MapItemSavedData data = MapItem.getSavedData(id, this.level);
                 if (data != null) {
-                    for (final net.minecraft.server.network.ServerPlayerConnection connection : this.trackedPlayers) { // Paper
-                        final ServerPlayer player = connection.getPlayer(); // Paper
-                        data.tickCarriedBy(player, itemStack, frame);
-                        Packet<?> packet = data.getUpdatePacket(id, player);
-                        if (packet != null) {
-                            player.connection.send(packet);
-                        }
+                    // Paper start - Rework map holder tracking - tick the frame once, then update its viewers
+                    data.tickFrame(frame, itemStack);
+                    for (final ServerPlayer player : this.mapFrameViewers) {
+                        this.addFrameMapViewer(player, id, data);
                     }
+                    // Paper end - Rework map holder tracking
                 }
             }
 
             this.sendDirtyEntityData();
         }
 
+        Vec3 currentPosition = this.entity.trackingPosition();
+        this.interpolationTracker.updateTracking(currentPosition);
         if (this.entity.syncPosition) {
-            this.tickCount = this.tickCount / this.updateInterval * this.updateInterval + this.updateInterval;
+            this.tickCount = this.updateInterval.nextInterval(this.tickCount);
             this.entity.syncPosition = false;
         }
 
-        if (this.forceStateResync || this.tickCount % this.updateInterval == 0 || this.entity.needsSync || this.entity.getEntityData().isDirty()) { // Paper - fix desync when a player is added to the tracker
+        if (this.forceStateResync || this.entity.needsSync || this.updateInterval.test(this.tickCount) || this.entity.getEntityData().isDirty()) { // Paper - fix desync when a player is added to the tracker
             byte yRotn = Mth.packDegrees(this.entity.getYRot());
             byte xRotn = Mth.packDegrees(this.entity.getXRot());
             boolean shouldSendRotation = Math.abs(yRotn - this.lastSentYRot) >= 1 || Math.abs(xRotn - this.lastSentXRot) >= 1;
@@ -153,51 +178,29 @@ public class ServerEntity {
                     this.lastSentXRot = xRotn;
                 }
 
-                this.positionCodec.setBase(this.entity.trackingPosition());
+                this.interpolationTracker.clear();
+                this.positionCodec.setBase(currentPosition);
                 this.sendDirtyEntityData();
                 this.wasRiding = true;
             } else if (this.entity instanceof AbstractMinecart minecart && minecart.getBehavior() instanceof NewMinecartBehavior newMinecartBehavior) {
                 this.handleMinecartPosRot(newMinecartBehavior, yRotn, xRotn, shouldSendRotation);
             } else {
                 this.teleportDelay++;
-                Vec3 currentPosition = this.entity.trackingPosition();
-                // Paper start - reduce allocation of Vec3D here
-                Vec3 base = this.positionCodec.base;
-                double vec3_dx = currentPosition.x - base.x;
-                double vec3_dy = currentPosition.y - base.y;
-                double vec3_dz = currentPosition.z - base.z;
-                boolean positionChanged = (vec3_dx * vec3_dx + vec3_dy * vec3_dy + vec3_dz * vec3_dz) >= 7.62939453125E-6D;
-                // Paper end - reduce allocation of Vec3D here
-                Packet<ClientGamePacketListener> packet = null;
-                boolean pos = positionChanged || this.tickCount % 60 == 0;
-                boolean sentPosition = false;
-                boolean sentRotation = false;
-                long xa = this.positionCodec.encodeX(currentPosition);
-                long ya = this.positionCodec.encodeY(currentPosition);
-                long za = this.positionCodec.encodeZ(currentPosition);
-                boolean deltaTooBig = xa < -32768L || xa > 32767L || ya < -32768L || ya > 32767L || za < -32768L || za > 32767L;
-                if (this.forceStateResync || this.entity.getRequiresPrecisePosition() // Paper - fix desync when a player is added to the tracker
-                    || deltaTooBig
-                    || this.teleportDelay > 400
-                    || this.wasRiding
-                    || this.wasOnGround != this.entity.onGround()) {
-                    this.wasOnGround = this.entity.onGround();
-                    this.teleportDelay = 0;
-                    packet = ClientboundEntityPositionSyncPacket.of(this.entity);
-                    sentPosition = true;
-                    sentRotation = true;
-                } else if ((!pos || !shouldSendRotation) && !(this.entity instanceof AbstractArrow)) {
-                    if (pos) {
-                        packet = new ClientboundMoveEntityPacket.Pos(this.entity.getId(), (short)xa, (short)ya, (short)za, this.entity.onGround());
-                        sentPosition = true;
-                    } else if (shouldSendRotation) {
-                        packet = new ClientboundMoveEntityPacket.Rot(this.entity.getId(), yRotn, xRotn, this.entity.onGround());
-                        sentRotation = true;
-                    }
+                PositionPath position = this.interpolationTracker.getPositionPath(currentPosition);
+                this.interpolationTracker.clear();
+                MovementPacket<ClientGamePacketListener> packet;
+                if (this.entity instanceof AbstractArrow) {
+                    packet = this.createMovePacket(position, yRotn, xRotn, true, true);
                 } else {
-                    packet = new ClientboundMoveEntityPacket.PosRot(this.entity.getId(), (short)xa, (short)ya, (short)za, yRotn, xRotn, this.entity.onGround());
-                    sentPosition = true;
-                    sentRotation = true;
+                    // Paper start - reduce allocation of Vec3 here
+                    Vec3 base = this.positionCodec.base;
+                    double dx = currentPosition.x - base.x;
+                    double dy = currentPosition.y - base.y;
+                    double dz = currentPosition.z - base.z;
+                    boolean positionChanged = (dx * dx + dy * dy + dz * dz) >= 7.62939453125E-6D;
+                    // Paper end - reduce allocation of Vec3 here
+                    boolean shouldSendPosition = positionChanged || this.tickCount % 60 == 0;
+                    packet = this.createMovePacket(position, yRotn, xRotn, shouldSendPosition, shouldSendRotation);
                 }
 
                 if (this.entity.needsSync || this.trackDelta || this.entity instanceof LivingEntity livingEntity && livingEntity.isFallFlying()) {
@@ -226,16 +229,17 @@ public class ServerEntity {
 
                 if (packet != null) {
                     this.synchronizer.sendToTrackingPlayers(packet);
-                }
+                    this.sendDirtyEntityData();
+                    if (packet.hasPosition()) {
+                        this.positionCodec.setBase(currentPosition);
+                    }
 
-                this.sendDirtyEntityData();
-                if (sentPosition) {
-                    this.positionCodec.setBase(currentPosition);
-                }
-
-                if (sentRotation) {
-                    this.lastSentYRot = yRotn;
-                    this.lastSentXRot = xRotn;
+                    if (packet.hasRotation()) {
+                        this.lastSentYRot = yRotn;
+                        this.lastSentXRot = xRotn;
+                    }
+                } else {
+                    this.sendDirtyEntityData();
                 }
 
                 this.wasRiding = false;
@@ -252,7 +256,7 @@ public class ServerEntity {
         }
 
         this.tickCount++;
-        if (this.entity.hurtMarked) {
+        if (this.entity.syncVelocity) {
             // CraftBukkit start - Create PlayerVelocity event
             boolean cancelled = false;
 
@@ -272,9 +276,54 @@ public class ServerEntity {
                 return;
             }
             // CraftBukkit end
-            this.entity.hurtMarked = false;
+            this.entity.syncVelocity = false;
             this.synchronizer.sendToTrackingPlayersAndSelf(new ClientboundSetEntityMotionPacket(this.entity));
         }
+    }
+
+    private @Nullable MovementPacket<ClientGamePacketListener> createMovePacket(
+        final PositionPath position, final byte yRotn, final byte xRotn, final boolean shouldSendPosition, final boolean shouldSendRotation
+    ) {
+        if (this.forceStateResync || this.entity.getRequiresPrecisePosition() || this.teleportDelay > 400 || this.wasRiding || this.wasOnGround != this.entity.onGround()) { // Paper - fix desync when a player is added to the tracker
+            this.wasOnGround = this.entity.onGround();
+            this.teleportDelay = 0;
+            return ClientboundEntityPositionSyncPacket.of(this.entity, position);
+        }
+
+        if (shouldSendPosition) {
+            VecDelta encodedDelta = this.positionCodec.tryEncode(position);
+            if (encodedDelta == null || this.isFullPrecisionEncodingRequired(position.endPosition(), encodedDelta)) {
+                return ClientboundEntityPositionSyncPacket.of(this.entity, position);
+            } else {
+                return shouldSendRotation
+                    ? new ClientboundMoveEntityPacket.PosRot(this.entity.getId(), encodedDelta, yRotn, xRotn, this.entity.onGround())
+                    : new ClientboundMoveEntityPacket.Pos(this.entity.getId(), encodedDelta, this.entity.onGround());
+            }
+        } else {
+            return shouldSendRotation ? new ClientboundMoveEntityPacket.Rot(this.entity.getId(), yRotn, xRotn, this.entity.onGround()) : null;
+        }
+    }
+
+    private boolean isFullPrecisionEncodingRequired(final Vec3 pos, final VecDelta delta) {
+        if (this.entity instanceof ItemEntity) {
+            if (this.entity.verticalCollision
+                && (
+                    delta.hasDeltaX() && VecDeltaCodec.encodingPrecisionLoss(pos.x) != 0.0
+                        || delta.hasDeltaZ() && VecDeltaCodec.encodingPrecisionLoss(pos.z) != 0.0
+                )) {
+                return true;
+            }
+
+            if (this.entity.horizontalCollision
+                && (
+                    delta.hasDeltaX() && VecDeltaCodec.encodingPrecisionLoss(pos.z) != 0.0
+                        || delta.hasDeltaZ() && VecDeltaCodec.encodingPrecisionLoss(pos.x) != 0.0
+                )) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private void handleMinecartPosRot(final NewMinecartBehavior newMinecartBehavior, final byte yRotn, final byte xRotn, final boolean shouldSendRotation) {
@@ -309,6 +358,11 @@ public class ServerEntity {
     }
 
     public void removePairing(final ServerPlayer player) {
+        // Paper start - Rework map holder tracking
+        if (this.mapFrameViewers.remove(player)) {
+            this.removeFrameMapViewer(player, this.viewedMapId);
+        }
+        // Paper end - Rework map holder tracking
         this.entity.stopSeenByPlayer(player);
         player.connection.send(new ClientboundRemoveEntitiesPacket(this.entity.getId()));
     }
@@ -318,7 +372,56 @@ public class ServerEntity {
         this.sendPairingData(player, packets::add);
         player.connection.send(new ClientboundBundlePacket(packets));
         this.entity.startSeenByPlayer(player);
+        // Paper start - Rework map holder tracking - send the framed map right away instead of at the next frame update
+        if (this.entity instanceof ItemFrame) {
+            this.updateFrameMapViewers();
+            this.mapFrameViewers.add(player);
+            this.addFrameMapViewer(player);
+        }
+        // Paper end - Rework map holder tracking
     }
+
+    // Paper start - Rework map holder tracking
+    // Players tracking a framed map are holders of that map until they stop tracking the frame or the frame's map changes
+    private void updateFrameMapViewers() {
+        final ItemFrame frame = (ItemFrame) this.entity;
+        // only maps are ticked by the frame, so only subscribe viewers to those
+        final MapId mapId = frame.getItem().getItem() instanceof MapItem ? frame.cachedMapId : null;
+        if (java.util.Objects.equals(mapId, this.viewedMapId)) {
+            return;
+        }
+        final MapId oldMapId = this.viewedMapId;
+        this.viewedMapId = mapId;
+        for (final ServerPlayer player : this.mapFrameViewers) {
+            this.removeFrameMapViewer(player, oldMapId);
+            this.addFrameMapViewer(player);
+        }
+    }
+
+    private void addFrameMapViewer(final ServerPlayer player) {
+        final MapId mapId = this.viewedMapId;
+        final MapItemSavedData data = mapId == null ? null : MapItem.getSavedData(mapId, this.level);
+        if (data != null) {
+            this.addFrameMapViewer(player, mapId, data);
+        }
+    }
+
+    // Also called at every frame update, which re-adds existing viewers (no-op) and picks up map data that did not exist at pairing
+    private void addFrameMapViewer(final ServerPlayer player, final MapId mapId, final MapItemSavedData data) {
+        data.addFrameViewer(player, this.entity.getId());
+        final Packet<?> packet = data.getUpdatePacket(mapId, player);
+        if (packet != null) {
+            player.connection.send(packet);
+        }
+    }
+
+    private void removeFrameMapViewer(final ServerPlayer player, final @Nullable MapId mapId) {
+        final MapItemSavedData data = mapId == null ? null : MapItem.getSavedData(mapId, this.level);
+        if (data != null) {
+            data.removeFrameViewer(player, this.entity.getId());
+        }
+    }
+    // Paper end - Rework map holder tracking
 
     public void sendPairingData(final ServerPlayer player, final Consumer<Packet<ClientGamePacketListener>> broadcast) {
         this.entity.updateDataBeforeSync();

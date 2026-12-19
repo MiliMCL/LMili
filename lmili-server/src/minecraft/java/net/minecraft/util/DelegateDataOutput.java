@@ -5,7 +5,7 @@ import java.io.IOException;
 import net.minecraft.SuppressForbidden;
 
 public class DelegateDataOutput implements DataOutput {
-    private final DataOutput parent;
+    public final DataOutput parent; // Paper - Optimize NBT reading/writing
 
     public DelegateDataOutput(final DataOutput parent) {
         this.parent = parent;

@@ -11,14 +11,14 @@ import com.mojang.serialization.codecs.RecordCodecBuilder.Mu;
 import java.util.List;
 import java.util.Optional;
 import net.minecraft.core.HolderSet;
-import net.minecraft.core.RegistryCodecs;
 import net.minecraft.core.Vec3i;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.core.registries.codec.RegistryCodecs;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.chunk.ChunkGeneratorStructureState;
 
-public class ConcentricRingsStructurePlacement extends StructurePlacement {
+public class ConcentricRingsStructurePlacement extends AbstractSpreadingStructurePlacement {
     public static final MapCodec<ConcentricRingsStructurePlacement> CODEC = RecordCodecBuilder.mapCodec(
         i -> codec(i).apply(i, ConcentricRingsStructurePlacement::new)
     );
@@ -27,27 +27,27 @@ public class ConcentricRingsStructurePlacement extends StructurePlacement {
     private final int count;
     private final HolderSet<Biome> preferredBiomes;
 
-    private static P9<Mu<ConcentricRingsStructurePlacement>, Vec3i, StructurePlacement.FrequencyReductionMethod, Float, Integer, Optional<StructurePlacement.ExclusionZone>, Integer, Integer, Integer, HolderSet<Biome>> codec(
+    private static P9<Mu<ConcentricRingsStructurePlacement>, Vec3i, AbstractSpreadingStructurePlacement.FrequencyReductionMethod, Float, Integer, Optional<AbstractSpreadingStructurePlacement.ExclusionZone>, Integer, Integer, Integer, HolderSet<Biome>> codec(
         final Instance<ConcentricRingsStructurePlacement> i
     ) {
-        P5<Mu<ConcentricRingsStructurePlacement>, Vec3i, StructurePlacement.FrequencyReductionMethod, Float, Integer, Optional<StructurePlacement.ExclusionZone>> placement = placementCodec(
+        P5<Mu<ConcentricRingsStructurePlacement>, Vec3i, AbstractSpreadingStructurePlacement.FrequencyReductionMethod, Float, Integer, Optional<AbstractSpreadingStructurePlacement.ExclusionZone>> placement = placementCodec(
             i
         );
         P4<Mu<ConcentricRingsStructurePlacement>, Integer, Integer, Integer, HolderSet<Biome>> rings = i.group(
             Codec.intRange(0, 1023).fieldOf("distance").forGetter(ConcentricRingsStructurePlacement::distance),
             Codec.intRange(0, 1023).fieldOf("spread").forGetter(ConcentricRingsStructurePlacement::spread),
             Codec.intRange(1, 4095).fieldOf("count").forGetter(ConcentricRingsStructurePlacement::count),
-            RegistryCodecs.homogeneousList(Registries.BIOME).fieldOf("preferred_biomes").forGetter(ConcentricRingsStructurePlacement::preferredBiomes)
+            RegistryCodecs.holderSet(Registries.BIOME).fieldOf("preferred_biomes").forGetter(ConcentricRingsStructurePlacement::preferredBiomes)
         );
         return new P9<>(placement.t1(), placement.t2(), placement.t3(), placement.t4(), placement.t5(), rings.t1(), rings.t2(), rings.t3(), rings.t4());
     }
 
     public ConcentricRingsStructurePlacement(
         final Vec3i locateOffset,
-        final StructurePlacement.FrequencyReductionMethod frequencyReductionMethod,
+        final AbstractSpreadingStructurePlacement.FrequencyReductionMethod frequencyReductionMethod,
         final float frequency,
         final int salt,
-        final Optional<StructurePlacement.ExclusionZone> exclusionZone,
+        final Optional<AbstractSpreadingStructurePlacement.ExclusionZone> exclusionZone,
         final int distance,
         final int spread,
         final int count,
@@ -61,7 +61,17 @@ public class ConcentricRingsStructurePlacement extends StructurePlacement {
     }
 
     public ConcentricRingsStructurePlacement(final int distance, final int spread, final int count, final HolderSet<Biome> preferredBiomes) {
-        this(Vec3i.ZERO, StructurePlacement.FrequencyReductionMethod.DEFAULT, 1.0F, 0, Optional.empty(), distance, spread, count, preferredBiomes);
+        this(
+            Vec3i.ZERO,
+            AbstractSpreadingStructurePlacement.FrequencyReductionMethod.DEFAULT,
+            1.0F,
+            0,
+            Optional.empty(),
+            distance,
+            spread,
+            count,
+            preferredBiomes
+        );
     }
 
     public int distance() {
@@ -87,7 +97,7 @@ public class ConcentricRingsStructurePlacement extends StructurePlacement {
     }
 
     @Override
-    public StructurePlacementType<?> type() {
-        return StructurePlacementType.CONCENTRIC_RINGS;
+    public MapCodec<ConcentricRingsStructurePlacement> codec() {
+        return CODEC;
     }
 }

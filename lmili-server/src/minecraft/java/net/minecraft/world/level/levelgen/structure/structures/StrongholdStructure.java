@@ -20,7 +20,7 @@ public class StrongholdStructure extends Structure {
         return Optional.of(new Structure.GenerationStub(context.chunkPos().getWorldPosition(), builder -> generatePieces(builder, context)));
     }
 
-    private static void generatePieces(final StructurePiecesBuilder builder, final Structure.GenerationContext context) {
+    private static synchronized void generatePieces(final StructurePiecesBuilder builder, final Structure.GenerationContext context) { // Paper - Synchronize structure generation; StrongholdPieces has mutable static state shared by all worlds
         int tries = 0;
 
         StrongholdPieces.StartPiece startRoom;

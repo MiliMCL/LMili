@@ -18,8 +18,8 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.tags.FeatureTags;
 import net.minecraft.util.Util;
 import net.minecraft.world.level.levelgen.GenerationStep;
-import net.minecraft.world.level.levelgen.carver.ConfiguredWorldCarver;
-import net.minecraft.world.level.levelgen.feature.ConfiguredFeature;
+import net.minecraft.world.level.levelgen.carver.WorldCarver;
+import net.minecraft.world.level.levelgen.feature.Feature;
 import net.minecraft.world.level.levelgen.placement.PlacedFeature;
 import org.slf4j.Logger;
 
@@ -28,17 +28,17 @@ public class BiomeGenerationSettings {
     public static final BiomeGenerationSettings EMPTY = new BiomeGenerationSettings(HolderSet.empty(), List.of());
     public static final MapCodec<BiomeGenerationSettings> CODEC = RecordCodecBuilder.mapCodec(
         i -> i.group(
-                ConfiguredWorldCarver.LIST_CODEC.promotePartial(Util.prefix("Carver: ", LOGGER::error)).fieldOf("carvers").forGetter(b -> b.carvers),
+                WorldCarver.LIST_CODEC.promotePartial(Util.prefix("Carver: ", LOGGER::error)).fieldOf("carvers").forGetter(b -> b.carvers),
                 PlacedFeature.LIST_OF_LISTS_CODEC.promotePartial(Util.prefix("Features: ", LOGGER::error)).fieldOf("features").forGetter(b -> b.features)
             )
             .apply(i, BiomeGenerationSettings::new)
     );
-    private final HolderSet<ConfiguredWorldCarver<?>> carvers;
+    private final HolderSet<WorldCarver> carvers;
     private final List<HolderSet<PlacedFeature>> features;
-    private final Supplier<List<ConfiguredFeature<?, ?>>> boneMealFeatures;
+    private final Supplier<List<Feature>> boneMealFeatures;
     private final Supplier<Set<PlacedFeature>> featureSet;
 
-    private BiomeGenerationSettings(final HolderSet<ConfiguredWorldCarver<?>> carvers, final List<HolderSet<PlacedFeature>> features) {
+    private BiomeGenerationSettings(final HolderSet<WorldCarver> carvers, final List<HolderSet<PlacedFeature>> features) {
         this.carvers = carvers;
         this.features = features;
         this.boneMealFeatures = Suppliers.memoize(
@@ -52,11 +52,11 @@ public class BiomeGenerationSettings {
         this.featureSet = Suppliers.memoize(() -> features.stream().flatMap(HolderSet::stream).map(Holder::value).collect(Collectors.toSet()));
     }
 
-    public Iterable<Holder<ConfiguredWorldCarver<?>>> getCarvers() {
+    public Iterable<Holder<WorldCarver>> getCarvers() {
         return this.carvers;
     }
 
-    public List<ConfiguredFeature<?, ?>> getBoneMealFeatures() {
+    public List<Feature> getBoneMealFeatures() {
         return this.boneMealFeatures.get();
     }
 
@@ -70,9 +70,9 @@ public class BiomeGenerationSettings {
 
     public static class Builder extends BiomeGenerationSettings.PlainBuilder {
         private final HolderGetter<PlacedFeature> placedFeatures;
-        private final HolderGetter<ConfiguredWorldCarver<?>> worldCarvers;
+        private final HolderGetter<WorldCarver> worldCarvers;
 
-        public Builder(final HolderGetter<PlacedFeature> placedFeatures, final HolderGetter<ConfiguredWorldCarver<?>> worldCarvers) {
+        public Builder(final HolderGetter<PlacedFeature> placedFeatures, final HolderGetter<WorldCarver> worldCarvers) {
             this.placedFeatures = placedFeatures;
             this.worldCarvers = worldCarvers;
         }
@@ -82,14 +82,14 @@ public class BiomeGenerationSettings {
             return this;
         }
 
-        public BiomeGenerationSettings.Builder addCarver(final ResourceKey<ConfiguredWorldCarver<?>> carver) {
+        public BiomeGenerationSettings.Builder addCarver(final ResourceKey<WorldCarver> carver) {
             this.addCarver(this.worldCarvers.getOrThrow(carver));
             return this;
         }
     }
 
     public static class PlainBuilder {
-        private final List<Holder<ConfiguredWorldCarver<?>>> carvers = new ArrayList<>();
+        private final List<Holder<WorldCarver>> carvers = new ArrayList<>();
         private final List<List<Holder<PlacedFeature>>> features = new ArrayList<>();
 
         public BiomeGenerationSettings.PlainBuilder addFeature(final GenerationStep.Decoration step, final Holder<PlacedFeature> feature) {
@@ -102,7 +102,7 @@ public class BiomeGenerationSettings {
             return this;
         }
 
-        public BiomeGenerationSettings.PlainBuilder addCarver(final Holder<ConfiguredWorldCarver<?>> carver) {
+        public BiomeGenerationSettings.PlainBuilder addCarver(final Holder<WorldCarver> carver) {
             this.carvers.add(carver);
             return this;
         }

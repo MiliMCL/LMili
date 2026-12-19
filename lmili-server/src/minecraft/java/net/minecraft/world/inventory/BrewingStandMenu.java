@@ -1,21 +1,18 @@
 package net.minecraft.world.inventory;
 
-import java.util.Optional;
 import net.minecraft.advancements.triggers.CriteriaTriggers;
-import net.minecraft.core.Holder;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.tags.ItemTags;
 import net.minecraft.world.Container;
 import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.Items;
-import net.minecraft.world.item.alchemy.Potion;
-import net.minecraft.world.item.alchemy.PotionBrewing;
 import net.minecraft.world.item.alchemy.PotionContents;
+import net.minecraft.world.item.crafting.PotionIngredient;
+import net.minecraft.world.item.crafting.RecipeAccess;
+import net.minecraft.world.item.crafting.RecipePropertySet;
 
 public class BrewingStandMenu extends AbstractContainerMenu {
     private static final Identifier EMPTY_SLOT_FUEL = Identifier.withDefaultNamespace("container/slot/brewing_fuel");
@@ -25,7 +22,7 @@ public class BrewingStandMenu extends AbstractContainerMenu {
     private static final int INGREDIENT_SLOT = 3;
     private static final int FUEL_SLOT = 4;
     private static final int SLOT_COUNT = 5;
-    private static final int DATA_COUNT = 2;
+    public static final int DATA_COUNT = 4;
     private static final int INV_SLOT_START = 5;
     private static final int INV_SLOT_END = 32;
     private static final int USE_ROW_SLOT_START = 32;
@@ -39,38 +36,25 @@ public class BrewingStandMenu extends AbstractContainerMenu {
     // CraftBukkit end
 
     public BrewingStandMenu(final int containerId, final Inventory inventory) {
-        this(containerId, inventory, new SimpleContainer(5), new io.papermc.paper.inventory.BrewingSimpleContainerData()); // Paper - Add totalBrewTime
+        this(containerId, inventory, new SimpleContainer(5), new SimpleContainerData(4));
     }
 
     public BrewingStandMenu(final int containerId, final Inventory inventory, final Container brewingStand, final ContainerData brewingStandData) {
         super(MenuType.BREWING_STAND, containerId);
         this.inventory = inventory; // CraftBukkit
         checkContainerSize(brewingStand, 5);
-        checkContainerDataCount(brewingStandData, 3); // Paper - Add recipeBrewTime
+        checkContainerDataCount(brewingStandData, 4);
         this.brewingStand = brewingStand;
         this.brewingStandData = brewingStandData;
-        PotionBrewing potionBrewing = inventory.player.level().potionBrewing();
-        // Paper start - custom potion mixes
-        this.addSlot(new BrewingStandMenu.PotionSlot(brewingStand, 0, 56, 51, potionBrewing));
-        this.addSlot(new BrewingStandMenu.PotionSlot(brewingStand, 1, 79, 58, potionBrewing));
-        this.addSlot(new BrewingStandMenu.PotionSlot(brewingStand, 2, 102, 51, potionBrewing));
-        // Paper end - custom potion mixes
-        this.ingredientSlot = this.addSlot(new BrewingStandMenu.IngredientsSlot(potionBrewing, brewingStand, 3, 79, 17));
+        RecipeAccess recipeAccess = inventory.player.level().recipeAccess();
+        this.addSlot(new BrewingStandMenu.PotionSlot(recipeAccess, brewingStand, 0, 56, 51));
+        this.addSlot(new BrewingStandMenu.PotionSlot(recipeAccess, brewingStand, 1, 79, 58));
+        this.addSlot(new BrewingStandMenu.PotionSlot(recipeAccess, brewingStand, 2, 102, 51));
+        this.ingredientSlot = this.addSlot(
+            new BrewingStandMenu.IngredientsSlot(recipeAccess.propertySet(RecipePropertySet.BREWING_REAGENTS), brewingStand, 3, 79, 17)
+        );
         this.addSlot(new BrewingStandMenu.FuelSlot(brewingStand, 4, 17, 17));
-        // Paper start - Add recipeBrewTime
-        this.addDataSlots(new SimpleContainerData(2) {
-            @Override
-            public int get(final int index) {
-                if (index == 0) return 400 * brewingStandData.get(index) / brewingStandData.get(2);
-                return brewingStandData.get(index);
-            }
-
-            @Override
-            public void set(final int index, final int value) {
-                brewingStandData.set(index, value);
-            }
-        });
-        // Paper end - Add recipeBrewTime
+        this.addDataSlots(brewingStandData);
         this.addStandardInventorySlots(inventory, 8, 84);
     }
 
@@ -84,6 +68,7 @@ public class BrewingStandMenu extends AbstractContainerMenu {
     public ItemStack quickMoveStack(final Player player, final int slotIndex) {
         ItemStack clicked = ItemStack.EMPTY;
         Slot slot = this.slots.get(slotIndex);
+        RecipeAccess recipeAccess = player.level().recipeAccess();
         if (slot != null && slot.hasItem()) {
             ItemStack stack = slot.getItem();
             clicked = stack.copy();
@@ -96,7 +81,7 @@ public class BrewingStandMenu extends AbstractContainerMenu {
                     if (!this.moveItemStackTo(stack, 3, 4, false)) {
                         return ItemStack.EMPTY;
                     }
-                } else if (BrewingStandMenu.PotionSlot.mayPlaceItem(clicked, this.inventory.player.level().potionBrewing())) { // Paper - custom potion mixes
+                } else if (PotionIngredient.isPotionInput(clicked, recipeAccess)) {
                     if (!this.moveItemStackTo(stack, 0, 3, false)) {
                         return ItemStack.EMPTY;
                     }
@@ -139,8 +124,16 @@ public class BrewingStandMenu extends AbstractContainerMenu {
         return this.brewingStandData.get(1);
     }
 
+    public int getTotalFuel() {
+        return this.brewingStandData.get(3);
+    }
+
     public int getBrewingTicks() {
         return this.brewingStandData.get(0);
+    }
+
+    public int getTotalBrewingTicks() {
+        return this.brewingStandData.get(2);
     }
 
     private static class FuelSlot extends Slot {
@@ -154,7 +147,7 @@ public class BrewingStandMenu extends AbstractContainerMenu {
         }
 
         public static boolean mayPlaceItem(final ItemStack itemStack) {
-            return itemStack.is(ItemTags.BREWING_FUEL);
+            return itemStack.has(DataComponents.BREWING_FUEL);
         }
 
         @Override
@@ -164,29 +157,30 @@ public class BrewingStandMenu extends AbstractContainerMenu {
     }
 
     private static class IngredientsSlot extends Slot {
-        private final PotionBrewing potionBrewing;
+        private final RecipePropertySet propertySet;
 
-        public IngredientsSlot(final PotionBrewing potionBrewing, final Container container, final int slot, final int x, final int y) {
+        public IngredientsSlot(final RecipePropertySet propertySet, final Container container, final int slot, final int x, final int y) {
             super(container, slot, x, y);
-            this.potionBrewing = potionBrewing;
+            this.propertySet = propertySet;
         }
 
         @Override
         public boolean mayPlace(final ItemStack itemStack) {
-            return this.potionBrewing.isIngredient(itemStack);
+            return this.propertySet.test(itemStack);
         }
     }
 
     private static class PotionSlot extends Slot {
-        private final PotionBrewing potionBrewing; // Paper - custom potion mixes
-        public PotionSlot(final Container container, final int slot, final int x, final int y, final PotionBrewing potionBrewing) { // Paper - custom potion mixes
+        private final RecipeAccess recipeAccess;
+
+        public PotionSlot(final RecipeAccess recipeAccess, final Container container, final int slot, final int x, final int y) {
             super(container, slot, x, y);
-            this.potionBrewing = potionBrewing; // Paper - custom potion mixes
+            this.recipeAccess = recipeAccess;
         }
 
         @Override
         public boolean mayPlace(final ItemStack itemStack) {
-            return mayPlaceItem(itemStack, this.potionBrewing); // Paper - custom potion mixes
+            return PotionIngredient.isPotionInput(itemStack, this.recipeAccess);
         }
 
         @Override
@@ -196,16 +190,12 @@ public class BrewingStandMenu extends AbstractContainerMenu {
 
         @Override
         public void onTake(final Player player, final ItemStack carried) {
-            Optional<Holder<Potion>> potion = carried.getOrDefault(DataComponents.POTION_CONTENTS, PotionContents.EMPTY).potion();
-            if (potion.isPresent() && player instanceof ServerPlayer serverPlayer) {
-                CriteriaTriggers.BREWED_POTION.trigger(serverPlayer, potion.get());
+            PotionContents potionContents = carried.get(DataComponents.POTION_CONTENTS);
+            if (potionContents != null && player instanceof ServerPlayer serverPlayer) {
+                CriteriaTriggers.BREWED_POTION.trigger(serverPlayer, potionContents);
             }
 
             super.onTake(player, carried);
-        }
-
-        public static boolean mayPlaceItem(final ItemStack itemStack, final PotionBrewing potionBrewing) { // Paper - custom potion mixes) {
-            return itemStack.is(Items.POTION) || itemStack.is(Items.SPLASH_POTION) || itemStack.is(Items.LINGERING_POTION) || itemStack.is(Items.GLASS_BOTTLE) || potionBrewing.isCustomInput(itemStack); // Paper - Custom Potion Mixes
         }
 
         @Override

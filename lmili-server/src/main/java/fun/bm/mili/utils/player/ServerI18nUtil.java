@@ -2,6 +2,7 @@ package fun.bm.mili.utils.player;
 
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 import com.google.gson.JsonSyntaxException;
 import com.mojang.logging.LogUtils;
@@ -300,7 +301,12 @@ public class ServerI18nUtil {
 
     private static void loadMiliI18n(BiConsumer<String, String> bi) {
         if (Language.class.getResource(miliLangPath) != null) {
-            Language.parseTranslations(bi, miliLangPath);
+            // Mili - 26.3：parseTranslations 已改为 private，改用公开的 loadFromJson
+            try (InputStream stream = Language.class.getResourceAsStream(miliLangPath)) {
+                Language.loadFromJson(stream, bi);
+            } catch (IOException | JsonParseException e) {
+                logger.error("Couldn't read strings from {}", miliLangPath, e);
+            }
         } else {
             loadMiliI18nDefault(bi);
         }
@@ -308,7 +314,12 @@ public class ServerI18nUtil {
 
     public static void loadMiliI18nDefault(BiConsumer<String, String> bi) {
         if (Language.class.getResource(defaultmiliLangPath) != null) {
-            Language.parseTranslations(bi, defaultmiliLangPath);
+            // Mili - 26.3：parseTranslations 已改为 private，改用公开的 loadFromJson
+            try (InputStream stream = Language.class.getResourceAsStream(defaultmiliLangPath)) {
+                Language.loadFromJson(stream, bi);
+            } catch (IOException | JsonParseException e) {
+                logger.error("Couldn't read strings from {}", defaultmiliLangPath, e);
+            }
         }
     }
 

@@ -25,12 +25,12 @@ import net.minecraft.world.entity.ai.attributes.DefaultAttributes;
 import net.minecraft.world.flag.FeatureFlags;
 import net.minecraft.world.item.CreativeModeTabs;
 import net.minecraft.world.item.Item;
-import net.minecraft.world.level.block.ComposterBlock;
 import net.minecraft.world.level.block.FireBlock;
 import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.gamerules.GameRule;
 import net.minecraft.world.level.gamerules.GameRuleTypeVisitor;
 import net.minecraft.world.level.gamerules.GameRules;
+import net.minecraft.world.level.storage.loot.parameters.LootContextParamSets;
 import org.slf4j.Logger;
 
 @SuppressForbidden(reason = "System.out setup")
@@ -50,7 +50,6 @@ public class Bootstrap {
             }
 
             FireBlock.bootStrap();
-            ComposterBlock.bootStrap();
             if (EntityType.getKey(EntityTypes.PLAYER) == null) {
                 throw new IllegalStateException("Failed loading EntityTypes");
             }
@@ -58,12 +57,9 @@ public class Bootstrap {
             EntitySelectorOptions.bootStrap();
             DispenseItemBehavior.bootStrap();
             CauldronInteractions.bootStrap();
-            // Paper start
-            BuiltInRegistries.bootStrap(() -> {
-                io.papermc.paper.world.worldgen.OptionallyFlatBedrockConditionSource.bootstrap(); // Paper - Flat bedrock generator settings
-            });
-            // Paper end
+            BuiltInRegistries.bootStrap(io.papermc.paper.world.worldgen.OptionallyFlatBedrockCondition::bootstrap); // Paper - Flat bedrock generator settings
             CreativeModeTabs.validate();
+            LootContextParamSets.validate();
             wrapStreams();
             bootstrapDuration.set(Duration.between(start, Instant.now()).toMillis());
             // CraftBukkit start

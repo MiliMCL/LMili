@@ -5,6 +5,8 @@ import com.google.common.collect.Maps;
 import com.mojang.logging.LogUtils;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.DataResult;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -15,6 +17,7 @@ import net.minecraft.core.Holder;
 import net.minecraft.core.HolderGetter;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.HolderSet;
+import net.minecraft.core.component.BlockTransformer;
 import net.minecraft.core.component.DataComponentInitializers;
 import net.minecraft.core.component.DataComponentMap;
 import net.minecraft.core.component.DataComponentType;
@@ -59,15 +62,21 @@ import net.minecraft.world.flag.FeatureFlag;
 import net.minecraft.world.flag.FeatureFlagSet;
 import net.minecraft.world.flag.FeatureFlags;
 import net.minecraft.world.food.FoodProperties;
+import net.minecraft.world.food.VillagerFood;
 import net.minecraft.world.inventory.ClickAction;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.inventory.tooltip.TooltipComponent;
 import net.minecraft.world.item.component.AttackRange;
+import net.minecraft.world.item.component.BlockTransformers;
+import net.minecraft.world.item.component.BrewingFuel;
+import net.minecraft.world.item.component.Compostable;
 import net.minecraft.world.item.component.Consumable;
 import net.minecraft.world.item.component.Consumables;
+import net.minecraft.world.item.component.CookingFuel;
 import net.minecraft.world.item.component.DamageResistant;
 import net.minecraft.world.item.component.ItemAttributeModifiers;
 import net.minecraft.world.item.component.KineticWeapon;
+import net.minecraft.world.item.component.MobVisibility;
 import net.minecraft.world.item.component.PiercingWeapon;
 import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.item.component.Tool;
@@ -88,9 +97,13 @@ import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.ItemLike;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.entity.DecoratedPotPattern;
+import net.minecraft.world.level.block.entity.SignText;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.saveddata.maps.MapId;
 import net.minecraft.world.level.saveddata.maps.MapItemSavedData;
+import net.minecraft.world.level.storage.loot.providers.number.floats.ContextFloatProviders;
+import net.minecraft.world.level.storage.loot.providers.number.ints.ContextIntProvider;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import org.jspecify.annotations.Nullable;
@@ -178,7 +191,9 @@ public class Item implements ItemLike, FeatureElement {
     }
 
     public InteractionResult useOn(final UseOnContext context) {
-        return InteractionResult.PASS;
+        ItemStack stack = context.getItemInHand();
+        Holder<BlockTransformer> blockTransformer = stack.get(DataComponents.BLOCK_TRANSFORMER);
+        return blockTransformer != null ? blockTransformer.value().transformBlock(context) : InteractionResult.PASS;
     }
 
     public float getDestroySpeed(final ItemStack itemStack, final BlockState state) {
@@ -349,7 +364,7 @@ public class Item implements ItemLike, FeatureElement {
 
     protected static BlockHitResult getPlayerPOVHitResult(final Level level, final Player player, final ClipContext.Fluid fluid) {
         Vec3 from = player.getEyePosition();
-        Vec3 to = from.add(player.calculateViewVector(player.getXRot(), player.getYRot()).scale(player.blockInteractionRange()));
+        Vec3 to = from.add(Player.calculateViewVector(player.getXRot(), player.getYRot()).scale(player.blockInteractionRange()));
         return level.clip(new ClipContext(from, to, ClipContext.Block.OUTLINE, fluid, player));
     }
 
@@ -377,7 +392,7 @@ public class Item implements ItemLike, FeatureElement {
     public static class Properties {
         private static final DependantName<Item, String> BLOCK_DESCRIPTION_ID = id -> Util.makeDescriptionId("block", id.identifier());
         private static final DependantName<Item, String> ITEM_DESCRIPTION_ID = id -> Util.makeDescriptionId("item", id.identifier());
-        private DataComponentInitializers.Initializer<Item> componentInitializer = (builder, context, id) -> builder.addAll(
+        private DataComponentInitializers.Initializer<Item> componentInitializer = (builder, var1, var2) -> builder.addAll(
             DataComponents.COMMON_ITEM_COMPONENTS
         );
         private @Nullable ItemStackTemplate craftingRemainingItem;
@@ -392,6 +407,10 @@ public class Item implements ItemLike, FeatureElement {
 
         public Item.Properties food(final FoodProperties foodProperties, final Consumable consumable) {
             return this.component(DataComponents.FOOD, foodProperties).component(DataComponents.CONSUMABLE, consumable);
+        }
+
+        public Item.Properties villagerFood(final int nutrition) {
+            return this.component(DataComponents.VILLAGER_FOOD, new VillagerFood(nutrition));
         }
 
         public Item.Properties usingConvertsTo(final Item item) {
@@ -438,6 +457,10 @@ public class Item implements ItemLike, FeatureElement {
             return this.component(DataComponents.ENCHANTABLE, new Enchantable(value));
         }
 
+        public Item.Properties potPattern(final ResourceKey<DecoratedPotPattern> pattern) {
+            return this.delayedComponent(DataComponents.PROVIDES_POTTERY_PATTERN, context -> context.getOrThrow(pattern));
+        }
+
         public Item.Properties repairable(final Item repairItem) {
             return this.component(DataComponents.REPAIRABLE, new Repairable(HolderSet.direct(repairItem.builtInRegistryHolder())));
         }
@@ -470,15 +493,18 @@ public class Item implements ItemLike, FeatureElement {
         }
 
         public Item.Properties axe(final ToolMaterial material, final float attackDamageBaseline, final float attackSpeedBaseline) {
-            return this.tool(material, BlockTags.MINEABLE_WITH_AXE, attackDamageBaseline, attackSpeedBaseline, Weapon.AXE_DISABLES_BLOCKING_FOR_SECONDS);
+            return this.tool(material, BlockTags.MINEABLE_WITH_AXE, attackDamageBaseline, attackSpeedBaseline, Weapon.AXE_DISABLES_BLOCKING_FOR_SECONDS)
+                .delayedComponent(DataComponents.BLOCK_TRANSFORMER, context -> context.getOrThrow(BlockTransformers.AXE));
         }
 
         public Item.Properties hoe(final ToolMaterial material, final float attackDamageBaseline, final float attackSpeedBaseline) {
-            return this.tool(material, BlockTags.MINEABLE_WITH_HOE, attackDamageBaseline, attackSpeedBaseline, 0.0F);
+            return this.tool(material, BlockTags.MINEABLE_WITH_HOE, attackDamageBaseline, attackSpeedBaseline, 0.0F)
+                .delayedComponent(DataComponents.BLOCK_TRANSFORMER, context -> context.getOrThrow(BlockTransformers.HOE));
         }
 
         public Item.Properties shovel(final ToolMaterial material, final float attackDamageBaseline, final float attackSpeedBaseline) {
-            return this.tool(material, BlockTags.MINEABLE_WITH_SHOVEL, attackDamageBaseline, attackSpeedBaseline, 0.0F);
+            return this.tool(material, BlockTags.MINEABLE_WITH_SHOVEL, attackDamageBaseline, attackSpeedBaseline, 0.0F)
+                .delayedComponent(DataComponents.BLOCK_TRANSFORMER, context -> context.getOrThrow(BlockTransformers.SHOVEL));
         }
 
         public Item.Properties sword(final ToolMaterial material, final float attackDamageBaseline, final float attackSpeedBaseline) {
@@ -526,7 +552,7 @@ public class Item implements ItemLike, FeatureElement {
                 )
                 .component(DataComponents.ATTACK_RANGE, new AttackRange(2.0F, 4.5F, 2.0F, 6.5F, 0.125F, 0.5F))
                 .component(DataComponents.MINIMUM_ATTACK_CHARGE, 1.0F)
-                .component(DataComponents.SWING_ANIMATION, new SwingAnimation(SwingAnimationType.STAB, (int)(attackDuration * 20.0F)))
+                .component(DataComponents.ATTACK_ANIMATION, new SwingAnimation(SwingAnimationType.STAB, (int)(attackDuration * 20.0F)))
                 .attributes(
                     ItemAttributeModifiers.builder()
                         .add(
@@ -616,6 +642,18 @@ public class Item implements ItemLike, FeatureElement {
             return this.delayedHolderComponent(DataComponents.PROVIDES_TRIM_MATERIAL, material);
         }
 
+        public Item.Properties signText() {
+            return this.component(DataComponents.SIGN_TEXT_BACK, SignText.EMPTY).component(DataComponents.SIGN_TEXT_FRONT, SignText.EMPTY);
+        }
+
+        public Item.Properties cookingFuel(final ResourceKey<ContextIntProvider> burnTime) {
+            return this.component(DataComponents.COOKING_FUEL, new CookingFuel(burnTime, ContextFloatProviders.COOKING_DEFAULT_SPEED_MULTIPLIER));
+        }
+
+        public Item.Properties brewingFuel(final ResourceKey<ContextIntProvider> uses) {
+            return this.component(DataComponents.BREWING_FUEL, new BrewingFuel(uses, ContextFloatProviders.BREWING_DEFAULT_SPEED_MULTIPLIER));
+        }
+
         public Item.Properties requiredFeatures(final FeatureFlag... flags) {
             this.requiredFeatures = FeatureFlags.REGISTRY.subset(flags);
             return this;
@@ -673,7 +711,7 @@ public class Item implements ItemLike, FeatureElement {
         }
 
         public <T> Item.Properties delayedHolderComponent(final DataComponentType<Holder<T>> type, final ResourceKey<T> valueKey) {
-            this.componentInitializer = this.componentInitializer.andThen((components, context, key) -> components.set(type, context.getOrThrow(valueKey)));
+            this.componentInitializer = this.componentInitializer.andThen((components, context, var4) -> components.set(type, context.getOrThrow(valueKey)));
             return this;
         }
 
@@ -681,9 +719,22 @@ public class Item implements ItemLike, FeatureElement {
             return this.component(DataComponents.ATTRIBUTE_MODIFIERS, attributes);
         }
 
+        public Item.Properties compostable(final ResourceKey<ContextIntProvider> layers) {
+            return this.component(DataComponents.COMPOSTABLE, new Compostable(layers));
+        }
+
+        @SafeVarargs
+        public final Item.Properties loweredMobVisibility(final ResourceKey<EntityType<?>>... entityTypeIds) {
+            return this.delayedComponent(DataComponents.MOB_VISIBILITY, context -> {
+                HolderGetter<EntityType<?>> registry = context.lookupOrThrow(Registries.ENTITY_TYPE);
+                List<Holder.Reference<EntityType<?>>> entityTypes = Arrays.stream(entityTypeIds).map(registry::getOrThrow).toList();
+                return new MobVisibility(HolderSet.direct(entityTypes), 0.5F);
+            });
+        }
+
         private DataComponentInitializers.Initializer<Item> finalizeInitializer(final Component name, final Identifier model) {
             return this.componentInitializer
-                .andThen((components, context, key) -> components.set(DataComponents.ITEM_NAME, name).set(DataComponents.ITEM_MODEL, model).addValidator(c -> {
+                .andThen((components, var3, var4) -> components.set(DataComponents.ITEM_NAME, name).set(DataComponents.ITEM_MODEL, model).addValidator(c -> {
                     if (c.has(DataComponents.DAMAGE) && c.getOrDefault(DataComponents.MAX_STACK_SIZE, 1) > 1) {
                         throw new IllegalStateException("Item cannot have both durability and be stackable");
                     }
@@ -735,7 +786,7 @@ public class Item implements ItemLike, FeatureElement {
                 }
 
                 @Override
-                public MapItemSavedData mapData(final MapId id) {
+                public @Nullable MapItemSavedData mapData(final MapId id) {
                     return level.getMapData(id);
                 }
 

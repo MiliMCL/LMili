@@ -42,6 +42,21 @@ public class TimeCommand {
     private static final Dynamic2CommandExceptionType ERROR_WRONG_TIMELINE_FOR_CLOCK = new Dynamic2CommandExceptionType(
         (clock, timeline) -> Component.translatableEscape("commands.time.wrong_timeline_for_clock", timeline, clock)
     );
+    private static final Dynamic2CommandExceptionType ERROR_ALREADY_AT_TIME_MARKER = new Dynamic2CommandExceptionType(
+        (clock, marker) -> Component.translatableEscape("commands.time.set.already_at_time_marker", clock, marker)
+    );
+    private static final Dynamic2CommandExceptionType ERROR_ALREADY_AT_TIME = new Dynamic2CommandExceptionType(
+        (clock, time) -> Component.translatableEscape("commands.time.set.already_at_time", clock, time)
+    );
+    private static final DynamicCommandExceptionType ERROR_ALREADY_PAUSED = new DynamicCommandExceptionType(
+        clock -> Component.translatableEscape("commands.time.pause.already_paused", clock)
+    );
+    private static final DynamicCommandExceptionType ERROR_ALREADY_RUNNING = new DynamicCommandExceptionType(
+        clock -> Component.translatableEscape("commands.time.pause.already_running", clock)
+    );
+    private static final Dynamic2CommandExceptionType ERROR_ALREADY_SAME_RATE = new Dynamic2CommandExceptionType(
+        (clock, rate) -> Component.translatableEscape("commands.time.rate.already_same", clock, rate)
+    );
     private static final int MAX_CLOCK_RATE = 1000;
 
     public static void register(final CommandDispatcher<CommandSourceStack> dispatcher, final CommandBuildContext context) {
@@ -150,7 +165,7 @@ public class TimeCommand {
     private static int queryTime(final CommandSourceStack source, final Holder<WorldClock> clock) {
         ServerClockManager clockManager = source.getLevel().clockManager(); // Paper - per-world time
         io.papermc.paper.threadedregions.RegionizedServer.getInstance().addTask(() -> { // Folia - region threading
-        long totalTicks = clockManager.getTotalTicks(clock);
+        long totalTicks = clockManager.getInstance(clock).totalTicks();
         source.sendSuccess(() -> Component.translatable("commands.time.query.absolute", clock.getRegisteredName(), totalTicks), false);
         }); // Folia - region threading
         return 0; // Folia - region threading
@@ -182,32 +197,49 @@ public class TimeCommand {
         return 0; // Folia - region threading
     }
 
-    // Paper start - per-world time
-    private static int setTotalTicks(final CommandSourceStack source, final Holder<WorldClock> clock, final int totalTicks) {
+    private static int setTotalTicks(final CommandSourceStack source, final Holder<WorldClock> clock, final int totalTicks) throws CommandSyntaxException {
+        // Folia start - region threading
+        io.papermc.paper.threadedregions.RegionizedServer.getInstance().addTask(() -> {
+            try {
+                // Folia end - region threading
+        // Paper start - per-world time
         ServerClockManager clockManager = source.getLevel().clockManager();
-        io.papermc.paper.threadedregions.RegionizedServer.getInstance().addTask(() -> { // Folia - region threading
-        long currentTotalTicks = clockManager.getTotalTicks(clock);
-        org.bukkit.event.world.ClockTimeSkipEvent event = org.bukkit.craftbukkit.event.CraftEventFactory.createTimeSkipEvent(source, totalTicks - currentTotalTicks);
+        long currentTotalTicks = clockManager.getInstance(clock).totalTicks();
+        org.bukkit.event.world.ClockTimeSkipEvent event = org.bukkit.craftbukkit.event.CraftEventFactory.createTimeSkipEvent(source, clock, totalTicks - currentTotalTicks);
         final long newTotalTicks;
-        if (event.callEvent()) {
-            newTotalTicks = currentTotalTicks + event.getSkipAmount();
-            clockManager.setTotalTicks(clock, newTotalTicks);
+        final boolean cancelled = !event.callEvent();
+        if (!cancelled) {
+            newTotalTicks = Math.max(currentTotalTicks + event.getSkipAmount(), 0L);
         } else {
             newTotalTicks = totalTicks; // just pass it through
         }
+        if (currentTotalTicks == newTotalTicks) {
+            throw ERROR_ALREADY_AT_TIME.create(clock.getRegisteredName(), newTotalTicks);
+        }
+
+        if (!cancelled) clockManager.setTotalTicks(clock, newTotalTicks);
         source.sendSuccess(() -> Component.translatable("commands.time.set.absolute", clock.getRegisteredName(), newTotalTicks), true);
-        }); // Folia - region threading
-        return 0; // Folia - region threading
+        return; // Folia - region threading
+        // Paper end - per-world time
+        // Folia start - region threading
+            } catch (CommandSyntaxException ex) {
+                sendMessage(source, ex);
+            }
+        });
+        return 0;
+        // Folia end - region threading
     }
 
     private static int addTime(final CommandSourceStack source, final Holder<WorldClock> clock, final int time) {
+        // Paper start - per-world time
         ServerClockManager clockManager = source.getLevel().clockManager();
         io.papermc.paper.threadedregions.RegionizedServer.getInstance().addTask(() -> { // Folia - region threading
-        org.bukkit.event.world.ClockTimeSkipEvent event = org.bukkit.craftbukkit.event.CraftEventFactory.createTimeSkipEvent(source, time);
+        org.bukkit.event.world.ClockTimeSkipEvent event = org.bukkit.craftbukkit.event.CraftEventFactory.createTimeSkipEvent(source, clock, time);
         if (event.callEvent()) {
             clockManager.addTicks(clock, event.getSkipAmount());
         }
-        long totalTicks = clockManager.getTotalTicks(clock);
+        // Paper end - per-world time
+        long totalTicks = clockManager.getInstance(clock).totalTicks();
         source.sendSuccess(() -> Component.translatable("commands.time.set.absolute", clock.getRegisteredName(), totalTicks), true);
         }); // Folia - region threading
         return 0; // Folia - region threading
@@ -218,23 +250,20 @@ public class TimeCommand {
         io.papermc.paper.threadedregions.RegionizedServer.getInstance().addTask(() -> {
             try {
                 // Folia end - region threading
-        // Paper start - per-world time
-        ServerClockManager clockManager = source.getLevel().clockManager();
-        java.util.OptionalLong targetTime = clockManager.getTotalTicksToTimeMarker(clock, timeMarkerId);
-        if (targetTime.isEmpty()) {
-            // Paper end - per-world time
-            throw ERROR_NO_TIME_MARKER_FOUND.create(clock.getRegisteredName(), timeMarkerId);
+        ServerClockManager clockManager = source.getLevel().clockManager(); // Paper - per-world time
+        ServerClockManager.MoveResult moveResult = moveToTimeMarker(clock, timeMarkerId, clockManager, source); // Paper - time skip event
+        String clockName = clock.getRegisteredName();
+        String timeMarkerName = timeMarkerId.identifier().toString();
+        switch (moveResult) {
+            case NO_TIME_MARKER_FOUND:
+                throw ERROR_NO_TIME_MARKER_FOUND.create(clockName, timeMarkerName);
+            case NOT_MOVED:
+                throw ERROR_ALREADY_AT_TIME_MARKER.create(clockName, timeMarkerName);
+            case MOVED:
+                source.sendSuccess(() -> Component.translatable("commands.time.set.time_marker", clockName, timeMarkerName), true);
+            default:
+                return; // Folia - region threading
         }
-
-        // Paper start - per-world time
-        final long currentTime = clockManager.getTotalTicks(clock);
-        final org.bukkit.event.world.ClockTimeSkipEvent event = org.bukkit.craftbukkit.event.CraftEventFactory.createTimeSkipEvent(source, targetTime.getAsLong() - currentTime);
-        if (event.callEvent()) {
-            clockManager.setTotalTicks(clock, currentTime + event.getSkipAmount());
-        }
-        // Paper end - per-world time
-        source.sendSuccess(() -> Component.translatable("commands.time.set.time_marker", clock.getRegisteredName(), timeMarkerId.identifier().toString()), true);
-        return; // Folia - region threading
         // Folia start - region threading
             } catch (CommandSyntaxException ex) {
                 sendMessage(source, ex);
@@ -244,20 +273,67 @@ public class TimeCommand {
         // Folia end - region threading
     }
 
-    private static int setPaused(final CommandSourceStack source, final Holder<WorldClock> clock, final boolean paused) {
-        io.papermc.paper.threadedregions.RegionizedServer.getInstance().addTask(() -> { // Folia - region threading
-        source.getLevel().clockManager().setPaused(clock, paused); // Paper - per-world time
-        source.sendSuccess(() -> Component.translatable(paused ? "commands.time.pause" : "commands.time.resume", clock.getRegisteredName()), true);
-        }); // Folia - region threading
+    // Paper start - time skip event
+    private static ServerClockManager.MoveResult moveToTimeMarker(final Holder<WorldClock> clock, final ResourceKey<ClockTimeMarker> timeMarkerId, final ServerClockManager clockManager, final CommandSourceStack source) {
+        final ServerClockManager.TimerMove timerMove = clockManager.resolveTimerMove(clock, timeMarkerId);
+        if (timerMove == null) return ServerClockManager.MoveResult.NO_TIME_MARKER_FOUND;
+
+        // We consider it an attempted move even if the marker occurs at this point in time for event calling purposes.
+        final org.bukkit.event.world.ClockTimeSkipEvent event = org.bukkit.craftbukkit.event.CraftEventFactory.createTimeSkipEvent(source, clock, timerMove.targetTime() - timerMove.currentTime());
+        if (!event.callEvent() || event.getSkipAmount() == 0) return ServerClockManager.MoveResult.NOT_MOVED;
+
+        clockManager.setTotalTicks(clock, timerMove.currentTime() + event.getSkipAmount());
+        return ServerClockManager.MoveResult.MOVED;
+    }
+    // Paper end - time skip event
+
+    private static int setPaused(final CommandSourceStack source, final Holder<WorldClock> clock, final boolean paused) throws CommandSyntaxException {
+        // Folia start - region threading
+        io.papermc.paper.threadedregions.RegionizedServer.getInstance().addTask(() -> {
+            try {
+                // Folia end - region threading
+        ServerClockManager clockManager = source.getLevel().clockManager(); // Paper - per-world time
+        String clockName = clock.getRegisteredName();
+        if (clockManager.getInstance(clock).isPaused() == paused) {
+            if (paused) {
+                throw ERROR_ALREADY_PAUSED.create(clockName);
+            } else {
+                throw ERROR_ALREADY_RUNNING.create(clockName);
+            }
+        } else {
+            clockManager.setPaused(clock, paused);
+            source.sendSuccess(() -> Component.translatable(paused ? "commands.time.pause" : "commands.time.resume", clockName), true);
+            return; // Folia - region threading
+        }
+        // Folia start - region threading
+            } catch (CommandSyntaxException ex) {
+                sendMessage(source, ex);
+            }
+        });
         return Command.SINGLE_SUCCESS;
+        // Folia end - region threading
     }
 
-    private static int setRate(final CommandSourceStack source, final Holder<WorldClock> clock, final float rate) {
-        io.papermc.paper.threadedregions.RegionizedServer.getInstance().addTask(() -> { // Folia - region threading
-        source.getLevel().clockManager().setRate(clock, rate); // Paper - per-world time
+    private static int setRate(final CommandSourceStack source, final Holder<WorldClock> clock, final float rate) throws CommandSyntaxException {
+        // Folia start - region threading
+        io.papermc.paper.threadedregions.RegionizedServer.getInstance().addTask(() -> {
+            try {
+                // Folia end - region threading
+        ServerClockManager clockManager = source.getLevel().clockManager(); // Paper - per-world time
+        if (clockManager.getInstance(clock).rate() == rate) {
+            throw ERROR_ALREADY_SAME_RATE.create(clock.getRegisteredName(), rate);
+        }
+
+        clockManager.setRate(clock, rate);
         source.sendSuccess(() -> Component.translatable("commands.time.rate", clock.getRegisteredName(), rate), true);
-        }); // Folia - region threading
+        return; // Folia - region threading
+        // Folia start - region threading
+            } catch (CommandSyntaxException ex) {
+                sendMessage(source, ex);
+            }
+        });
         return Command.SINGLE_SUCCESS;
+        // Folia end - region threading
     }
 
     private static int wrapTime(final long ticks) {

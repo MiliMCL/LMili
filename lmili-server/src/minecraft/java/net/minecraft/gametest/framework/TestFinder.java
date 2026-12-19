@@ -9,6 +9,7 @@ import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.GlobalPos;
 import net.minecraft.core.Holder;
 
 public class TestFinder implements TestInstanceFinder, TestPosFinder {
@@ -19,7 +20,7 @@ public class TestFinder implements TestInstanceFinder, TestPosFinder {
     private final CommandSourceStack source;
 
     @Override
-    public Stream<BlockPos> findTestPos() {
+    public Stream<GlobalPos> findTestPos() {
         return this.testPosFinder.findTestPos();
     }
 
@@ -44,7 +45,7 @@ public class TestFinder implements TestInstanceFinder, TestPosFinder {
 
     public static class Builder {
         private final UnaryOperator<Supplier<Stream<Holder.Reference<GameTestInstance>>>> testFinderWrapper;
-        private final UnaryOperator<Supplier<Stream<BlockPos>>> structureBlockPosFinderWrapper;
+        private final UnaryOperator<Supplier<Stream<GlobalPos>>> structureBlockPosFinderWrapper;
 
         public Builder() {
             this.testFinderWrapper = f -> f;
@@ -53,7 +54,7 @@ public class TestFinder implements TestInstanceFinder, TestPosFinder {
 
         private Builder(
             final UnaryOperator<Supplier<Stream<Holder.Reference<GameTestInstance>>>> testFinderWrapper,
-            final UnaryOperator<Supplier<Stream<BlockPos>>> structureBlockPosFinderWrapper
+            final UnaryOperator<Supplier<Stream<GlobalPos>>> structureBlockPosFinderWrapper
         ) {
             this.testFinderWrapper = testFinderWrapper;
             this.structureBlockPosFinderWrapper = structureBlockPosFinderWrapper;
@@ -77,29 +78,42 @@ public class TestFinder implements TestInstanceFinder, TestPosFinder {
         }
 
         private TestFinder build(final CommandSourceStack source, final TestInstanceFinder testInstanceFinder, final TestPosFinder testPosFinder) {
+            List<Holder.Reference<GameTestInstance>> selectedTests = testInstanceFinder.findTests().toList();
             return new TestFinder(
                 source,
-                this.testFinderWrapper.apply(testInstanceFinder::findTests)::get,
-                this.structureBlockPosFinderWrapper.apply(testPosFinder::findTestPos)::get
+                this.testFinderWrapper.apply(selectedTests::stream)::get,
+                () -> this.structureBlockPosFinderWrapper.apply(testPosFinder::findTestPos).get()
             );
         }
 
         public TestFinder radius(final CommandContext<CommandSourceStack> sourceStack, final int radius) {
             CommandSourceStack source = sourceStack.getSource();
             BlockPos pos = BlockPos.containing(source.getPosition());
-            return this.build(source, TestFinder.NO_FUNCTIONS, () -> StructureUtils.findTestBlocks(pos, radius, source.getLevel()));
+            return this.build(
+                source,
+                TestFinder.NO_FUNCTIONS,
+                () -> StructureUtils.findTestBlocks(pos, radius, source.getLevel()).map(p -> new GlobalPos(source.getLevel().dimension(), p))
+            );
         }
 
         public TestFinder nearest(final CommandContext<CommandSourceStack> sourceStack) {
             CommandSourceStack source = sourceStack.getSource();
             BlockPos pos = BlockPos.containing(source.getPosition());
-            return this.build(source, TestFinder.NO_FUNCTIONS, () -> StructureUtils.findNearestTest(pos, 15, source.getLevel()).stream());
+            return this.build(
+                source,
+                TestFinder.NO_FUNCTIONS,
+                () -> StructureUtils.findNearestTest(pos, 15, source.getLevel()).map(p -> new GlobalPos(source.getLevel().dimension(), p)).stream()
+            );
         }
 
         public TestFinder allNearby(final CommandContext<CommandSourceStack> sourceStack) {
             CommandSourceStack source = sourceStack.getSource();
             BlockPos pos = BlockPos.containing(source.getPosition());
-            return this.build(source, TestFinder.NO_FUNCTIONS, () -> StructureUtils.findTestBlocks(pos, 250, source.getLevel()));
+            return this.build(
+                source,
+                TestFinder.NO_FUNCTIONS,
+                () -> StructureUtils.findTestBlocks(pos, 250, source.getLevel()).map(p -> new GlobalPos(source.getLevel().dimension(), p))
+            );
         }
 
         public TestFinder lookedAt(final CommandContext<CommandSourceStack> sourceStack) {
@@ -108,6 +122,7 @@ public class TestFinder implements TestInstanceFinder, TestPosFinder {
                 source,
                 TestFinder.NO_FUNCTIONS,
                 () -> StructureUtils.lookedAtTestPos(BlockPos.containing(source.getPosition()), source.getPlayer().getCamera(), source.getLevel())
+                    .map(p -> new GlobalPos(source.getLevel().dimension(), p))
             );
         }
 

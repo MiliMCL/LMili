@@ -263,7 +263,8 @@ public class WrappedBytebuf implements Bytebuf {
     @Override
     public ItemStack readItemStack() {
         net.minecraft.world.item.ItemStack nmsItem = net.minecraft.world.item.ItemStack.OPTIONAL_STREAM_CODEC.decode(this.buf);
-        return nmsItem.asBukkitMirror();
+        // Mili - 26.3: ItemStack#asBukkitMirror() 已迁移为 CraftItemStack 静态方法
+        return CraftItemStack.asBukkitMirror(nmsItem);
     }
 
     @Override
@@ -276,7 +277,8 @@ public class WrappedBytebuf implements Bytebuf {
     @Override
     public List<ItemStack> readItemStackList() {
         List<net.minecraft.world.item.ItemStack> nmsItemList = net.minecraft.world.item.ItemStack.OPTIONAL_LIST_STREAM_CODEC.decode(this.buf);
-        return nmsItemList.stream().map(net.minecraft.world.item.ItemStack::asBukkitMirror).toList();
+        // Mili - 26.3: ItemStack#asBukkitMirror() 已迁移为 CraftItemStack 静态方法
+        return nmsItemList.stream().map(CraftItemStack::asBukkitMirror).toList();
     }
 
     @Override

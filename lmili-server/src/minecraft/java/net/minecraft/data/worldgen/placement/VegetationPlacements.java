@@ -3,7 +3,6 @@ package net.minecraft.data.worldgen.placement;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableList.Builder;
 import java.util.List;
-import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderGetter;
@@ -19,7 +18,7 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.levelgen.VerticalAnchor;
 import net.minecraft.world.level.levelgen.blockpredicates.BlockPredicate;
-import net.minecraft.world.level.levelgen.feature.ConfiguredFeature;
+import net.minecraft.world.level.levelgen.feature.Feature;
 import net.minecraft.world.level.levelgen.placement.BiomeFilter;
 import net.minecraft.world.level.levelgen.placement.BlockPredicateFilter;
 import net.minecraft.world.level.levelgen.placement.CountPlacement;
@@ -27,9 +26,9 @@ import net.minecraft.world.level.levelgen.placement.HeightRangePlacement;
 import net.minecraft.world.level.levelgen.placement.InSquarePlacement;
 import net.minecraft.world.level.levelgen.placement.NoiseBasedCountPlacement;
 import net.minecraft.world.level.levelgen.placement.NoiseThresholdCountPlacement;
+import net.minecraft.world.level.levelgen.placement.OffsetPlacement;
 import net.minecraft.world.level.levelgen.placement.PlacedFeature;
 import net.minecraft.world.level.levelgen.placement.PlacementModifier;
-import net.minecraft.world.level.levelgen.placement.RandomOffsetPlacement;
 import net.minecraft.world.level.levelgen.placement.RarityFilter;
 import net.minecraft.world.level.levelgen.placement.SurfaceWaterDepthFilter;
 import org.jspecify.annotations.Nullable;
@@ -37,6 +36,7 @@ import org.jspecify.annotations.Nullable;
 public class VegetationPlacements {
     public static final ResourceKey<PlacedFeature> BAMBOO_LIGHT = PlacementUtils.createKey("bamboo_light");
     public static final ResourceKey<PlacedFeature> BAMBOO = PlacementUtils.createKey("bamboo");
+    public static final ResourceKey<PlacedFeature> BAMBOO_IN_STRUCTURE = PlacementUtils.createKey("bamboo_in_structure");
     public static final ResourceKey<PlacedFeature> VINES = PlacementUtils.createKey("vines");
     public static final ResourceKey<PlacedFeature> PATCH_SUNFLOWER = PlacementUtils.createKey("patch_sunflower");
     public static final ResourceKey<PlacedFeature> PATCH_PUMPKIN = PlacementUtils.createKey("patch_pumpkin");
@@ -64,6 +64,7 @@ public class VegetationPlacements {
     public static final ResourceKey<PlacedFeature> PATCH_TALL_GRASS = PlacementUtils.createKey("patch_tall_grass");
     public static final ResourceKey<PlacedFeature> PATCH_LARGE_FERN = PlacementUtils.createKey("patch_large_fern");
     public static final ResourceKey<PlacedFeature> PATCH_BUSH = PlacementUtils.createKey("patch_bush");
+    public static final ResourceKey<PlacedFeature> PATCH_RED_SHRUB = PlacementUtils.createKey("patch_red_shrub");
     public static final ResourceKey<PlacedFeature> PATCH_LEAF_LITTER = PlacementUtils.createKey("patch_leaf_litter");
     public static final ResourceKey<PlacedFeature> PATCH_CACTUS_DESERT = PlacementUtils.createKey("patch_cactus_desert");
     public static final ResourceKey<PlacedFeature> PATCH_CACTUS_DECORATED = PlacementUtils.createKey("patch_cactus_decorated");
@@ -84,6 +85,7 @@ public class VegetationPlacements {
     public static final ResourceKey<PlacedFeature> RED_MUSHROOM_OLD_GROWTH = PlacementUtils.createKey("red_mushroom_old_growth");
     public static final ResourceKey<PlacedFeature> BROWN_MUSHROOM_SWAMP = PlacementUtils.createKey("brown_mushroom_swamp");
     public static final ResourceKey<PlacedFeature> RED_MUSHROOM_SWAMP = PlacementUtils.createKey("red_mushroom_swamp");
+    public static final ResourceKey<PlacedFeature> BROWN_MUSHROOM_DAPPLED_FOREST = PlacementUtils.createKey("brown_mushroom_dappled_forest");
     public static final ResourceKey<PlacedFeature> FLOWER_WARM = PlacementUtils.createKey("flower_warm");
     public static final ResourceKey<PlacedFeature> FLOWER_DEFAULT = PlacementUtils.createKey("flower_default");
     public static final ResourceKey<PlacedFeature> FLOWER_FLOWER_FOREST = PlacementUtils.createKey("flower_flower_forest");
@@ -121,6 +123,7 @@ public class VegetationPlacements {
     public static final ResourceKey<PlacedFeature> TREES_OLD_GROWTH_SPRUCE_TAIGA = PlacementUtils.createKey("trees_old_growth_spruce_taiga");
     public static final ResourceKey<PlacedFeature> TREES_OLD_GROWTH_PINE_TAIGA = PlacementUtils.createKey("trees_old_growth_pine_taiga");
     public static final ResourceKey<PlacedFeature> TREES_JUNGLE = PlacementUtils.createKey("trees_jungle");
+    public static final ResourceKey<PlacedFeature> TREES_DAPPLED_FOREST = PlacementUtils.createKey("trees_dappled_forest");
     public static final ResourceKey<PlacedFeature> BAMBOO_VEGETATION = PlacementUtils.createKey("bamboo_vegetation");
     public static final ResourceKey<PlacedFeature> MUSHROOM_ISLAND_VEGETATION = PlacementUtils.createKey("mushroom_island_vegetation");
     public static final ResourceKey<PlacedFeature> TREES_MANGROVE = PlacementUtils.createKey("trees_mangrove");
@@ -144,7 +147,7 @@ public class VegetationPlacements {
         builder.add(PlacementUtils.HEIGHTMAP);
         builder.add(BiomeFilter.biome());
         builder.add(CountPlacement.of(96));
-        builder.add(RandomOffsetPlacement.ofTriangle(7, 3));
+        builder.add(OffsetPlacement.ofTriangle(7, 3));
         builder.add(BlockPredicateFilter.forPredicate(BlockPredicate.ONLY_IN_AIR_PREDICATE));
         return builder.build();
     }
@@ -163,70 +166,70 @@ public class VegetationPlacements {
     }
 
     public static List<PlacementModifier> treePlacement(final PlacementModifier frequency, final Block sapling) {
-        return treePlacementBase(frequency)
-            .add(BlockPredicateFilter.forPredicate(BlockPredicate.wouldSurvive(sapling.defaultBlockState(), BlockPos.ZERO)))
-            .build();
+        return treePlacementBase(frequency).add(BlockPredicateFilter.forPredicate(BlockPredicate.wouldSurvive(sapling))).build();
     }
 
     public static void bootstrap(final BootstrapContext<PlacedFeature> context) {
-        HolderGetter<ConfiguredFeature<?, ?>> configuredFeatures = context.lookup(Registries.CONFIGURED_FEATURE);
-        Holder<ConfiguredFeature<?, ?>> bambooNoPodzol = configuredFeatures.getOrThrow(VegetationFeatures.BAMBOO_NO_PODZOL);
-        Holder<ConfiguredFeature<?, ?>> bambooSomePodzol = configuredFeatures.getOrThrow(VegetationFeatures.BAMBOO_SOME_PODZOL);
-        Holder<ConfiguredFeature<?, ?>> vines = configuredFeatures.getOrThrow(VegetationFeatures.VINES);
-        Holder<ConfiguredFeature<?, ?>> sunflower = configuredFeatures.getOrThrow(VegetationFeatures.SUNFLOWER);
-        Holder<ConfiguredFeature<?, ?>> pumpkin = configuredFeatures.getOrThrow(VegetationFeatures.PUMPKIN);
-        Holder<ConfiguredFeature<?, ?>> grass = configuredFeatures.getOrThrow(VegetationFeatures.GRASS);
-        Holder<ConfiguredFeature<?, ?>> leafLitter = configuredFeatures.getOrThrow(VegetationFeatures.LEAF_LITTER);
-        Holder<ConfiguredFeature<?, ?>> taigaGrass = configuredFeatures.getOrThrow(VegetationFeatures.TAIGA_GRASS);
-        Holder<ConfiguredFeature<?, ?>> grassJungle = configuredFeatures.getOrThrow(VegetationFeatures.GRASS_JUNGLE);
-        Holder<ConfiguredFeature<?, ?>> deadBush = configuredFeatures.getOrThrow(VegetationFeatures.DEAD_BUSH);
-        Holder<ConfiguredFeature<?, ?>> dryGrass = configuredFeatures.getOrThrow(VegetationFeatures.DRY_GRASS);
-        Holder<ConfiguredFeature<?, ?>> fireflyBush = configuredFeatures.getOrThrow(VegetationFeatures.FIREFLY_BUSH);
-        Holder<ConfiguredFeature<?, ?>> melon = configuredFeatures.getOrThrow(VegetationFeatures.MELON);
-        Holder<ConfiguredFeature<?, ?>> berryBush = configuredFeatures.getOrThrow(VegetationFeatures.BERRY_BUSH);
-        Holder<ConfiguredFeature<?, ?>> waterlily = configuredFeatures.getOrThrow(VegetationFeatures.WATERLILY);
-        Holder<ConfiguredFeature<?, ?>> tallGrass = configuredFeatures.getOrThrow(VegetationFeatures.TALL_GRASS);
-        Holder<ConfiguredFeature<?, ?>> largeFern = configuredFeatures.getOrThrow(VegetationFeatures.LARGE_FERN);
-        Holder<ConfiguredFeature<?, ?>> bush = configuredFeatures.getOrThrow(VegetationFeatures.BUSH);
-        Holder<ConfiguredFeature<?, ?>> cactus = configuredFeatures.getOrThrow(VegetationFeatures.CACTUS);
-        Holder<ConfiguredFeature<?, ?>> sugarCane = configuredFeatures.getOrThrow(VegetationFeatures.SUGAR_CANE);
-        Holder<ConfiguredFeature<?, ?>> brownMushroom = configuredFeatures.getOrThrow(VegetationFeatures.BROWN_MUSHROOM);
-        Holder<ConfiguredFeature<?, ?>> redMushroom = configuredFeatures.getOrThrow(VegetationFeatures.RED_MUSHROOM);
-        Holder<ConfiguredFeature<?, ?>> flowerDefault = configuredFeatures.getOrThrow(VegetationFeatures.FLOWER_DEFAULT);
-        Holder<ConfiguredFeature<?, ?>> flowerFlowerForest = configuredFeatures.getOrThrow(VegetationFeatures.FLOWER_FLOWER_FOREST);
-        Holder<ConfiguredFeature<?, ?>> flowerSwamp = configuredFeatures.getOrThrow(VegetationFeatures.FLOWER_SWAMP);
-        Holder<ConfiguredFeature<?, ?>> flowerPlain = configuredFeatures.getOrThrow(VegetationFeatures.FLOWER_PLAIN);
-        Holder<ConfiguredFeature<?, ?>> flowerMeadow = configuredFeatures.getOrThrow(VegetationFeatures.FLOWER_MEADOW);
-        Holder<ConfiguredFeature<?, ?>> flowerCherry = configuredFeatures.getOrThrow(VegetationFeatures.FLOWER_CHERRY);
-        Holder<ConfiguredFeature<?, ?>> flowerPaleGarden = configuredFeatures.getOrThrow(VegetationFeatures.FLOWER_PALE_GARDEN);
-        Holder<ConfiguredFeature<?, ?>> wildflower = configuredFeatures.getOrThrow(VegetationFeatures.WILDFLOWER);
-        Holder<ConfiguredFeature<?, ?>> treesPlains = configuredFeatures.getOrThrow(VegetationFeatures.TREES_PLAINS);
-        Holder<ConfiguredFeature<?, ?>> darkForestVegetation = configuredFeatures.getOrThrow(VegetationFeatures.DARK_FOREST_VEGETATION);
-        Holder<ConfiguredFeature<?, ?>> paleGardenVegetation = configuredFeatures.getOrThrow(VegetationFeatures.PALE_GARDEN_VEGETATION);
-        Holder<ConfiguredFeature<?, ?>> forestFlowers = configuredFeatures.getOrThrow(VegetationFeatures.FOREST_FLOWERS);
-        Holder<ConfiguredFeature<?, ?>> paleForestFlower = configuredFeatures.getOrThrow(VegetationFeatures.PALE_FOREST_FLOWER);
-        Holder<ConfiguredFeature<?, ?>> paleMossPatch = configuredFeatures.getOrThrow(VegetationFeatures.PALE_MOSS_PATCH);
-        Holder<ConfiguredFeature<?, ?>> treesFlowerForest = configuredFeatures.getOrThrow(VegetationFeatures.TREES_FLOWER_FOREST);
-        Holder<ConfiguredFeature<?, ?>> meadowTrees = configuredFeatures.getOrThrow(VegetationFeatures.MEADOW_TREES);
-        Holder<ConfiguredFeature<?, ?>> treesTaiga = configuredFeatures.getOrThrow(VegetationFeatures.TREES_TAIGA);
-        Holder<ConfiguredFeature<?, ?>> treesBadlands = configuredFeatures.getOrThrow(VegetationFeatures.TREES_BADLANDS);
-        Holder<ConfiguredFeature<?, ?>> treesGrove = configuredFeatures.getOrThrow(VegetationFeatures.TREES_GROVE);
-        Holder<ConfiguredFeature<?, ?>> treesSnowy = configuredFeatures.getOrThrow(VegetationFeatures.TREES_SNOWY);
-        Holder<ConfiguredFeature<?, ?>> cherryBees005 = configuredFeatures.getOrThrow(TreeFeatures.CHERRY_BEES_005);
-        Holder<ConfiguredFeature<?, ?>> swampOak = configuredFeatures.getOrThrow(TreeFeatures.SWAMP_OAK);
-        Holder<ConfiguredFeature<?, ?>> treesSavanna = configuredFeatures.getOrThrow(VegetationFeatures.TREES_SAVANNA);
-        Holder<ConfiguredFeature<?, ?>> birchTall = configuredFeatures.getOrThrow(VegetationFeatures.BIRCH_TALL);
-        Holder<ConfiguredFeature<?, ?>> treesBirch = configuredFeatures.getOrThrow(VegetationFeatures.TREES_BIRCH);
-        Holder<ConfiguredFeature<?, ?>> treesWindsweptHills = configuredFeatures.getOrThrow(VegetationFeatures.TREES_WINDSWEPT_HILLS);
-        Holder<ConfiguredFeature<?, ?>> treesWater = configuredFeatures.getOrThrow(VegetationFeatures.TREES_WATER);
-        Holder<ConfiguredFeature<?, ?>> treesBirchAndOakLeafLitter = configuredFeatures.getOrThrow(VegetationFeatures.TREES_BIRCH_AND_OAK_LEAF_LITTER);
-        Holder<ConfiguredFeature<?, ?>> treesSparseJungle = configuredFeatures.getOrThrow(VegetationFeatures.TREES_SPARSE_JUNGLE);
-        Holder<ConfiguredFeature<?, ?>> treesOldGrowthSpruceTaiga = configuredFeatures.getOrThrow(VegetationFeatures.TREES_OLD_GROWTH_SPRUCE_TAIGA);
-        Holder<ConfiguredFeature<?, ?>> treesOldGrowthPineTaiga = configuredFeatures.getOrThrow(VegetationFeatures.TREES_OLD_GROWTH_PINE_TAIGA);
-        Holder<ConfiguredFeature<?, ?>> treesJungle = configuredFeatures.getOrThrow(VegetationFeatures.TREES_JUNGLE);
-        Holder<ConfiguredFeature<?, ?>> bambooVegetation = configuredFeatures.getOrThrow(VegetationFeatures.BAMBOO_VEGETATION);
-        Holder<ConfiguredFeature<?, ?>> mushroomIslandVegetation = configuredFeatures.getOrThrow(VegetationFeatures.MUSHROOM_ISLAND_VEGETATION);
-        Holder<ConfiguredFeature<?, ?>> mangroveVegetation = configuredFeatures.getOrThrow(VegetationFeatures.MANGROVE_VEGETATION);
+        HolderGetter<Feature> configuredFeatures = context.lookup(Registries.FEATURE);
+        Holder<Feature> bambooNoPodzol = configuredFeatures.getOrThrow(VegetationFeatures.BAMBOO_NO_PODZOL);
+        Holder<Feature> bambooSomePodzol = configuredFeatures.getOrThrow(VegetationFeatures.BAMBOO_SOME_PODZOL);
+        Holder<Feature> vines = configuredFeatures.getOrThrow(VegetationFeatures.VINES);
+        Holder<Feature> sunflower = configuredFeatures.getOrThrow(VegetationFeatures.SUNFLOWER);
+        Holder<Feature> pumpkin = configuredFeatures.getOrThrow(VegetationFeatures.PUMPKIN);
+        Holder<Feature> grass = configuredFeatures.getOrThrow(VegetationFeatures.GRASS);
+        Holder<Feature> leafLitter = configuredFeatures.getOrThrow(VegetationFeatures.LEAF_LITTER);
+        Holder<Feature> taigaGrass = configuredFeatures.getOrThrow(VegetationFeatures.TAIGA_GRASS);
+        Holder<Feature> grassJungle = configuredFeatures.getOrThrow(VegetationFeatures.GRASS_JUNGLE);
+        Holder<Feature> deadBush = configuredFeatures.getOrThrow(VegetationFeatures.DEAD_BUSH);
+        Holder<Feature> dryGrass = configuredFeatures.getOrThrow(VegetationFeatures.DRY_GRASS);
+        Holder<Feature> fireflyBush = configuredFeatures.getOrThrow(VegetationFeatures.FIREFLY_BUSH);
+        Holder<Feature> melon = configuredFeatures.getOrThrow(VegetationFeatures.MELON);
+        Holder<Feature> berryBush = configuredFeatures.getOrThrow(VegetationFeatures.BERRY_BUSH);
+        Holder<Feature> waterlily = configuredFeatures.getOrThrow(VegetationFeatures.WATERLILY);
+        Holder<Feature> tallGrass = configuredFeatures.getOrThrow(VegetationFeatures.TALL_GRASS);
+        Holder<Feature> largeFern = configuredFeatures.getOrThrow(VegetationFeatures.LARGE_FERN);
+        Holder<Feature> bush = configuredFeatures.getOrThrow(VegetationFeatures.BUSH);
+        Holder<Feature> redShrub = configuredFeatures.getOrThrow(VegetationFeatures.RED_SHRUB);
+        Holder<Feature> cactus = configuredFeatures.getOrThrow(VegetationFeatures.CACTUS);
+        Holder<Feature> sugarCane = configuredFeatures.getOrThrow(VegetationFeatures.SUGAR_CANE);
+        Holder<Feature> brownMushroom = configuredFeatures.getOrThrow(VegetationFeatures.BROWN_MUSHROOM);
+        Holder<Feature> redMushroom = configuredFeatures.getOrThrow(VegetationFeatures.RED_MUSHROOM);
+        Holder<Feature> flowerDefault = configuredFeatures.getOrThrow(VegetationFeatures.FLOWER_DEFAULT);
+        Holder<Feature> flowerFlowerForest = configuredFeatures.getOrThrow(VegetationFeatures.FLOWER_FLOWER_FOREST);
+        Holder<Feature> flowerSwamp = configuredFeatures.getOrThrow(VegetationFeatures.FLOWER_SWAMP);
+        Holder<Feature> flowerPlain = configuredFeatures.getOrThrow(VegetationFeatures.FLOWER_PLAIN);
+        Holder<Feature> flowerMeadow = configuredFeatures.getOrThrow(VegetationFeatures.FLOWER_MEADOW);
+        Holder<Feature> flowerCherry = configuredFeatures.getOrThrow(VegetationFeatures.FLOWER_CHERRY);
+        Holder<Feature> flowerPaleGarden = configuredFeatures.getOrThrow(VegetationFeatures.FLOWER_PALE_GARDEN);
+        Holder<Feature> wildflower = configuredFeatures.getOrThrow(VegetationFeatures.WILDFLOWER);
+        Holder<Feature> treesPlains = configuredFeatures.getOrThrow(VegetationFeatures.TREES_PLAINS);
+        Holder<Feature> darkForestVegetation = configuredFeatures.getOrThrow(VegetationFeatures.DARK_FOREST_VEGETATION);
+        Holder<Feature> paleGardenVegetation = configuredFeatures.getOrThrow(VegetationFeatures.PALE_GARDEN_VEGETATION);
+        Holder<Feature> forestFlowers = configuredFeatures.getOrThrow(VegetationFeatures.FOREST_FLOWERS);
+        Holder<Feature> paleForestFlower = configuredFeatures.getOrThrow(VegetationFeatures.PALE_FOREST_FLOWER);
+        Holder<Feature> paleMossPatch = configuredFeatures.getOrThrow(VegetationFeatures.PALE_MOSS_PATCH);
+        Holder<Feature> treesFlowerForest = configuredFeatures.getOrThrow(VegetationFeatures.TREES_FLOWER_FOREST);
+        Holder<Feature> meadowTrees = configuredFeatures.getOrThrow(VegetationFeatures.MEADOW_TREES);
+        Holder<Feature> treesTaiga = configuredFeatures.getOrThrow(VegetationFeatures.TREES_TAIGA);
+        Holder<Feature> treesBadlands = configuredFeatures.getOrThrow(VegetationFeatures.TREES_BADLANDS);
+        Holder<Feature> treesGrove = configuredFeatures.getOrThrow(VegetationFeatures.TREES_GROVE);
+        Holder<Feature> treesSnowy = configuredFeatures.getOrThrow(VegetationFeatures.TREES_SNOWY);
+        Holder<Feature> cherryBees005 = configuredFeatures.getOrThrow(TreeFeatures.CHERRY_BEES_005);
+        Holder<Feature> swampOak = configuredFeatures.getOrThrow(TreeFeatures.SWAMP_OAK);
+        Holder<Feature> treesSavanna = configuredFeatures.getOrThrow(VegetationFeatures.TREES_SAVANNA);
+        Holder<Feature> birchTall = configuredFeatures.getOrThrow(VegetationFeatures.BIRCH_TALL);
+        Holder<Feature> treesBirch = configuredFeatures.getOrThrow(VegetationFeatures.TREES_BIRCH);
+        Holder<Feature> treesWindsweptHills = configuredFeatures.getOrThrow(VegetationFeatures.TREES_WINDSWEPT_HILLS);
+        Holder<Feature> treesWater = configuredFeatures.getOrThrow(VegetationFeatures.TREES_WATER);
+        Holder<Feature> treesBirchAndOakLeafLitter = configuredFeatures.getOrThrow(VegetationFeatures.TREES_BIRCH_AND_OAK_LEAF_LITTER);
+        Holder<Feature> treesSparseJungle = configuredFeatures.getOrThrow(VegetationFeatures.TREES_SPARSE_JUNGLE);
+        Holder<Feature> treesOldGrowthSpruceTaiga = configuredFeatures.getOrThrow(VegetationFeatures.TREES_OLD_GROWTH_SPRUCE_TAIGA);
+        Holder<Feature> treesOldGrowthPineTaiga = configuredFeatures.getOrThrow(VegetationFeatures.TREES_OLD_GROWTH_PINE_TAIGA);
+        Holder<Feature> treesJungle = configuredFeatures.getOrThrow(VegetationFeatures.TREES_JUNGLE);
+        Holder<Feature> treesDappledForest = configuredFeatures.getOrThrow(VegetationFeatures.TREES_DAPPLED_FOREST);
+        Holder<Feature> bambooVegetation = configuredFeatures.getOrThrow(VegetationFeatures.BAMBOO_VEGETATION);
+        Holder<Feature> mushroomIslandVegetation = configuredFeatures.getOrThrow(VegetationFeatures.MUSHROOM_ISLAND_VEGETATION);
+        Holder<Feature> mangroveVegetation = configuredFeatures.getOrThrow(VegetationFeatures.MANGROVE_VEGETATION);
         PlacementUtils.register(
             context,
             BAMBOO_LIGHT,
@@ -245,6 +248,7 @@ public class VegetationPlacements {
             PlacementUtils.HEIGHTMAP_WORLD_SURFACE,
             BiomeFilter.biome()
         );
+        PlacementUtils.register(context, BAMBOO_IN_STRUCTURE, bambooNoPodzol, PlacementUtils.isEmpty());
         PlacementUtils.register(
             context,
             VINES,
@@ -263,7 +267,7 @@ public class VegetationPlacements {
             PlacementUtils.HEIGHTMAP,
             BiomeFilter.biome(),
             CountPlacement.of(96),
-            RandomOffsetPlacement.ofTriangle(7, 3),
+            OffsetPlacement.ofTriangle(7, 3),
             BlockPredicateFilter.forPredicate(BlockPredicate.ONLY_IN_AIR_PREDICATE)
         );
         PlacementUtils.register(
@@ -275,9 +279,9 @@ public class VegetationPlacements {
             PlacementUtils.HEIGHTMAP,
             BiomeFilter.biome(),
             CountPlacement.of(96),
-            RandomOffsetPlacement.ofTriangle(7, 3),
+            OffsetPlacement.ofTriangle(7, 3),
             BlockPredicateFilter.forPredicate(
-                BlockPredicate.allOf(BlockPredicate.ONLY_IN_AIR_PREDICATE, BlockPredicate.matchesBlocks(Direction.DOWN.getUnitVec3i(), Blocks.GRASS_BLOCK))
+                BlockPredicate.allOf(BlockPredicate.ONLY_IN_AIR_PREDICATE, BlockPredicate.matchesBlocks(Direction.DOWN, Blocks.GRASS_BLOCK))
             )
         );
         PlacementUtils.register(
@@ -289,7 +293,7 @@ public class VegetationPlacements {
             PlacementUtils.HEIGHTMAP_WORLD_SURFACE,
             BiomeFilter.biome(),
             CountPlacement.of(32),
-            RandomOffsetPlacement.ofTriangle(7, 3),
+            OffsetPlacement.ofTriangle(7, 3),
             BlockPredicateFilter.forPredicate(BlockPredicate.ONLY_IN_AIR_PREDICATE)
         );
         PlacementUtils.register(
@@ -301,7 +305,7 @@ public class VegetationPlacements {
             PlacementUtils.HEIGHTMAP_WORLD_SURFACE,
             BiomeFilter.biome(),
             CountPlacement.of(16),
-            RandomOffsetPlacement.ofTriangle(7, 3),
+            OffsetPlacement.ofTriangle(7, 3),
             BlockPredicateFilter.forPredicate(BlockPredicate.ONLY_IN_AIR_PREDICATE)
         );
         PlacementUtils.register(
@@ -311,7 +315,7 @@ public class VegetationPlacements {
             Util.copyAndAdd(
                 worldSurfaceSquaredWithCount(2),
                 CountPlacement.of(32),
-                RandomOffsetPlacement.ofTriangle(7, 3),
+                OffsetPlacement.ofTriangle(7, 3),
                 BlockPredicateFilter.forPredicate(BlockPredicate.ONLY_IN_AIR_PREDICATE)
             )
         );
@@ -322,9 +326,9 @@ public class VegetationPlacements {
             Util.copyAndAdd(
                 worldSurfaceSquaredWithCount(2),
                 CountPlacement.of(32),
-                RandomOffsetPlacement.ofTriangle(7, 3),
+                OffsetPlacement.ofTriangle(7, 3),
                 BlockPredicateFilter.forPredicate(
-                    BlockPredicate.allOf(BlockPredicate.ONLY_IN_AIR_PREDICATE, BlockPredicate.matchesBlocks(Direction.DOWN.getUnitVec3i(), Blocks.GRASS_BLOCK))
+                    BlockPredicate.allOf(BlockPredicate.ONLY_IN_AIR_PREDICATE, BlockPredicate.matchesBlocks(Direction.DOWN, Blocks.GRASS_BLOCK))
                 )
             )
         );
@@ -336,7 +340,7 @@ public class VegetationPlacements {
             PlacementUtils.HEIGHTMAP_WORLD_SURFACE,
             BiomeFilter.biome(),
             CountPlacement.of(32),
-            RandomOffsetPlacement.ofTriangle(7, 3),
+            OffsetPlacement.ofTriangle(7, 3),
             BlockPredicateFilter.forPredicate(BlockPredicate.ONLY_IN_AIR_PREDICATE)
         );
         PlacementUtils.register(
@@ -346,7 +350,7 @@ public class VegetationPlacements {
             Util.copyAndAdd(
                 worldSurfaceSquaredWithCount(20),
                 CountPlacement.of(32),
-                RandomOffsetPlacement.ofTriangle(7, 3),
+                OffsetPlacement.ofTriangle(7, 3),
                 BlockPredicateFilter.forPredicate(BlockPredicate.ONLY_IN_AIR_PREDICATE)
             )
         );
@@ -357,7 +361,7 @@ public class VegetationPlacements {
             Util.copyAndAdd(
                 worldSurfaceSquaredWithCount(5),
                 CountPlacement.of(32),
-                RandomOffsetPlacement.ofTriangle(7, 3),
+                OffsetPlacement.ofTriangle(7, 3),
                 BlockPredicateFilter.forPredicate(BlockPredicate.ONLY_IN_AIR_PREDICATE)
             )
         );
@@ -369,7 +373,7 @@ public class VegetationPlacements {
             PlacementUtils.HEIGHTMAP_WORLD_SURFACE,
             BiomeFilter.biome(),
             CountPlacement.of(32),
-            RandomOffsetPlacement.ofTriangle(7, 3),
+            OffsetPlacement.ofTriangle(7, 3),
             BlockPredicateFilter.forPredicate(BlockPredicate.ONLY_IN_AIR_PREDICATE)
         );
         PlacementUtils.register(
@@ -379,7 +383,7 @@ public class VegetationPlacements {
             Util.copyAndAdd(
                 worldSurfaceSquaredWithCount(7),
                 CountPlacement.of(32),
-                RandomOffsetPlacement.ofTriangle(7, 3),
+                OffsetPlacement.ofTriangle(7, 3),
                 BlockPredicateFilter.forPredicate(BlockPredicate.ONLY_IN_AIR_PREDICATE)
             )
         );
@@ -390,11 +394,9 @@ public class VegetationPlacements {
             Util.copyAndAdd(
                 worldSurfaceSquaredWithCount(25),
                 CountPlacement.of(32),
-                RandomOffsetPlacement.ofTriangle(7, 3),
+                OffsetPlacement.ofTriangle(7, 3),
                 BlockPredicateFilter.forPredicate(
-                    BlockPredicate.allOf(
-                        BlockPredicate.ONLY_IN_AIR_PREDICATE, BlockPredicate.not(BlockPredicate.matchesBlocks(Direction.DOWN.getUnitVec3i(), Blocks.PODZOL))
-                    )
+                    BlockPredicate.allOf(BlockPredicate.ONLY_IN_AIR_PREDICATE, BlockPredicate.not(BlockPredicate.matchesBlocks(Direction.DOWN, Blocks.PODZOL)))
                 )
             )
         );
@@ -406,7 +408,7 @@ public class VegetationPlacements {
             Util.copyAndAdd(
                 worldSurfaceSquaredWithCount(2),
                 CountPlacement.of(4),
-                RandomOffsetPlacement.ofTriangle(7, 3),
+                OffsetPlacement.ofTriangle(7, 3),
                 BlockPredicateFilter.forPredicate(BlockPredicate.ONLY_IN_AIR_PREDICATE)
             )
         );
@@ -418,7 +420,7 @@ public class VegetationPlacements {
             PlacementUtils.HEIGHTMAP_WORLD_SURFACE,
             BiomeFilter.biome(),
             CountPlacement.of(4),
-            RandomOffsetPlacement.ofTriangle(7, 3),
+            OffsetPlacement.ofTriangle(7, 3),
             BlockPredicateFilter.forPredicate(BlockPredicate.ONLY_IN_AIR_PREDICATE)
         );
         PlacementUtils.register(
@@ -428,7 +430,7 @@ public class VegetationPlacements {
             Util.copyAndAdd(
                 worldSurfaceSquaredWithCount(20),
                 CountPlacement.of(4),
-                RandomOffsetPlacement.ofTriangle(7, 3),
+                OffsetPlacement.ofTriangle(7, 3),
                 BlockPredicateFilter.forPredicate(BlockPredicate.ONLY_IN_AIR_PREDICATE)
             )
         );
@@ -441,7 +443,7 @@ public class VegetationPlacements {
             PlacementUtils.HEIGHTMAP,
             BiomeFilter.biome(),
             CountPlacement.of(64),
-            RandomOffsetPlacement.ofTriangle(7, 3),
+            OffsetPlacement.ofTriangle(7, 3),
             BlockPredicateFilter.forPredicate(BlockPredicate.ONLY_IN_AIR_PREDICATE)
         );
         PlacementUtils.register(
@@ -453,11 +455,11 @@ public class VegetationPlacements {
             PlacementUtils.HEIGHTMAP,
             BiomeFilter.biome(),
             CountPlacement.of(64),
-            RandomOffsetPlacement.ofTriangle(7, 3),
+            OffsetPlacement.ofTriangle(7, 3),
             BlockPredicateFilter.forPredicate(BlockPredicate.ONLY_IN_AIR_PREDICATE)
         );
         BlockPredicate melonPlacementPredicate = BlockPredicate.allOf(
-            BlockPredicate.replaceable(), BlockPredicate.noFluid(), BlockPredicate.matchesBlocks(Direction.DOWN.getUnitVec3i(), Blocks.GRASS_BLOCK)
+            BlockPredicate.replaceable(), BlockPredicate.noFluid(), BlockPredicate.matchesBlocks(Direction.DOWN, Blocks.GRASS_BLOCK)
         );
         PlacementUtils.register(
             context,
@@ -468,7 +470,7 @@ public class VegetationPlacements {
             PlacementUtils.HEIGHTMAP,
             BiomeFilter.biome(),
             CountPlacement.of(64),
-            RandomOffsetPlacement.ofTriangle(7, 3),
+            OffsetPlacement.ofTriangle(7, 3),
             BlockPredicateFilter.forPredicate(melonPlacementPredicate)
         );
         PlacementUtils.register(
@@ -480,7 +482,7 @@ public class VegetationPlacements {
             PlacementUtils.HEIGHTMAP,
             BiomeFilter.biome(),
             CountPlacement.of(64),
-            RandomOffsetPlacement.ofTriangle(7, 3),
+            OffsetPlacement.ofTriangle(7, 3),
             BlockPredicateFilter.forPredicate(melonPlacementPredicate)
         );
         PlacementUtils.register(
@@ -492,9 +494,9 @@ public class VegetationPlacements {
             PlacementUtils.HEIGHTMAP_WORLD_SURFACE,
             BiomeFilter.biome(),
             CountPlacement.of(96),
-            RandomOffsetPlacement.ofTriangle(7, 3),
+            OffsetPlacement.ofTriangle(7, 3),
             BlockPredicateFilter.forPredicate(
-                BlockPredicate.allOf(BlockPredicate.ONLY_IN_AIR_PREDICATE, BlockPredicate.matchesBlocks(Direction.DOWN.getUnitVec3i(), Blocks.GRASS_BLOCK))
+                BlockPredicate.allOf(BlockPredicate.ONLY_IN_AIR_PREDICATE, BlockPredicate.matchesBlocks(Direction.DOWN, Blocks.GRASS_BLOCK))
             )
         );
         PlacementUtils.register(
@@ -506,9 +508,9 @@ public class VegetationPlacements {
             PlacementUtils.HEIGHTMAP_WORLD_SURFACE,
             BiomeFilter.biome(),
             CountPlacement.of(96),
-            RandomOffsetPlacement.ofTriangle(7, 3),
+            OffsetPlacement.ofTriangle(7, 3),
             BlockPredicateFilter.forPredicate(
-                BlockPredicate.allOf(BlockPredicate.ONLY_IN_AIR_PREDICATE, BlockPredicate.matchesBlocks(Direction.DOWN.getUnitVec3i(), Blocks.GRASS_BLOCK))
+                BlockPredicate.allOf(BlockPredicate.ONLY_IN_AIR_PREDICATE, BlockPredicate.matchesBlocks(Direction.DOWN, Blocks.GRASS_BLOCK))
             )
         );
         PlacementUtils.register(
@@ -518,7 +520,7 @@ public class VegetationPlacements {
             Util.copyAndAdd(
                 worldSurfaceSquaredWithCount(4),
                 CountPlacement.of(10),
-                RandomOffsetPlacement.ofTriangle(7, 3),
+                OffsetPlacement.ofTriangle(7, 3),
                 BlockPredicateFilter.forPredicate(BlockPredicate.ONLY_IN_AIR_PREDICATE)
             )
         );
@@ -532,7 +534,7 @@ public class VegetationPlacements {
             PlacementUtils.HEIGHTMAP,
             BiomeFilter.biome(),
             CountPlacement.of(96),
-            RandomOffsetPlacement.ofTriangle(7, 3),
+            OffsetPlacement.ofTriangle(7, 3),
             BlockPredicateFilter.forPredicate(BlockPredicate.ONLY_IN_AIR_PREDICATE)
         );
         PlacementUtils.register(
@@ -544,7 +546,7 @@ public class VegetationPlacements {
             PlacementUtils.HEIGHTMAP,
             BiomeFilter.biome(),
             CountPlacement.of(96),
-            RandomOffsetPlacement.ofTriangle(7, 3),
+            OffsetPlacement.ofTriangle(7, 3),
             BlockPredicateFilter.forPredicate(BlockPredicate.ONLY_IN_AIR_PREDICATE)
         );
         PlacementUtils.register(
@@ -556,7 +558,7 @@ public class VegetationPlacements {
             PlacementUtils.HEIGHTMAP,
             BiomeFilter.biome(),
             CountPlacement.of(96),
-            RandomOffsetPlacement.ofTriangle(7, 3),
+            OffsetPlacement.ofTriangle(7, 3),
             BlockPredicateFilter.forPredicate(BlockPredicate.ONLY_IN_AIR_PREDICATE)
         );
         PlacementUtils.register(
@@ -568,7 +570,18 @@ public class VegetationPlacements {
             PlacementUtils.HEIGHTMAP,
             BiomeFilter.biome(),
             CountPlacement.of(24),
-            RandomOffsetPlacement.ofTriangle(5, 3),
+            OffsetPlacement.ofTriangle(5, 3),
+            BlockPredicateFilter.forPredicate(BlockPredicate.ONLY_IN_AIR_PREDICATE)
+        );
+        PlacementUtils.register(
+            context,
+            PATCH_RED_SHRUB,
+            redShrub,
+            InSquarePlacement.spread(),
+            PlacementUtils.HEIGHTMAP_WORLD_SURFACE,
+            BiomeFilter.biome(),
+            CountPlacement.of(8),
+            OffsetPlacement.ofTriangle(7, 3),
             BlockPredicateFilter.forPredicate(BlockPredicate.ONLY_IN_AIR_PREDICATE)
         );
         PlacementUtils.register(
@@ -580,10 +593,8 @@ public class VegetationPlacements {
             PlacementUtils.HEIGHTMAP,
             BiomeFilter.biome(),
             CountPlacement.of(10),
-            RandomOffsetPlacement.ofTriangle(7, 3),
-            BlockPredicateFilter.forPredicate(
-                BlockPredicate.allOf(BlockPredicate.ONLY_IN_AIR_PREDICATE, BlockPredicate.wouldSurvive(Blocks.CACTUS.defaultBlockState(), BlockPos.ZERO))
-            )
+            OffsetPlacement.ofTriangle(7, 3),
+            BlockPredicateFilter.forPredicate(BlockPredicate.allOf(BlockPredicate.ONLY_IN_AIR_PREDICATE, BlockPredicate.wouldSurvive(Blocks.CACTUS)))
         );
         PlacementUtils.register(
             context,
@@ -594,10 +605,8 @@ public class VegetationPlacements {
             PlacementUtils.HEIGHTMAP,
             BiomeFilter.biome(),
             CountPlacement.of(10),
-            RandomOffsetPlacement.ofTriangle(7, 3),
-            BlockPredicateFilter.forPredicate(
-                BlockPredicate.allOf(BlockPredicate.ONLY_IN_AIR_PREDICATE, BlockPredicate.wouldSurvive(Blocks.CACTUS.defaultBlockState(), BlockPos.ZERO))
-            )
+            OffsetPlacement.ofTriangle(7, 3),
+            BlockPredicateFilter.forPredicate(BlockPredicate.allOf(BlockPredicate.ONLY_IN_AIR_PREDICATE, BlockPredicate.wouldSurvive(Blocks.CACTUS)))
         );
         PlacementUtils.register(
             context,
@@ -608,7 +617,7 @@ public class VegetationPlacements {
             PlacementUtils.HEIGHTMAP,
             BiomeFilter.biome(),
             CountPlacement.of(20),
-            RandomOffsetPlacement.ofTriangle(4, 0),
+            OffsetPlacement.ofTriangle(4, 0),
             VegetationFeatures.nearWaterPredicate(Blocks.SUGAR_CANE)
         );
         PlacementUtils.register(
@@ -619,7 +628,7 @@ public class VegetationPlacements {
             PlacementUtils.HEIGHTMAP,
             BiomeFilter.biome(),
             CountPlacement.of(20),
-            RandomOffsetPlacement.ofTriangle(4, 0),
+            OffsetPlacement.ofTriangle(4, 0),
             VegetationFeatures.nearWaterPredicate(Blocks.SUGAR_CANE)
         );
         PlacementUtils.register(
@@ -631,7 +640,7 @@ public class VegetationPlacements {
             PlacementUtils.HEIGHTMAP,
             BiomeFilter.biome(),
             CountPlacement.of(20),
-            RandomOffsetPlacement.ofTriangle(4, 0),
+            OffsetPlacement.ofTriangle(4, 0),
             VegetationFeatures.nearWaterPredicate(Blocks.SUGAR_CANE)
         );
         PlacementUtils.register(
@@ -643,7 +652,7 @@ public class VegetationPlacements {
             PlacementUtils.HEIGHTMAP,
             BiomeFilter.biome(),
             CountPlacement.of(20),
-            RandomOffsetPlacement.ofTriangle(4, 0),
+            OffsetPlacement.ofTriangle(4, 0),
             VegetationFeatures.nearWaterPredicate(Blocks.SUGAR_CANE)
         );
         PlacementUtils.register(
@@ -656,7 +665,7 @@ public class VegetationPlacements {
             BiomeFilter.biome(),
             VegetationFeatures.nearWaterPredicate(Blocks.FIREFLY_BUSH),
             CountPlacement.of(20),
-            RandomOffsetPlacement.ofTriangle(4, 3),
+            OffsetPlacement.ofTriangle(4, 3),
             BlockPredicateFilter.forPredicate(BlockPredicate.ONLY_IN_AIR_PREDICATE)
         );
         PlacementUtils.register(
@@ -669,7 +678,7 @@ public class VegetationPlacements {
             BiomeFilter.biome(),
             VegetationFeatures.nearWaterPredicate(Blocks.FIREFLY_BUSH),
             CountPlacement.of(20),
-            RandomOffsetPlacement.ofTriangle(4, 3),
+            OffsetPlacement.ofTriangle(4, 3),
             BlockPredicateFilter.forPredicate(BlockPredicate.ONLY_IN_AIR_PREDICATE)
         );
         PlacementUtils.register(
@@ -681,7 +690,7 @@ public class VegetationPlacements {
             PlacementUtils.HEIGHTMAP,
             BiomeFilter.biome(),
             CountPlacement.of(20),
-            RandomOffsetPlacement.ofTriangle(4, 3),
+            OffsetPlacement.ofTriangle(4, 3),
             BlockPredicateFilter.forPredicate(BlockPredicate.ONLY_IN_AIR_PREDICATE)
         );
         PlacementUtils.register(
@@ -693,7 +702,7 @@ public class VegetationPlacements {
             PlacementUtils.FULL_RANGE,
             BiomeFilter.biome(),
             CountPlacement.of(96),
-            RandomOffsetPlacement.ofTriangle(7, 3),
+            OffsetPlacement.ofTriangle(7, 3),
             BlockPredicateFilter.forPredicate(BlockPredicate.ONLY_IN_AIR_PREDICATE)
         );
         PlacementUtils.register(
@@ -705,7 +714,7 @@ public class VegetationPlacements {
             PlacementUtils.FULL_RANGE,
             BiomeFilter.biome(),
             CountPlacement.of(96),
-            RandomOffsetPlacement.ofTriangle(7, 3),
+            OffsetPlacement.ofTriangle(7, 3),
             BlockPredicateFilter.forPredicate(BlockPredicate.ONLY_IN_AIR_PREDICATE)
         );
         PlacementUtils.register(context, BROWN_MUSHROOM_NORMAL, brownMushroom, getMushroomPlacement(256, null));
@@ -716,6 +725,7 @@ public class VegetationPlacements {
         PlacementUtils.register(context, RED_MUSHROOM_OLD_GROWTH, redMushroom, getMushroomPlacement(171, null));
         PlacementUtils.register(context, BROWN_MUSHROOM_SWAMP, brownMushroom, getMushroomPlacement(0, CountPlacement.of(2)));
         PlacementUtils.register(context, RED_MUSHROOM_SWAMP, redMushroom, getMushroomPlacement(64, null));
+        PlacementUtils.register(context, BROWN_MUSHROOM_DAPPLED_FOREST, brownMushroom, getMushroomPlacement(2, null));
         PlacementUtils.register(
             context,
             FLOWER_WARM,
@@ -725,7 +735,7 @@ public class VegetationPlacements {
             PlacementUtils.HEIGHTMAP,
             BiomeFilter.biome(),
             CountPlacement.of(64),
-            RandomOffsetPlacement.ofTriangle(7, 3),
+            OffsetPlacement.ofTriangle(7, 3),
             BlockPredicateFilter.forPredicate(BlockPredicate.ONLY_IN_AIR_PREDICATE)
         );
         PlacementUtils.register(
@@ -737,7 +747,7 @@ public class VegetationPlacements {
             PlacementUtils.HEIGHTMAP,
             BiomeFilter.biome(),
             CountPlacement.of(64),
-            RandomOffsetPlacement.ofTriangle(7, 3),
+            OffsetPlacement.ofTriangle(7, 3),
             BlockPredicateFilter.forPredicate(BlockPredicate.ONLY_IN_AIR_PREDICATE)
         );
         PlacementUtils.register(
@@ -750,7 +760,7 @@ public class VegetationPlacements {
             PlacementUtils.HEIGHTMAP,
             BiomeFilter.biome(),
             CountPlacement.of(96),
-            RandomOffsetPlacement.ofTriangle(6, 2),
+            OffsetPlacement.ofTriangle(6, 2),
             BlockPredicateFilter.forPredicate(BlockPredicate.ONLY_IN_AIR_PREDICATE)
         );
         PlacementUtils.register(
@@ -762,7 +772,7 @@ public class VegetationPlacements {
             PlacementUtils.HEIGHTMAP,
             BiomeFilter.biome(),
             CountPlacement.of(64),
-            RandomOffsetPlacement.ofTriangle(6, 2),
+            OffsetPlacement.ofTriangle(6, 2),
             BlockPredicateFilter.forPredicate(BlockPredicate.ONLY_IN_AIR_PREDICATE)
         );
         PlacementUtils.register(
@@ -775,7 +785,7 @@ public class VegetationPlacements {
             PlacementUtils.HEIGHTMAP,
             BiomeFilter.biome(),
             CountPlacement.of(64),
-            RandomOffsetPlacement.ofTriangle(6, 2),
+            OffsetPlacement.ofTriangle(6, 2),
             BlockPredicateFilter.forPredicate(BlockPredicate.ONLY_IN_AIR_PREDICATE)
         );
         PlacementUtils.register(
@@ -787,7 +797,7 @@ public class VegetationPlacements {
             PlacementUtils.HEIGHTMAP,
             BiomeFilter.biome(),
             CountPlacement.of(96),
-            RandomOffsetPlacement.ofTriangle(6, 2),
+            OffsetPlacement.ofTriangle(6, 2),
             BlockPredicateFilter.forPredicate(BlockPredicate.ONLY_IN_AIR_PREDICATE)
         );
         PlacementUtils.register(
@@ -798,7 +808,7 @@ public class VegetationPlacements {
             PlacementUtils.HEIGHTMAP,
             BiomeFilter.biome(),
             CountPlacement.of(96),
-            RandomOffsetPlacement.ofTriangle(6, 2),
+            OffsetPlacement.ofTriangle(6, 2),
             BlockPredicateFilter.forPredicate(BlockPredicate.ONLY_IN_AIR_PREDICATE)
         );
         PlacementUtils.register(
@@ -820,7 +830,7 @@ public class VegetationPlacements {
             PlacementUtils.HEIGHTMAP,
             BiomeFilter.biome(),
             CountPlacement.of(64),
-            RandomOffsetPlacement.ofTriangle(6, 2),
+            OffsetPlacement.ofTriangle(6, 2),
             BlockPredicateFilter.forPredicate(BlockPredicate.ONLY_IN_AIR_PREDICATE)
         );
         PlacementUtils.register(
@@ -832,7 +842,7 @@ public class VegetationPlacements {
             PlacementUtils.HEIGHTMAP,
             BiomeFilter.biome(),
             CountPlacement.of(8),
-            RandomOffsetPlacement.ofTriangle(6, 2),
+            OffsetPlacement.ofTriangle(6, 2),
             BlockPredicateFilter.forPredicate(BlockPredicate.ONLY_IN_AIR_PREDICATE)
         );
         PlacementModifier treeThreshold = SurfaceWaterDepthFilter.forMaxDepth(0);
@@ -844,7 +854,7 @@ public class VegetationPlacements {
             InSquarePlacement.spread(),
             treeThreshold,
             PlacementUtils.HEIGHTMAP_OCEAN_FLOOR,
-            BlockPredicateFilter.forPredicate(BlockPredicate.wouldSurvive(Blocks.OAK_SAPLING.defaultBlockState(), BlockPos.ZERO)),
+            BlockPredicateFilter.forPredicate(BlockPredicate.wouldSurvive(Blocks.OAK_SAPLING)),
             BiomeFilter.biome()
         );
         PlacementUtils.register(
@@ -852,6 +862,16 @@ public class VegetationPlacements {
             DARK_FOREST_VEGETATION,
             darkForestVegetation,
             CountPlacement.of(16),
+            InSquarePlacement.spread(),
+            treeThreshold,
+            PlacementUtils.HEIGHTMAP_OCEAN_FLOOR,
+            BiomeFilter.biome()
+        );
+        PlacementUtils.register(
+            context,
+            TREES_DAPPLED_FOREST,
+            treesDappledForest,
+            CountPlacement.of(6),
             InSquarePlacement.spread(),
             treeThreshold,
             PlacementUtils.HEIGHTMAP_OCEAN_FLOOR,
@@ -896,7 +916,7 @@ public class VegetationPlacements {
             PlacementUtils.HEIGHTMAP_NO_LEAVES,
             BiomeFilter.biome(),
             CountPlacement.of(96),
-            RandomOffsetPlacement.ofTriangle(7, 3),
+            OffsetPlacement.ofTriangle(7, 3),
             BlockPredicateFilter.forPredicate(BlockPredicate.ONLY_IN_AIR_PREDICATE)
         );
         PlacementUtils.register(
@@ -918,7 +938,7 @@ public class VegetationPlacements {
             SurfaceWaterDepthFilter.forMaxDepth(2),
             PlacementUtils.HEIGHTMAP_OCEAN_FLOOR,
             BiomeFilter.biome(),
-            BlockPredicateFilter.forPredicate(BlockPredicate.wouldSurvive(Blocks.OAK_SAPLING.defaultBlockState(), BlockPos.ZERO))
+            BlockPredicateFilter.forPredicate(BlockPredicate.wouldSurvive(Blocks.OAK_SAPLING))
         );
         PlacementUtils.register(context, TREES_WINDSWEPT_SAVANNA, treesSavanna, treePlacement(PlacementUtils.countExtra(2, 0.1F, 1)));
         PlacementUtils.register(context, TREES_SAVANNA, treesSavanna, treePlacement(PlacementUtils.countExtra(1, 0.1F, 1)));

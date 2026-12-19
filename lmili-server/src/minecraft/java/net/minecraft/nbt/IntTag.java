@@ -5,7 +5,27 @@ import java.io.DataOutput;
 import java.io.IOException;
 
 public record IntTag(int value) implements NumericTag {
-    private static final int SELF_SIZE_IN_BYTES = 12;
+    // Paper start - Optimize NBT reading/writing
+    @Override
+    public final void moonrise$writeWithId(final ca.spottedleaf.ioutil.stream.AbstractBufferOutputStream out, final boolean stringFallback) throws IOException {
+        out.writeByte(ca.spottedleaf.moonrise.patches.nbt_rw.NBTConstants.NBT_TAG_INT);
+        this.moonrise$writeWithoutId(out, stringFallback);
+    }
+
+    @Override
+    public final void moonrise$writeWithIdAndName(final ca.spottedleaf.ioutil.stream.AbstractBufferOutputStream out, final String name, final boolean stringFallback) throws IOException {
+        out.writeByte(ca.spottedleaf.moonrise.patches.nbt_rw.NBTConstants.NBT_TAG_INT);
+        ca.spottedleaf.moonrise.patches.nbt_rw.FastNBTSerialiser.writeUTF(name, out, stringFallback);
+        this.moonrise$writeWithoutId(out, stringFallback);
+    }
+
+    @Override
+    public final void moonrise$writeWithoutId(final ca.spottedleaf.ioutil.stream.AbstractBufferOutputStream out, final boolean stringFallback) throws IOException {
+        out.writeInt(this.value);
+    }
+    // Paper end - Optimize NBT reading/writing
+
+    public static final int SELF_SIZE_IN_BYTES = 12; // Paper - Optimize NBT reading/writing
     public static final TagType<IntTag> TYPE = new TagType.StaticSize<IntTag>() {
         @Override
         public IntTag load(final DataInput input, final NbtAccounter accounter) throws IOException {

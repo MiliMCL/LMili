@@ -61,7 +61,7 @@ public class ProcessorRule {
         final BlockPos reference,
         final RandomSource random
     ) {
-        return this.inputPredicate.test(inputState, random)
+        return this.inputPredicate.test(inputState, worldPos, random)
             && this.locPredicate.testAgainstWorldState(level, worldPos, random)
             && this.posPredicate.test(inTemplatePos, worldPos, reference, random);
     }

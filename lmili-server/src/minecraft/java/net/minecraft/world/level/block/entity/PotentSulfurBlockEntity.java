@@ -20,7 +20,6 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.PotentSulfurBlock;
 import net.minecraft.world.level.block.state.BlockState;
@@ -104,7 +103,7 @@ public class PotentSulfurBlockEntity extends BlockEntity {
                     PotentSulfurState stateToSet = state.getValue(PotentSulfurBlock.STATE) == PotentSulfurState.DORMANT
                         ? PotentSulfurState.ERUPTING
                         : PotentSulfurState.DORMANT;
-                    level.setBlock(pos, state.setValue(PotentSulfurBlock.STATE, stateToSet), Block.UPDATE_ALL);
+                    level.setBlockAndUpdate(pos, state.setValue(PotentSulfurBlock.STATE, stateToSet));
                     if (stateToSet == PotentSulfurState.DORMANT) {
                         level.gameEvent(GameEvent.BLOCK_DEACTIVATE, pos, GameEvent.Context.of(state));
                     }
@@ -128,8 +127,19 @@ public class PotentSulfurBlockEntity extends BlockEntity {
                     && !entityToBeLaunched.isPassenger()
                     && !entityToBeLaunched.is(EntityTypeTags.NOT_AFFECTED_BY_GEYSERS)
                     && entityVelocity.y < 0.3F + waterBlocks * 0.1) {
-                    entityToBeLaunched.addDeltaMovement(new Vec3(0.0, 0.2F, 0.0));
-                    entityToBeLaunched.needsSync = true;
+                    // Paper start - add EntityPotentSulfurLaunchEvent
+                    final Vec3 launchVelocity = new Vec3(0.0, GEYSER_LAUNCH_FORCE, 0.0);
+                    if (io.papermc.paper.event.entity.EntityPotentSulfurLaunchEvent.getHandlerList().hasListeners()) {
+                        io.papermc.paper.event.entity.EntityPotentSulfurLaunchEvent event = new io.papermc.paper.event.entity.EntityPotentSulfurLaunchEvent(
+                            entityToBeLaunched.getBukkitEntity(),
+                            org.bukkit.craftbukkit.block.CraftBlock.at(level, pos),
+                            org.bukkit.craftbukkit.util.CraftLocation.toBukkit(sourceBlock, level.getWorld()),
+                            org.bukkit.craftbukkit.util.CraftVector.toBukkit(launchVelocity)
+                        );
+                        event.callEvent();
+                    }
+                    entityToBeLaunched.addDeltaMovement(launchVelocity);
+                    // Paper end - add EntityPotentSulfurLaunchEvent
                 }
             }
         }

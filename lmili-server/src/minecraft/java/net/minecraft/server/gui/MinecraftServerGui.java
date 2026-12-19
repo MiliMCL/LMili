@@ -58,7 +58,7 @@ public class MinecraftServerGui extends JComponent {
         // Paper start - Improve ServerGUI
         frame.setName("Minecraft server");
         try {
-            frame.setIconImage(javax.imageio.ImageIO.read(java.util.Objects.requireNonNull(MinecraftServerGui.class.getClassLoader().getResourceAsStream("logo.png"))));
+            frame.setIconImage(javax.imageio.ImageIO.read(java.util.Objects.requireNonNull(MinecraftServerGui.class.getClassLoader().getResourceAsStream("folia-logo.png"))));
         } catch (java.io.IOException ignore) {
         }
         // Paper end - Improve ServerGUI

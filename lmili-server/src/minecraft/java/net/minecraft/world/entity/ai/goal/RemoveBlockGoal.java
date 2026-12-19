@@ -103,6 +103,7 @@ public class RemoveBlockGoal extends MoveToBlockGoal {
             if (this.ticksSinceReachedGoal > 60) {
                 // CraftBukkit start - Step on eggs
                 if (!org.bukkit.craftbukkit.event.CraftEventFactory.callEntityInteractEvent(this.removerMob, org.bukkit.craftbukkit.block.CraftBlock.at(level, eatPos))) {
+                    this.ticksSinceReachedGoal++;
                     return;
                 }
                 // CraftBukkit end

@@ -1,6 +1,5 @@
 package net.minecraft.world.level.block;
 
-import com.mojang.serialization.MapCodec;
 import java.util.Optional;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -24,9 +23,6 @@ public abstract class GrowingPlantBodyBlock extends GrowingPlantBlock implements
     ) {
         super(properties, growthDirection, shape, scheduleFluidTicks);
     }
-
-    @Override
-    protected abstract MapCodec<? extends GrowingPlantBodyBlock> codec();
 
     protected BlockState updateHeadAfterConvertedFromBody(final BlockState bodyState, final BlockState headState) {
         return headState;
@@ -65,7 +61,7 @@ public abstract class GrowingPlantBodyBlock extends GrowingPlantBlock implements
     }
 
     @Override
-    public boolean isValidBonemealTarget(final LevelReader level, final BlockPos pos, final BlockState state) {
+    public boolean isValidBonemealTarget(final LevelReader level, final BlockPos pos, final BlockState state, final BonemealSource source) {
         Optional<BlockPos> headPos = this.getHeadPos(level, pos, state.getBlock());
         if (headPos.isEmpty()) {
             return false;
@@ -76,16 +72,16 @@ public abstract class GrowingPlantBodyBlock extends GrowingPlantBlock implements
     }
 
     @Override
-    public boolean isBonemealSuccess(final Level level, final RandomSource random, final BlockPos pos, final BlockState state) {
+    public boolean isBonemealSuccess(final Level level, final RandomSource random, final BlockPos pos, final BlockState state, final BonemealSource source) {
         return true;
     }
 
     @Override
-    public void performBonemeal(final ServerLevel level, final RandomSource random, final BlockPos pos, final BlockState state) {
+    public void performBonemeal(final ServerLevel level, final RandomSource random, final BlockPos pos, final BlockState state, final BonemealSource source) {
         Optional<BlockPos> headPos = this.getHeadPos(level, pos, state.getBlock());
         if (headPos.isPresent()) {
             BlockState forwardState = level.getBlockState(headPos.get());
-            ((GrowingPlantHeadBlock)forwardState.getBlock()).performBonemeal(level, random, headPos.get(), forwardState);
+            ((GrowingPlantHeadBlock)forwardState.getBlock()).performBonemeal(level, random, headPos.get(), forwardState, source);
         }
     }
 

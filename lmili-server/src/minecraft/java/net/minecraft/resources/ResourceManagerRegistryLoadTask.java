@@ -26,15 +26,18 @@ public class ResourceManagerRegistryLoadTask<T> extends RegistryLoadTask<T> {
         return new RegistrationInfo(knownPack, lifecycle);
     });
     private final ResourceManager resourceManager;
+    private final io.papermc.paper.plugin.lifecycle.event.registrar.ReloadableRegistrarEvent.Cause cause; // Paper - add load cause
 
     public ResourceManagerRegistryLoadTask(
         final RegistryDataLoader.RegistryData<T> data,
         final Lifecycle lifecycle,
         final Map<ResourceKey<?>, Exception> loadingErrors,
         final ResourceManager resourceManager
+        , final io.papermc.paper.plugin.lifecycle.event.registrar.ReloadableRegistrarEvent.Cause cause // Paper - add load cause
     ) {
         super(data, lifecycle, loadingErrors);
         this.resourceManager = resourceManager;
+        this.cause = cause; // Paper - add load cause
     }
 
     @Override
@@ -68,7 +71,7 @@ public class ResourceManagerRegistryLoadTask<T> extends RegistryLoadTask<T> {
                     TagLoader.ElementLookup<Holder<T>> tagElementLookup = TagLoader.ElementLookup.fromGetters(
                         this.registryKey(), this.concurrentRegistrationGetter, this.readOnlyRegistry()
                     );
-                    Map<TagKey<T>, List<Holder<T>>> pendingTags = TagLoader.loadTagsForRegistry(this.resourceManager, this.registryKey(), tagElementLookup, this.registry, io.papermc.paper.plugin.lifecycle.event.registrar.ReloadableRegistrarEvent.Cause.INITIAL); // Paper - tag lifecycle - add registry, cause
+                    Map<TagKey<T>, List<Holder<T>>> pendingTags = TagLoader.loadTagsForRegistry(this.resourceManager, this.registryKey(), tagElementLookup, this.registry, this.cause); // Paper - tag lifecycle - add registry, cause
                     this.registerTags(pendingTags);
                 },
                 executor

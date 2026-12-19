@@ -3,10 +3,10 @@ package net.minecraft.advancements.triggers;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import java.util.Optional;
-import net.minecraft.advancements.predicates.ContextAwarePredicate;
-import net.minecraft.advancements.predicates.entity.EntityPredicate;
+import net.minecraft.core.Holder;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.ExtraCodecs;
+import net.minecraft.world.level.storage.loot.predicates.LootItemCondition;
 
 public class SpearMobsTrigger extends SimpleCriterionTrigger<SpearMobsTrigger.TriggerInstance> {
     @Override
@@ -18,10 +18,11 @@ public class SpearMobsTrigger extends SimpleCriterionTrigger<SpearMobsTrigger.Tr
         this.trigger(player, t -> t.matches(number));
     }
 
-    public record TriggerInstance(@Override Optional<ContextAwarePredicate> player, Optional<Integer> count) implements SimpleCriterionTrigger.SimpleInstance {
+    public record TriggerInstance(@Override Optional<Holder<LootItemCondition>> player, Optional<Integer> count)
+        implements SimpleCriterionTrigger.SimpleInstance {
         public static final Codec<SpearMobsTrigger.TriggerInstance> CODEC = RecordCodecBuilder.create(
             i -> i.group(
-                    EntityPredicate.ADVANCEMENT_CODEC.optionalFieldOf("player").forGetter(SpearMobsTrigger.TriggerInstance::player),
+                    LootItemCondition.CODEC.optionalFieldOf("player").forGetter(SpearMobsTrigger.TriggerInstance::player),
                     ExtraCodecs.POSITIVE_INT.optionalFieldOf("count").forGetter(SpearMobsTrigger.TriggerInstance::count)
                 )
                 .apply(i, SpearMobsTrigger.TriggerInstance::new)

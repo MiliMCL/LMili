@@ -22,7 +22,7 @@ public record ReplaceDisk(
     LevelBasedValue height,
     Vec3i offset,
     Optional<BlockPredicate> predicate,
-    BlockStateProvider blockState,
+    Holder<BlockStateProvider> blockState,
     Optional<Holder<GameEvent>> triggerGameEvent
 ) implements EnchantmentEntityEffect {
     public static final MapCodec<ReplaceDisk> CODEC = RecordCodecBuilder.mapCodec(
@@ -47,7 +47,7 @@ public record ReplaceDisk(
         for (BlockPos pos : BlockPos.betweenClosed(centerBlock.offset(-dist, 0, -dist), centerBlock.offset(dist, Math.min(height - 1, 0), dist))) {
             if (pos.distToCenterSqr(position.x(), pos.getY() + 0.5, position.z()) < Mth.square(dist)
                 && this.predicate.map(p -> p.test(serverLevel, pos)).orElse(true)
-                && org.bukkit.craftbukkit.event.CraftEventFactory.handleBlockFormEvent(serverLevel, pos, this.blockState.getState(serverLevel, random, pos), net.minecraft.world.level.block.Block.UPDATE_ALL, entity, true)) { // CraftBukkit - Call EntityBlockFormEvent for Frost Walker
+                && org.bukkit.craftbukkit.event.CraftEventFactory.handleBlockFormEvent(serverLevel, pos, this.blockState.value().getState(serverLevel, random, pos), net.minecraft.world.level.block.Block.UPDATE_ALL, entity, true)) { // CraftBukkit - Call EntityBlockFormEvent for Frost Walker
                 this.triggerGameEvent.ifPresent(event -> serverLevel.gameEvent(entity, (Holder<GameEvent>)event, pos));
             }
         }

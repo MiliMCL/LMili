@@ -11,7 +11,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderGetter;
 import net.minecraft.core.HolderLookup;
-import net.minecraft.core.HolderOwner;
 import net.minecraft.core.Registry;
 import net.minecraft.util.ExtraCodecs;
 
@@ -30,7 +29,7 @@ public class RegistryOps<T> extends DelegatingOps<T> {
         return new Dynamic<>(lookupProvider.createSerializationContext(dynamic.getOps()), dynamic.getValue());
     }
 
-    private RegistryOps(final DynamicOps<T> parent, final RegistryOps.RegistryInfoLookup lookupProvider) {
+    public RegistryOps(final DynamicOps<T> parent, final RegistryOps.RegistryInfoLookup lookupProvider) {
         super(parent);
         this.lookupProvider = lookupProvider;
     }
@@ -39,12 +38,8 @@ public class RegistryOps<T> extends DelegatingOps<T> {
         return (RegistryOps<U>)(parent == this.delegate ? this : new RegistryOps<>(parent, this.lookupProvider));
     }
 
-    public <E> Optional<HolderOwner<E>> owner(final ResourceKey<? extends Registry<? extends E>> registryKey) {
-        return this.lookupProvider.lookup(registryKey).map(RegistryOps.RegistryInfo::owner);
-    }
-
     public <E> Optional<HolderGetter<E>> getter(final ResourceKey<? extends Registry<? extends E>> registryKey) {
-        return this.lookupProvider.lookup(registryKey).map(RegistryOps.RegistryInfo::getter);
+        return this.lookupProvider.lookup(registryKey);
     }
 
     @Override
@@ -69,11 +64,11 @@ public class RegistryOps<T> extends DelegatingOps<T> {
                 ops -> ops instanceof RegistryOps<?> registryOps
                     ? registryOps.lookupProvider
                         .lookup(registryKey)
-                        .map(r -> DataResult.success(r.getter(), r.elementsLifecycle()))
+                        .map(r -> DataResult.success((HolderGetter<E>)r, Lifecycle.stable()))
                         .orElseGet(() -> DataResult.error(() -> "Unknown registry: " + registryKey))
                     : DataResult.error(() -> "Not a registry ops")
             )
-            .forGetter(e -> null);
+            .forGetter(var0 -> null);
     }
 
     public static <E, O> RecordCodecBuilder<O, Holder.Reference<E>> retrieveElement(final ResourceKey<E> key) {
@@ -82,29 +77,25 @@ public class RegistryOps<T> extends DelegatingOps<T> {
                 ops -> ops instanceof RegistryOps<?> registryOps
                     ? registryOps.lookupProvider
                         .lookup(registryKey)
-                        .flatMap(r -> r.getter().get(key))
+                        .flatMap(r -> r.get(key))
                         .map(DataResult::success)
                         .orElseGet(() -> DataResult.error(() -> "Can't find value: " + key))
                     : DataResult.error(() -> "Not a registry ops")
             )
-            .forGetter(e -> null);
+            .forGetter(var0 -> null);
     }
 
     public static final class HolderLookupAdapter implements RegistryOps.RegistryInfoLookup {
         private final HolderLookup.Provider lookupProvider;
-        private final Map<ResourceKey<? extends Registry<?>>, Optional<? extends RegistryOps.RegistryInfo<?>>> lookups = new ConcurrentHashMap<>();
+        private final Map<ResourceKey<? extends Registry<?>>, Optional<? extends HolderGetter<?>>> lookups = new ConcurrentHashMap<>();
 
         public HolderLookupAdapter(final HolderLookup.Provider lookupProvider) {
             this.lookupProvider = lookupProvider;
         }
 
         @Override
-        public <E> Optional<RegistryOps.RegistryInfo<E>> lookup(final ResourceKey<? extends Registry<? extends E>> registryKey) {
-            return (Optional<RegistryOps.RegistryInfo<E>>)this.lookups.computeIfAbsent(registryKey, this::createLookup);
-        }
-
-        private Optional<RegistryOps.RegistryInfo<Object>> createLookup(final ResourceKey<? extends Registry<?>> key) {
-            return this.lookupProvider.lookup(key).map(RegistryOps.RegistryInfo::fromRegistryLookup);
+        public <E> Optional<HolderGetter<E>> lookup(final ResourceKey<? extends Registry<? extends E>> registryKey) {
+            return (Optional<HolderGetter<E>>)this.lookups.computeIfAbsent(registryKey, this.lookupProvider::lookup);
         }
 
         @Override
@@ -125,14 +116,8 @@ public class RegistryOps<T> extends DelegatingOps<T> {
         // Paper end - add method to get the value for pre-filling builders in the reg mod API
     }
 
-    public record RegistryInfo<T>(HolderOwner<T> owner, HolderGetter<T> getter, Lifecycle elementsLifecycle) {
-        public static <T> RegistryOps.RegistryInfo<T> fromRegistryLookup(final HolderLookup.RegistryLookup<T> registry) {
-            return new RegistryOps.RegistryInfo<>(registry, registry, registry.registryLifecycle());
-        }
-    }
-
     public interface RegistryInfoLookup {
-        <T> Optional<RegistryOps.RegistryInfo<T>> lookup(ResourceKey<? extends Registry<? extends T>> registryKey);
+        <T> Optional<HolderGetter<T>> lookup(ResourceKey<? extends Registry<? extends T>> registryKey);
 
         HolderLookup.Provider lookupForValueCopyViaBuilders(); // Paper - add method to get the value for pre-filling builders in the reg mod API
     }

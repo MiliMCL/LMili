@@ -1,6 +1,5 @@
 package net.minecraft.world.level.block;
 
-import com.mojang.serialization.MapCodec;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.sounds.SoundEvents;
@@ -32,17 +31,11 @@ import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
 
 public class SweetBerryBushBlock extends VegetationBlock implements BonemealableBlock {
-    public static final MapCodec<SweetBerryBushBlock> CODEC = simpleCodec(SweetBerryBushBlock::new);
     private static final float HURT_SPEED_THRESHOLD = 0.003F;
     public static final int MAX_AGE = 3;
     public static final IntegerProperty AGE = BlockStateProperties.AGE_3;
     private static final VoxelShape SHAPE_SAPLING = Block.column(10.0, 0.0, 8.0);
     private static final VoxelShape SHAPE_GROWING = Block.column(14.0, 0.0, 16.0);
-
-    @Override
-    public MapCodec<SweetBerryBushBlock> codec() {
-        return CODEC;
-    }
 
     public SweetBerryBushBlock(final BlockBehaviour.Properties properties) {
         super(properties);
@@ -128,6 +121,7 @@ public class SweetBerryBushBlock extends VegetationBlock implements Bonemealable
                 Block.dropFromBlockInteractLootTable(
                     serverLevel,
                     BuiltInLootTables.HARVEST_SWEET_BERRY_BUSH,
+                    pos,
                     state,
                     level.getBlockEntity(pos),
                     null,
@@ -163,17 +157,17 @@ public class SweetBerryBushBlock extends VegetationBlock implements Bonemealable
     }
 
     @Override
-    public boolean isValidBonemealTarget(final LevelReader level, final BlockPos pos, final BlockState state) {
+    public boolean isValidBonemealTarget(final LevelReader level, final BlockPos pos, final BlockState state, final BonemealSource source) {
         return state.getValue(AGE) < 3;
     }
 
     @Override
-    public boolean isBonemealSuccess(final Level level, final RandomSource random, final BlockPos pos, final BlockState state) {
+    public boolean isBonemealSuccess(final Level level, final RandomSource random, final BlockPos pos, final BlockState state, final BonemealSource source) {
         return true;
     }
 
     @Override
-    public void performBonemeal(final ServerLevel level, final RandomSource random, final BlockPos pos, final BlockState state) {
+    public void performBonemeal(final ServerLevel level, final RandomSource random, final BlockPos pos, final BlockState state, final BonemealSource source) {
         int newAge = Math.min(3, state.getValue(AGE) + 1);
         level.setBlock(pos, state.setValue(AGE, newAge), Block.UPDATE_CLIENTS);
     }

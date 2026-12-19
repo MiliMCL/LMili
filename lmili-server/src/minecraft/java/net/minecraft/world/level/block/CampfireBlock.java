@@ -1,8 +1,5 @@
 package net.minecraft.world.level.block;
 
-import com.mojang.serialization.Codec;
-import com.mojang.serialization.MapCodec;
-import com.mojang.serialization.codecs.RecordCodecBuilder;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.particles.ParticleTypes;
@@ -12,6 +9,7 @@ import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.stats.Stats;
 import net.minecraft.tags.BlockTags;
+import net.minecraft.tags.ItemTags;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
@@ -55,14 +53,6 @@ import net.minecraft.world.phys.shapes.VoxelShape;
 import org.jspecify.annotations.Nullable;
 
 public class CampfireBlock extends BaseEntityBlock implements SimpleWaterloggedBlock {
-    public static final MapCodec<CampfireBlock> CODEC = RecordCodecBuilder.mapCodec(
-        i -> i.group(
-                Codec.BOOL.fieldOf("spawn_particles").forGetter(b -> b.spawnParticles),
-                Codec.intRange(0, 1000).fieldOf("fire_damage").forGetter(b -> b.fireDamage),
-                propertiesCodec()
-            )
-            .apply(i, CampfireBlock::new)
-    );
     public static final BooleanProperty LIT = BlockStateProperties.LIT;
     public static final BooleanProperty SIGNAL_FIRE = BlockStateProperties.SIGNAL_FIRE;
     public static final BooleanProperty WATERLOGGED = BlockStateProperties.WATERLOGGED;
@@ -72,11 +62,6 @@ public class CampfireBlock extends BaseEntityBlock implements SimpleWaterloggedB
     private static final int SMOKE_DISTANCE = 5;
     private final boolean spawnParticles;
     private final int fireDamage;
-
-    @Override
-    public MapCodec<CampfireBlock> codec() {
-        return CODEC;
-    }
 
     public CampfireBlock(final boolean spawnParticles, final int fireDamage, final BlockBehaviour.Properties properties) {
         super(properties);
@@ -109,7 +94,18 @@ public class CampfireBlock extends BaseEntityBlock implements SimpleWaterloggedB
             }
         }
 
-        return InteractionResult.TRY_WITH_EMPTY_HAND;
+        if (itemStack.is(ItemTags.DOUSES_CAMPFIRES) && state.getValue(LIT)) {
+            if (!level.isClientSide()) {
+                level.levelEvent(null, LevelEvent.SOUND_EXTINGUISH_FIRE, pos, 0);
+            }
+
+            douse(player, level, pos, state);
+            level.setBlockAndUpdate(pos, state.setValue(LIT, false));
+            itemStack.hurtAndBreak(1, player, hand.asEquipmentSlot());
+            return InteractionResult.SUCCESS;
+        } else {
+            return InteractionResult.TRY_WITH_EMPTY_HAND;
+        }
     }
 
     @Override
@@ -196,7 +192,7 @@ public class CampfireBlock extends BaseEntityBlock implements SimpleWaterloggedB
         }
     }
 
-    public static void dowse(final @Nullable Entity source, final LevelAccessor level, final BlockPos pos, final BlockState state) {
+    public static void douse(final @Nullable Entity source, final LevelAccessor level, final BlockPos pos, final BlockState state) {
         if (level.isClientSide()) {
             for (int j = 0; j < 20; j++) {
                 makeParticles((Level)level, pos, state.getValue(SIGNAL_FIRE), true);
@@ -215,10 +211,10 @@ public class CampfireBlock extends BaseEntityBlock implements SimpleWaterloggedB
                     level.playSound(null, pos, SoundEvents.GENERIC_EXTINGUISH_FIRE, SoundSource.BLOCKS, 1.0F, 1.0F);
                 }
 
-                dowse(null, level, pos, state);
+                douse(null, level, pos, state);
             }
 
-            level.setBlock(pos, state.setValue(WATERLOGGED, true).setValue(LIT, false), Block.UPDATE_ALL);
+            level.setBlockAndUpdate(pos, state.setValue(WATERLOGGED, true).setValue(LIT, false));
             level.scheduleTick(pos, fluidState.getType(), fluidState.getType().getTickDelay(level));
             return true;
         } else {

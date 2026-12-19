@@ -84,6 +84,7 @@ public class FileFixerUpper {
         if (this.requiresFileFixing(loadedVersion)) {
             if (!io.papermc.paper.world.migration.WorldFolderMigration.didInitialLoad && worldVersionToFileFixerVersion(loadedVersion) == 0) io.papermc.paper.world.migration.WorldFolderMigration.warnAndDelayStartupMigration(); // Paper - warn and delay migration if performing the intial migration from 1.21.11 to >= 26.1
             LOGGER.info("Starting upgrade for world \"{}\"", worldAccess.getLevelId());
+            upgradeProgress.notifications().worldUpgradeStarted();
             Path worldFolder = worldAccess.getLevelDirectory().path();
             Path fileFixDirectory = worldFolder.resolve("filefix");
             Path tempWorld = fileFixDirectory.resolve("new_world");
@@ -92,14 +93,19 @@ public class FileFixerUpper {
             try {
                 moves = this.startOrContinueFileFixing(upgradeProgress, toVersion, worldFolder, tempWorld, fileFixDirectory, loadedVersion);
             } catch (IOException e) {
+                upgradeProgress.notifications().worldUpgradeFailed("The world upgrade failed during file fixing");
                 throw new AbortedFileFixException(e);
             }
 
             try {
-                swapInFixedWorld(worldAccess, moves, fileFixDirectory, tempWorld);
+                swapInFixedWorld(worldAccess, moves, fileFixDirectory, tempWorld, upgradeProgress);
             } catch (AbortedFileFixException e) {
                 if (e.notRevertedMoves().isEmpty()) {
                     cleanup(fileFixDirectory);
+                    upgradeProgress.notifications().worldUpgradeFailed("The world upgrade failed while swapping in the file-fixed world");
+                } else {
+                    upgradeProgress.notifications()
+                        .worldUpgradeFailed("The world upgrade failed while swapping in the file-fixed world and some moves were not reverted");
                 }
 
                 throw e;
@@ -108,6 +114,7 @@ public class FileFixerUpper {
             try {
                 levelDataTag = worldAccess.getUnfixedDataTag(false);
             } catch (IOException e) {
+                upgradeProgress.notifications().worldUpgradeFailed("The world upgrade failed while reading level.dat");
                 throw new UncheckedIOException(e);
             }
 
@@ -256,7 +263,11 @@ public class FileFixerUpper {
 
     @VisibleForTesting
     protected static void swapInFixedWorld(
-        final LevelStorageSource.LevelStorageAccess worldAccess, final List<FileMove> moves, final Path fileFixDirectory, final Path tempWorld
+        final LevelStorageSource.LevelStorageAccess worldAccess,
+        final List<FileMove> moves,
+        final Path fileFixDirectory,
+        final Path tempWorld,
+        final UpgradeProgress upgradeProgress
     ) throws FileFixException {
         Path worldFolder = worldAccess.getLevelDirectory().path();
         Path savesDirectory = worldFolder.getParent();
@@ -384,6 +395,7 @@ public class FileFixerUpper {
         }
 
         LOGGER.info("Upgrade done for world \"{}\"", worldAccess.getLevelId());
+        upgradeProgress.notifications().worldUpgradeFinished();
     }
 
     private static void writeMoves(final List<FileMove> moves, final Path fromDirectory, final Path toDirectory, final Path filePath) throws IOException {

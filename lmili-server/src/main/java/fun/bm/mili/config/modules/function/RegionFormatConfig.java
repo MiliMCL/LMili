@@ -29,6 +29,29 @@ public class RegionFormatConfig implements IConfigModule {
     @HotReloadUnsupported
     @ConfigInfo(name = "olinear_io_thread_count", comments = "优化版 linear 的工作线程数（仅对 O_LINEAR 生效）")
     public static int olinearIoThreadCount = 6;
+    /**
+     * flusher checker 轮询周期（毫秒，仅对 O_LINEAR 生效）。默认 20ms。
+     *
+     * <p>调大降低空闲期的定时唤醒开销，但会推迟「空闲超时」触发的 master 同步（数据仍由
+     * {@link #olinearMaxSyncAgeMs} 兜底落盘）；调小则同步更及时、轮询开销更高。
+     */
+    @HotReloadUnsupported
+    @ConfigInfo(name = "olinear_io_check_interval_ms", comments = "flusher checker 轮询周期（毫秒，仅对 O_LINEAR 生效）。默认 20，>=5。")
+    public static int olinearIoCheckIntervalMs = 20;
+
+    /**
+     * 触发 master 同步所需的最小未落盘字节数（仅对 O_LINEAR 生效）。默认 0 = 关闭。
+     *
+     * <p>master 同步是<b>整文件重写</b>：不管只改了几个方块还是几百个区块，都会把全量桶重新搬一遍。
+     * 小批量高频写入下这是纯粹的写放大。设置该阈值后，「空闲超时」触发的同步会等到累积的未落盘数据
+     * 达到该字节数；但两条硬边界不变 —— 达到 {@link #olinearMaxSyncAgeMs} 仍强制落盘（掉电丢失上限），
+     * 且 swap 始终保留全部已写 sector，延后同步不会丢数据。
+     *
+     * <p>推荐值：区块写入频繁的服设 65536~262144（64KiB~256KiB）。
+     */
+    @HotReloadUnsupported
+    @ConfigInfo(name = "olinear_min_dirty_bytes_before_sync", comments = "触发 master 同步的最小未落盘字节数（仅对 O_LINEAR 生效）。默认 0=关闭；建议 65536~262144。")
+    public static long olinearMinDirtyBytesBeforeSync = 0L;
     @HotReloadUnsupported
     @ConfigInfo(name = "olinear_max_sync_age_ms", comments = "即使 region 仍在持续写入，超过该毫秒数也强制同步 master 文件，从而限制断电可能丢失的最近数据量（仅对 O_LINEAR 生效）。默认 15000。")
     public static int olinearMaxSyncAgeMs = 15000;
@@ -141,8 +164,9 @@ public class RegionFormatConfig implements IConfigModule {
             // createFlusherObserver() 返回延迟转发观察者（runtime 未就绪时 no-op/fail-open）；
             // onFlusherCreated() 在 flusher 创建后晚绑定到 runtime（幂等；失败不阻断启动）。
             olinearFlusher = new OptimizedLinearRegionFileFlusher(
-                    olinearIoThreadCount, 20, olinearIoFlushDelayMs, olinearMaxSyncAgeMs,
-                    RuntimeBootstrap.createFlusherObserver());
+                    olinearIoThreadCount, Math.max(5, olinearIoCheckIntervalMs),
+                    olinearIoFlushDelayMs, olinearMaxSyncAgeMs,
+                    RuntimeBootstrap.createFlusherObserver(), olinearMinDirtyBytesBeforeSync);
             RuntimeBootstrap.onFlusherCreated(olinearFlusher);
             // Mili end
 

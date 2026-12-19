@@ -19,7 +19,7 @@ public class NameTagItem extends Item {
         if (customName != null && target.getType().canSerialize()) {
             if (!player.level().isClientSide() && target.isAlive()) {
                 // Paper start - Add PlayerNameEntityEvent
-                io.papermc.paper.event.player.PlayerNameEntityEvent event = new io.papermc.paper.event.player.PlayerNameEntityEvent(((net.minecraft.server.level.ServerPlayer) player).getBukkitEntity(), target.getBukkitLivingEntity(), io.papermc.paper.adventure.PaperAdventure.asAdventure(customName), true);
+                io.papermc.paper.event.player.PlayerNameEntityEvent event = new io.papermc.paper.event.player.PlayerNameEntityEvent(((net.minecraft.server.level.ServerPlayer) player).getBukkitEntity(), target.getBukkitEntity(), io.papermc.paper.adventure.PaperAdventure.asAdventure(customName), true);
                 if (!event.callEvent()) return InteractionResult.PASS;
 
                 LivingEntity newEntity = ((org.bukkit.craftbukkit.entity.CraftLivingEntity) event.getEntity()).getHandle();

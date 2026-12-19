@@ -70,6 +70,9 @@ public class ParticleTypes {
     public static final SimpleParticleType INFESTED = register("infested", false);
     public static final SimpleParticleType CHERRY_LEAVES = register("cherry_leaves", false);
     public static final SimpleParticleType PALE_OAK_LEAVES = register("pale_oak_leaves", false);
+    public static final SimpleParticleType RED_POPLAR_LEAVES = register("red_poplar_leaves", false);
+    public static final SimpleParticleType ORANGE_POPLAR_LEAVES = register("orange_poplar_leaves", false);
+    public static final SimpleParticleType YELLOW_POPLAR_LEAVES = register("yellow_poplar_leaves", false);
     public static final ParticleType<ColorParticleOption> TINTED_LEAVES = register(
         "tinted_leaves", false, ColorParticleOption::codec, ColorParticleOption::streamCodec
     );
@@ -168,9 +171,7 @@ public class ParticleTypes {
     );
     public static final SimpleParticleType FIREFLY = register("firefly", false);
     public static final SimpleParticleType SULFUR_CUBE_GOO = register("sulfur_cube_goo", false);
-    public static final Codec<ParticleOptions> CODEC = BuiltInRegistries.PARTICLE_TYPE
-        .byNameCodec()
-        .dispatch("type", ParticleOptions::getType, ParticleType::codec);
+    public static final Codec<ParticleOptions> CODEC = BuiltInRegistries.PARTICLE_TYPE.byNameCodec().dispatch(ParticleOptions::getType, ParticleType::codec);
     public static final StreamCodec<RegistryFriendlyByteBuf, ParticleOptions> STREAM_CODEC = ByteBufCodecs.registry(Registries.PARTICLE_TYPE)
         .dispatch(ParticleOptions::getType, ParticleType::streamCodec);
 

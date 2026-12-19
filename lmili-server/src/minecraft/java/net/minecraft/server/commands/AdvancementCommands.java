@@ -6,7 +6,7 @@ import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import com.mojang.brigadier.exceptions.Dynamic2CommandExceptionType;
-import com.mojang.brigadier.exceptions.DynamicCommandExceptionType;
+import com.mojang.brigadier.exceptions.Dynamic3CommandExceptionType;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -25,7 +25,6 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 
 public class AdvancementCommands {
-    private static final DynamicCommandExceptionType ERROR_NO_ACTION_PERFORMED = new DynamicCommandExceptionType(msg -> (Component)msg);
     private static final Dynamic2CommandExceptionType ERROR_CRITERION_NOT_FOUND = new Dynamic2CommandExceptionType(
         (name, criterion) -> Component.translatableEscape("commands.advancement.criterionNotFound", name, criterion)
     );
@@ -238,67 +237,30 @@ public class AdvancementCommands {
         final Collection<AdvancementHolder> advancements,
         final boolean showAdvancements
     ) throws CommandSyntaxException {
-        int advancementCount = 0;
-        int playerCount = 0;
+        CommandResponseTracker<ServerPlayer> tracker = CommandResponseTracker.create();
 
         for (ServerPlayer player : players) {
             // Folia start - region threading
             // do I care? NO
-            playerCount += 1;
-            advancementCount += 1;
+            tracker.track(player);
             player.getBukkitEntity().taskScheduler.scheduleOrExecute((ServerPlayer newPlayer) -> {
                 action.perform(newPlayer, advancements, showAdvancements);
             });
             // Folia end - region threading
         }
 
-        if (advancementCount == 0) {
-            if (advancements.size() == 1) {
-                Component advancementName = Advancement.name(Iterables.getOnlyElement(advancements));
-                if (players.size() == 1) {
-                    throw ERROR_NO_ACTION_PERFORMED.create(
-                        Component.translatable(action.getKey() + ".one.to.one.failure", advancementName, Iterables.getOnlyElement(players).getDisplayName())
-                    );
-                } else {
-                    throw ERROR_NO_ACTION_PERFORMED.create(Component.translatable(action.getKey() + ".one.to.many.failure", advancementName, players.size()));
-                }
-            } else if (players.size() == 1) {
-                throw ERROR_NO_ACTION_PERFORMED.create(
-                    Component.translatable(action.getKey() + ".many.to.one.failure", advancements.size(), Iterables.getOnlyElement(players).getDisplayName())
-                );
+        int advancementCount = advancements.size();
+        if (advancementCount == 1) {
+            AdvancementHolder advancementName = Iterables.getOnlyElement(advancements);
+            if (tracker.totalValue() == 0) {
+                throw (CommandSyntaxException)tracker.dispatch(CommandResponseTracker.ElementType.ANY, action.singleAdvancementsError, advancementName);
             } else {
-                throw ERROR_NO_ACTION_PERFORMED.create(Component.translatable(action.getKey() + ".many.to.many.failure", advancements.size(), players.size()));
+                return tracker.sendFeedback(source, true, CommandResponseTracker.ElementType.NON_ZERO, action.singleAdvancementSuccessResponse, advancementName);
             }
+        } else if (tracker.totalValue() == 0) {
+            throw (CommandSyntaxException)tracker.dispatch(CommandResponseTracker.ElementType.ANY, action.multipleAdvancementsError, advancementCount);
         } else {
-            if (advancements.size() == 1) {
-                Component advancementName = Advancement.name(Iterables.getOnlyElement(advancements));
-                if (players.size() == 1) {
-                    source.sendSuccess(
-                        () -> Component.translatable(
-                            action.getKey() + ".one.to.one.success", advancementName, Iterables.getOnlyElement(players).getDisplayName()
-                        ),
-                        true
-                    );
-                } else {
-                    int finalPlayerCount = playerCount;
-                    source.sendSuccess(() -> Component.translatable(action.getKey() + ".one.to.many.success", advancementName, finalPlayerCount), true);
-                }
-            } else {
-                int finalAdvancementCount = advancementCount;
-                if (players.size() == 1) {
-                    source.sendSuccess(
-                        () -> Component.translatable(
-                            action.getKey() + ".many.to.one.success", finalAdvancementCount, Iterables.getOnlyElement(players).getDisplayName()
-                        ),
-                        true
-                    );
-                } else {
-                    int finalPlayerCount = playerCount;
-                    source.sendSuccess(() -> Component.translatable(action.getKey() + ".many.to.many.success", finalAdvancementCount, finalPlayerCount), true);
-                }
-            }
-
-            return advancementCount;
+            return tracker.sendFeedback(source, true, CommandResponseTracker.ElementType.NON_ZERO, action.multipleAdvancementsSuccessResponse, advancementCount);
         }
     }
 
@@ -309,49 +271,26 @@ public class AdvancementCommands {
         final AdvancementHolder holder,
         final String criterion
     ) throws CommandSyntaxException {
-        int playerCount = 0;
         Advancement advancement = holder.value();
         if (!advancement.criteria().containsKey(criterion)) {
             throw ERROR_CRITERION_NOT_FOUND.create(Advancement.name(holder), criterion);
         }
 
+        CommandResponseTracker<ServerPlayer> tracker = CommandResponseTracker.create();
+
         for (ServerPlayer player : players) {
             // Folia start - region threading
-            ++playerCount;
+            tracker.track(player);
             player.getBukkitEntity().taskScheduler.scheduleOrExecute((ServerPlayer newPlayer) -> {
                 action.performCriterion(newPlayer, holder, criterion);
             });
             // Folia end - region threading
         }
 
-        if (playerCount == 0) {
-            if (players.size() == 1) {
-                throw ERROR_NO_ACTION_PERFORMED.create(
-                    Component.translatable(
-                        action.getKey() + ".criterion.to.one.failure", criterion, Advancement.name(holder), Iterables.getOnlyElement(players).getDisplayName()
-                    )
-                );
-            } else {
-                throw ERROR_NO_ACTION_PERFORMED.create(
-                    Component.translatable(action.getKey() + ".criterion.to.many.failure", criterion, Advancement.name(holder), players.size())
-                );
-            }
+        if (tracker.totalValue() == 0) {
+            throw (CommandSyntaxException)tracker.dispatch(CommandResponseTracker.ElementType.ANY, action.criterionError, holder, criterion);
         } else {
-            if (players.size() == 1) {
-                source.sendSuccess(
-                    () -> Component.translatable(
-                        action.getKey() + ".criterion.to.one.success", criterion, Advancement.name(holder), Iterables.getOnlyElement(players).getDisplayName()
-                    ),
-                    true
-                );
-            } else {
-                int finalPlayerCount = playerCount;
-                source.sendSuccess(
-                    () -> Component.translatable(action.getKey() + ".criterion.to.many.success", criterion, Advancement.name(holder), finalPlayerCount), true
-                );
-            }
-
-            return playerCount;
+            return tracker.sendFeedback(source, true, CommandResponseTracker.ElementType.NON_ZERO, action.criterionSuccessResponse, holder, criterion);
         }
     }
 
@@ -428,10 +367,74 @@ public class AdvancementCommands {
             }
         };
 
-        private final String key;
+        public final CommandResponseTracker.MessagesWithArg<ServerPlayer, AdvancementHolder> singleAdvancementSuccessResponse;
+        public final CommandResponseTracker.DispatchWithArg<CommandSyntaxException, ServerPlayer, AdvancementHolder> singleAdvancementsError;
+        public final CommandResponseTracker.MessagesWithArg<ServerPlayer, Integer> multipleAdvancementsSuccessResponse;
+        public final CommandResponseTracker.DispatchWithArg<CommandSyntaxException, ServerPlayer, Integer> multipleAdvancementsError;
+        public final CommandResponseTracker.MessagesWithArgs<ServerPlayer, AdvancementHolder, String> criterionSuccessResponse;
+        public final CommandResponseTracker.DispatchWithArgs<CommandSyntaxException, ServerPlayer, AdvancementHolder, String> criterionError;
 
         Action(final String key) {
-            this.key = "commands.advancement." + key;
+            this.singleAdvancementSuccessResponse = CommandResponseTracker.messages(
+                (player, var2, advancement) -> Component.translatable(
+                    "commands.advancement." + key + ".one.to.one.success", Advancement.name(advancement), player.getDisplayName()
+                ),
+                (playerCount, var2, advancement) -> Component.translatable(
+                    "commands.advancement." + key + ".one.to.many.success", Advancement.name(advancement), playerCount
+                )
+            );
+            Dynamic2CommandExceptionType singleAdvancementSinglePlayerError = new Dynamic2CommandExceptionType(
+                (advancement, player) -> Component.translatableEscape("commands.advancement." + key + ".one.to.one.failure", advancement, player)
+            );
+            Dynamic2CommandExceptionType singleAdvancementMultiplePlayersError = new Dynamic2CommandExceptionType(
+                (advancement, playerCount) -> Component.translatableEscape("commands.advancement." + key + ".one.to.many.failure", advancement, playerCount)
+            );
+            this.singleAdvancementsError = new CommandResponseTracker.DispatchWithArg<>(
+                (player, var2, advancement) -> singleAdvancementSinglePlayerError.create(Advancement.name(advancement), player.getDisplayName()),
+                (playerCount, var2, advancement) -> singleAdvancementMultiplePlayersError.create(Advancement.name(advancement), playerCount)
+            );
+            this.multipleAdvancementsSuccessResponse = CommandResponseTracker.messages(
+                (player, var2, advancementCount) -> Component.translatable(
+                    "commands.advancement." + key + ".many.to.one.success", advancementCount, player.getDisplayName()
+                ),
+                (playerCount, var2, advancementCount) -> Component.translatable(
+                    "commands.advancement." + key + ".many.to.many.success", advancementCount, playerCount
+                )
+            );
+            Dynamic2CommandExceptionType multipleAdvancementSinglePlayerError = new Dynamic2CommandExceptionType(
+                (advancementCount, player) -> Component.translatableEscape("commands.advancement." + key + ".many.to.one.failure", advancementCount, player)
+            );
+            Dynamic2CommandExceptionType multipleAdvancementMultiplePlayersError = new Dynamic2CommandExceptionType(
+                (advancementCount, playerCount) -> Component.translatableEscape(
+                    "commands.advancement." + key + ".many.to.many.failure", advancementCount, playerCount
+                )
+            );
+            this.multipleAdvancementsError = new CommandResponseTracker.DispatchWithArg<>(
+                (player, var2, advancementCount) -> multipleAdvancementSinglePlayerError.create(advancementCount, player.getDisplayName()),
+                (playerCount, var2, advancementCount) -> multipleAdvancementMultiplePlayersError.create(advancementCount, playerCount)
+            );
+            this.criterionSuccessResponse = CommandResponseTracker.messages(
+                (player, var2, advancement, criterion) -> Component.translatable(
+                    "commands.advancement." + key + ".criterion.to.one.success", criterion, Advancement.name(advancement), player.getDisplayName()
+                ),
+                (playerCount, var2, advancement, criterion) -> Component.translatable(
+                    "commands.advancement." + key + ".criterion.to.many.success", criterion, Advancement.name(advancement), playerCount
+                )
+            );
+            Dynamic3CommandExceptionType criterionSinglePlayerError = new Dynamic3CommandExceptionType(
+                (criterion, advancement, player) -> Component.translatableEscape(
+                    "commands.advancement." + key + ".criterion.to.one.failure", criterion, advancement, player
+                )
+            );
+            Dynamic3CommandExceptionType criterionMultiplePlayersError = new Dynamic3CommandExceptionType(
+                (criterion, advancement, playerCount) -> Component.translatableEscape(
+                    "commands.advancement." + key + ".criterion.to.many.failure", criterion, advancement, playerCount
+                )
+            );
+            this.criterionError = new CommandResponseTracker.DispatchWithArgs<>(
+                (player, var2, advancement, criterion) -> criterionSinglePlayerError.create(criterion, Advancement.name(advancement), player.getDisplayName()),
+                (playerCount, var2, advancement, criterion) -> criterionMultiplePlayersError.create(criterion, Advancement.name(advancement), playerCount)
+            );
         }
 
         public int perform(final ServerPlayer player, final Iterable<AdvancementHolder> advancements, final boolean showAdvancements) {
@@ -456,10 +459,6 @@ public class AdvancementCommands {
         protected abstract boolean perform(ServerPlayer player, AdvancementHolder advancement);
 
         protected abstract boolean performCriterion(ServerPlayer player, AdvancementHolder advancement, String criterion);
-
-        protected String getKey() {
-            return this.key;
-        }
     }
 
     private enum Mode {

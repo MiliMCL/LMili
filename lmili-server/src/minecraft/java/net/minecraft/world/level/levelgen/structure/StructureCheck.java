@@ -6,6 +6,8 @@ import it.unimi.dsi.fastutil.longs.Long2BooleanMap;
 import it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import it.unimi.dsi.fastutil.longs.LongSet;
 import it.unimi.dsi.fastutil.objects.Object2IntMap;
 import it.unimi.dsi.fastutil.objects.Object2IntMaps;
 import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
@@ -28,10 +30,12 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.biome.BiomeSource;
+import net.minecraft.world.level.biome.Climate;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.chunk.storage.ChunkScanAccess;
 import net.minecraft.world.level.chunk.storage.SimpleRegionStorage;
 import net.minecraft.world.level.levelgen.RandomState;
+import net.minecraft.world.level.levelgen.densityfunction.SamplerContext;
 import net.minecraft.world.level.levelgen.structure.placement.StructurePlacement;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager;
 import org.jspecify.annotations.Nullable;
@@ -40,6 +44,7 @@ import org.slf4j.Logger;
 public class StructureCheck {
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final int NO_STRUCTURE = -1;
+    private static final int MAX_CHUNKS_WITHOUT_STORED_STARTS = 131072;
     private final ChunkScanAccess storageAccess;
     private final RegistryAccess registryAccess;
     private final StructureTemplateManager structureTemplateManager;
@@ -47,6 +52,7 @@ public class StructureCheck {
     private final ChunkGenerator chunkGenerator;
     private final RandomState randomState;
     private final LevelHeightAccessor heightAccessor;
+    private final ThreadLocal<Climate.Sampler> moonrise$climateSampler; // Paper - rewrite chunk system - reuse sampling caches per thread
     private final BiomeSource biomeSource;
     private final long seed;
     private final DataFixer fixerUpper;
@@ -57,6 +63,7 @@ public class StructureCheck {
     private final ca.spottedleaf.moonrise.common.map.SynchronisedLong2ObjectMap<it.unimi.dsi.fastutil.objects.Object2IntMap<Structure>> loadedChunksSafe = new ca.spottedleaf.moonrise.common.map.SynchronisedLong2ObjectMap<>(CHUNK_TOTAL_LIMIT);
     private final java.util.concurrent.ConcurrentHashMap<Structure, ca.spottedleaf.moonrise.common.map.SynchronisedLong2BooleanMap> featureChecksSafe = new java.util.concurrent.ConcurrentHashMap<>();
     // Paper end - rewrite chunk system
+    private final LongSet chunksWithoutStartsInStorage = it.unimi.dsi.fastutil.longs.LongSets.synchronize(new LongOpenHashSet()); // Paper - rewrite chunk system - synchronised
     // Paper start - also store level stem
     private final ResourceKey<net.minecraft.world.level.dimension.LevelStem> levelStem;
 
@@ -82,6 +89,7 @@ public class StructureCheck {
         this.randomState = randomState;
         this.heightAccessor = heightAccessor;
         this.biomeSource = biomeSource;
+        this.moonrise$climateSampler = ThreadLocal.withInitial(() -> randomState.createClimateSampler(SamplerContext.builder().enableCaches().build())); // Paper - rewrite chunk system - reuse sampling caches per thread
         this.seed = seed;
         this.fixerUpper = fixerUpper;
         this.levelStem = levelStem; // Paper - also store level stem
@@ -108,9 +116,17 @@ public class StructureCheck {
             return this.checkStructureInfo(cachedResult, structure, requireUnreferenced);
         }
 
-        StructureCheckResult storageCheckResult = this.tryLoadFromStorage(pos, structure, requireUnreferenced, posKey);
-        if (storageCheckResult != null) {
-            return storageCheckResult;
+        if (!this.chunksWithoutStartsInStorage.contains(posKey)) {
+            StructureCheckResult storageCheckResult = this.tryLoadFromStorage(pos, structure, requireUnreferenced);
+            if (storageCheckResult != null) {
+                return storageCheckResult;
+            }
+
+            if (this.chunksWithoutStartsInStorage.size() >= 131072) {
+                this.chunksWithoutStartsInStorage.clear();
+            }
+
+            this.chunksWithoutStartsInStorage.add(posKey);
         }
 
         if (!placement.applyAdditionalChunkRestrictions(pos.x(), pos.z(), this.seed, this.getSaltOverride(structure))) { // Paper - add missing structure seed configs
@@ -131,6 +147,7 @@ public class StructureCheck {
                     this.registryAccess,
                     this.chunkGenerator,
                     this.biomeSource,
+                    this.moonrise$climateSampler.get(), // Paper - rewrite chunk system - reuse sampling caches per thread
                     this.randomState,
                     this.structureTemplateManager,
                     this.seed,
@@ -142,9 +159,7 @@ public class StructureCheck {
             .isPresent();
     }
 
-    private @Nullable StructureCheckResult tryLoadFromStorage(
-        final ChunkPos pos, final Structure structure, final boolean requireUnreferenced, final long posKey
-    ) {
+    private @Nullable StructureCheckResult tryLoadFromStorage(final ChunkPos pos, final Structure structure, final boolean requireUnreferenced) {
         CollectFields collectFields = new CollectFields(
             new FieldSelector(IntTag.TYPE, "DataVersion"),
             new FieldSelector("Level", "Structures", CompoundTag.TYPE, "Starts"),
@@ -166,7 +181,7 @@ public class StructureCheck {
 
             CompoundTag fixedChunkTag;
             try {
-                fixedChunkTag = ca.spottedleaf.dataconverter.minecraft.MCDataConverter.convertTag(ca.spottedleaf.dataconverter.minecraft.datatypes.MCTypeRegistry.CHUNK, chunkTag, version, ca.spottedleaf.dataconverter.minecraft.util.Version.getCurrentVersion()); // Paper - replace chunk converter
+                fixedChunkTag = ca.spottedleaf.dataconverter.minecraft.MCDataConverter.convertTag(ca.spottedleaf.dataconverter.minecraft.datatypes.MCTypeRegistry.CHUNK, DataFixTypes.CHUNK, chunkTag, version, ca.spottedleaf.dataconverter.minecraft.util.Version.getCurrentVersion()); // Paper - replace chunk converter
             } catch (Exception e) {
                 LOGGER.warn("Failed to partially datafix chunk {}", pos, e);
                 return StructureCheckResult.CHUNK_LOAD_NEEDED;
@@ -177,7 +192,7 @@ public class StructureCheck {
                 return null;
             }
 
-            this.storeFullResults(posKey, knownStarts);
+            this.storeFullResults(pos.pack(), knownStarts);
             return this.checkStructureInfo(knownStarts, structure, requireUnreferenced);
         } else {
             return null;
@@ -245,9 +260,11 @@ public class StructureCheck {
             value.remove(posKey);
         }
         // Paper end - rewrite chunk system
+        this.chunksWithoutStartsInStorage.remove(posKey);
     }
 
     public void incrementReference(final ChunkPos chunkPos, final Structure structure) {
+        long posKey = chunkPos.pack();
         this.loadedChunksSafe.compute(chunkPos.pack(), (key, counts) -> { // Paper start - rewrite chunk system
             if (counts == null) {
                 counts = new Object2IntOpenHashMap<>();
@@ -259,5 +276,6 @@ public class StructureCheck {
             counts.computeInt(structure, (k, value) -> value == null ? 1 : value + 1);
             return counts;
         });
+        this.chunksWithoutStartsInStorage.remove(posKey);
     }
 }

@@ -25,7 +25,6 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelAccessor;
 import net.minecraft.world.level.LevelReader;
-import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.InfestedBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.gamerules.GameRules;
@@ -177,7 +176,7 @@ public class Silverfish extends Monster {
                         return;
                     }
                     // CraftBukkit end
-                    level.setBlock(pos, InfestedBlock.infestedStateByHost(blockState), Block.UPDATE_ALL);
+                    level.setBlockAndUpdate(pos, InfestedBlock.infestedStateByHost(blockState));
                     this.mob.spawnAnim();
                     this.mob.discard(org.bukkit.event.entity.EntityRemoveEvent.Cause.ENTER_BLOCK); // CraftBukkit - add Bukkit remove cause
                 }
@@ -227,7 +226,7 @@ public class Silverfish extends Monster {
                                 if (getServerLevel(level).getGameRules().get(GameRules.MOB_GRIEFING)) {
                                     level.destroyBlock(testPos, true, this.silverfish);
                                 } else {
-                                    level.setBlock(testPos, infestedBlock.hostStateByInfested(level.getBlockState(testPos)), Block.UPDATE_ALL);
+                                    level.setBlockAndUpdate(testPos, infestedBlock.hostStateByInfested(level.getBlockState(testPos)));
                                 }
 
                                 if (random.nextBoolean()) {

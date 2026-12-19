@@ -28,7 +28,6 @@ import net.minecraft.sounds.SoundEvents;
 import net.minecraft.stats.Stats;
 import net.minecraft.tags.BiomeTags;
 import net.minecraft.tags.BlockTags;
-import net.minecraft.tags.FluidTags;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.util.ByIdMap;
 import net.minecraft.util.Mth;
@@ -288,7 +287,7 @@ public class Fox extends Animal {
     }
 
     @Override
-    public void handleEntityEvent(final byte id) {
+    public void handleEntityEvent(final @EntityEvent.Value byte id) {
         if (id == EntityEvent.FOX_EAT) {
             ItemStack mouthItem = this.getItemBySlot(EquipmentSlot.MAINHAND);
             if (!mouthItem.isEmpty()) {
@@ -580,7 +579,7 @@ public class Fox extends Animal {
             if (this.isFaceplanted() && this.level().getRandom().nextFloat() < 0.2F) {
                 BlockPos pos = this.blockPosition();
                 BlockState state = this.level().getBlockState(pos);
-                this.level().levelEvent(LevelEvent.PARTICLES_DESTROY_BLOCK, pos, Block.getId(state));
+                this.level().levelEvent(LevelEvent.PARTICLES_AND_SOUND_DESTROY_BLOCK, pos, Block.getId(state));
             }
         }
 
@@ -1037,7 +1036,7 @@ public class Fox extends Animal {
 
         @Override
         public boolean canUse() {
-            return Fox.this.isInWater() && Fox.this.getFluidHeight(FluidTags.WATER) > 0.25 || Fox.this.isInLava();
+            return Fox.this.isInFluidDeeperThan(0.25, this.fluid) || Fox.this.isInLava();
         }
     }
 

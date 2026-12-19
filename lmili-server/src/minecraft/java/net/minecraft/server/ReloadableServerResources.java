@@ -6,7 +6,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import net.minecraft.commands.CommandBuildContext;
 import net.minecraft.commands.Commands;
-import net.minecraft.core.HolderLookup;
 import net.minecraft.core.LayeredRegistryAccess;
 import net.minecraft.core.Registry;
 import net.minecraft.core.component.DataComponentInitializers;
@@ -32,22 +31,21 @@ public class ReloadableServerResources {
     private final List<DataComponentInitializers.PendingComponents<?>> newComponents;
 
     private ReloadableServerResources(
-        final LayeredRegistryAccess<RegistryLayer> fullLayers,
-        final HolderLookup.Provider loadingContext,
+        final ReloadableServerRegistries.LoadResult loadingContext,
         final FeatureFlagSet enabledFeatures,
         final Commands.CommandSelection commandSelection,
         final List<Registry.PendingTags<?>> postponedTags,
         final PermissionSet functionCompilationPermissions,
         final List<DataComponentInitializers.PendingComponents<?>> newComponents
     ) {
-        this.fullRegistryHolder = new ReloadableServerRegistries.Holder(fullLayers.compositeAccess());
+        this.fullRegistryHolder = new ReloadableServerRegistries.Holder(loadingContext.layers().compositeAccess());
         this.postponedTags = postponedTags;
         this.newComponents = newComponents;
-        this.recipes = new RecipeManager(loadingContext);
-        this.commands = new Commands(commandSelection, CommandBuildContext.simple(loadingContext, enabledFeatures), true); // Paper - Brigadier Command API - use modern alias registration
-        io.papermc.paper.command.brigadier.PaperCommands.INSTANCE.setDispatcher(this.commands, CommandBuildContext.simple(loadingContext, enabledFeatures)); // Paper - Brigadier Command API
+        this.recipes = new RecipeManager(loadingContext.lookupWithUpdatedTags());
+        this.commands = new Commands(commandSelection, CommandBuildContext.simple(loadingContext.lookupWithUpdatedTags(), enabledFeatures), true); // Paper - Brigadier Command API - use modern alias registration
+        io.papermc.paper.command.brigadier.PaperCommands.INSTANCE.setDispatcher(this.commands, CommandBuildContext.simple(loadingContext.lookupWithUpdatedTags(), enabledFeatures)); // Paper - Brigadier Command API
         io.papermc.paper.command.PaperCommands.registerCommands(); // Paper
-        this.advancements = new ServerAdvancementManager(loadingContext);
+        this.advancements = new ServerAdvancementManager(loadingContext.lookupWithUpdatedTags());
         this.functionLibrary = new ServerFunctionLibrary(functionCompilationPermissions, this.commands.getDispatcher());
     }
 
@@ -72,7 +70,7 @@ public class ReloadableServerResources {
     }
 
     public List<PreparableReloadListener> listeners() {
-        return List.of(this.recipes, this.functionLibrary, this.advancements);
+        return List.of(this.functionLibrary);
     }
 
     public static CompletableFuture<ReloadableServerResources> loadResources(
@@ -84,8 +82,9 @@ public class ReloadableServerResources {
         final PermissionSet functionCompilationPermissions,
         final Executor backgroundExecutor,
         final Executor mainThreadExecutor
+        , final io.papermc.paper.plugin.lifecycle.event.registrar.ReloadableRegistrarEvent.Cause cause // Paper - add registrar event cause
     ) {
-        return ReloadableServerRegistries.reload(contextLayers, updatedContextTags, resourceManager, backgroundExecutor)
+        return ReloadableServerRegistries.reload(contextLayers, updatedContextTags, resourceManager, backgroundExecutor, cause) // Paper - tag lifecycle - add registrar event cause
             .thenCompose(
                 fullRegistries -> CompletableFuture.<List<DataComponentInitializers.PendingComponents<?>>>supplyAsync(
                         () -> BuiltInRegistries.DATA_COMPONENT_INITIALIZERS.build(fullRegistries.lookupWithUpdatedTags()), backgroundExecutor
@@ -93,8 +92,7 @@ public class ReloadableServerResources {
                     .thenCompose(
                         pendingComponents -> {
                             ReloadableServerResources result = new ReloadableServerResources(
-                                fullRegistries.layers(),
-                                fullRegistries.lookupWithUpdatedTags(),
+                                fullRegistries,
                                 enabledFeatures,
                                 commandSelection,
                                 updatedContextTags,
@@ -102,12 +100,11 @@ public class ReloadableServerResources {
                                 (List<DataComponentInitializers.PendingComponents<?>>)pendingComponents
                             );
                             // Paper start - call commands event for bootstraps
-                            //noinspection ConstantValue
                             io.papermc.paper.plugin.lifecycle.event.LifecycleEventRunner.INSTANCE.callReloadableRegistrarEvent(
                                 io.papermc.paper.plugin.lifecycle.event.types.LifecycleEvents.COMMANDS,
                                 io.papermc.paper.command.brigadier.PaperCommands.INSTANCE,
                                 io.papermc.paper.plugin.bootstrap.BootstrapContext.class,
-                                MinecraftServer.getServer() == null ? io.papermc.paper.plugin.lifecycle.event.registrar.ReloadableRegistrarEvent.Cause.INITIAL : io.papermc.paper.plugin.lifecycle.event.registrar.ReloadableRegistrarEvent.Cause.RELOAD);
+                                cause);
                             // Paper end - call commands event
                             return SimpleReloadInstance.create(
                                     resourceManager,

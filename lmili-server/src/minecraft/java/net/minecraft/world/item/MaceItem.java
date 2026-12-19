@@ -56,7 +56,7 @@ public class MaceItem extends Item {
     public void hurtEnemy(final ItemStack itemStack, final LivingEntity mob, final LivingEntity attacker) {
         // Paper start - Add EntityAttemptSmashAttackEvent
         final boolean canSmashAttack = canSmashAttack(attacker);
-        io.papermc.paper.event.entity.EntityAttemptSmashAttackEvent event = new io.papermc.paper.event.entity.EntityAttemptSmashAttackEvent(attacker.getBukkitLivingEntity(), mob.getBukkitLivingEntity(), itemStack.asBukkitCopy(), canSmashAttack);
+        io.papermc.paper.event.entity.EntityAttemptSmashAttackEvent event = new io.papermc.paper.event.entity.EntityAttemptSmashAttackEvent(attacker.getBukkitEntity(), mob.getBukkitEntity(), org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitCopy(itemStack), canSmashAttack);
         event.callEvent();
         final org.bukkit.event.Event.Result result = event.getResult();
         if (result == org.bukkit.event.Event.Result.ALLOW || (canSmashAttack && result == org.bukkit.event.Event.Result.DEFAULT)) {

@@ -4,6 +4,8 @@ import net.minecraft.advancements.triggers.CriteriaTriggers;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundEvents;
@@ -32,7 +34,7 @@ import net.minecraft.world.phys.HitResult;
 import org.jspecify.annotations.Nullable;
 
 public class BucketItem extends Item implements DispensibleContainerItem {
-    private static @Nullable ItemStack itemLeftInHandAfterPlayerBucketEmptyEvent = null; // Paper - Fix PlayerBucketEmptyEvent result itemstack
+    static final ThreadLocal<@Nullable ItemStack> itemLeftInHandAfterPlayerBucketEmptyEvent = new ThreadLocal<>(); // Paper - Fix PlayerBucketEmptyEvent result itemstack // Folia - region threading
     protected final Fluid content;
 
     public BucketItem(final Fluid content, final Item.Properties properties) {
@@ -109,11 +111,13 @@ public class BucketItem extends Item implements DispensibleContainerItem {
 
     public static ItemStack getEmptySuccessItem(final ItemStack itemStack, final Player player) {
         // Paper start - Fix PlayerBucketEmptyEvent result itemstack
-        if (itemLeftInHandAfterPlayerBucketEmptyEvent != null) {
-            ItemStack itemInHand = itemLeftInHandAfterPlayerBucketEmptyEvent;
-            itemLeftInHandAfterPlayerBucketEmptyEvent = null;
+        // Folia start - region threading
+        final ItemStack itemInHand = itemLeftInHandAfterPlayerBucketEmptyEvent.get();
+        if (itemInHand != null) {
+            itemLeftInHandAfterPlayerBucketEmptyEvent.remove();
             return itemInHand;
         }
+        // Folia end - region threading
         // Paper end - Fix PlayerBucketEmptyEvent result itemstack
         return !player.hasInfiniteMaterials() ? new ItemStack(Items.BUCKET) : itemStack;
     }
@@ -128,7 +132,7 @@ public class BucketItem extends Item implements DispensibleContainerItem {
         return this.emptyContents(user, level, pos, hitResult, null, null, null, InteractionHand.MAIN_HAND);
     }
 
-    public boolean emptyContents(final @Nullable LivingEntity user, final Level level, final BlockPos pos, final @Nullable BlockHitResult hitResult, final Direction direction, final BlockPos clicked, final ItemStack itemStack, final InteractionHand hand) {
+    public boolean emptyContents(final @Nullable LivingEntity user, final Level level, final BlockPos pos, final @Nullable BlockHitResult hitResult, final @Nullable Direction direction, final @Nullable BlockPos clicked, final @Nullable ItemStack itemStack, final InteractionHand hand) {
         // CraftBukkit end
         if (!(this.content instanceof FlowingFluid flowingFluid)) {
             return false;
@@ -140,48 +144,50 @@ public class BucketItem extends Item implements DispensibleContainerItem {
             boolean placeLiquid = mayReplace
                 || block instanceof LiquidBlockContainer container && container.canPlaceLiquid(user, level, pos, blockState, this.content);
             boolean canPlaceFluidInsideBlock = blockState.isAir() || placeLiquid && (!shiftKeyDown || hitResult == null);
-            // CraftBukkit start
-            if (canPlaceFluidInsideBlock && user instanceof Player player) {
-                org.bukkit.event.player.PlayerBucketEmptyEvent event = org.bukkit.craftbukkit.event.CraftEventFactory.callPlayerBucketEmptyEvent(level, player, pos, clicked, direction, itemStack, hand);
-                if (event.isCancelled()) {
-                    player.containerMenu.sendAllDataToRemote(); // SPIGOT-4541
-                    return false;
+            if (canPlaceFluidInsideBlock) {
+                // CraftBukkit start
+                if (user instanceof Player player) {
+                    org.bukkit.event.player.PlayerBucketEmptyEvent event = org.bukkit.craftbukkit.event.CraftEventFactory.callPlayerBucketEmptyEvent(level, player, pos, clicked, direction, itemStack, hand);
+                    if (event.isCancelled()) {
+                        player.containerMenu.sendAllDataToRemote(); // SPIGOT-4541
+                        return false;
+                    }
+                    itemLeftInHandAfterPlayerBucketEmptyEvent.set(event.getItemStack() != null ? event.getItemStack().equals(org.bukkit.inventory.ItemStack.of(org.bukkit.Material.BUCKET)) ? null : org.bukkit.craftbukkit.inventory.CraftItemStack.asNMSCopy(event.getItemStack()) : ItemStack.EMPTY); // Paper - Fix PlayerBucketEmptyEvent result itemstack // Folia - region threading
                 }
-                itemLeftInHandAfterPlayerBucketEmptyEvent = event.getItemStack() != null ? event.getItemStack().equals(org.bukkit.craftbukkit.inventory.CraftItemStack.asNewCraftStack(net.minecraft.world.item.Items.BUCKET)) ? null : org.bukkit.craftbukkit.inventory.CraftItemStack.asNMSCopy(event.getItemStack()) : ItemStack.EMPTY; // Paper - Fix PlayerBucketEmptyEvent result itemstack
-            }
-            // CraftBukkit end
-            if (!canPlaceFluidInsideBlock) {
-                return hitResult != null && this.emptyContents(user, level, hitResult.getBlockPos().relative(hitResult.getDirection()), null, direction, clicked, itemStack, hand); // CraftBukkit
-            }
+                // CraftBukkit end
+                if (level.environmentAttributes().getValue(EnvironmentAttributes.WATER_EVAPORATES, pos) && this.content.is(FluidTags.WATER)) {
+                    int x = pos.getX();
+                    int y = pos.getY();
+                    int z = pos.getZ();
+                    RandomSource random = level.getRandom();
+                    level.playSound(user, pos, SoundEvents.FIRE_EXTINGUISH, SoundSource.BLOCKS, 0.5F, 2.6F + (random.nextFloat() - random.nextFloat()) * 0.8F);
+                    if (level instanceof ServerLevel serverLevel) {
+                        serverLevel.sendParticles(
+                            ParticleTypes.LARGE_SMOKE, x, y, z, 8, 1.0, 1.0, 1.0, 0.0, ClientboundLevelParticlesPacket.RandomizationType.ALTERNATIVE
+                        );
+                    }
 
-            if (level.environmentAttributes().getValue(EnvironmentAttributes.WATER_EVAPORATES, pos) && this.content.is(FluidTags.WATER)) {
-                int x = pos.getX();
-                int y = pos.getY();
-                int z = pos.getZ();
-                RandomSource random = level.getRandom();
-                level.playSound(user, pos, SoundEvents.FIRE_EXTINGUISH, SoundSource.BLOCKS, 0.5F, 2.6F + (random.nextFloat() - random.nextFloat()) * 0.8F);
+                    return true;
+                } else if (block instanceof LiquidBlockContainer container && this.content == Fluids.WATER) {
+                    container.placeLiquid(level, pos, blockState, flowingFluid.getSource(false));
+                    this.playEmptySound(user, level, pos);
+                    return true;
+                } else {
+                    if (!level.isClientSide() && mayReplace && !blockState.liquid()) {
+                        level.destroyBlock(pos, true);
+                    }
 
-                for (int i = 0; i < 8; i++) {
-                    level.addParticle(ParticleTypes.LARGE_SMOKE, x + random.nextFloat(), y + random.nextFloat(), z + random.nextFloat(), 0.0, 0.0, 0.0);
+                    if (!level.setBlock(pos, this.content.defaultFluidState().createLegacyBlock(), Block.UPDATE_ALL_IMMEDIATE)
+                        && !blockState.getFluidState().isSource()) {
+                        itemLeftInHandAfterPlayerBucketEmptyEvent.remove(); // Paper - Fix PlayerBucketEmptyEvent result itemstack // Folia - region threading
+                        return false;
+                    }
+
+                    this.playEmptySound(user, level, pos);
+                    return true;
                 }
-
-                return true;
-            } else if (block instanceof LiquidBlockContainer container && this.content == Fluids.WATER) {
-                container.placeLiquid(level, pos, blockState, flowingFluid.getSource(false));
-                this.playEmptySound(user, level, pos);
-                return true;
             } else {
-                if (!level.isClientSide() && mayReplace && !blockState.liquid()) {
-                    level.destroyBlock(pos, true);
-                }
-
-                if (!level.setBlock(pos, this.content.defaultFluidState().createLegacyBlock(), Block.UPDATE_ALL_IMMEDIATE)
-                    && !blockState.getFluidState().isSource()) {
-                    return false;
-                }
-
-                this.playEmptySound(user, level, pos);
-                return true;
+                return hitResult != null && this.emptyContents(user, level, hitResult.getBlockPos().relative(hitResult.getDirection()), null, direction, clicked, itemStack, hand); // CraftBukkit
             }
         }
     }

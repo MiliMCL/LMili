@@ -104,6 +104,7 @@ public class BuiltInLootTables {
     public static final ResourceKey<LootTable> HARVEST_SWEET_BERRY_BUSH = register("harvest/sweet_berry_bush");
     public static final ResourceKey<LootTable> HARVEST_BEEHIVE = register("harvest/beehive");
     public static final ResourceKey<LootTable> CARVE_PUMPKIN = register("carve/pumpkin");
+    public static final ResourceKey<LootTable> TILL_ROOTED_DIRT = register("till/rooted_dirt");
     public static final ResourceKey<LootTable> PIGLIN_BARTERING = register("gameplay/piglin_bartering");
     public static final ResourceKey<LootTable> SPAWNER_TRIAL_CHAMBER_KEY = register("spawners/trial_chamber/key");
     public static final ResourceKey<LootTable> SPAWNER_TRIAL_CHAMBER_CONSUMABLES = register("spawners/trial_chamber/consumables");
@@ -130,6 +131,9 @@ public class BuiltInLootTables {
     public static final ResourceKey<LootTable> TRAIL_RUINS_ARCHAEOLOGY_RARE = register("archaeology/trail_ruins_rare");
     public static final ResourceKey<LootTable> OCEAN_RUIN_WARM_ARCHAEOLOGY = register("archaeology/ocean_ruin_warm");
     public static final ResourceKey<LootTable> OCEAN_RUIN_COLD_ARCHAEOLOGY = register("archaeology/ocean_ruin_cold");
+    public static final ResourceKey<LootTable> ABANDONED_CAMP_BARREL = register("barrels/abandoned_camp_barrel");
+    public static final ResourceKey<LootTable> ABANDONED_CAMP_COMMON_CHEST = register("chests/abandoned_camp_common_chest");
+    public static final ResourceKey<LootTable> ABANDONED_CAMP_SECRET_CHEST = register("chests/abandoned_camp_secret_chest");
 
     private static ResourceKey<LootTable> register(final String location) {
         return register(ResourceKey.create(Registries.LOOT_TABLE, Identifier.withDefaultNamespace(location)));

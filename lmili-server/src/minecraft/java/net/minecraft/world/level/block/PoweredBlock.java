@@ -1,6 +1,5 @@
 package net.minecraft.world.level.block;
 
-import com.mojang.serialization.MapCodec;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.block.state.BlockBehaviour;
@@ -8,13 +7,6 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.redstone.Redstone;
 
 public class PoweredBlock extends Block {
-    public static final MapCodec<PoweredBlock> CODEC = simpleCodec(PoweredBlock::new);
-
-    @Override
-    public MapCodec<PoweredBlock> codec() {
-        return CODEC;
-    }
-
     public PoweredBlock(final BlockBehaviour.Properties properties) {
         super(properties);
     }

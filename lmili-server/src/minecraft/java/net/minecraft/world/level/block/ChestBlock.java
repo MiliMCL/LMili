@@ -1,7 +1,5 @@
 package net.minecraft.world.level.block;
 
-import com.mojang.serialization.MapCodec;
-import com.mojang.serialization.codecs.RecordCodecBuilder;
 import it.unimi.dsi.fastutil.floats.Float2FloatFunction;
 import java.util.List;
 import java.util.Map;
@@ -10,7 +8,6 @@ import java.util.function.BiPredicate;
 import java.util.function.Supplier;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerLevel;
@@ -39,7 +36,6 @@ import net.minecraft.world.level.block.entity.BaseContainerBlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntityTicker;
 import net.minecraft.world.level.block.entity.BlockEntityType;
-import net.minecraft.world.level.block.entity.BlockEntityTypes;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.block.entity.LidBlockEntity;
 import net.minecraft.world.level.block.state.BlockBehaviour;
@@ -61,14 +57,6 @@ import net.minecraft.world.phys.shapes.VoxelShape;
 import org.jspecify.annotations.Nullable;
 
 public class ChestBlock extends AbstractChestBlock<ChestBlockEntity> implements SimpleWaterloggedBlock {
-    public static final MapCodec<ChestBlock> CODEC = RecordCodecBuilder.mapCodec(
-        i -> i.group(
-                BuiltInRegistries.SOUND_EVENT.byNameCodec().fieldOf("open_sound").forGetter(ChestBlock::getOpenChestSound),
-                BuiltInRegistries.SOUND_EVENT.byNameCodec().fieldOf("close_sound").forGetter(ChestBlock::getCloseChestSound),
-                propertiesCodec()
-            )
-            .apply(i, (openSound, closeSound, p) -> new ChestBlock(() -> BlockEntityTypes.CHEST, openSound, closeSound, p))
-    );
     public static final EnumProperty<Direction> FACING = HorizontalDirectionalBlock.FACING;
     public static final EnumProperty<ChestType> TYPE = BlockStateProperties.CHEST_TYPE;
     public static final BooleanProperty WATERLOGGED = BlockStateProperties.WATERLOGGED;
@@ -104,13 +92,16 @@ public class ChestBlock extends AbstractChestBlock<ChestBlockEntity> implements 
                         first.unpackLootTable(inventory.player);
                         second.unpackLootTable(inventory.player);
                         return ChestMenu.sixRows(containerId, inventory, container);
-                    } else {
+                    }
+
+                    if (!player.isSpectator()) {
                         Direction connectedDirection = ChestBlock.getConnectedDirection(first.getBlockState());
                         Vec3 firstCenter = Vec3.atCenterOf(first.getBlockPos());
                         Vec3 centerBetweenChests = firstCenter.add(connectedDirection.getStepX() / 2.0, 0.0, connectedDirection.getStepZ() / 2.0);
                         BaseContainerBlockEntity.sendChestLockedNotifications(centerBetweenChests, player, this.getDisplayName());
-                        return null;
                     }
+
+                    return null;
                 }
 
                 @Override
@@ -134,11 +125,6 @@ public class ChestBlock extends AbstractChestBlock<ChestBlockEntity> implements 
             return Optional.empty();
         }
     };
-
-    @Override
-    public MapCodec<? extends ChestBlock> codec() {
-        return CODEC;
-    }
 
     protected ChestBlock(
         final Supplier<BlockEntityType<? extends ChestBlockEntity>> blockEntityType,

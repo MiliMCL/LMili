@@ -14,12 +14,12 @@ import net.minecraft.world.level.block.state.BlockState;
 public class EnderChestBlockEntity extends BlockEntity implements LidBlockEntity {
     private final ChestLidController chestLidController = new ChestLidController();
     public final ContainerOpenersCounter openersCounter = new ContainerOpenersCounter() {
-        // Paper start - delay open/close callbacks
+        // Paper start - delay close callbacks
         @Override
         public boolean delayCallbacks() {
             return true;
         }
-        // Paper end - delay open/close callbacks
+        // Paper end - delay close callbacks
 
         @Override
         protected void onOpen(final Level level, final BlockPos pos, final BlockState blockState) {

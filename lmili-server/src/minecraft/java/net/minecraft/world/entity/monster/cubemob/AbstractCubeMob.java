@@ -82,14 +82,14 @@ public abstract class AbstractCubeMob extends AgeableMob {
         this.entityData.set(ID_SIZE, actualSize);
         this.reapplyPosition();
         this.refreshDimensions();
-        this.setcubeMobHealth(actualSize);
+        this.setCubeMobHealth(actualSize);
         this.getAttribute(Attributes.MOVEMENT_SPEED).setBaseValue(0.2F + 0.1F * actualSize);
         if (updateHealth) {
             this.setHealth(this.getMaxHealth());
         }
     }
 
-    protected void setcubeMobHealth(final int actualSize) {
+    protected void setCubeMobHealth(final int actualSize) {
         this.getAttribute(Attributes.MAX_HEALTH).setBaseValue(actualSize * actualSize);
     }
 
@@ -248,20 +248,24 @@ public abstract class AbstractCubeMob extends AgeableMob {
     @Override
     public void push(final Entity entity) {
         super.push(entity);
-        if (entity instanceof IronGolem && this.isDealsDamage()) {
+        if (entity instanceof IronGolem && this.canDealDamage()) {
             this.dealDamage((LivingEntity)entity);
         }
     }
 
     @Override
     public void playerTouch(final Player player) {
-        if (this.isDealsDamage()) {
+        if (this.canDealDamage()) {
             this.dealDamage(player);
         }
     }
 
     protected void dealDamage(final LivingEntity target) {
-        if (this.level() instanceof ServerLevel level && this.isAlive() && this.isWithinMeleeAttackRange(target) && this.hasLineOfSight(target)) {
+        if (this.level() instanceof ServerLevel level
+            && this.isAlive()
+            && this.doTeamsAllowDamage(target)
+            && this.isWithinMeleeAttackRange(target)
+            && this.hasLineOfSight(target)) {
             DamageSource damageSource = this.damageSources().mobAttack(this);
             if (target.hurtServer(level, damageSource, this.getAttackDamage())) {
                 this.playSound(SoundEvents.SLIME_ATTACK, 1.0F, (this.random.nextFloat() - this.random.nextFloat()) * 0.2F + 1.0F);
@@ -275,7 +279,7 @@ public abstract class AbstractCubeMob extends AgeableMob {
         return new Vec3(0.0, dimensions.height() - 0.015625 * this.getSize() * scale, 0.0);
     }
 
-    protected boolean isDealsDamage() {
+    protected boolean canDealDamage() {
         return !this.isTiny() && this.isEffectiveAi();
     }
 
@@ -384,7 +388,7 @@ public abstract class AbstractCubeMob extends AgeableMob {
             if (!this.cubeMob.canAttack(target)) {
                 return false;
             }
-            return this.cubeMob.getMoveControl() instanceof AbstractCubeMob.CubeMobMoveControl && this.cubeMob.canWander && new com.destroystokyo.paper.event.entity.SlimeTargetLivingEntityEvent((org.bukkit.entity.AbstractCubeMob) this.cubeMob.getBukkitEntity(), (org.bukkit.entity.LivingEntity) target.getBukkitEntity()).callEvent();
+            return this.cubeMob.getMoveControl() instanceof AbstractCubeMob.CubeMobMoveControl && this.cubeMob.canWander && new com.destroystokyo.paper.event.entity.SlimeTargetLivingEntityEvent((org.bukkit.entity.AbstractCubeMob) this.cubeMob.getBukkitEntity(), target.getBukkitEntity()).callEvent();
             // Paper end - Slime pathfinder events
         }
 
@@ -405,7 +409,7 @@ public abstract class AbstractCubeMob extends AgeableMob {
             if (!this.cubeMob.canAttack(target)) {
                 return false;
             }
-            return --this.growTiredTimer > 0 && this.cubeMob.canWander && new com.destroystokyo.paper.event.entity.SlimeTargetLivingEntityEvent((org.bukkit.entity.AbstractCubeMob) this.cubeMob.getBukkitEntity(), (org.bukkit.entity.LivingEntity) target.getBukkitEntity()).callEvent();
+            return --this.growTiredTimer > 0 && this.cubeMob.canWander && new com.destroystokyo.paper.event.entity.SlimeTargetLivingEntityEvent((org.bukkit.entity.AbstractCubeMob) this.cubeMob.getBukkitEntity(), target.getBukkitEntity()).callEvent();
             // Paper end - Slime pathfinder events
         }
 
@@ -422,7 +426,7 @@ public abstract class AbstractCubeMob extends AgeableMob {
             }
 
             if (this.cubeMob.getMoveControl() instanceof AbstractCubeMob.CubeMobMoveControl cubeMobMoveControl) {
-                cubeMobMoveControl.setDirection(this.cubeMob.getYRot(), this.cubeMob.isDealsDamage());
+                cubeMobMoveControl.setDirection(this.cubeMob.getYRot(), this.cubeMob.canDealDamage());
             }
         }
 
@@ -445,7 +449,7 @@ public abstract class AbstractCubeMob extends AgeableMob {
 
         @Override
         public boolean canUse() {
-            return (this.cubeMob.isInWater() || this.cubeMob.isInLava()) && this.cubeMob.getMoveControl() instanceof AbstractCubeMob.CubeMobMoveControl && this.cubeMob.canWander && new com.destroystokyo.paper.event.entity.SlimeSwimEvent((org.bukkit.entity.AbstractCubeMob) this.cubeMob.getBukkitEntity()).callEvent(); // Paper - Slime pathfinder events
+            return this.cubeMob.isInLiquid() && this.cubeMob.getMoveControl() instanceof AbstractCubeMob.CubeMobMoveControl && this.cubeMob.canWander && new com.destroystokyo.paper.event.entity.SlimeSwimEvent((org.bukkit.entity.AbstractCubeMob) this.cubeMob.getBukkitEntity()).callEvent(); // Paper - Slime pathfinder events
         }
 
         @Override
@@ -552,7 +556,7 @@ public abstract class AbstractCubeMob extends AgeableMob {
         @Override
         public boolean canUse() {
             return this.cubeMob.getTarget() == null && this.cubeMob.canWander // Paper - Slime pathfinder events
-                && (this.cubeMob.onGround() || this.cubeMob.isInWater() || this.cubeMob.isInLava() || this.cubeMob.hasEffect(MobEffects.LEVITATION))
+                && (this.cubeMob.onGround() || this.cubeMob.isInLiquid() || this.cubeMob.hasEffect(MobEffects.LEVITATION))
                 && this.cubeMob.getMoveControl() instanceof AbstractCubeMob.CubeMobMoveControl;
         }
 

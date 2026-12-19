@@ -1,10 +1,10 @@
 package net.minecraft.world.level.levelgen.blending;
 
-import com.google.common.primitives.Doubles;
+import com.google.common.primitives.Floats;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.DataResult;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
-import it.unimi.dsi.fastutil.doubles.DoubleArrays;
+import it.unimi.dsi.fastutil.floats.FloatArrays;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import java.util.Arrays;
 import java.util.EnumSet;
@@ -12,8 +12,8 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.CompositeDirection;
 import net.minecraft.core.Direction;
-import net.minecraft.core.Direction8;
 import net.minecraft.core.Holder;
 import net.minecraft.core.QuartPos;
 import net.minecraft.core.SectionPos;
@@ -33,12 +33,12 @@ import net.minecraft.world.level.levelgen.Heightmap;
 import org.jspecify.annotations.Nullable;
 
 public class BlendingData {
-    private static final double BLENDING_DENSITY_FACTOR = 0.1;
+    private static final float BLENDING_DENSITY_FACTOR = 0.1F;
     protected static final int CELL_WIDTH = 4;
     protected static final int CELL_HEIGHT = 8;
     protected static final int CELL_RATIO = 2;
-    private static final double SOLID_DENSITY = 1.0;
-    private static final double AIR_DENSITY = -1.0;
+    private static final float SOLID_DENSITY = 1.0F;
+    private static final float AIR_DENSITY = -1.0F;
     private static final int CELLS_PER_SECTION_Y = 2;
     private static final int QUARTS_PER_SECTION = QuartPos.fromBlock(16);
     private static final int CELL_HORIZONTAL_MAX_INDEX_INSIDE = QUARTS_PER_SECTION - 1;
@@ -60,15 +60,15 @@ public class BlendingData {
         Blocks.TERRACOTTA,
         Blocks.DIRT
     );
-    protected static final double NO_VALUE = Double.MAX_VALUE;
+    protected static final float NO_VALUE = Float.MAX_VALUE;
     private boolean hasCalculatedData;
-    private final double[] heights;
+    private final float[] heights;
     private final List<@Nullable List<@Nullable Holder<Biome>>> biomes;
-    private final transient double[][] densities;
+    private final transient float[][] densities;
 
-    private BlendingData(final int minSection, final int maxSection, final Optional<double[]> heights) {
-        this.heights = heights.orElseGet(() -> Util.make(new double[CELL_COLUMN_COUNT], i -> Arrays.fill(i, Double.MAX_VALUE)));
-        this.densities = new double[CELL_COLUMN_COUNT][];
+    private BlendingData(final int minSection, final int maxSection, final Optional<float[]> heights) {
+        this.heights = heights.orElseGet(() -> Util.make(new float[CELL_COLUMN_COUNT], i -> Arrays.fill(i, Float.MAX_VALUE)));
+        this.densities = new float[CELL_COLUMN_COUNT][];
         ObjectArrayList<List<Holder<Biome>>> biomes = new ObjectArrayList<>(CELL_COLUMN_COUNT);
         biomes.size(CELL_COLUMN_COUNT);
         this.biomes = biomes;
@@ -84,8 +84,8 @@ public class BlendingData {
     public BlendingData.Packed pack() {
         boolean hasHeight = false;
 
-        for (double height : this.heights) {
-            if (height != Double.MAX_VALUE) {
+        for (float height : this.heights) {
+            if (height != Float.MAX_VALUE) {
                 hasHeight = true;
                 break;
             }
@@ -94,7 +94,7 @@ public class BlendingData {
         return new BlendingData.Packed(
             this.areaWithOldGeneration.getMinSectionY(),
             this.areaWithOldGeneration.getMaxSectionY() + 1,
-            hasHeight ? Optional.of(DoubleArrays.copy(this.heights)) : Optional.empty()
+            hasHeight ? Optional.of(FloatArrays.copy(this.heights)) : Optional.empty()
         );
     }
 
@@ -109,10 +109,12 @@ public class BlendingData {
         }
     }
 
-    public static Set<Direction8> sideByGenerationAge(final WorldGenLevel region, final int chunkX, final int chunkZ, final boolean wantedOldGen) {
-        Set<Direction8> sides = EnumSet.noneOf(Direction8.class);
+    public static Set<CompositeDirection.Direction8> sideByGenerationAge(
+        final WorldGenLevel region, final int chunkX, final int chunkZ, final boolean wantedOldGen
+    ) {
+        Set<CompositeDirection.Direction8> sides = EnumSet.noneOf(CompositeDirection.Direction8.class);
 
-        for (Direction8 direction8 : Direction8.values()) {
+        for (CompositeDirection.Direction8 direction8 : CompositeDirection.Direction8.values()) {
             int testChunkX = chunkX + direction8.getStepX();
             int testChunkZ = chunkZ + direction8.getStepZ();
             if (region.getChunk(testChunkX, testChunkZ).isOldNoiseGeneration() == wantedOldGen) {
@@ -123,41 +125,45 @@ public class BlendingData {
         return sides;
     }
 
-    private void calculateData(final ChunkAccess chunk, final Set<Direction8> newSides) {
+    private void calculateData(final ChunkAccess chunk, final Set<CompositeDirection.Direction8> newSides) {
         if (!this.hasCalculatedData) {
-            if (newSides.contains(Direction8.NORTH) || newSides.contains(Direction8.WEST) || newSides.contains(Direction8.NORTH_WEST)) {
+            if (newSides.contains(CompositeDirection.Direction8.NORTH)
+                || newSides.contains(CompositeDirection.Direction8.WEST)
+                || newSides.contains(CompositeDirection.Direction8.NORTH_WEST)) {
                 this.addValuesForColumn(getInsideIndex(0, 0), chunk, 0, 0);
             }
 
-            if (newSides.contains(Direction8.NORTH)) {
+            if (newSides.contains(CompositeDirection.Direction8.NORTH)) {
                 for (int i = 1; i < QUARTS_PER_SECTION; i++) {
                     this.addValuesForColumn(getInsideIndex(i, 0), chunk, 4 * i, 0);
                 }
             }
 
-            if (newSides.contains(Direction8.WEST)) {
+            if (newSides.contains(CompositeDirection.Direction8.WEST)) {
                 for (int i = 1; i < QUARTS_PER_SECTION; i++) {
                     this.addValuesForColumn(getInsideIndex(0, i), chunk, 0, 4 * i);
                 }
             }
 
-            if (newSides.contains(Direction8.EAST)) {
+            if (newSides.contains(CompositeDirection.Direction8.EAST)) {
                 for (int i = 1; i < QUARTS_PER_SECTION; i++) {
                     this.addValuesForColumn(getOutsideIndex(CELL_HORIZONTAL_MAX_INDEX_OUTSIDE, i), chunk, 15, 4 * i);
                 }
             }
 
-            if (newSides.contains(Direction8.SOUTH)) {
+            if (newSides.contains(CompositeDirection.Direction8.SOUTH)) {
                 for (int i = 0; i < QUARTS_PER_SECTION; i++) {
                     this.addValuesForColumn(getOutsideIndex(i, CELL_HORIZONTAL_MAX_INDEX_OUTSIDE), chunk, 4 * i, 15);
                 }
             }
 
-            if (newSides.contains(Direction8.EAST) && newSides.contains(Direction8.NORTH_EAST)) {
+            if (newSides.contains(CompositeDirection.Direction8.EAST) && newSides.contains(CompositeDirection.Direction8.NORTH_EAST)) {
                 this.addValuesForColumn(getOutsideIndex(CELL_HORIZONTAL_MAX_INDEX_OUTSIDE, 0), chunk, 15, 0);
             }
 
-            if (newSides.contains(Direction8.EAST) && newSides.contains(Direction8.SOUTH) && newSides.contains(Direction8.SOUTH_EAST)) {
+            if (newSides.contains(CompositeDirection.Direction8.EAST)
+                && newSides.contains(CompositeDirection.Direction8.SOUTH)
+                && newSides.contains(CompositeDirection.Direction8.SOUTH_EAST)) {
                 this.addValuesForColumn(getOutsideIndex(CELL_HORIZONTAL_MAX_INDEX_OUTSIDE, CELL_HORIZONTAL_MAX_INDEX_OUTSIDE), chunk, 15, 15);
             }
 
@@ -166,7 +172,7 @@ public class BlendingData {
     }
 
     private void addValuesForColumn(final int index, final ChunkAccess chunk, final int blockX, final int blockZ) {
-        if (this.heights[index] == Double.MAX_VALUE) {
+        if (this.heights[index] == Float.MAX_VALUE) {
             this.heights[index] = this.getHeightAtXZ(chunk, blockX, blockZ);
         }
 
@@ -196,12 +202,12 @@ public class BlendingData {
         return minY;
     }
 
-    private static double read1(final ChunkAccess chunk, final BlockPos.MutableBlockPos pos) {
-        return isGround(chunk, pos.move(Direction.DOWN)) ? 1.0 : -1.0;
+    private static float read1(final ChunkAccess chunk, final BlockPos.MutableBlockPos pos) {
+        return isGround(chunk, pos.move(Direction.DOWN)) ? 1.0F : -1.0F;
     }
 
-    private static double read7(final ChunkAccess chunk, final BlockPos.MutableBlockPos pos) {
-        double sum = 0.0;
+    private static float read7(final ChunkAccess chunk, final BlockPos.MutableBlockPos pos) {
+        float sum = 0.0F;
 
         for (int i = 0; i < 7; i++) {
             sum += read1(chunk, pos);
@@ -210,26 +216,26 @@ public class BlendingData {
         return sum;
     }
 
-    private double[] getDensityColumn(final ChunkAccess chunk, final int x, final int z, final int height) {
-        double[] densities = new double[this.cellCountPerColumn()];
-        Arrays.fill(densities, -1.0);
+    private float[] getDensityColumn(final ChunkAccess chunk, final int x, final int z, final int height) {
+        float[] densities = new float[this.cellCountPerColumn()];
+        Arrays.fill(densities, -1.0F);
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos(x, this.areaWithOldGeneration.getMaxY() + 1, z);
-        double last7 = read7(chunk, pos);
+        float last7 = read7(chunk, pos);
 
         for (int cellIndex = densities.length - 2; cellIndex >= 0; cellIndex--) {
-            double one = read1(chunk, pos);
-            double current7 = read7(chunk, pos);
-            densities[cellIndex] = (last7 + one + current7) / 15.0;
+            float one = read1(chunk, pos);
+            float current7 = read7(chunk, pos);
+            densities[cellIndex] = (last7 + one + current7) / 15.0F;
             last7 = current7;
         }
 
         int highestCellWithSurfaceIndex = this.getCellYIndex(Mth.floorDiv(height, 8));
         if (highestCellWithSurfaceIndex >= 0 && highestCellWithSurfaceIndex < densities.length - 1) {
-            double inCellIndex = (height + 0.5) % 8.0 / 8.0;
-            double amplitudeAboveToMakeSurfaceBeAtHeight = (1.0 - inCellIndex) / inCellIndex;
-            double max = Math.max(amplitudeAboveToMakeSurfaceBeAtHeight, 1.0) * 0.25;
+            float inCellIndex = (height + 0.5F) % 8.0F / 8.0F;
+            float amplitudeAboveToMakeSurfaceBeAtHeight = (1.0F - inCellIndex) / inCellIndex;
+            float max = Math.max(amplitudeAboveToMakeSurfaceBeAtHeight, 1.0F) * 0.25F;
             densities[highestCellWithSurfaceIndex + 1] = -amplitudeAboveToMakeSurfaceBeAtHeight / max;
-            densities[highestCellWithSurfaceIndex] = 1.0 / max;
+            densities[highestCellWithSurfaceIndex] = 1.0F / max;
         }
 
         return densities;
@@ -257,30 +263,30 @@ public class BlendingData {
             && !state.getCollisionShape(chunk, pos).isEmpty();
     }
 
-    protected double getHeight(final int cellX, final int cellY, final int cellZ) {
+    protected float getHeight(final int cellX, final int cellY, final int cellZ) {
         if (cellX == CELL_HORIZONTAL_MAX_INDEX_OUTSIDE || cellZ == CELL_HORIZONTAL_MAX_INDEX_OUTSIDE) {
             return this.heights[getOutsideIndex(cellX, cellZ)];
         } else {
-            return cellX != 0 && cellZ != 0 ? Double.MAX_VALUE : this.heights[getInsideIndex(cellX, cellZ)];
+            return cellX != 0 && cellZ != 0 ? Float.MAX_VALUE : this.heights[getInsideIndex(cellX, cellZ)];
         }
     }
 
-    private double getDensity(final double @Nullable [] densityColumn, final int cellY) {
+    private float getDensity(final float @Nullable [] densityColumn, final int cellY) {
         if (densityColumn == null) {
-            return Double.MAX_VALUE;
+            return Float.MAX_VALUE;
         }
 
         int yIndex = this.getCellYIndex(cellY);
-        return yIndex >= 0 && yIndex < densityColumn.length ? densityColumn[yIndex] * 0.1 : Double.MAX_VALUE;
+        return yIndex >= 0 && yIndex < densityColumn.length ? densityColumn[yIndex] * 0.1F : Float.MAX_VALUE;
     }
 
-    protected double getDensity(final int cellX, final int cellY, final int cellZ) {
+    protected float getDensity(final int cellX, final int cellY, final int cellZ) {
         if (cellY == this.getMinY()) {
-            return 0.1;
+            return 0.1F;
         } else if (cellX == CELL_HORIZONTAL_MAX_INDEX_OUTSIDE || cellZ == CELL_HORIZONTAL_MAX_INDEX_OUTSIDE) {
             return this.getDensity(this.densities[getOutsideIndex(cellX, cellZ)], cellY);
         } else {
-            return cellX != 0 && cellZ != 0 ? Double.MAX_VALUE : this.getDensity(this.densities[getInsideIndex(cellX, cellZ)], cellY);
+            return cellX != 0 && cellZ != 0 ? Float.MAX_VALUE : this.getDensity(this.densities[getInsideIndex(cellX, cellZ)], cellY);
         }
     }
 
@@ -302,8 +308,8 @@ public class BlendingData {
 
     protected void iterateHeights(final int minCellX, final int minCellZ, final BlendingData.HeightConsumer heightConsumer) {
         for (int i = 0; i < this.heights.length; i++) {
-            double value = this.heights[i];
-            if (value != Double.MAX_VALUE) {
+            float value = this.heights[i];
+            if (value != Float.MAX_VALUE) {
                 heightConsumer.consume(minCellX + getX(i), minCellZ + getZ(i), value);
             }
         }
@@ -317,13 +323,13 @@ public class BlendingData {
         int maxYIndex = Math.min(this.cellCountPerColumn(), toCellY - minCellY);
 
         for (int i = 0; i < this.densities.length; i++) {
-            double[] densityColumn = this.densities[i];
+            float[] densityColumn = this.densities[i];
             if (densityColumn != null) {
                 int testCellX = minCellX + getX(i);
                 int testCellZ = minCellZ + getZ(i);
 
                 for (int yIndex = minYIndex; yIndex < maxYIndex; yIndex++) {
-                    densityConsumer.consume(testCellX, yIndex + minCellY, testCellZ, densityColumn[yIndex] * 0.1);
+                    densityConsumer.consume(testCellX, yIndex + minCellY, testCellZ, densityColumn[yIndex] * 0.1F);
                 }
             }
         }
@@ -388,27 +394,27 @@ public class BlendingData {
     }
 
     protected interface DensityConsumer {
-        void consume(final int cellX, final int cellY, final int cellZ, final double density);
+        void consume(final int cellX, final int cellY, final int cellZ, final float density);
     }
 
     protected interface HeightConsumer {
-        void consume(final int cellX, final int cellZ, final double height);
+        void consume(final int cellX, final int cellZ, final float height);
     }
 
-    public record Packed(int minSection, int maxSection, Optional<double[]> heights) {
-        private static final Codec<double[]> DOUBLE_ARRAY_CODEC = Codec.DOUBLE.listOf().xmap(Doubles::toArray, Doubles::asList);
+    public record Packed(int minSection, int maxSection, Optional<float[]> heights) {
+        private static final Codec<float[]> FLOAT_ARRAY_CODEC = Codec.FLOAT.listOf().xmap(Floats::toArray, Floats::asList);
         public static final Codec<BlendingData.Packed> CODEC = RecordCodecBuilder.<BlendingData.Packed>create(
                 i -> i.group(
                         Codec.INT.fieldOf("min_section").forGetter(BlendingData.Packed::minSection),
                         Codec.INT.fieldOf("max_section").forGetter(BlendingData.Packed::maxSection),
-                        DOUBLE_ARRAY_CODEC.lenientOptionalFieldOf("heights").forGetter(BlendingData.Packed::heights)
+                        FLOAT_ARRAY_CODEC.lenientOptionalFieldOf("heights").forGetter(BlendingData.Packed::heights)
                     )
                     .apply(i, BlendingData.Packed::new)
             )
             .validate(BlendingData.Packed::validateArraySize);
 
         private static DataResult<BlendingData.Packed> validateArraySize(final BlendingData.Packed blendingData) {
-            return blendingData.heights.isPresent() && ((double[])blendingData.heights.get()).length != BlendingData.CELL_COLUMN_COUNT
+            return blendingData.heights.isPresent() && ((float[])blendingData.heights.get()).length != BlendingData.CELL_COLUMN_COUNT
                 ? DataResult.error(() -> "heights has to be of length " + BlendingData.CELL_COLUMN_COUNT)
                 : DataResult.success(blendingData);
         }

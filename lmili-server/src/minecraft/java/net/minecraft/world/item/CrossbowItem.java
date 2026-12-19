@@ -198,7 +198,8 @@ public class CrossbowItem extends ProjectileWeaponItem {
         if (level instanceof ServerLevel serverLevel) {
             ChargedProjectiles charged = weapon.set(DataComponents.CHARGED_PROJECTILES, ChargedProjectiles.EMPTY);
             if (charged != null && !charged.isEmpty()) {
-                this.shoot(serverLevel, shooter, hand, weapon, charged.itemCopies(), power, uncertainty, shooter instanceof Player, targetOverride, 1.0F); // Paper - Pass draw strength
+                List<ItemStack> projectiles = charged.itemCopies().toList();
+                this.shoot(serverLevel, shooter, hand, weapon, projectiles, power, uncertainty, shooter instanceof Player, targetOverride, 1.0F); // Paper - Pass draw strength
                 if (shooter instanceof ServerPlayer player) {
                     CriteriaTriggers.SHOT_CROSSBOW.trigger(player, weapon);
                     player.awardStat(Stats.ITEM_USED.get(weapon.getItem()));
@@ -240,7 +241,7 @@ public class CrossbowItem extends ProjectileWeaponItem {
 
             if (tickPercent >= 1.0F && !isCharged(itemStack)) {
                 // Paper start - Add EntityLoadCrossbowEvent
-                final io.papermc.paper.event.entity.EntityLoadCrossbowEvent event = new io.papermc.paper.event.entity.EntityLoadCrossbowEvent(entity.getBukkitLivingEntity(), itemStack.asBukkitMirror(), org.bukkit.craftbukkit.CraftEquipmentSlot.getHand(entity.getUsedItemHand()));
+                final io.papermc.paper.event.entity.EntityLoadCrossbowEvent event = new io.papermc.paper.event.entity.EntityLoadCrossbowEvent(entity.getBukkitEntity(), org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitMirror(itemStack), org.bukkit.craftbukkit.CraftEquipmentSlot.getHand(entity.getUsedItemHand()));
                 if (!event.callEvent() || !tryLoadProjectiles(entity, itemStack, event.shouldConsumeItem()) || !event.shouldConsumeItem()) {
                     return;
                 }

@@ -136,7 +136,7 @@ public final class RegionShutdownThread extends ca.spottedleaf.moonrise.common.u
                     if (!player.containerMenu.getCarried().isEmpty()) {
                         ItemStack carried = player.containerMenu.getCarried();
                         player.containerMenu.setCarried(ItemStack.EMPTY);
-                        player.drop(carried, false);
+                        player.drop(carried, false, net.minecraft.util.Prediction.SERVER_ONLY);
                     }
                 } catch (final Throwable thr) {
                     LOGGER.error("Failed to close player inventory for player: " + player, thr);

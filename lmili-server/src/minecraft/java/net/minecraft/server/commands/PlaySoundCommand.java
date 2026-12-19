@@ -6,7 +6,6 @@ import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import com.mojang.brigadier.builder.RequiredArgumentBuilder;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import com.mojang.brigadier.exceptions.SimpleCommandExceptionType;
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import net.minecraft.commands.CommandSourceStack;
@@ -29,6 +28,11 @@ import org.jspecify.annotations.Nullable;
 
 public class PlaySoundCommand {
     private static final SimpleCommandExceptionType ERROR_TOO_FAR = new SimpleCommandExceptionType(Component.translatable("commands.playsound.failed"));
+    private static final CommandResponseTracker.MessagesWithArg<ServerPlayer, Identifier> RESPONSE_PLAY = CommandResponseTracker.messages(
+        ERROR_TOO_FAR,
+        (player, var1, sound) -> Component.translatable("commands.playsound.success.single", Component.translationArg(sound), player.getDisplayName()),
+        (playerCount, var1, sound) -> Component.translatable("commands.playsound.success.multiple", Component.translationArg(sound), playerCount)
+    );
 
     public static void register(final CommandDispatcher<CommandSourceStack> dispatcher) {
         RequiredArgumentBuilder<CommandSourceStack, Identifier> name = Commands.argument("sound", IdentifierArgument.id())
@@ -162,7 +166,7 @@ public class PlaySoundCommand {
         double maxDistSqr = Mth.square(soundHolder.value().getRange(volume));
         ServerLevel level = source.getLevel();
         long seed = level.getRandom().nextLong();
-        List<ServerPlayer> playedFor = new ArrayList<>();
+        CommandResponseTracker<ServerPlayer> tracker = CommandResponseTracker.create();
 
         for (ServerPlayer player : players) {
             if (player.level() == level) {
@@ -188,23 +192,10 @@ public class PlaySoundCommand {
                     .send(
                         new ClientboundSoundPacket(soundHolder, soundSource, localPosition.x(), localPosition.y(), localPosition.z(), localVolume, pitch, seed)
                     );
-                playedFor.add(player);
+                tracker.track(player);
             }
         }
 
-        int count = playedFor.size();
-        if (count == 0) {
-            throw ERROR_TOO_FAR.create();
-        }
-
-        if (count == 1) {
-            source.sendSuccess(
-                () -> Component.translatable("commands.playsound.success.single", Component.translationArg(sound), playedFor.getFirst().getDisplayName()), true
-            );
-        } else {
-            source.sendSuccess(() -> Component.translatable("commands.playsound.success.multiple", Component.translationArg(sound), count), true);
-        }
-
-        return count;
+        return tracker.sendFeedback(source, true, RESPONSE_PLAY, sound);
     }
 }

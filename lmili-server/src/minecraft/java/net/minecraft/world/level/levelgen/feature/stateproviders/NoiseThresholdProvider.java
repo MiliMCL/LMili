@@ -8,7 +8,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.util.ExtraCodecs;
 import net.minecraft.util.RandomSource;
 import net.minecraft.util.Util;
-import net.minecraft.world.level.WorldGenLevel;
+import net.minecraft.world.level.LevelAccessor;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.synth.NormalNoise;
 
@@ -34,7 +34,7 @@ public class NoiseThresholdProvider extends NoiseBasedStateProvider {
 
     public NoiseThresholdProvider(
         final long seed,
-        final NormalNoise.NoiseParameters parameters,
+        final NormalNoise parameters,
         final float scale,
         final float threshold,
         final float highChance,
@@ -51,12 +51,12 @@ public class NoiseThresholdProvider extends NoiseBasedStateProvider {
     }
 
     @Override
-    protected BlockStateProviderType<?> type() {
-        return BlockStateProviderType.NOISE_THRESHOLD_PROVIDER;
+    public MapCodec<NoiseThresholdProvider> codec() {
+        return CODEC;
     }
 
     @Override
-    public BlockState getState(final WorldGenLevel level, final RandomSource random, final BlockPos pos) {
+    public BlockState getState(final LevelAccessor level, final RandomSource random, final BlockPos pos) {
         double localValue = this.getNoiseValue(pos, this.scale);
         if (localValue < this.threshold) {
             return Util.getRandom(this.lowStates, random);

@@ -1,6 +1,5 @@
 package net.minecraft.world.level.block;
 
-import com.mojang.serialization.MapCodec;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
@@ -33,9 +32,6 @@ public abstract class BasePressurePlateBlock extends Block {
         super(properties.sound(type.soundType()));
         this.type = type;
     }
-
-    @Override
-    protected abstract MapCodec<? extends BasePressurePlateBlock> codec();
 
     @Override
     protected VoxelShape getShape(final BlockState state, final BlockGetter level, final BlockPos pos, final CollisionContext context) {
@@ -129,7 +125,7 @@ public abstract class BasePressurePlateBlock extends Block {
         }
 
         if (isPressed) {
-            level.scheduleTick(new BlockPos(pos), this, this.getPressedTime());
+            level.scheduleTick(pos, this, this.getPressedTime());
         }
     }
 

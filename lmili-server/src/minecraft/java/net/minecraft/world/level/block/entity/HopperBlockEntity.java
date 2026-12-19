@@ -233,8 +233,10 @@ public class HopperBlockEntity extends RandomizableContainerBlockEntity implemen
     private static boolean hopperPush(final Level level, final Container destination, final Direction direction, final HopperBlockEntity hopper) {
         io.papermc.paper.threadedregions.RegionizedWorldData worldData = level.getCurrentWorldData(); // Folia - region threading
         worldData.skipPushModeEventFire = worldData.skipHopperEvents; // Folia - region threading
+        final long disallowedSlots = callPrepareTransferEvent(level, hopper, destination, true); // Paper - Add PrepareHopperTransferEvent
         boolean foundItem = false;
         for (int i = 0; i < hopper.getContainerSize(); ++i) {
+            if (isSlotDisallowed(disallowedSlots, i)) continue; // Paper - Add PrepareHopperTransferEvent
             final ItemStack item = hopper.getItem(i);
             if (!item.isEmpty()) {
                 foundItem = true;
@@ -281,7 +283,6 @@ public class HopperBlockEntity extends RandomizableContainerBlockEntity implemen
         ItemStack movedItem = origItemStack;
         final int originalItemCount = origItemStack.getCount();
         final int movedItemCount = Math.min(level.spigotConfig.hopperAmount, originalItemCount);
-        container.setChanged(); // original logic always marks source inv as changed even if no move happens.
         movedItem.setCount(movedItemCount);
 
         if (!worldData.skipPullModeEventFire) { // Folia - region threading
@@ -312,6 +313,12 @@ public class HopperBlockEntity extends RandomizableContainerBlockEntity implemen
         }
         origItemStack.setCount(originalItemCount);
 
+        Container updatedContainer = container;
+        if (container instanceof net.minecraft.world.CompoundContainer compoundContainer) {
+            updatedContainer = i >= compoundContainer.container1.getContainerSize() ? compoundContainer.container2 : compoundContainer.container1;
+        }
+        updatedContainer.setChanged();
+
         if (level.paperConfig().hopper.cooldownWhenFull) {
             applyCooldown(hopper);
         }
@@ -325,7 +332,7 @@ public class HopperBlockEntity extends RandomizableContainerBlockEntity implemen
         final org.bukkit.inventory.Inventory destinationInventory = getInventory(destination);
         final io.papermc.paper.event.inventory.PaperInventoryMoveItemEvent event = new io.papermc.paper.event.inventory.PaperInventoryMoveItemEvent(
             hopper.getOwner(false).getInventory(),
-            org.bukkit.craftbukkit.inventory.CraftItemStack.asCraftMirror(itemStack),
+            org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitMirror(itemStack),
             destinationInventory,
             true
         );
@@ -352,7 +359,7 @@ public class HopperBlockEntity extends RandomizableContainerBlockEntity implemen
         final org.bukkit.inventory.Inventory destination = getInventory(hopper);
 
         // Mirror is safe as no plugins ever use this item
-        final io.papermc.paper.event.inventory.PaperInventoryMoveItemEvent event = new io.papermc.paper.event.inventory.PaperInventoryMoveItemEvent(sourceInventory, org.bukkit.craftbukkit.inventory.CraftItemStack.asCraftMirror(itemstack), destination, false);
+        final io.papermc.paper.event.inventory.PaperInventoryMoveItemEvent event = new io.papermc.paper.event.inventory.PaperInventoryMoveItemEvent(sourceInventory, org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitMirror(itemstack), destination, false);
         final boolean result = event.callEvent();
         if (!event.calledGetItem && !event.calledSetItem) {
             worldData.skipPullModeEventFire = true; // Folia - region threading
@@ -367,21 +374,6 @@ public class HopperBlockEntity extends RandomizableContainerBlockEntity implemen
         } else {
             return itemstack;
         }
-    }
-
-    private static org.bukkit.inventory.Inventory getInventory(final Container container) {
-        final org.bukkit.inventory.Inventory sourceInventory;
-        if (container instanceof net.minecraft.world.CompoundContainer compoundContainer) {
-            // Have to special-case large chests as they work oddly
-            sourceInventory = new org.bukkit.craftbukkit.inventory.CraftInventoryDoubleChest(compoundContainer);
-        } else if (container instanceof BlockEntity blockEntity) {
-            sourceInventory = blockEntity.getOwner(false).getInventory();
-        } else if (container.getOwner() != null) {
-            sourceInventory = container.getOwner().getInventory();
-        } else {
-            sourceInventory = new org.bukkit.craftbukkit.inventory.CraftInventory(container);
-        }
-        return sourceInventory;
     }
 
     private static void applyCooldown(final Hopper hopper) {
@@ -443,6 +435,38 @@ public class HopperBlockEntity extends RandomizableContainerBlockEntity implemen
         return hopperPush(level, container, direction, self); // Paper - Perf: Optimize Hoppers
     }
 
+    // Paper start - Add PrepareHopperTransferEvent
+    private static long callPrepareTransferEvent(final Level level, final Container source, final Container destination, final boolean didSourceInitiate) {
+        if (io.papermc.paper.event.inventory.PrepareHopperTransferEvent.getHandlerList().getRegisteredListeners().length == 0 || level.paperConfig().hopper.disableMoveEvent || source.isEmpty()) {
+            return 0L;
+        }
+        final io.papermc.paper.event.inventory.PaperPrepareHopperTransferEvent event = new io.papermc.paper.event.inventory.PaperPrepareHopperTransferEvent(getInventory(source), getInventory(destination), didSourceInitiate);
+        event.callEvent();
+        return event.getDisallowedSlots();
+    }
+
+    private static boolean isSlotDisallowed(final long disallowedSlots, final int slot) {
+        return (disallowedSlots & (1L << slot)) != 0;
+    }
+
+    private static org.bukkit.inventory.Inventory getInventory(final Container container) {
+        final org.bukkit.inventory.Inventory sourceInventory;
+        if (container instanceof net.minecraft.world.CompoundContainer compoundContainer) {
+            // Have to special-case large chests as they work oddly
+            sourceInventory = new org.bukkit.craftbukkit.inventory.CraftInventoryDoubleChest(compoundContainer);
+        // Paper start - Perf: Optimize Hoppers
+        } else if (container instanceof BlockEntity blockEntity) {
+            sourceInventory = blockEntity.getOwner(false).getInventory();
+        // Paper end - Perf: Optimize Hoppers
+        } else if (container.getOwner() != null) {
+            sourceInventory = container.getOwner().getInventory();
+        } else {
+            sourceInventory = new org.bukkit.craftbukkit.inventory.CraftInventory(container);
+        }
+        return sourceInventory;
+    }
+    // Paper end - Add PrepareHopperTransferEvent
+
     private static int[] getSlots(final Container container, final Direction direction) {
         if (container instanceof WorldlyContainer worldlyContainer) {
             return worldlyContainer.getSlotsForFace(direction);
@@ -495,8 +519,10 @@ public class HopperBlockEntity extends RandomizableContainerBlockEntity implemen
         if (container != null) {
             Direction direction = Direction.DOWN;
             worldData.skipPullModeEventFire = worldData.skipHopperEvents; // Paper - Perf: Optimize Hoppers // Folia - region threading
+            final long disallowedSlots = callPrepareTransferEvent(level, container, hopper, false); // Paper - Add PrepareHopperTransferEvent
 
             for (int slot : getSlots(container, direction)) {
+                if (isSlotDisallowed(disallowedSlots, slot)) continue; // Paper - Add PrepareHopperTransferEvent
                 if (tryTakeInItemFromSlot(hopper, container, slot, direction, level)) { // Spigot
                     return true;
                 }

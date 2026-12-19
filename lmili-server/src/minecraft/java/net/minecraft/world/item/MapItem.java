@@ -44,9 +44,21 @@ public class MapItem extends Item {
         final ServerLevel level, final int originX, final int originZ, final byte scale, final boolean trackPosition, final boolean unlimitedTracking
     ) {
         ItemStack map = new ItemStack(Items.FILLED_MAP);
+        applyNewSavedData(level, map, originX, originZ, scale, trackPosition, unlimitedTracking);
+        return map;
+    }
+
+    public static void applyNewSavedData(
+        final ServerLevel level,
+        final ItemStack map,
+        final int originX,
+        final int originZ,
+        final byte scale,
+        final boolean trackPosition,
+        final boolean unlimitedTracking
+    ) {
         MapId newId = createNewSavedData(level, originX, originZ, scale, trackPosition, unlimitedTracking, level.dimension());
         map.set(DataComponents.MAP_ID, newId);
-        return map;
     }
 
     public static @Nullable MapItemSavedData getSavedData(final @Nullable MapId id, final Level level) {
@@ -86,7 +98,8 @@ public class MapItem extends Item {
                 radius /= 2;
             }
 
-            MapItemSavedData.HoldingPlayer holdingPlayer = data.getHoldingPlayer(player2);
+            MapItemSavedData.HoldingPlayer holdingPlayer = data.carriedByPlayers.get(player2); // Paper - Rework map holder tracking - do not create a holder without a reason
+            if (holdingPlayer == null) return; // Paper - Rework map holder tracking
             holdingPlayer.step++;
             BlockPos.MutableBlockPos blockPos = new BlockPos.MutableBlockPos();
             BlockPos.MutableBlockPos belowPos = new BlockPos.MutableBlockPos();
@@ -212,11 +225,12 @@ public class MapItem extends Item {
                 boolean[] isBiomeWatery = new boolean[16384];
                 int unscaledStartX = centerX / scale - 64;
                 int unscaledStartZ = centerZ / scale - 64;
+                int biomeSampleY = level.getSeaLevel();
                 BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
 
                 for (int row = 0; row < 128; row++) {
                     for (int column = 0; column < 128; column++) {
-                        Holder<Biome> biome = level.getUncachedNoiseBiome(net.minecraft.core.QuartPos.fromBlock((unscaledStartX + column) * scale), net.minecraft.core.QuartPos.fromBlock(0), net.minecraft.core.QuartPos.fromBlock((unscaledStartZ + row) * scale)); // Paper - Perf: Use seed based lookup for treasure maps
+                        Holder<Biome> biome = level.getUncachedNoiseBiome(net.minecraft.core.QuartPos.fromBlock((unscaledStartX + column) * scale), net.minecraft.core.QuartPos.fromBlock(biomeSampleY), net.minecraft.core.QuartPos.fromBlock((unscaledStartZ + row) * scale)); // Paper - Perf: Use seed based lookup for treasure maps
                         isBiomeWatery[row * 128 + column] = biome.is(BiomeTags.WATER_ON_MAP_OUTLINES);
                     }
                 }
@@ -284,7 +298,7 @@ public class MapItem extends Item {
         if (data != null) {
             synchronized (data) { // Folia - region threading
             if (owner instanceof Player player) {
-                data.tickCarriedBy(player, itemStack, null);
+                data.tickCarriedBy(player, itemStack); // Paper - Rework map holder tracking
             }
 
             if (!data.locked && slot != null && slot.getType() == EquipmentSlot.Type.HAND) {

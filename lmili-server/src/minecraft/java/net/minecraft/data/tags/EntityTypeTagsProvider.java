@@ -203,7 +203,8 @@ public class EntityTypeTagsProvider extends TagsProvider<EntityType<?>> {
                 EntityTypeIds.DARK_OAK_BOAT,
                 EntityTypeIds.PALE_OAK_BOAT,
                 EntityTypeIds.MANGROVE_BOAT,
-                EntityTypeIds.BAMBOO_RAFT
+                EntityTypeIds.BAMBOO_RAFT,
+                EntityTypeIds.POPLAR_BOAT
             );
         this.tag(EntityTypeTags.CAN_EQUIP_SADDLE)
             .add(
@@ -272,5 +273,6 @@ public class EntityTypeTagsProvider extends TagsProvider<EntityType<?>> {
             .add(EntityTypeIds.HORSE, EntityTypeIds.ZOMBIE_HORSE, EntityTypeIds.MULE, EntityTypeIds.DONKEY, EntityTypeIds.CAMEL, EntityTypeIds.CAMEL_HUSK);
         this.tag(EntityTypeTags.CANNOT_BE_AGE_LOCKED).add(EntityTypeIds.ZOMBIE_HORSE, EntityTypeIds.SKELETON_HORSE, EntityTypeIds.VILLAGER);
         this.tag(EntityTypeTags.NOT_AFFECTED_BY_GEYSERS).add(EntityTypeIds.ENDER_DRAGON);
+        this.tag(EntityTypeTags.CANNOT_BE_DISMOUNTED_BY_ITEM_USAGE).add(EntityTypeIds.INTERACTION);
     }
 }

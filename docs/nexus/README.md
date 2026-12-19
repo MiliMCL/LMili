@@ -1,6 +1,6 @@
 # Nexus 文档索引
 
-Nexus 是 LMili 26.2 内置的服务端—客户端协同模块：自定义负载频道 `lmili:nexus`、协议主/次版本 2.2、Exact Protocol Lock（锁定主版本），包含共享计算服务、区块需求预测与保守预取、媒体播放控制、客户端事件、结构化通知、资源包协同与通用透传八个子系统，默认关闭，由统一协调器装配。
+Nexus 是 LMili 26.2 内置的服务端—客户端协同模块：自定义负载频道 `lmili:nexus`、协议主/次版本 2.3、Exact Protocol Lock（锁定主版本），包含共享计算服务、区块需求预测与保守预取、媒体播放控制、客户端事件、结构化通知、资源包协同、通用透传与内容注册表/渲染协作九个子系统，默认关闭，由统一协调器装配。渲染协作由 `render_enabled` 单独控制，同样默认关闭。
 
 | 文档 | 内容 |
 | --- | --- |
@@ -9,6 +9,7 @@ Nexus 是 LMili 26.2 内置的服务端—客户端协同模块：自定义负�
 | [SECURITY.md](SECURITY.md) | 威胁模型、默认拒绝、资源耗尽防护、异常隔离 |
 | [COMPUTE.md](COMPUTE.md) | 白名单任务、缓存键五元组、TTL/LRU/单飞/背压/看门狗 |
 | [CHUNK_INTELLIGENCE.md](CHUNK_INTELLIGENCE.md) | 三态追踪、预测算法、moonrise 异步预取、节流与清理 |
+| [RENDER.md](RENDER.md) | 内容注册表下发、渲染预加载、客户端 RenderContentIndex、默认关闭策略 |
 | [MEDIA.md](MEDIA.md) | 作用域广播、轨道状态机、缺失资源反馈、线格式 |
 | [PLUGIN_API.md](PLUGIN_API.md) | 面向 LMili 插件的 Java API（lmili-api 契约、子门面、线程模型） |
 | [BUILD_AND_TEST.md](BUILD_AND_TEST.md) | 构建环境、测试栈、离线验证结果、已知限制 |

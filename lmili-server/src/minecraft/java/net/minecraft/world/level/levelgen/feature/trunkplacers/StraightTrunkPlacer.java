@@ -9,7 +9,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.levelgen.feature.configurations.TreeConfiguration;
+import net.minecraft.world.level.levelgen.feature.TreeFeature;
 import net.minecraft.world.level.levelgen.feature.foliageplacers.FoliagePlacer;
 
 public class StraightTrunkPlacer extends TrunkPlacer {
@@ -31,12 +31,12 @@ public class StraightTrunkPlacer extends TrunkPlacer {
         final RandomSource random,
         final int treeHeight,
         final BlockPos origin,
-        final TreeConfiguration config
+        final TreeFeature tree
     ) {
-        placeBelowTrunkBlock(level, trunkSetter, random, origin.below(), config);
+        placeBelowTrunkBlock(level, trunkSetter, random, origin.below(), tree);
 
         for (int y = 0; y < treeHeight; y++) {
-            this.placeLog(level, trunkSetter, random, origin.above(y), config);
+            this.placeLog(level, trunkSetter, random, origin.above(y), tree);
         }
 
         return ImmutableList.of(new FoliagePlacer.FoliageAttachment(origin.above(treeHeight), 0, false));

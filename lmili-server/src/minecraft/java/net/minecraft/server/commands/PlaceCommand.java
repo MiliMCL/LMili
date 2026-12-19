@@ -4,17 +4,20 @@ import com.mojang.brigadier.Command;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.FloatArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
+import com.mojang.brigadier.builder.RequiredArgumentBuilder;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import com.mojang.brigadier.exceptions.DynamicCommandExceptionType;
 import com.mojang.brigadier.exceptions.SimpleCommandExceptionType;
 import com.mojang.brigadier.suggestion.SuggestionProvider;
 import java.util.Optional;
 import net.minecraft.IdentifierException;
+import net.minecraft.commands.CommandBuildContext;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.SharedSuggestionProvider;
 import net.minecraft.commands.arguments.IdentifierArgument;
 import net.minecraft.commands.arguments.ResourceKeyArgument;
+import net.minecraft.commands.arguments.ResourceOrIdArgument;
 import net.minecraft.commands.arguments.TemplateMirrorArgument;
 import net.minecraft.commands.arguments.TemplateRotationArgument;
 import net.minecraft.commands.arguments.coordinates.BlockPosArgument;
@@ -31,7 +34,9 @@ import net.minecraft.world.level.block.Mirror;
 import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.block.entity.StructureBlockEntity;
 import net.minecraft.world.level.chunk.ChunkGenerator;
-import net.minecraft.world.level.levelgen.feature.ConfiguredFeature;
+import net.minecraft.world.level.levelgen.RandomState;
+import net.minecraft.world.level.levelgen.densityfunction.SamplerContext;
+import net.minecraft.world.level.levelgen.feature.Feature;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.level.levelgen.structure.Structure;
 import net.minecraft.world.level.levelgen.structure.StructureStart;
@@ -57,30 +62,30 @@ public class PlaceCommand {
         Component.translatable("commands.place.template.failed")
     );
     private static final SuggestionProvider<CommandSourceStack> SUGGEST_TEMPLATES = (context, builder) -> {
-        StructureTemplateManager structureManager = context.getSource().getLevel().getStructureManager();
+        StructureTemplateManager structureManager = context.getSource().getLevel().getStructureTemplateManager();
         return SharedSuggestionProvider.suggestResource(structureManager.listTemplates(), builder);
     };
 
-    public static void register(final CommandDispatcher<CommandSourceStack> dispatcher) {
+    public static void register(final CommandDispatcher<CommandSourceStack> dispatcher, final CommandBuildContext context) {
         dispatcher.register(
             Commands.literal("place")
                 .requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
                 .then(
                     Commands.literal("feature")
                         .then(
-                            Commands.argument("feature", ResourceKeyArgument.key(Registries.CONFIGURED_FEATURE))
-                                .executes(
-                                    c -> placeFeature(
-                                        c.getSource(), ResourceKeyArgument.getConfiguredFeature(c, "feature"), BlockPos.containing(c.getSource().getPosition())
+                            Commands.argument("feature", ResourceOrIdArgument.feature(context))
+                                    .executes(
+                                        c -> placeFeature(
+                                            (CommandSourceStack)c.getSource(),
+                                            ResourceOrIdArgument.getFeature(c, "feature"),
+                                            BlockPos.containing(((CommandSourceStack)c.getSource()).getPosition())
+                                        )
                                     )
-                                )
                                 .then(
                                     Commands.argument("pos", BlockPosArgument.blockPos())
                                         .executes(
                                             c -> placeFeature(
-                                                c.getSource(),
-                                                ResourceKeyArgument.getConfiguredFeature(c, "feature"),
-                                                BlockPosArgument.getLoadedBlockPos(c, "pos")
+                                                c.getSource(), ResourceOrIdArgument.getFeature(c, "feature"), BlockPosArgument.getLoadedBlockPos(c, "pos")
                                             )
                                         )
                                 )
@@ -256,9 +261,9 @@ public class PlaceCommand {
     }
     // Folia end - region threading
 
-    public static int placeFeature(final CommandSourceStack source, final Holder.Reference<ConfiguredFeature<?, ?>> featureHolder, final BlockPos pos) throws CommandSyntaxException {
+    public static int placeFeature(final CommandSourceStack source, final Holder<Feature> featureHolder, final BlockPos pos) throws CommandSyntaxException {
         ServerLevel level = source.getLevel();
-        ConfiguredFeature<?, ?> feature = featureHolder.value();
+        Feature feature = featureHolder.value();
         ChunkPos chunkPos = ChunkPos.containing(pos);
         checkLoaded(level, new ChunkPos(chunkPos.x() - 1, chunkPos.z() - 1), new ChunkPos(chunkPos.x() + 1, chunkPos.z() + 1));
         // Folia start - region threading
@@ -272,8 +277,14 @@ public class PlaceCommand {
             throw ERROR_FEATURE_FAILED.create();
         }
 
-        String id = featureHolder.key().identifier().toString();
-        source.sendSuccess(() -> Component.translatable("commands.place.feature.success", id, pos.getX(), pos.getY(), pos.getZ()), true);
+        Optional<String> key = featureHolder.getRegisteredNameIfPresent();
+        if (key.isPresent()) {
+            String id = key.get();
+            source.sendSuccess(() -> Component.translatable("commands.place.feature.success", id, pos.getX(), pos.getY(), pos.getZ()), true);
+        } else {
+            source.sendSuccess(() -> Component.translatable("commands.place.feature.success.inline", pos.getX(), pos.getY(), pos.getZ()), true);
+        }
+
         return; // Folia - region threading
         // Folia start - region threading
                 } catch (CommandSyntaxException ex) {
@@ -325,14 +336,16 @@ public class PlaceCommand {
                 (java.util.List<net.minecraft.world.level.chunk.ChunkAccess> _chunks) -> {
                     try {
                         // Folia end - region threading
+        RandomState randomState = level.getChunkSource().randomState();
         StructureStart start = structure.generate(
             structureHolder,
             level.dimension(),
             source.registryAccess(),
             chunkGenerator,
             chunkGenerator.getBiomeSource(),
-            level.getChunkSource().randomState(),
-            level.getStructureManager(),
+            randomState.createClimateSampler(SamplerContext.EMPTY_UNCACHED),
+            randomState,
+            level.getStructureTemplateManager(),
             level.getSeed(),
             ChunkPos.containing(pos),
             0,
@@ -390,7 +403,7 @@ public class PlaceCommand {
                 (java.util.List<net.minecraft.world.level.chunk.ChunkAccess> _chunks) -> {
                     try {
                         // Folia end - region threading
-        StructureTemplateManager manager = level.getStructureManager();
+        StructureTemplateManager manager = level.getStructureTemplateManager();
 
         Optional<StructureTemplate> maybeStructureTemplate;
         try {

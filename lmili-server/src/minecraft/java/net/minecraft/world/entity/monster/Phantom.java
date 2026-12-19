@@ -120,14 +120,7 @@ public class Phantom extends Mob implements Enemy {
             if (anim > 0.0F && nextAnim <= 0.0F) {
                 this.level()
                     .playLocalSound(
-                        this.getX(),
-                        this.getY(),
-                        this.getZ(),
-                        SoundEvents.PHANTOM_FLAP,
-                        this.getSoundSource(),
-                        0.95F + this.random.nextFloat() * 0.05F,
-                        0.95F + this.random.nextFloat() * 0.05F,
-                        false
+                        this, SoundEvents.PHANTOM_FLAP, this.getSoundSource(), 0.95F + this.random.nextFloat() * 0.05F, 0.95F + this.random.nextFloat() * 0.05F
                     );
             }
 
@@ -521,7 +514,7 @@ public class Phantom extends Mob implements Enemy {
                     if (!Phantom.this.isSilent()) {
                         Phantom.this.level().levelEvent(LevelEvent.SOUND_PHANTOM_BITE, Phantom.this.blockPosition(), 0);
                     }
-                } else if (Phantom.this.horizontalCollision || Phantom.this.hurtTime > 0) {
+                } else if (Phantom.this.horizontalCollision || Phantom.this.wasHurtRecently()) {
                     Phantom.this.attackPhase = Phantom.AttackPhase.CIRCLE;
                 }
             }

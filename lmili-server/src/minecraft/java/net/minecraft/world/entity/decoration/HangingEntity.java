@@ -84,11 +84,12 @@ public abstract class HangingEntity extends BlockAttachedEntity {
             return false;
         }
 
-        boolean isSupported = BlockPos.betweenClosedStream(this.calculateSupportBox()).allMatch(pos -> {
-            BlockState state = this.level().getBlockState(pos);
-            return state.isSolid() || DiodeBlock.isDiode(state);
-        });
+        boolean isSupported = this.level().findBlocksIn(this.calculateSupportBox()).filterState(HangingEntity::isSupportingBlock).allMatched();
         return isSupported && this.canCoexist(false);
+    }
+
+    private static boolean isSupportingBlock(final BlockState state) {
+        return state.isSolid() || DiodeBlock.isDiode(state);
     }
 
     protected AABB calculateSupportBox() {
@@ -116,7 +117,7 @@ public abstract class HangingEntity extends BlockAttachedEntity {
     public abstract void playPlacementSound();
 
     @Override
-    public ItemEntity spawnAtLocation(final ServerLevel level, final ItemStack itemStack, final float yOffs) {
+    public @org.jspecify.annotations.Nullable ItemEntity spawnAtLocation(final ServerLevel level, final ItemStack itemStack, final float yOffs) { // Paper - mark Nullable like Entity class
         ItemEntity entity = new ItemEntity(
             this.level(),
             this.getX() + this.getDirection().getStepX() * 0.15F,
@@ -125,8 +126,7 @@ public abstract class HangingEntity extends BlockAttachedEntity {
             itemStack
         );
         entity.setDefaultPickUpDelay();
-        this.level().addFreshEntity(entity);
-        return entity;
+        return this.spawnAtLocation(level, entity); // Paper - Call EntityDropItemEvent
     }
 
     @Override

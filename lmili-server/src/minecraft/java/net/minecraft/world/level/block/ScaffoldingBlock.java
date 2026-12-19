@@ -1,6 +1,5 @@
 package net.minecraft.world.level.block;
 
-import com.mojang.serialization.MapCodec;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
@@ -24,7 +23,6 @@ import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
 
 public class ScaffoldingBlock extends Block implements SimpleWaterloggedBlock {
-    public static final MapCodec<ScaffoldingBlock> CODEC = simpleCodec(ScaffoldingBlock::new);
     private static final int TICK_DELAY = 1;
     private static final VoxelShape SHAPE_STABLE = Shapes.or(
         Block.column(16.0, 14.0, 16.0), Shapes.rotateHorizontal(Block.box(0.0, 0.0, 0.0, 2.0, 16.0, 2.0)).values().stream().reduce(Shapes.empty(), Shapes::or)
@@ -38,11 +36,6 @@ public class ScaffoldingBlock extends Block implements SimpleWaterloggedBlock {
     public static final IntegerProperty DISTANCE = BlockStateProperties.STABILITY_DISTANCE;
     public static final BooleanProperty WATERLOGGED = BlockStateProperties.WATERLOGGED;
     public static final BooleanProperty BOTTOM = BlockStateProperties.BOTTOM;
-
-    @Override
-    public MapCodec<ScaffoldingBlock> codec() {
-        return CODEC;
-    }
 
     protected ScaffoldingBlock(final BlockBehaviour.Properties properties) {
         super(properties);
@@ -124,7 +117,7 @@ public class ScaffoldingBlock extends Block implements SimpleWaterloggedBlock {
                 level.destroyBlock(pos, true);
             }
         } else if (state != newState) {
-            level.setBlock(pos, newState, Block.UPDATE_ALL);
+            level.setBlockAndUpdate(pos, newState);
         }
     }
 

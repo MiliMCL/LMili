@@ -1,6 +1,6 @@
 package net.minecraft.server;
 
-import com.mojang.authlib.yggdrasil.YggdrasilAuthenticationService;
+import com.mojang.authlib.services.MinecraftServicesDiscoveryService;
 import com.mojang.datafixers.DataFixer;
 import com.mojang.logging.LogUtils;
 import com.mojang.serialization.Dynamic;
@@ -191,7 +191,7 @@ public class Main {
                 universePath = new File(bukkitConfiguration.getString("settings.world-container", "."));
             }
             // Paper end - fix SPIGOT-5824
-            Services services = Services.create(new com.destroystokyo.paper.profile.PaperAuthenticationService(Proxy.NO_PROXY), universePath, userCacheFile, options); // Paper - pass OptionSet to load paper config files; override authentication service; fix world-container
+            Services services = Services.create(com.destroystokyo.paper.profile.PaperServicesDiscoveryService.create(Proxy.NO_PROXY), universePath, userCacheFile, options); // Paper - pass OptionSet to load paper config files; override authentication service; fix world-container
             NotificationManager notificationManager = new NotificationManager();
             ManagementServer jsonRpcServer = JsonRpc.create(settings, notificationManager);
             String levelName = Optional.ofNullable((String) options.valueOf("world")).orElse(settings.getProperties().levelName); // CraftBukkit
@@ -218,7 +218,7 @@ public class Main {
                     return;
                 }
 
-                levelDataTag = DataFixers.getFileFixer().fix(access, levelDataUnfixed, new UpgradeProgress());
+                levelDataTag = DataFixers.getFileFixer().fix(access, levelDataUnfixed, new UpgradeProgress(notificationManager));
             } else {
                 levelDataTag = null;
             }
@@ -251,7 +251,7 @@ public class Main {
                                     try {
                                         io.papermc.paper.world.migration.WorldFolderMigration.migrateStartupWorld(
                                             access,
-                                            context.datapackWorldgen(),
+                                            context.datapackWorldRegistries(),
                                             levelName,
                                             LevelStem.OVERWORLD,
                                             Registries.levelStemToLevel(LevelStem.OVERWORLD)
@@ -261,7 +261,16 @@ public class Main {
                                     }
                                     // Paper end - migrate startup world
                                     LevelDataAndDimensions worldData = LevelStorageSource.getLevelDataAndDimensions(
-                                        access, levelDataTag, context.dataConfiguration(), datapackDimensions, context.datapackWorldgen(), net.minecraft.world.level.Level.OVERWORLD // Paper
+                                        access, levelDataTag, context.dataConfiguration(), datapackDimensions, context.datapackWorldRegistries()
+                                        // Paper start - pass dimension and regenerate missing world gen settings
+                                        , net.minecraft.world.level.Level.OVERWORLD
+                                        , () -> {
+                                            final DedicatedServerProperties properties = settings.getProperties();
+                                            return new WorldGenSettings(
+                                                properties.worldOptions, properties.createDimensions(context.datapackWorldRegistries())
+                                            );
+                                        }
+                                        // Paper end - pass dimension and regenerate missing world gen settings
                                     );
                                     return new WorldLoader.DataLoadOutput<>(
                                         worldData.worldDataAndGenSettings(), worldData.dimensions().dimensionsRegistryAccess()
@@ -367,7 +376,7 @@ public class Main {
         if (demoMode) {
             createLevelSettings = MinecraftServer.DEMO_SETTINGS;
             worldOptions = WorldOptions.DEMO_OPTIONS;
-            dimensions = WorldPresets.createNormalWorldDimensions(context.datapackWorldgen());
+            dimensions = WorldPresets.createNormalWorldDimensions(context.datapackWorldRegistries());
         } else {
             DedicatedServerProperties properties = settings.getProperties();
             createLevelSettings = new LevelSettings(
@@ -378,11 +387,11 @@ public class Main {
                 context.dataConfiguration()
             );
             worldOptions = bonusChest ? properties.worldOptions.withBonusChest(true) : properties.worldOptions;
-            dimensions = properties.createDimensions(context.datapackWorldgen());
+            dimensions = properties.createDimensions(context.datapackWorldRegistries());
         }
 
         WorldDimensions.Complete finalDimensions = dimensions.bake(datapackDimensions);
-        Lifecycle lifecycle = finalDimensions.lifecycle().add(context.datapackWorldgen().allRegistriesLifecycle());
+        Lifecycle lifecycle = finalDimensions.lifecycle().add(context.datapackWorldRegistries().allRegistriesLifecycle());
         PrimaryLevelData primaryLevelData = new PrimaryLevelData(createLevelSettings, finalDimensions.specialWorldProperty(), lifecycle);
         return new WorldLoader.DataLoadOutput<>(
             new LevelDataAndDimensions.WorldDataAndGenSettings(primaryLevelData, new WorldGenSettings(worldOptions, dimensions)),
@@ -438,7 +447,7 @@ public class Main {
                 Component status = upgrader.getStatus();
                 if (lastStatus != status) {
                     lastStatus = status;
-                    LOGGER.info(upgrader.getStatus().getString());
+                    LOGGER.info("{}", upgrader.getStatus().getString());
                 }
 
                 int totalChunks = upgrader.getTotalChunks();

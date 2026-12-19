@@ -3,9 +3,8 @@ package net.minecraft.advancements.triggers;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import java.util.Optional;
-import net.minecraft.advancements.predicates.ContextAwarePredicate;
-import net.minecraft.advancements.predicates.entity.EntityPredicate;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.block.state.BlockState;
@@ -15,6 +14,7 @@ import net.minecraft.world.level.storage.loot.Validatable;
 import net.minecraft.world.level.storage.loot.ValidationContextSource;
 import net.minecraft.world.level.storage.loot.parameters.LootContextParamSets;
 import net.minecraft.world.level.storage.loot.parameters.LootContextParams;
+import net.minecraft.world.level.storage.loot.predicates.LootItemCondition;
 import net.minecraft.world.phys.Vec3;
 
 public class DefaultBlockInteractionTrigger extends SimpleCriterionTrigger<DefaultBlockInteractionTrigger.TriggerInstance> {
@@ -35,24 +35,24 @@ public class DefaultBlockInteractionTrigger extends SimpleCriterionTrigger<Defau
         this.trigger(player, t -> t.matches(context));
     }
 
-    public record TriggerInstance(@Override Optional<ContextAwarePredicate> player, Optional<ContextAwarePredicate> location)
+    public record TriggerInstance(@Override Optional<Holder<LootItemCondition>> player, Optional<Holder<LootItemCondition>> location)
         implements SimpleCriterionTrigger.SimpleInstance {
         public static final Codec<DefaultBlockInteractionTrigger.TriggerInstance> CODEC = RecordCodecBuilder.create(
             i -> i.group(
-                    EntityPredicate.ADVANCEMENT_CODEC.optionalFieldOf("player").forGetter(DefaultBlockInteractionTrigger.TriggerInstance::player),
-                    ContextAwarePredicate.CODEC.optionalFieldOf("location").forGetter(DefaultBlockInteractionTrigger.TriggerInstance::location)
+                    LootItemCondition.CODEC.optionalFieldOf("player").forGetter(DefaultBlockInteractionTrigger.TriggerInstance::player),
+                    LootItemCondition.CODEC.optionalFieldOf("location").forGetter(DefaultBlockInteractionTrigger.TriggerInstance::location)
                 )
                 .apply(i, DefaultBlockInteractionTrigger.TriggerInstance::new)
         );
 
         public boolean matches(final LootContext locationContext) {
-            return this.location.isEmpty() || this.location.get().matches(locationContext);
+            return this.location.isEmpty() || this.location.get().value().test(locationContext);
         }
 
         @Override
         public void validate(final ValidationContextSource validator) {
             SimpleCriterionTrigger.SimpleInstance.super.validate(validator);
-            Validatable.validate(validator.context(LootContextParamSets.BLOCK_USE), "location", this.location);
+            Validatable.validateHolder(validator.context(LootContextParamSets.BLOCK_USE), "location", this.location);
         }
     }
 }

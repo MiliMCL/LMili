@@ -5,8 +5,6 @@ import com.google.common.primitives.Floats;
 import com.mojang.authlib.GameProfile;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.ParseResults;
-import com.mojang.brigadier.StringReader;
-import com.mojang.brigadier.suggestion.Suggestions;
 import com.mojang.logging.LogUtils;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMaps;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap.Entry;
@@ -37,6 +35,7 @@ import net.minecraft.commands.arguments.ArgumentSignatures;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
+import net.minecraft.core.PositionAndRotation;
 import net.minecraft.core.Registry;
 import net.minecraft.core.Vec3i;
 import net.minecraft.core.component.DataComponents;
@@ -117,6 +116,7 @@ import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerCommandPacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerInputPacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerLoadedPacket;
+import net.minecraft.network.protocol.game.ServerboundPunchPacket;
 import net.minecraft.network.protocol.game.ServerboundRecipeBookChangeSettingsPacket;
 import net.minecraft.network.protocol.game.ServerboundRecipeBookSeenRecipePacket;
 import net.minecraft.network.protocol.game.ServerboundRenameItemPacket;
@@ -134,7 +134,6 @@ import net.minecraft.network.protocol.game.ServerboundSetStructureBlockPacket;
 import net.minecraft.network.protocol.game.ServerboundSetTestBlockPacket;
 import net.minecraft.network.protocol.game.ServerboundSignUpdatePacket;
 import net.minecraft.network.protocol.game.ServerboundSpectatorActionPacket;
-import net.minecraft.network.protocol.game.ServerboundSwingPacket;
 import net.minecraft.network.protocol.game.ServerboundTeleportToEntityPacket;
 import net.minecraft.network.protocol.game.ServerboundTestInstanceBlockActionPacket;
 import net.minecraft.network.protocol.game.ServerboundUseItemOnPacket;
@@ -152,6 +151,7 @@ import net.minecraft.server.permissions.Permissions;
 import net.minecraft.server.players.PlayerList;
 import net.minecraft.util.FutureChain;
 import net.minecraft.util.Mth;
+import net.minecraft.util.Prediction;
 import net.minecraft.util.ProblemReporter;
 import net.minecraft.util.SignatureValidator;
 import net.minecraft.util.StringUtil;
@@ -188,6 +188,7 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.PiercingWeapon;
+import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.item.component.WritableBookContent;
 import net.minecraft.world.item.component.WrittenBookContent;
 import net.minecraft.world.item.crafting.RecipeHolder;
@@ -265,9 +266,11 @@ public class ServerGamePacketListenerImpl
     private static final int MAXIMUM_FLYING_TICKS = 80;
     private static final int ATTACK_INDICATOR_TOLERANCE_TICKS = 5;
     public static final int CLIENT_LOADED_TIMEOUT_TIME = 60;
+    private static final int MIN_SUPPORTED_BLOCKS_RESEND_TICKS = 200;
+    private static final int MAX_DISTANCE_TO_VALID_POSITION = 1;
+    private static final int INVALID_POSITION_CORRECTION_MAX_INTERVAL_TICKS = 20;
     private static final Component CHAT_VALIDATION_FAILED = Component.translatable("multiplayer.disconnect.chat_validation_failed");
     private static final Component INVALID_COMMAND_SIGNATURE = Component.translatable("chat.disabled.invalid_command_signature").withStyle(ChatFormatting.RED);
-    private static final int MAX_COMMAND_SUGGESTIONS = 1000;
     public ServerPlayer player;
     public final PlayerChunkSender chunkSender;
     private int tickCount;
@@ -300,6 +303,7 @@ public class ServerGamePacketListenerImpl
     private int receivedMovePacketCount;
     private int knownMovePacketCount;
     private boolean receivedMovementThisTick;
+    private boolean receivedPositionThisTick;
     // CraftBukkit start - add fields
     private long lastTick = Util.getMillis() / 50L; // Folia - region threading
     private int allowedPlayerTicks = 1;
@@ -325,6 +329,9 @@ public class ServerGamePacketListenerImpl
     public volatile boolean waitingForSwitchToConfig; // Folia - rewrite login process - fix bad ordering of this field write + public
     private boolean waitingForRespawn;
     private int clientLoadedTimeoutTimer;
+    private int lastSupportedBlocksSend;
+    private final ServerCommandSuggestionsProvider commandSuggestionsProvider;
+    private int vehiclePositionLastResetAt;
     private static final int MAX_SIGN_LINE_LENGTH = Integer.getInteger("Paper.maxSignLength", 80); // Paper - Limit client sign length
     private final io.papermc.paper.event.packet.ClientTickEndEvent tickEndEvent; // Paper - add client tick end event
     public final io.papermc.paper.connection.PaperPlayerGameConnection playerGameConnection; // Paper
@@ -347,6 +354,7 @@ public class ServerGamePacketListenerImpl
         player.getTextFilter().join();
         this.signedMessageDecoder = SignedMessageChain.Decoder.unsigned(player.getUUID(), server::enforceSecureProfile);
         this.chatMessageChain = new FutureChain(server.chatExecutor); // CraftBukkit - async chat
+        this.commandSuggestionsProvider = new ServerCommandSuggestionsProvider(player);
         this.tickEndEvent = new io.papermc.paper.event.packet.ClientTickEndEvent(player.getBukkitEntity()); // Paper - add client tick end event
         this.playerGameConnection = new io.papermc.paper.connection.PaperPlayerGameConnection(this); // Paper
     }
@@ -381,6 +389,7 @@ public class ServerGamePacketListenerImpl
             this.chatSpamThrottler.tick();
             this.commandSpamThrottler.tick();
             this.dropSpamThrottler.tick();
+            this.commandSuggestionsProvider.tick();
             this.tabSpamThrottler.tick(); // Paper - configurable tab spam limits
             this.recipeSpamPackets.tick(); // Paper - auto recipe limit
             if (this.player.getLastActionTime() > 0L
@@ -568,7 +577,9 @@ public class ServerGamePacketListenerImpl
     @Override
     public void handleMoveVehicle(final ServerboundMoveVehiclePacket packet) {
         PacketUtils.ensureRunningOnSameThread(packet, this, this.player.level());
-        if (containsInvalidValues(packet.position().x(), packet.position().y(), packet.position().z(), packet.yRot(), packet.xRot())) {
+        PositionAndRotation movingTo = packet.movingTo();
+        Vec3 movingToPos = movingTo.position();
+        if (containsInvalidValues(movingToPos.x(), movingToPos.y(), movingToPos.z(), movingTo.yRot(), movingTo.xRot())) {
             this.disconnect(Component.translatable("multiplayer.disconnect.invalid_vehicle_movement"), org.bukkit.event.player.PlayerKickEvent.Cause.INVALID_VEHICLE_MOVEMENT); // Paper - kick event cause
         } else if (!this.updateAwaitingTeleport() && this.hasClientLoaded()) {
             Entity vehicle = this.player.getRootVehicle();
@@ -589,11 +600,11 @@ public class ServerGamePacketListenerImpl
                 double oldX = vehicle.getX();
                 double oldY = vehicle.getY();
                 double oldZ = vehicle.getZ();
-                double targetX = clampHorizontal(packet.position().x());
-                double targetY = clampVertical(packet.position().y());
-                double targetZ = clampHorizontal(packet.position().z());
-                float targetYRot = Mth.wrapDegrees(packet.yRot());
-                float targetXRot = Mth.wrapDegrees(packet.xRot());
+                double targetX = clampHorizontal(movingToPos.x());
+                double targetY = clampVertical(movingToPos.y());
+                double targetZ = clampHorizontal(movingToPos.z());
+                float targetYRot = Mth.wrapDegrees(movingTo.yRot());
+                float targetXRot = Mth.wrapDegrees(movingTo.xRot());
                 double xDist = targetX - this.vehicleFirstGoodX;
                 double yDist = targetY - this.vehicleFirstGoodY;
                 double zDist = targetZ - this.vehicleFirstGoodZ;
@@ -719,9 +730,9 @@ public class ServerGamePacketListenerImpl
 
                 // Prevent 40 event-calls for less than a single pixel of movement >.>
                 double delta = Mth.square(this.lastPosX - to.getX()) + Mth.square(this.lastPosY - to.getY()) + Mth.square(this.lastPosZ - to.getZ());
-                float deltaAngle = Math.abs(this.lastYRot - to.getYaw()) + Math.abs(this.lastXRot - to.getPitch());
+                float deltaAngle = Math.abs(Mth.wrapDegrees(this.lastYRot - to.getYaw())) + Math.abs(this.lastXRot - to.getPitch());
 
-                if ((delta > 1f / 256 || deltaAngle > 10f) && !this.player.isImmobile()) {
+                if ((delta > 1.0F / 256 || deltaAngle > 10.0F) && !this.player.isImmobile()) {
                     this.lastPosX = to.getX();
                     this.lastPosY = to.getY();
                     this.lastPosZ = to.getZ();
@@ -771,6 +782,14 @@ public class ServerGamePacketListenerImpl
                 this.vehicleLastGoodX = vehicle.getX();
                 this.vehicleLastGoodY = vehicle.getY();
                 this.vehicleLastGoodZ = vehicle.getZ();
+            } else if (vehicle != this.player
+                && vehicle.getControllingPassenger() != this.player
+                && (this.tickCount - this.vehiclePositionLastResetAt > 20 || vehicle.distanceToSqr(movingToPos) > Mth.square(1))) {
+                LOGGER.warn(
+                    "{} was expected to be controlling vehicle {} but was not. Resetting vehicle position.", this.player.getPlainTextName(), vehicle.getName()
+                );
+                this.send(ClientboundMoveVehiclePacket.fromEntity(vehicle));
+                this.vehiclePositionLastResetAt = this.tickCount;
             }
         }
     }
@@ -807,8 +826,8 @@ public class ServerGamePacketListenerImpl
     @Override
     public void handleAcceptTeleportPacket(final ServerboundAcceptTeleportationPacket packet) {
         PacketUtils.ensureRunningOnSameThread(packet, this, this.player.level());
-        if (packet.getId() == this.awaitingTeleport) {
-            if (this.awaitingPositionFromClient == null) {
+        if (packet.id() == this.awaitingTeleport) {
+            if (this.awaitingPositionFromClient == null || containsInvalidValues(packet.x(), packet.y(), packet.z(), packet.yRot(), packet.xRot())) {
                 this.disconnect(Component.translatable("multiplayer.disconnect.invalid_player_movement"), org.bukkit.event.player.PlayerKickEvent.Cause.INVALID_PLAYER_MOVEMENT); // Paper - kick event cause
                 return;
             }
@@ -839,7 +858,7 @@ public class ServerGamePacketListenerImpl
             this.lastGoodZ = this.awaitingPositionFromClient.z;
             this.player.hasChangedDimension();
             this.awaitingPositionFromClient = null;
-            this.player.level().getChunkSource().move(this.player); // CraftBukkit
+            this.handlePlayerPositionChange(packet.x(), packet.y(), packet.z(), packet.yRot(), packet.xRot(), false, false);
         }
     }
 
@@ -861,6 +880,7 @@ public class ServerGamePacketListenerImpl
     @Override
     public void handleBundleItemSelectedPacket(final ServerboundSelectBundleItemPacket packet) {
         PacketUtils.ensureRunningOnSameThread(packet, this, this.player.level());
+        CraftEventFactory.callPlayerBundleItemSelectEvent(this.player, packet.slotId(), packet.selectedItemIndex()); // Paper - PlayerBundleItemSelectEvent
         this.player.containerMenu.setSelectedBundleItemIndex(packet.slotId(), packet.selectedItemIndex());
     }
 
@@ -890,50 +910,56 @@ public class ServerGamePacketListenerImpl
 
     @Override
     public void handleCustomCommandSuggestions(final ServerboundCommandSuggestionPacket packet) {
+        // Paper start - throttle tab completions
         // PacketUtils.ensureRunningOnSameThread(packet, this, this.player.level()); // Paper - AsyncTabCompleteEvent; run this async
         // CraftBukkit start
         if (!fun.bm.mili.config.modules.misc.PaperPacketLimiterConfig.forceDisable && !this.tabSpamThrottler.isIncrementAndUnderThreshold() && !this.server.getPlayerList().isOp(this.player.nameAndId()) && !this.server.isSingleplayerOwner(this.player.nameAndId())) { // Paper - configurable tab spam limits // Leaves - can disable
             this.disconnectAsync(Component.translatable("disconnect.spam"), org.bukkit.event.player.PlayerKickEvent.Cause.SPAM); // Paper - Kick event cause // Paper - add proper async disconnect
             return;
         }
-        // CraftBukkit end
-        // Paper start - Don't suggest if tab-complete is disabled
         if (org.spigotmc.SpigotConfig.tabComplete < 0) {
             return;
         }
-        // Paper end - Don't suggest if tab-complete is disabled
-        // Paper start
         final int index;
-        if (packet.getCommand().length() > 64 && ((index = packet.getCommand().indexOf(' ')) == -1 || index >= 64)) {
-            this.disconnectAsync(Component.translatable("disconnect.spam"), org.bukkit.event.player.PlayerKickEvent.Cause.SPAM); // Paper - add proper async disconnect
+        if (packet.command().length() > 64 && ((index = packet.command().indexOf(' ')) == -1 || index >= 64)) {
+            this.disconnectAsync(Component.translatable("disconnect.spam"), org.bukkit.event.player.PlayerKickEvent.Cause.SPAM);
             return;
         }
-        // Paper end
+        // Paper end - throttle tab completions
         // Paper start - AsyncTabCompleteEvent
-        TAB_COMPLETE_EXECUTOR.execute(() -> this.handleCustomCommandSuggestions0(packet));
+        TAB_COMPLETE_EXECUTOR.execute(() -> callAndHandleAsyncTabCompleteEvent(packet));
     }
-
-    private void handleCustomCommandSuggestions0(final ServerboundCommandSuggestionPacket packet) {
-        // Paper end - AsyncTabCompleteEvent
-        StringReader command = new StringReader(packet.getCommand());
-        if (command.canRead() && command.peek() == '/') {
-            command.skip();
-        }
-
-        // Paper start - AsyncTabCompleteEvent
-        final com.destroystokyo.paper.event.server.AsyncTabCompleteEvent event = new com.destroystokyo.paper.event.server.AsyncTabCompleteEvent(this.getCraftPlayer(), packet.getCommand(), true, null);
+    public void callAndHandleAsyncTabCompleteEvent(final ServerboundCommandSuggestionPacket packet) {
+        final com.destroystokyo.paper.event.server.AsyncTabCompleteEvent event = new com.destroystokyo.paper.event.server.AsyncTabCompleteEvent(
+            this.getCraftPlayer(), packet.command(), true, null
+        );
         event.callEvent();
-        final List<com.destroystokyo.paper.event.server.AsyncTabCompleteEvent.Completion> completions = event.isCancelled() ? com.google.common.collect.ImmutableList.of() : event.completions();
+        final List<com.destroystokyo.paper.event.server.AsyncTabCompleteEvent.Completion> completions = event.isCancelled()
+            ? com.google.common.collect.ImmutableList.of()
+            : event.completions();
         // If the event isn't handled, we can assume that we have no completions, and so we'll ask the server
         if (!event.isHandled()) {
             if (event.isCancelled()) {
                 return;
             }
 
-            // This needs to be on main
-            this.player.getBukkitEntity().taskScheduler.schedule((ServerPlayer player) -> this.sendServerSuggestions(packet, command), null, 1L); // Folia - region threading
+            this.sendServerSuggestions(packet); // This method will schedule work onto the main thread.
         } else if (!completions.isEmpty()) {
-            final com.mojang.brigadier.suggestion.SuggestionsBuilder builder0 = new com.mojang.brigadier.suggestion.SuggestionsBuilder(packet.getCommand(), command.getTotalLength());
+            // Handle non-recoverable exceptions
+            com.mojang.brigadier.StringReader reader = new com.mojang.brigadier.StringReader(packet.command());
+            if (reader.canRead() && reader.peek() == '/') {
+                reader.skip();
+            }
+
+            CommandDispatcher<CommandSourceStack> dispatcher = server.getCommands().getDispatcher();
+            ParseResults<CommandSourceStack> parse = dispatcher.parse(reader, this.player.createCommandSourceStack());
+            if (!parse.getExceptions().isEmpty()
+                && parse.getExceptions().values().stream().anyMatch(e -> e instanceof io.papermc.paper.brigadier.TagParseCommandSyntaxException)) {
+                this.player.connection.disconnect(Component.translatable("disconnect.spam"), org.bukkit.event.player.PlayerKickEvent.Cause.SPAM);
+                return;
+            }
+
+            final com.mojang.brigadier.suggestion.SuggestionsBuilder builder0 = new com.mojang.brigadier.suggestion.SuggestionsBuilder(packet.command(), packet.command().length());
             final com.mojang.brigadier.suggestion.SuggestionsBuilder builder = builder0.createOffset(builder0.getInput().lastIndexOf(' ') + 1);
             for (final com.destroystokyo.paper.event.server.AsyncTabCompleteEvent.Completion completion : completions) {
                 final Integer intSuggestion = com.google.common.primitives.Ints.tryParse(completion.suggestion());
@@ -943,46 +969,28 @@ public class ServerGamePacketListenerImpl
                     builder.suggest(completion.suggestion(), PaperAdventure.asVanilla(completion.tooltip()));
                 }
             }
-            // Paper start - Brigadier API
             com.mojang.brigadier.suggestion.Suggestions suggestions = builder.buildFuture().join();
-            com.destroystokyo.paper.event.brigadier.AsyncPlayerSendSuggestionsEvent suggestEvent = new com.destroystokyo.paper.event.brigadier.AsyncPlayerSendSuggestionsEvent(this.getCraftPlayer(), suggestions, packet.getCommand());
-            suggestEvent.setCancelled(suggestions.isEmpty());
-            if (suggestEvent.callEvent()) {
-                this.connection.send(new ClientboundCommandSuggestionsPacket(packet.getId(), limitTo(suggestEvent.getSuggestions(), ServerGamePacketListenerImpl.MAX_COMMAND_SUGGESTIONS)));
+            com.destroystokyo.paper.event.brigadier.AsyncPlayerSendSuggestionsEvent suggestEvent = new com.destroystokyo.paper.event.brigadier.AsyncPlayerSendSuggestionsEvent(this.getCraftPlayer(), suggestions, packet.command());
+            if (suggestEvent.callEvent() && !suggestEvent.getSuggestions().isEmpty()) { // prevents [<args>] from showing for plugins with nothing more to offer
+                this.connection.send(new ClientboundCommandSuggestionsPacket(
+                    packet.id(), ServerCommandSuggestionsProvider.limitSuggestionCount(suggestEvent.getSuggestions())
+                ));
             }
-            // Paper end - Brigadier API
         }
     }
-    // Paper start - brig API
-    private static Suggestions limitTo(final Suggestions suggestions, final int size) {
-        return suggestions.getList().size() <= size ? suggestions : new Suggestions(suggestions.getRange(), suggestions.getList().subList(0, size));
-    }
-    // Paper end - brig API
-
-    private void sendServerSuggestions(final ServerboundCommandSuggestionPacket packet, final StringReader command) {
-        // Paper end - AsyncTabCompleteEvent
-        ParseResults<CommandSourceStack> parse = this.server.getCommands().getDispatcher().parse(command, this.player.createCommandSourceStack());
-        // Paper start - Handle non-recoverable exceptions
-        if (!parse.getExceptions().isEmpty()
-            && parse.getExceptions().values().stream().anyMatch(e -> e instanceof io.papermc.paper.brigadier.TagParseCommandSyntaxException)) {
-            this.disconnect(Component.translatable("disconnect.spam"), org.bukkit.event.player.PlayerKickEvent.Cause.SPAM);
-            return;
-        }
-        // Paper end - Handle non-recoverable exceptions
-        this.server.getCommands().getDispatcher().getCompletionSuggestions(parse).thenAccept(results -> {
-            // Paper start - Don't tab-complete namespaced commands if send-namespaced is false
-            if (!org.spigotmc.SpigotConfig.sendNamespaced && results.getRange().getStart() <= 1) {
-                results.getList().removeIf(suggestion -> suggestion.getText().contains(":"));
-            }
-            // Paper end - Don't tab-complete namespaced commands if send-namespaced is false
-            // Paper start - Brigadier API
-            com.destroystokyo.paper.event.brigadier.AsyncPlayerSendSuggestionsEvent suggestEvent = new com.destroystokyo.paper.event.brigadier.AsyncPlayerSendSuggestionsEvent(this.getCraftPlayer(), results, packet.getCommand());
-            suggestEvent.setCancelled(results.isEmpty());
-            if (suggestEvent.callEvent()) {
-                this.send(new ClientboundCommandSuggestionsPacket(packet.getId(), limitTo(suggestEvent.getSuggestions(), ServerGamePacketListenerImpl.MAX_COMMAND_SUGGESTIONS)));
-            }
-            // Paper end - Brigadier API
-        });
+    public void sendServerSuggestions(final ServerboundCommandSuggestionPacket packet) {
+        // Paper end - Async TabComplete Event
+        int clientId = packet.id();
+        this.commandSuggestionsProvider
+            .request(packet.command())
+            .thenAccept(suggestions -> {
+                // Paper start
+                com.destroystokyo.paper.event.brigadier.AsyncPlayerSendSuggestionsEvent suggestEvent = new com.destroystokyo.paper.event.brigadier.AsyncPlayerSendSuggestionsEvent(this.getCraftPlayer(), suggestions, packet.command());
+                if (suggestEvent.callEvent() && !suggestEvent.getSuggestions().isEmpty()) { // prevents [<args>] from showing for plugins with nothing more to offer
+                    this.send(new ClientboundCommandSuggestionsPacket(clientId, ServerCommandSuggestionsProvider.limitSuggestionCount(suggestEvent.getSuggestions())));
+                }
+                // Paper end
+            });
     }
 
     @Override
@@ -1130,7 +1138,7 @@ public class ServerGamePacketListenerImpl
             Inventory inventory = this.player.getInventory();
             int slotWithExistingItem = inventory.findSlotMatchingItem(itemStack);
             // Paper start - Add PlayerPickItemEvent
-            final org.bukkit.inventory.ItemStack bukkitItem = itemStack.asBukkitCopy();
+            final org.bukkit.inventory.ItemStack bukkitItem = CraftItemStack.asBukkitCopy(itemStack);
             final int sourceSlot = slotWithExistingItem;
             final int targetSlot = Inventory.isHotbarSlot(sourceSlot) ? sourceSlot : inventory.getSuitableHotbarSlot();
             final org.bukkit.entity.Player bukkitPlayer = this.player.getBukkitEntity();
@@ -1522,298 +1530,322 @@ public class ServerGamePacketListenerImpl
         if (containsInvalidValues(packet.getX(0.0), packet.getY(0.0), packet.getZ(0.0), packet.getYRot(0.0F), packet.getXRot(0.0F))) {
             this.disconnect(Component.translatable("multiplayer.disconnect.invalid_player_movement"), org.bukkit.event.player.PlayerKickEvent.Cause.INVALID_PLAYER_MOVEMENT); // Paper - kick event cause
         } else {
-            ServerLevel level = this.player.level();
+            if (packet.hasPosition()) {
+                if (this.receivedPositionThisTick) {
+                    this.disconnect(Component.translatable("multiplayer.disconnect.invalid_player_movement"), org.bukkit.event.player.PlayerKickEvent.Cause.INVALID_PLAYER_MOVEMENT); // Paper - kick event cause
+                    return;
+                }
+
+                this.receivedPositionThisTick = true;
+            }
+
             if (!this.player.wonGame && !this.player.isImmobile()) { // CraftBukkit
                 if (this.tickCount == 0) {
                     this.resetPosition();
                 }
 
                 if (this.hasClientLoaded()) {
-                    float targetYRot = Mth.wrapDegrees(packet.getYRot(this.player.getYRot()));
-                    float targetXRot = Mth.wrapDegrees(packet.getXRot(this.player.getXRot()));
+                    float requestedYRot = packet.getYRot(this.player.getYRot());
+                    float requestedXRot = packet.getXRot(this.player.getXRot());
                     if (this.updateAwaitingTeleport()) {
-                        this.player.absSnapRotationTo(targetYRot, targetXRot);
+                        this.player.absSnapRotationTo(Mth.wrapDegrees(requestedYRot), Mth.wrapDegrees(requestedXRot));
                     } else {
-                        double targetX = clampHorizontal(packet.getX(this.player.getX()));
-                        double targetY = clampVertical(packet.getY(this.player.getY()));
-                        double targetZ = clampHorizontal(packet.getZ(this.player.getZ()));
-                        if (this.player.isPassenger()) {
-                            this.player.absSnapTo(this.player.getX(), this.player.getY(), this.player.getZ(), targetYRot, targetXRot);
-                            this.player.level().getChunkSource().move(this.player);
-                            this.allowedPlayerTicks = 20; // CraftBukkit
-                        } else {
-                            // CraftBukkit - Make sure the move is valid but then reset it for plugins to modify
-                            float startYRot = this.player.getYRot();
-                            float startXRot = this.player.getXRot();
-                            // CraftBukkit end
-                            double startX = this.player.getX();
-                            double startY = this.player.getY();
-                            double startZ = this.player.getZ();
-                            double xDist = targetX - this.firstGoodX;
-                            double yDist = targetY - this.firstGoodY;
-                            double zDist = targetZ - this.firstGoodZ;
-                            double expectedDist = this.player.getDeltaMovement().lengthSqr();
-                            double movedDist = xDist * xDist + yDist * yDist + zDist * zDist;
-                            // Paper start - fix large move vectors killing the server
-                            double currDeltaX = targetX - startX;
-                            double currDeltaY = targetY - startY;
-                            double currDeltaZ = targetZ - startZ;
-                            movedDist = Math.max(movedDist, (currDeltaX * currDeltaX + currDeltaY * currDeltaY + currDeltaZ * currDeltaZ) - 1);
-                            double otherFieldX = targetX - this.lastGoodX;
-                            double otherFieldY = targetY - this.lastGoodY;
-                            double otherFieldZ = targetZ - this.lastGoodZ;
-                            movedDist = Math.max(movedDist, (otherFieldX * otherFieldX + otherFieldY * otherFieldY + otherFieldZ * otherFieldZ) - 1);
-                            // Paper end - fix large move vectors killing the server
-                            if (this.player.isSleeping()) {
-                                if (movedDist > 1.0) {
-                                    this.teleport(this.player.getX(), this.player.getY(), this.player.getZ(), targetYRot, targetXRot);
-                                }
-                            } else {
-                                boolean isFallFlying = this.player.isFallFlying();
-                                if (level.tickRateManager().runsNormally()) {
-                                    this.receivedMovePacketCount++;
-                                    int deltaPackets = this.receivedMovePacketCount - this.knownMovePacketCount;
-                                    // CraftBukkit start - handle custom speeds and skipped ticks
-                                    int currTick = (int)(Util.getMillis() / 50); // Folia - region threading
-                                    this.allowedPlayerTicks += currTick - this.lastTick; // Folia - region threading
-                                    this.allowedPlayerTicks = Math.max(this.allowedPlayerTicks, 1);
-                                    this.lastTick = currTick; // Folia - region threading
+                        this.handlePlayerPositionChange(
+                            packet.getX(this.player.getX()),
+                            packet.getY(this.player.getY()),
+                            packet.getZ(this.player.getZ()),
+                            requestedYRot,
+                            requestedXRot,
+                            packet.isOnGround(),
+                            packet.horizontalCollision()
+                        );
+                    }
+                }
+            }
+        }
+    }
 
-                                    if (deltaPackets > Math.max(this.allowedPlayerTicks, 5)) {
-                                    // CraftBukkit end
-                                        LOGGER.debug(
-                                            "{} is sending move packets too frequently ({} packets since last tick)",
-                                            this.player.getPlainTextName(),
-                                            deltaPackets
-                                        );
-                                        deltaPackets = 1;
-                                    }
-                                    // CraftBukkit start - handle custom speeds and skipped ticks
-                                    if (packet.hasRotation() || movedDist > 0) {
-                                        this.allowedPlayerTicks -= 1;
-                                    } else {
-                                        this.allowedPlayerTicks = 20;
-                                    }
-                                    double speed;
-                                    if (this.player.getAbilities().flying) {
-                                        speed = this.player.getAbilities().getFlyingSpeed() * 20f;
-                                    } else {
-                                        speed = this.player.getAbilities().getWalkingSpeed() * 10f;
-                                    }
-                                    // Paper start - Prevent moving into unloaded chunks
-                                    if (this.player.level().paperConfig().chunks.preventMovingIntoUnloadedChunks && (this.player.getX() != targetX || this.player.getZ() != targetZ) && !level.areChunksLoadedForMove(this.player.getBoundingBox().expandTowards(new Vec3(targetX, targetY, targetZ).subtract(this.player.position())))) {
-                                        // Paper start - Add fail move event
-                                        io.papermc.paper.event.player.PlayerFailMoveEvent event = fireFailMove(io.papermc.paper.event.player.PlayerFailMoveEvent.FailReason.MOVED_INTO_UNLOADED_CHUNK,
-                                                targetX, targetY, targetZ, targetYRot, targetXRot, false);
-                                        if (!event.isAllowed()) {
-                                            this.internalTeleport(PositionMoveRotation.of(this.player), Collections.emptySet());
-                                            return;
-                                        }
-                                        // Paper end - Add fail move event
-                                    }
-                                    // Paper end - Prevent moving into unloaded chunks
+    private void handlePlayerPositionChange(
+        final double requestedX,
+        final double requestedY,
+        final double requestedZ,
+        final float requestedYRot,
+        final float requestedXRot,
+        final boolean isOnGround,
+        final boolean horizontalCollision
+    ) {
+        double targetX = clampHorizontal(requestedX);
+        double targetY = clampVertical(requestedY);
+        double targetZ = clampHorizontal(requestedZ);
+        float targetYRot = Mth.wrapDegrees(requestedYRot);
+        float targetXRot = Mth.wrapDegrees(requestedXRot);
+        if (this.player.isPassenger()) {
+            this.player.absSnapTo(this.player.getX(), this.player.getY(), this.player.getZ(), targetYRot, targetXRot);
+            this.player.level().getChunkSource().move(this.player);
+            this.allowedPlayerTicks = 20; // CraftBukkit
+        } else {
+            // CraftBukkit - Make sure the move is valid but then reset it for plugins to modify
+            float startYRot = this.player.getYRot();
+            float startXRot = this.player.getXRot();
+            // CraftBukkit end
+            double startX = this.player.getX();
+            double startY = this.player.getY();
+            double startZ = this.player.getZ();
+            double xDist = targetX - this.firstGoodX;
+            double yDist = targetY - this.firstGoodY;
+            double zDist = targetZ - this.firstGoodZ;
+            double expectedDist = this.player.getDeltaMovement().lengthSqr();
+            double movedDist = xDist * xDist + yDist * yDist + zDist * zDist;
+            // Paper start - fix large move vectors killing the server
+            double currDeltaX = targetX - startX;
+            double currDeltaY = targetY - startY;
+            double currDeltaZ = targetZ - startZ;
+            movedDist = Math.max(movedDist, (currDeltaX * currDeltaX + currDeltaY * currDeltaY + currDeltaZ * currDeltaZ) - 1);
+            double otherFieldX = targetX - this.lastGoodX;
+            double otherFieldY = targetY - this.lastGoodY;
+            double otherFieldZ = targetZ - this.lastGoodZ;
+            movedDist = Math.max(movedDist, (otherFieldX * otherFieldX + otherFieldY * otherFieldY + otherFieldZ * otherFieldZ) - 1);
+            // Paper end - fix large move vectors killing the server
+            if (this.player.isSleeping()) {
+                if (movedDist > 1.0) {
+                    this.teleport(this.player.getX(), this.player.getY(), this.player.getZ(), targetYRot, targetXRot);
+                }
+            } else {
+                boolean isFallFlying = this.player.isFallFlying();
+                ServerLevel level = this.player.level();
+                if (level.tickRateManager().runsNormally()) {
+                    this.receivedMovePacketCount++;
+                    int deltaPackets = this.receivedMovePacketCount - this.knownMovePacketCount;
+                    // CraftBukkit start - handle custom speeds and skipped ticks
+                    int currTick = (int)(Util.getMillis() / 50); // Folia - region threading
+                    this.allowedPlayerTicks += currTick - this.lastTick; // Folia - region threading
+                    this.allowedPlayerTicks = Math.max(this.allowedPlayerTicks, 1);
+                    this.lastTick = currTick; // Folia - region threading
 
-                                    if (this.shouldCheckPlayerMovement(isFallFlying)) {
-                                        float metersPerTick = isFallFlying ? 300.0F : 100.0F;
-                                        if (!fun.bm.mili.config.modules.misc.DisableWarningConfig.disableMovedWronglyThresholdWarning && movedDist - expectedDist > Math.max(metersPerTick, Mth.square(org.spigotmc.SpigotConfig.movedTooQuicklyMultiplier * (float) deltaPackets * speed))) { // Leaves - disable can
-                                            // CraftBukkit end
-                                            // Paper start - Add fail move event
-                                            io.papermc.paper.event.player.PlayerFailMoveEvent event = fireFailMove(io.papermc.paper.event.player.PlayerFailMoveEvent.FailReason.MOVED_TOO_QUICKLY,
-                                                    targetX, targetY, targetZ, targetYRot, targetXRot, true);
-                                            if (!event.isAllowed()) {
-                                                if (event.getLogWarning()) {
-                                            LOGGER.warn("{} moved too quickly! {},{},{}", this.player.getPlainTextName(), xDist, yDist, zDist);
-                                                }
-                                                this.teleport(
-                                                        this.player.getX(), this.player.getY(), this.player.getZ(), this.player.getYRot(), this.player.getXRot()
-                                                );
-                                                return;
-                                            }
-                                            // Paper end - Add fail move event
-                                        }
-                                    }
-                                }
+                    if (deltaPackets > Math.max(this.allowedPlayerTicks, 5)) {
+                    // CraftBukkit end - handle custom speeds and skipped ticks
+                        LOGGER.debug("{} is sending move packets too frequently ({} packets since last tick)", this.player.getPlainTextName(), deltaPackets);
+                        deltaPackets = 1;
+                    }
+                    // CraftBukkit start - handle custom speeds and skipped ticks
+                    if (startYRot != targetYRot | startXRot != targetXRot | movedDist > 0) {
+                        this.allowedPlayerTicks -= 1;
+                    } else {
+                        this.allowedPlayerTicks = 20;
+                    }
+                    double speed;
+                    if (this.player.getAbilities().flying) {
+                        speed = this.player.getAbilities().getFlyingSpeed() * 20f;
+                    } else {
+                        speed = this.player.getAbilities().getWalkingSpeed() * 10f;
+                    }
+                    // Paper start - Prevent moving into unloaded chunks
+                    if (this.player.level().paperConfig().chunks.preventMovingIntoUnloadedChunks && (this.player.getX() != targetX || this.player.getZ() != targetZ) && !level.areChunksLoadedForMove(this.player.getBoundingBox().expandTowards(new Vec3(targetX, targetY, targetZ).subtract(this.player.position())))) {
+                        // Paper start - Add fail move event
+                        io.papermc.paper.event.player.PlayerFailMoveEvent event = fireFailMove(io.papermc.paper.event.player.PlayerFailMoveEvent.FailReason.MOVED_INTO_UNLOADED_CHUNK,
+                            targetX, targetY, targetZ, targetYRot, targetXRot, false);
+                        if (!event.isAllowed()) {
+                            this.internalTeleport(PositionMoveRotation.of(this.player), Collections.emptySet());
+                            return;
+                        }
+                        // Paper end - Add fail move event
+                    }
+                    // Paper end - Prevent moving into unloaded chunks
 
-                                AABB oldAABB = this.player.getBoundingBox(); // Paper - diff on change, should be old AABB
-                                xDist = targetX - this.lastGoodX; // Paper - diff on change, used for checking large move vectors above
-                                yDist = targetY - this.lastGoodY; // Paper - diff on change, used for checking large move vectors above
-                                zDist = targetZ - this.lastGoodZ; // Paper - diff on change, used for checking large move vectors above
-                                boolean movedUpwards = yDist > 0.0;
-                                if (this.player.onGround() && !packet.isOnGround() && movedUpwards) {
-                                    // Paper start - Add PlayerJumpEvent
-                                    org.bukkit.entity.Player player = this.getCraftPlayer();
-                                    Location from = new Location(player.getWorld(), this.lastPosX, this.lastPosY, this.lastPosZ, this.lastYRot, this.lastXRot); // Get the Players previous Event location.
-                                    Location to = new Location(player.getWorld(), targetX, targetY, targetZ, targetYRot, targetXRot);
-
-                                    com.destroystokyo.paper.event.player.PlayerJumpEvent event = new com.destroystokyo.paper.event.player.PlayerJumpEvent(player, from, to);
-
-                                    if (event.callEvent()) {
-                                        this.player.jumpFromGround();
-                                    } else {
-                                        from = event.getFrom();
-                                        this.internalTeleport(new PositionMoveRotation(org.bukkit.craftbukkit.util.CraftLocation.toVec3(from), Vec3.ZERO, from.getYaw(), from.getPitch()), Collections.emptySet());
-                                        return;
-                                    }
-                                    // Paper end - Add PlayerJumpEvent
-                                }
-
-                                boolean playerStandsOnSomething = this.player.verticalCollisionBelow;
-                                this.player.move(MoverType.PLAYER, new Vec3(xDist, yDist, zDist));
-                                this.player.onGround = packet.isOnGround(); // CraftBukkit - SPIGOT-5810, SPIGOT-5835, SPIGOT-6828: reset by this.player.move
-                                final boolean didCollide = targetX != this.player.getX() || targetY != this.player.getY() || targetZ != this.player.getZ(); // Paper - needed here as the difference in Y can be reset - also note: this is only a guess at whether collisions took place, floating point errors can make this true when it shouldn't be...
-                                // Paper start - prevent position desync
-                                if (this.awaitingPositionFromClient != null) {
-                                    return; // ... thanks Mojang for letting move calls teleport across dimensions.
-                                }
-                                // Paper end - prevent position desync
-                                double oyDist = yDist;
-                                xDist = targetX - this.player.getX();
-                                yDist = targetY - this.player.getY();
-                                if (yDist > -0.5 || yDist < 0.5) {
-                                    yDist = 0.0;
-                                }
-
-                                zDist = targetZ - this.player.getZ();
-                                movedDist = xDist * xDist + yDist * yDist + zDist * zDist;
-                                boolean movedWrongly = false; // Paper - Add fail move event; rename
-                                if (!fun.bm.mili.config.modules.misc.DisableWarningConfig.disableMovedWronglyThresholdWarning // Leaves - disable can
-                                            && !this.player.isChangingDimension()
-                                    && movedDist > org.spigotmc.SpigotConfig.movedWronglyThreshold // Spigot
-                                    && !this.player.isSleeping()
-                                    && !this.player.isCreative()
-                                    && !this.player.isSpectator()
-                                    && !this.player.isInPostImpulseGraceTime()) {
-                                    // Paper start - Add fail move event
-                                    io.papermc.paper.event.player.PlayerFailMoveEvent event = fireFailMove(io.papermc.paper.event.player.PlayerFailMoveEvent.FailReason.MOVED_WRONGLY,
-                                            targetX, targetY, targetZ, targetYRot, targetXRot, true);
-                                    if (!event.isAllowed()) {
-                                        movedWrongly = true;
-                                        if (event.getLogWarning())
-                                     // Paper end
-                                    LOGGER.warn("{} moved wrongly!", this.player.getPlainTextName());
-                                    } // Paper
-                                }
-
-                                // Paper start - Add fail move event
-                                // Paper start - optimise out extra getCubes
-                                boolean allowMovement = this.player.noPhysics || this.player.isSleeping() || !movedWrongly;
-                                this.player.absSnapTo(targetX, targetY, targetZ, targetYRot, targetXRot); // prevent desync by tping to the set position, dropped for unknown reasons by mojang
-                                if (!this.player.noPhysics && !this.player.isSleeping() && allowMovement) {
-                                    final AABB newBox = this.player.getBoundingBox();
-                                    if (didCollide || !oldAABB.equals(newBox)) {
-                                        // note: only call after setLocation, or else getBoundingBox is wrong
-                                        allowMovement = !this.hasNewCollision(level, this.player, oldAABB, newBox);
-                                    } // else: no collision at all detected, why do we care?
-                                }
-                                // Paper end - optimise out extra getCubes
-                                if (!allowMovement) {
-                                    io.papermc.paper.event.player.PlayerFailMoveEvent event = fireFailMove(io.papermc.paper.event.player.PlayerFailMoveEvent.FailReason.CLIPPED_INTO_BLOCK,
-                                            targetX, targetY, targetZ, targetYRot, targetXRot, false);
-                                    if (event.isAllowed()) {
-                                        allowMovement = true;
-                                    }
-                                }
-                                if (allowMovement) {
-                                    // Paper end - Add fail move event
-                                    // CraftBukkit start - fire PlayerMoveEvent
-                                    // Reset to old location first
-                                    this.player.absSnapTo(startX, startY, startZ, startYRot, startXRot);
-
-                                    org.bukkit.entity.Player player = this.getCraftPlayer();
-                                    if (!this.hasMoved) {
-                                        this.lastPosX = startX;
-                                        this.lastPosY = startY;
-                                        this.lastPosZ = startZ;
-                                        this.lastYRot = startYRot;
-                                        this.lastXRot = startXRot;
-                                        this.hasMoved = true;
-                                    }
-                                    Location from = new Location(player.getWorld(), this.lastPosX, this.lastPosY, this.lastPosZ, this.lastYRot, this.lastXRot); // Get the Players previous Event location.
-                                    Location to = new Location(player.getWorld(), targetX, targetY, targetZ, targetYRot, targetXRot);
-
-                                    // Prevent 40 event-calls for less than a single pixel of movement >.>
-                                    double delta = Mth.square(this.lastPosX - to.getX()) + Mth.square(this.lastPosY - to.getY()) + Mth.square(this.lastPosZ - to.getZ());
-                                    float deltaAngle = Math.abs(this.lastYRot - to.getYaw()) + Math.abs(this.lastXRot - to.getPitch());
-
-                                    if ((delta > 1f / 256 || deltaAngle > 10.0F) && !this.player.isImmobile()) {
-                                        this.lastPosX = to.getX();
-                                        this.lastPosY = to.getY();
-                                        this.lastPosZ = to.getZ();
-                                        this.lastYRot = to.getYaw();
-                                        this.lastXRot = to.getPitch();
-
-                                        Location oldTo = to.clone();
-                                        PlayerMoveEvent event = new PlayerMoveEvent(player, from, to);
-                                        this.player.blockTeleportAsync = true; // Lmili - Prevent teleprotAsync calls during move events
-                                        this.cserver.getPluginManager().callEvent(event);
-                                        this.player.blockTeleportAsync = false; // Lmili - Prevent teleprotAsync calls during move events
-
-                                        // If the event is cancelled we move the player back to their old location.
-                                        if (event.isCancelled()) {
-                                            this.player.getBukkitEntity().teleportAsync(from, PlayerTeleportEvent.TeleportCause.PLUGIN); // Folia - region threading
-                                            return;
-                                        }
-
-                                        // If a Plugin has changed the To destination then we teleport the Player
-                                        // there to avoid any 'Moved wrongly' or 'Moved too quickly' errors.
-                                        // We only do this if the Event was not cancelled.
-                                        if (!oldTo.equals(event.getTo()) && !event.isCancelled()) {
-                                            this.player.getBukkitEntity().teleportAsync(event.getTo(), PlayerTeleportEvent.TeleportCause.PLUGIN); // Folia - region threading
-                                            return;
-                                        }
-
-                                        // Check to see if the Players Location has some how changed during the call of the event.
-                                        // This can happen due to a plugin teleporting the player instead of using .setTo()
-                                        if (!from.equals(this.getCraftPlayer().getLocation()) && this.justTeleported) {
-                                            this.justTeleported = false;
-                                            return;
-                                        }
-                                    }
-                                    // Paper end
-                                    this.player.absSnapTo(targetX, targetY, targetZ, targetYRot, targetXRot);
-                                    boolean isAutoSpinAttack = this.player.isAutoSpinAttack();
-                                    this.clientIsFloating = oyDist >= -0.03125
-                                        && !playerStandsOnSomething
-                                        && !this.player.isSpectator()
-                                        && !this.server.allowFlight()
-                                        && !this.player.getAbilities().mayfly
-                                        && !this.player.hasEffect(MobEffects.LEVITATION)
-                                        && !isFallFlying
-                                        && !isAutoSpinAttack
-                                        && this.noBlocksAround(this.player);
-                                    this.player.level().getChunkSource().move(this.player);
-                                    Vec3 clientDeltaMovement = new Vec3(this.player.getX() - startX, this.player.getY() - startY, this.player.getZ() - startZ);
-                                    this.player.setOnGroundWithMovement(packet.isOnGround(), packet.horizontalCollision(), clientDeltaMovement);
-                                    this.player.doCheckFallDamage(clientDeltaMovement.x, clientDeltaMovement.y, clientDeltaMovement.z, packet.isOnGround());
-                                    this.handlePlayerKnownMovement(clientDeltaMovement);
-                                    if (movedUpwards) {
-                                        this.player.resetFallDistance();
-                                    }
-
-                                    if (packet.isOnGround()
-                                        || this.player.hasLandedInLiquid()
-                                        || this.player.onClimbable()
-                                        || this.player.isSpectator()
-                                        || isFallFlying
-                                        || isAutoSpinAttack) {
-                                        this.player.tryResetCurrentImpulseContext();
-                                    }
-
-                                    this.player.checkMovementStatistics(this.player.getX() - startX, this.player.getY() - startY, this.player.getZ() - startZ);
-                                    this.lastGoodX = this.player.getX();
-                                    this.lastGoodY = this.player.getY();
-                                    this.lastGoodZ = this.player.getZ();
-                                } else {
-                                    this.internalTeleport(startX, startY, startZ, targetYRot, targetXRot); // CraftBukkit - SPIGOT-1807: Don't call teleport event, when the client thinks the player is falling, because the chunks are not loaded on the client yet.
-                                    this.player
-                                        .doCheckFallDamage(
-                                            this.player.getX() - startX, this.player.getY() - startY, this.player.getZ() - startZ, packet.isOnGround()
-                                        );
-                                    this.player.removeLatestMovementRecording();
-                                }
+                    if (this.shouldCheckPlayerMovement(isFallFlying)) {
+                        float metersPerTick = isFallFlying ? 300.0F : 100.0F;
+                        if (!fun.bm.mili.config.modules.misc.DisableWarningConfig.disableMovedWronglyThresholdWarning && movedDist - expectedDist > Math.max(metersPerTick, Mth.square(org.spigotmc.SpigotConfig.movedTooQuicklyMultiplier * (float) deltaPackets * speed))) { // CraftBukkit - moved to quickly multiplier // Leaves - disable can
+                            // Paper start - Add fail move event
+                            io.papermc.paper.event.player.PlayerFailMoveEvent event = fireFailMove(io.papermc.paper.event.player.PlayerFailMoveEvent.FailReason.MOVED_TOO_QUICKLY,
+                                targetX, targetY, targetZ, targetYRot, targetXRot, true);
+                            if (!event.isAllowed()) {
+                            if (event.getLogWarning())
+                            LOGGER.warn("{} moved too quickly! {},{},{}", this.player.getPlainTextName(), xDist, yDist, zDist);
+                            this.teleport(this.player.getX(), this.player.getY(), this.player.getZ(), this.player.getYRot(), this.player.getXRot());
+                            return;
                             }
+                            // Paper end - Add fail move event
                         }
                     }
+                }
+
+                AABB oldAABB = this.player.getBoundingBox(); // Paper - diff on change, should be old AABB
+                xDist = targetX - this.lastGoodX; // Paper - diff on change, used for checking large move vectors above
+                yDist = targetY - this.lastGoodY; // Paper - diff on change, used for checking large move vectors above
+                zDist = targetZ - this.lastGoodZ; // Paper - diff on change, used for checking large move vectors above
+                boolean movedUpwards = yDist > 0.0;
+                if (this.player.onGround() && !isOnGround && movedUpwards) {
+                    // Paper start - Add PlayerJumpEvent
+                    org.bukkit.entity.Player player = this.getCraftPlayer();
+                    Location from = new Location(player.getWorld(), this.lastPosX, this.lastPosY, this.lastPosZ, this.lastYRot, this.lastXRot); // Get the Players previous Event location.
+                    Location to = new Location(player.getWorld(), targetX, targetY, targetZ, targetYRot, targetXRot);
+
+                    com.destroystokyo.paper.event.player.PlayerJumpEvent event = new com.destroystokyo.paper.event.player.PlayerJumpEvent(player, from, to);
+
+                    if (event.callEvent()) {
+                        this.player.jumpFromGround();
+                    } else {
+                        from = event.getFrom();
+                        this.internalTeleport(new PositionMoveRotation(org.bukkit.craftbukkit.util.CraftLocation.toVec3(from), Vec3.ZERO, from.getYaw(), from.getPitch()), Collections.emptySet());
+                        return;
+                    }
+                    // Paper end - Add PlayerJumpEvent
+                }
+
+                boolean playerStandsOnSomething = this.player.verticalCollisionBelow;
+                if (isOnGround && !playerStandsOnSomething) {
+                    this.forceSendPlayerSupportBlocks();
+                }
+
+                this.player.move(MoverType.PLAYER, new Vec3(xDist, yDist, zDist));
+                this.player.onGround = isOnGround; // CraftBukkit - SPIGOT-5810, SPIGOT-5835, SPIGOT-6828: reset by this.player.move
+                final boolean didCollide = targetX != this.player.getX() || targetY != this.player.getY() || targetZ != this.player.getZ(); // Paper - needed here as the difference in Y can be reset - also note: this is only a guess at whether collisions took place, floating point errors can make this true when it shouldn't be...
+                // Paper start - prevent position desync
+                if (this.awaitingPositionFromClient != null) {
+                    return; // ... thanks Mojang for letting move calls teleport across dimensions.
+                }
+                // Paper end - prevent position desync
+                double oyDist = yDist;
+                xDist = targetX - this.player.getX();
+                yDist = targetY - this.player.getY();
+                if (yDist > -0.5 || yDist < 0.5) {
+                    yDist = 0.0;
+                }
+
+                zDist = targetZ - this.player.getZ();
+                movedDist = xDist * xDist + yDist * yDist + zDist * zDist;
+                boolean movedWrongly = false; // Paper - Add fail move event; rename
+                if (!fun.bm.mili.config.modules.misc.DisableWarningConfig.disableMovedWronglyThresholdWarning // Leaves - disable can
+                    && !this.player.isChangingDimension()
+                    && movedDist > org.spigotmc.SpigotConfig.movedWronglyThreshold // Spigot
+                    && !this.player.isSleeping()
+                    && !this.player.isCreative()
+                    && !this.player.isSpectator()
+                    && !this.player.isInPostImpulseGraceTime()) {
+                    // Paper start - Add fail move event
+                    io.papermc.paper.event.player.PlayerFailMoveEvent event = fireFailMove(io.papermc.paper.event.player.PlayerFailMoveEvent.FailReason.MOVED_WRONGLY,
+                        targetX, targetY, targetZ, targetYRot, targetXRot, true);
+                    if (!event.isAllowed()) {
+                        movedWrongly = true;
+                        if (event.getLogWarning())
+                    // Paper end - Add fail move event
+                    LOGGER.warn("{} moved wrongly!", this.player.getPlainTextName());
+                    } // Paper - Add fail move event
+                }
+
+                // Paper start - Add fail move event
+                // Paper start - optimise out extra getCubes
+                boolean allowMovement = this.player.noPhysics || this.player.isSleeping() || !movedWrongly;
+                this.player.absSnapTo(targetX, targetY, targetZ, targetYRot, targetXRot); // prevent desync by tping to the set position, dropped for unknown reasons by mojang
+                if (!this.player.noPhysics && !this.player.isSleeping() && allowMovement) {
+                    final AABB newBox = this.player.getBoundingBox();
+                    if (didCollide || !oldAABB.equals(newBox)) {
+                        // note: only call after setLocation, or else getBoundingBox is wrong
+                        allowMovement = !this.hasNewCollision(level, this.player, oldAABB, newBox);
+                    } // else: no collision at all detected, why do we care?
+                }
+                // Paper end - optimise out extra getCubes
+                if (!allowMovement) {
+                    io.papermc.paper.event.player.PlayerFailMoveEvent event = fireFailMove(io.papermc.paper.event.player.PlayerFailMoveEvent.FailReason.CLIPPED_INTO_BLOCK,
+                        targetX, targetY, targetZ, targetYRot, targetXRot, false);
+                    if (event.isAllowed()) {
+                        allowMovement = true;
+                    }
+                }
+                if (allowMovement) {
+                    // Paper end - Add fail move event
+                    // CraftBukkit start - fire PlayerMoveEvent
+                    // Reset to old location first
+                    this.player.absSnapTo(startX, startY, startZ, startYRot, startXRot);
+
+                    org.bukkit.entity.Player player = this.getCraftPlayer();
+                    if (!this.hasMoved) {
+                        this.lastPosX = startX;
+                        this.lastPosY = startY;
+                        this.lastPosZ = startZ;
+                        this.lastYRot = startYRot;
+                        this.lastXRot = startXRot;
+                        this.hasMoved = true;
+                    }
+                    Location from = new Location(player.getWorld(), this.lastPosX, this.lastPosY, this.lastPosZ, this.lastYRot, this.lastXRot); // Get the Players previous Event location.
+                    Location to = new Location(player.getWorld(), targetX, targetY, targetZ, targetYRot, targetXRot);
+
+                    // Prevent 40 event-calls for less than a single pixel of movement >.>
+                    double delta = Mth.square(this.lastPosX - to.getX()) + Mth.square(this.lastPosY - to.getY()) + Mth.square(this.lastPosZ - to.getZ());
+                    float deltaAngle = Math.abs(Mth.wrapDegrees(this.lastYRot - to.getYaw())) + Math.abs(this.lastXRot - to.getPitch());
+
+                    if ((delta > 1.0F / 256 || deltaAngle > 10.0F) && !this.player.isImmobile()) {
+                        this.lastPosX = to.getX();
+                        this.lastPosY = to.getY();
+                        this.lastPosZ = to.getZ();
+                        this.lastYRot = to.getYaw();
+                        this.lastXRot = to.getPitch();
+
+                        Location oldTo = to.clone();
+                        PlayerMoveEvent event = new PlayerMoveEvent(player, from, to);
+                        this.player.blockTeleportAsync = true; // Lmili - Prevent teleprotAsync calls during move events
+                        this.cserver.getPluginManager().callEvent(event);
+                        this.player.blockTeleportAsync = false; // Lmili - Prevent teleprotAsync calls during move events
+
+                        // If the event is cancelled we move the player back to their old location.
+                        if (event.isCancelled()) {
+                            this.player.getBukkitEntity().teleportAsync(from, PlayerTeleportEvent.TeleportCause.PLUGIN); // Folia - region threading
+                            return;
+                        }
+
+                        // If a Plugin has changed the To destination then we teleport the Player
+                        // there to avoid any 'Moved wrongly' or 'Moved too quickly' errors.
+                        // We only do this if the Event was not cancelled.
+                        if (!oldTo.equals(event.getTo()) && !event.isCancelled()) {
+                            this.player.getBukkitEntity().teleportAsync(event.getTo(), PlayerTeleportEvent.TeleportCause.PLUGIN); // Folia - region threading
+                            return;
+                        }
+
+                        // Check to see if the Players Location has some how changed during the call of the event.
+                        // This can happen due to a plugin teleporting the player instead of using .setTo()
+                        if (!from.equals(this.getCraftPlayer().getLocation()) && this.justTeleported) {
+                            this.justTeleported = false;
+                            return;
+                        }
+                    }
+                    // Paper end
+                    this.player.absSnapTo(targetX, targetY, targetZ, targetYRot, targetXRot);
+                    boolean isAutoSpinAttack = this.player.isAutoSpinAttack();
+                    this.clientIsFloating = oyDist >= -0.03125
+                        && !playerStandsOnSomething
+                        && !this.player.isSpectator()
+                        && !this.server.allowFlight()
+                        && !this.player.getAbilities().mayfly
+                        && !this.player.hasEffect(MobEffects.LEVITATION)
+                        && !isFallFlying
+                        && !isAutoSpinAttack
+                        && this.noBlocksAround(this.player);
+                    this.player.level().getChunkSource().move(this.player);
+                    Vec3 clientDeltaMovement = new Vec3(this.player.getX() - startX, this.player.getY() - startY, this.player.getZ() - startZ);
+                    this.player.setOnGroundWithMovement(isOnGround, horizontalCollision, clientDeltaMovement);
+                    this.player.doCheckFallDamage(clientDeltaMovement.x, clientDeltaMovement.y, clientDeltaMovement.z, isOnGround);
+                    this.handlePlayerKnownMovement(clientDeltaMovement);
+                    if (movedUpwards) {
+                        this.player.resetFallDistance();
+                    }
+
+                    if (isOnGround
+                        || this.player.hasLandedInLiquid()
+                        || this.player.onClimbable()
+                        || this.player.isSpectator()
+                        || isFallFlying
+                        || isAutoSpinAttack) {
+                        this.player.tryResetCurrentImpulseContext();
+                    }
+
+                    this.player.checkMovementStatistics(this.player.getX() - startX, this.player.getY() - startY, this.player.getZ() - startZ);
+                    this.lastGoodX = this.player.getX();
+                    this.lastGoodY = this.player.getY();
+                    this.lastGoodZ = this.player.getZ();
+                } else {
+                    this.internalTeleport(startX, startY, startZ, targetYRot, targetXRot); // CraftBukkit - SPIGOT-1807: Don't call teleport event, when the client thinks the player is falling, because the chunks are not loaded on the client yet.
+                    this.player.doCheckFallDamage(this.player.getX() - startX, this.player.getY() - startY, this.player.getZ() - startZ, isOnGround);
+                    this.player.removeLatestMovementRecording();
                 }
             }
         }
@@ -1830,6 +1862,34 @@ public class ServerGamePacketListenerImpl
 
         GameRules gameRules = this.player.level().getGameRules();
         return gameRules.get(GameRules.PLAYER_MOVEMENT_CHECK) && (!isFallFlying || gameRules.get(GameRules.ELYTRA_MOVEMENT_CHECK));
+    }
+
+    private void forceSendPlayerSupportBlocks() {
+        if (this.tickCount >= this.lastSupportedBlocksSend + 200) {
+            this.lastSupportedBlocksSend = this.tickCount;
+            // LOGGER.info("Player {} standing on air - force-sending blocks below", this.player.getPlainTextName()); // Paper - Remove debug-like logging
+            AABB box = this.player.getBoundingBox();
+            double justBelow = box.minY - 1.0E-5F;
+            Stream.of(
+                    new Vec3(box.minX, justBelow, box.minZ),
+                    new Vec3(box.maxX, justBelow, box.minZ),
+                    new Vec3(box.minX, justBelow, box.maxZ),
+                    new Vec3(box.maxX, justBelow, box.maxZ)
+                )
+                .map(BlockPos::containing)
+                .distinct()
+                .forEach(blockPos -> {
+                    ServerLevel level = this.player.level();
+                    this.send(new ClientboundBlockUpdatePacket(level, blockPos));
+                    BlockEntity blockEntity = level.getBlockEntity(blockPos);
+                    if (blockEntity != null) {
+                        Packet<?> packet = blockEntity.getUpdatePacket();
+                        if (packet != null) {
+                            this.send(packet);
+                        }
+                    }
+                });
+        }
     }
 
     private boolean updateAwaitingTeleport() {
@@ -1862,22 +1922,24 @@ public class ServerGamePacketListenerImpl
         if (level.paperConfig().chunks.preventMovingIntoUnloadedChunks) {
             flags |= ca.spottedleaf.moonrise.patches.collisions.CollisionUtil.COLLISION_FLAG_COLLIDE_WITH_UNLOADED_CHUNKS;
         }
+        final AABB deflatedNewBox = newBox.deflate(1.0E-5F);
         ca.spottedleaf.moonrise.patches.collisions.CollisionUtil.getCollisions(
-            level, entity, newBox, collisionsVoxel, collisionsBB,
+            level, entity, deflatedNewBox, collisionsVoxel, collisionsBB,
             flags,
             null, null
         );
 
+        final AABB deflatedOldBox = oldBox.deflate(1.0E-5F);
         for (int i = 0, len = collisionsBB.size(); i < len; ++i) {
             final AABB box = collisionsBB.get(i);
-            if (!ca.spottedleaf.moonrise.patches.collisions.CollisionUtil.voxelShapeIntersect(box, oldBox)) {
+            if (!ca.spottedleaf.moonrise.patches.collisions.CollisionUtil.voxelShapeIntersect(box, deflatedOldBox)) {
                 return true;
             }
         }
 
         for (int i = 0, len = collisionsVoxel.size(); i < len; ++i) {
             final VoxelShape voxel = collisionsVoxel.get(i);
-            if (!ca.spottedleaf.moonrise.patches.collisions.CollisionUtil.voxelShapeIntersectNoEmpty(voxel, oldBox)) {
+            if (!ca.spottedleaf.moonrise.patches.collisions.CollisionUtil.voxelShapeIntersectNoEmpty(voxel, deflatedOldBox)) {
                 return true;
             }
         }
@@ -2020,8 +2082,8 @@ public class ServerGamePacketListenerImpl
                     if (!this.player.isSpectator()) {
                         ItemStack swap = this.player.getItemInHand(InteractionHand.OFF_HAND);
                         // CraftBukkit start - inspiration taken from DispenserRegistry (See SpigotCraft#394)
-                        CraftItemStack mainHand = CraftItemStack.asCraftMirror(swap);
-                        CraftItemStack offHand = CraftItemStack.asCraftMirror(this.player.getItemInHand(InteractionHand.MAIN_HAND));
+                        org.bukkit.inventory.ItemStack mainHand = CraftItemStack.asBukkitMirror(swap);
+                        org.bukkit.inventory.ItemStack offHand = CraftItemStack.asBukkitMirror(this.player.getItemInHand(InteractionHand.MAIN_HAND));
                         PlayerSwapHandItemsEvent swapItemsEvent = new PlayerSwapHandItemsEvent(this.getCraftPlayer(), mainHand.clone(), offHand.clone());
                         this.cserver.getPluginManager().callEvent(swapItemsEvent);
                         if (swapItemsEvent.isCancelled()) {
@@ -2077,6 +2139,7 @@ public class ServerGamePacketListenerImpl
                     if (io.papermc.paper.configuration.GlobalConfiguration.get().unsupportedSettings.updateEquipmentOnPlayerActions) this.player.detectEquipmentUpdates(); // Paper - Force update attributes.
                     return;
                 case START_DESTROY_BLOCK:
+                case CHANGE_DESTROY_DIRECTION:
                 case ABORT_DESTROY_BLOCK:
                 case STOP_DESTROY_BLOCK:
                     // Paper start - Don't allow digging into unloaded chunks
@@ -2155,14 +2218,14 @@ public class ServerGamePacketListenerImpl
     public void handleUseItemOn(final ServerboundUseItemOnPacket packet) {
         PacketUtils.ensureRunningOnSameThread(packet, this, this.player.level());
         if (this.player.isImmobile()) return; // CraftBukkit
-        if (!this.checkLimit(packet.timestamp)) return; // Spigot - check limit
+        if (!this.checkLimit(packet.timestamp())) return; // Spigot - check limit
         if (this.hasClientLoaded()) {
-            this.ackBlockChangesUpTo(packet.getSequence());
+            this.ackBlockChangesUpTo(packet.sequence());
             ServerLevel level = this.player.level();
-            InteractionHand hand = packet.getHand();
+            InteractionHand hand = packet.hand();
             ItemStack itemStack = this.player.getItemInHand(hand);
             if (itemStack.isItemEnabled(level.enabledFeatures())) {
-                BlockHitResult blockHit = packet.getHitResult();
+                BlockHitResult blockHit = packet.hitResult();
                 Vec3 location = blockHit.getLocation();
                 // Paper start - improve distance check
                 if (!location.isFinite()) {
@@ -2183,6 +2246,7 @@ public class ServerGamePacketListenerImpl
                         } else if (pos.getY() < minY) {
                             this.player.sendBuildLimitMessage(false, minY);
                         } else {
+                            SwingAnimation swingAnimation = itemStack.getInteractAnimation();
                             // Paper start - Allow using signs inside spawn protection
                             final boolean passthroughSignInteraction = (level.paperConfig().spawn.allowUsingSignsInsideSpawnProtection && level.getBlockState(pos).getBlock() instanceof net.minecraft.world.level.block.SignBlock);
                             if (!passthroughSignInteraction && this.server.isUnderSpawnProtection(level, pos, this.player)) {
@@ -2200,9 +2264,9 @@ public class ServerGamePacketListenerImpl
                                     && pos.getY() >= maxY
                                     && wasBlockPlacementAttempt(this.player, itemStack)) {
                                     this.player.sendBuildLimitMessage(true, maxY);
-                                } else if (interactionResult instanceof InteractionResult.Success success
-                                    && success.swingSource() == InteractionResult.SwingSource.SERVER && !this.player.gameMode.interactResult) { // Paper - Call interact event
-                                    this.player.swing(hand, true);
+                                } else if (interactionResult instanceof InteractionResult.Success success && success.shouldSwing() && !this.player.gameMode.interactResult) { // Paper - Call interact event
+                                    this.player
+                                        .swingAndResetAttackStrength(hand, swingAnimation, success.swingSource() != InteractionResult.SwingSource.PREDICTED);
                                 }
 
                                 if (!interactionResult.consumesAction() && wasBlockPlacementAttempt(this.player, itemStack)) {
@@ -2211,9 +2275,9 @@ public class ServerGamePacketListenerImpl
                                     } else if (direction == Direction.DOWN && pos.getY() <= minY) {
                                         this.player.sendBuildLimitMessage(false, minY);
                                     }
-                                } else if (interactionResult instanceof InteractionResult.Success success
-                                    && success.swingSource() == InteractionResult.SwingSource.SERVER) {
-                                    this.player.swing(hand, true);
+                                } else if (interactionResult instanceof InteractionResult.Success success && success.shouldSwing() && !this.player.gameMode.interactResult) { // Paper - Call interact event
+                                    this.player
+                                        .swingAndResetAttackStrength(hand, swingAnimation, success.swingSource() != InteractionResult.SwingSource.PREDICTED);
                                 }
                             // Paper start - Fix inventory desync; MC-99075
                             // From level.mayInteract(this.player, pos)
@@ -2243,16 +2307,17 @@ public class ServerGamePacketListenerImpl
     public void handleUseItem(final ServerboundUseItemPacket packet) {
         PacketUtils.ensureRunningOnSameThread(packet, this, this.player.level());
         if (this.player.isImmobile()) return; // CraftBukkit
-        if (!this.checkLimit(packet.timestamp)) return; // Spigot - check limit
+        if (!this.checkLimit(packet.timestamp())) return; // Spigot - check limit
         if (this.hasClientLoaded()) {
-            this.ackBlockChangesUpTo(packet.getSequence());
+            this.ackBlockChangesUpTo(packet.sequence());
             ServerLevel level = this.player.level();
-            InteractionHand hand = packet.getHand();
+            InteractionHand hand = packet.hand();
             ItemStack itemStack = this.player.getItemInHand(hand);
             this.player.resetLastActionTime();
             if (!itemStack.isEmpty() && itemStack.isItemEnabled(level.enabledFeatures())) {
-                float targetYRot = Mth.wrapDegrees(packet.getYRot());
-                float targetXRot = Mth.wrapDegrees(packet.getXRot());
+                SwingAnimation swingAnimation = itemStack.getInteractAnimation();
+                float targetYRot = Mth.wrapDegrees(packet.yRot());
+                float targetXRot = Mth.wrapDegrees(packet.xRot());
                 if (targetXRot != this.player.getXRot() || targetYRot != this.player.getYRot()) {
                     this.player.absSnapRotationTo(targetYRot, targetXRot);
                 }
@@ -2294,10 +2359,8 @@ public class ServerGamePacketListenerImpl
                     return;
                 }
                 // CraftBukkit end
-
-                if (this.player.gameMode.useItem(this.player, level, itemStack, hand) instanceof InteractionResult.Success success
-                    && success.swingSource() == InteractionResult.SwingSource.SERVER) {
-                    this.player.swing(hand, true);
+                if (this.player.gameMode.useItem(this.player, level, itemStack, hand) instanceof InteractionResult.Success success && success.shouldSwing()) {
+                    this.player.swingAndResetAttackStrength(hand, swingAnimation, success.swingSource() != InteractionResult.SwingSource.PREDICTED);
                 }
             }
         }
@@ -2329,8 +2392,7 @@ public class ServerGamePacketListenerImpl
     public void onDisconnect(final DisconnectionDetails details) {
         LOGGER.info("{} lost connection: {}", this.player.getPlainTextName(), details.reason().getString());
         // Paper start - Fix kick event leave message not being sent
-        final net.kyori.adventure.text.Component quitMessage = details.quitMessage().map(io.papermc.paper.adventure.PaperAdventure::asAdventure).orElse(null);
-        if (!this.waitingForSwitchToConfig) this.removePlayerFromWorld(quitMessage); // Folia - region threading - don't double remove
+        if (!this.waitingForSwitchToConfig) this.removePlayerFromWorld(details); // Paper - Don't remove player twice when disconnected during config switch
         // Paper end - Fix kick event leave message not being sent
         super.onDisconnect(details);
     }
@@ -2342,7 +2404,7 @@ public class ServerGamePacketListenerImpl
 
     public boolean hackSwitchingConfig; // Folia - rewrite login process
 
-    private void removePlayerFromWorld(net.kyori.adventure.text.@Nullable Component quitMessage) {
+    private void removePlayerFromWorld(final @Nullable DisconnectionDetails details) {
         // Paper end - Fix kick event leave message not being sent
         this.chatMessageChain.close();
         // CraftBukkit start - Replace vanilla quit message handling with our own.
@@ -2354,7 +2416,18 @@ public class ServerGamePacketListenerImpl
          */
         this.player.disconnect();
         // Paper start - Adventure
-        quitMessage = quitMessage == null ? this.server.getPlayerList().remove(this.player) : this.server.getPlayerList().remove(this.player, quitMessage); // Paper - pass in quitMessage to fix kick message not being used
+        net.kyori.adventure.text.Component quitMessage;
+        if (details == null || details.disconnectionReason().isEmpty()) {
+            quitMessage = net.kyori.adventure.text.Component.translatable(
+                "multiplayer.player.left",
+                net.kyori.adventure.text.format.NamedTextColor.YELLOW,
+                io.papermc.paper.configuration.GlobalConfiguration.get().messages.useDisplayNameInQuitMessage
+                    ? this.player.getBukkitEntity().displayName() : io.papermc.paper.adventure.PaperAdventure.asAdventure(this.player.getDisplayName())
+            );
+        } else {
+            quitMessage = details.quitMessage().map(io.papermc.paper.adventure.PaperAdventure::asAdventure).orElse(null);
+        }
+        quitMessage = this.server.getPlayerList().remove(this.player, quitMessage); // Paper - pass in quitMessage to fix kick message not being used
         if (!this.hackSwitchingConfig) this.disconnectPos = this.player.chunkPosition(); // Folia - region threading - note: only set after removing, since it can tick the player
         if (!this.hackSwitchingConfig) this.player.level().moonrise$getChunkTaskScheduler().chunkHolderManager.addTicketAtLevel(DISCONNECT_TICKET, this.disconnectPos, ca.spottedleaf.moonrise.patches.chunk_system.scheduling.ChunkHolderManager.MAX_TICKET_LEVEL, this.disconnectTicketId); // Folia - region threading - force chunk to be loaded so that the region is not lost
         if ((quitMessage != null) && !quitMessage.equals(net.kyori.adventure.text.Component.empty())) {
@@ -2611,7 +2684,7 @@ public class ServerGamePacketListenerImpl
                 LastSeenMessages result = this.lastSeenMessages.applyUpdate(update);
                 var10000 = Optional.of(result);
             } catch (LastSeenMessagesValidator.ValidationException e) {
-                LOGGER.error("Failed to validate message acknowledgements from {}: {}", this.player.getPlainTextName(), e.getMessage());
+                LOGGER.error("Failed to validate message acknowledgements from {}", this.player.getPlainTextName(), e);
                 this.disconnectAsync(CHAT_VALIDATION_FAILED, org.bukkit.event.player.PlayerKickEvent.Cause.CHAT_VALIDATION_FAILED); // Paper - kick event causes & add proper async disconnect
                 return Optional.empty();
             }
@@ -2667,7 +2740,7 @@ public class ServerGamePacketListenerImpl
 
     private PlayerChatMessage getSignedMessage(final ServerboundChatPacket packet, final LastSeenMessages lastSeenMessages) throws SignedMessageChain.DecodeException {
         SignedMessageBody body = new SignedMessageBody(packet.message(), packet.timeStamp(), packet.salt(), lastSeenMessages);
-        return this.signedMessageDecoder.unpack(packet.signature(), body);
+        return this.signedMessageDecoder.unpack(packet.signature().orElse(null), body);
     }
 
     private void broadcastChatMessage(final PlayerChatMessage message) {
@@ -2739,14 +2812,14 @@ public class ServerGamePacketListenerImpl
             try {
                 this.lastSeenMessages.applyOffset(packet.offset());
             } catch (LastSeenMessagesValidator.ValidationException e) {
-                LOGGER.error("Failed to validate message acknowledgement offset from {}: {}", this.player.getPlainTextName(), e.getMessage());
+                LOGGER.error("Failed to validate message acknowledgement offset from {}", this.player.getPlainTextName(), e);
                 this.disconnectAsync(ServerGamePacketListenerImpl.CHAT_VALIDATION_FAILED, org.bukkit.event.player.PlayerKickEvent.Cause.CHAT_VALIDATION_FAILED); // Paper - kick event causes & add proper async disconnect
             }
         }
     }
 
     @Override
-    public void handleAnimate(final ServerboundSwingPacket packet) {
+    public void handlePunch(final ServerboundPunchPacket packet) {
         PacketUtils.ensureRunningOnSameThread(packet, this, this.player.level());
         if (this.player.isImmobile()) return; // CraftBukkit
         this.player.resetLastActionTime();
@@ -2771,12 +2844,12 @@ public class ServerGamePacketListenerImpl
         } // Paper end - Call interact event
 
         // Arm swing animation
-        io.papermc.paper.event.player.PlayerArmSwingEvent event = new io.papermc.paper.event.player.PlayerArmSwingEvent(this.getCraftPlayer(), org.bukkit.craftbukkit.CraftEquipmentSlot.getHand(packet.getHand())); // Paper - Add PlayerArmSwingEvent
-        this.cserver.getPluginManager().callEvent(event);
-
-        if (event.isCancelled()) return;
+        io.papermc.paper.event.player.PlayerArmSwingEvent event = new io.papermc.paper.event.player.PlayerArmSwingEvent(this.getCraftPlayer(), org.bukkit.inventory.EquipmentSlot.HAND); // Paper - Add PlayerArmSwingEvent
+        if (!event.callEvent()) return;
         // CraftBukkit end
-        this.player.swing(packet.getHand());
+        SwingAnimation swingAnimation = this.player.getItemInHand(InteractionHand.MAIN_HAND).getAttackAnimation();
+        this.player.swing(InteractionHand.MAIN_HAND, swingAnimation, false);
+        this.player.resetAttackStrengthTicker();
     }
 
     @Override
@@ -2855,9 +2928,9 @@ public class ServerGamePacketListenerImpl
                 this.nextChatIndex++,
                 message.link().sender(),
                 message.link().index(),
-                message.signature(),
+                Optional.ofNullable(message.signature()),
                 message.signedBody().pack(this.messageSignatureCache),
-                message.unsignedContent(),
+                Optional.ofNullable(message.unsignedContent()),
                 message.filterMask(),
                 chatType
             )
@@ -3051,8 +3124,9 @@ public class ServerGamePacketListenerImpl
                         if (this.player.interactOn(target, hand, location) instanceof InteractionResult.Success success) {
                             ItemStack awardedForStack = success.wasItemInteraction() ? usedItemStack : ItemStack.EMPTY;
                             CriteriaTriggers.PLAYER_INTERACTED_WITH_ENTITY.trigger(this.player, awardedForStack, target);
-                            if (success.swingSource() == InteractionResult.SwingSource.SERVER) {
-                                this.player.swing(hand, true);
+                            if (success.shouldSwing()) {
+                                SwingAnimation swingAnimation = usedItemStack.getInteractAnimation();
+                                this.player.swingAndResetAttackStrength(hand, swingAnimation, success.swingSource() != InteractionResult.SwingSource.PREDICTED);
                             }
                         }
                     }
@@ -3330,7 +3404,7 @@ public class ServerGamePacketListenerImpl
                             }
                             break;
                         case CLONE:
-                            if (packet.buttonNum() == 2) {
+                            if (packet.buttonNum() == 0 || packet.buttonNum() == 2) { // Paper - See #11465, workaround for rebound middle clicks in survival, regular middle clicks still don't send a packet
                                 click = ClickType.MIDDLE;
                                 if (slotIndex < 0) {
                                     action = InventoryAction.NOTHING;
@@ -3650,7 +3724,7 @@ public class ServerGamePacketListenerImpl
             } else if (drop && validData) {
                 if (this.dropSpamThrottler.isUnderThreshold()) {
                     this.dropSpamThrottler.increment();
-                    this.player.drop(itemStack, true);
+                    this.player.drop(itemStack, true, Prediction.PREDICTED);
                 } else {
                     LOGGER.warn("Player {} was dropping items too fast in creative mode, ignoring.", this.player.getPlainTextName());
                 }
@@ -3660,19 +3734,15 @@ public class ServerGamePacketListenerImpl
 
     @Override
     public void handleSignUpdate(final ServerboundSignUpdatePacket packet) {
-        // Paper start - Limit client sign length
-        String[] linesArray = packet.getLines();
-        for (int i = 0; i < linesArray.length; ++i) {
-            if (MAX_SIGN_LINE_LENGTH > 0 && linesArray[i].length() > MAX_SIGN_LINE_LENGTH) {
-                // This handles multibyte characters as 1
-                int offset = linesArray[i].codePoints().limit(MAX_SIGN_LINE_LENGTH).map(Character::charCount).sum();
-                if (offset < linesArray[i].length()) {
-                    linesArray[i] = linesArray[i].substring(0, offset); // this will break any filtering, but filtering is NYI as of 1.17
-                }
-            }
-        }
-        List<String> lines = Stream.of(linesArray).map(ChatFormatting::stripFormatting).collect(Collectors.toList());
-        // Paper end - Limit client sign length
+        // Paper start - limit client sign length
+        final java.util.function.UnaryOperator<String> lineLimiter = line -> {
+            if (MAX_SIGN_LINE_LENGTH <= 0) return line;
+            final int maxLength = line.codePoints().limit(MAX_SIGN_LINE_LENGTH).map(Character::charCount).sum();
+            if (line.length() > maxLength) return line.substring(0, maxLength);
+            return line;
+        };
+        List<String> lines = packet.lines().stream().map(lineLimiter).map(ChatFormatting::stripFormatting).collect(Collectors.toList());
+        // Paper end - limit client sign length
         // Folia start - region threading
         this.filterTextPacket(lines).thenAcceptAsync(filteredLines -> this.updateSignText(packet, (List<FilteredText>)filteredLines), this.player::queuePacketTask)
                 .whenComplete((Object res, Throwable thr) -> {
@@ -3687,13 +3757,13 @@ public class ServerGamePacketListenerImpl
         if (this.player.isImmobile()) return; // CraftBukkit
         this.player.resetLastActionTime();
         ServerLevel level = this.player.level();
-        BlockPos pos = packet.getPos();
+        BlockPos pos = packet.pos();
         if (level.hasChunkAt(pos)) {
             // Paper start - Add API for client-side signs
             if (!new io.papermc.paper.event.packet.UncheckedSignChangeEvent(
                 this.player.getBukkitEntity(),
                 io.papermc.paper.util.MCUtil.toPosition(pos),
-                packet.isFrontText() ? org.bukkit.block.sign.Side.FRONT : org.bukkit.block.sign.Side.BACK,
+                org.bukkit.craftbukkit.block.sign.CraftSignSide.fromVanilla(packet.slot()),
                 lines.stream().<net.kyori.adventure.text.Component>map(line -> net.kyori.adventure.text.Component.text(line.raw())).toList())
                 .callEvent()) {
                 return;
@@ -3703,7 +3773,7 @@ public class ServerGamePacketListenerImpl
                 return;
             }
 
-            sign.updateSignText(this.player, packet.isFrontText(), lines);
+            sign.updateSignText(this.player, packet.slot(), lines);
         }
     }
 
@@ -3796,7 +3866,7 @@ public class ServerGamePacketListenerImpl
 
                     this.resetPlayerChatState(newChatSession.validate(this.player.getGameProfile(), profileKeySignatureValidator));
                 } catch (ProfilePublicKey.ValidationException e) {
-                    // LOGGER.error("Failed to validate profile key: {}", e.getMessage()); // Paper - Improve logging and errors
+                    // LOGGER.error("Failed to validate profile key", e); // Paper - Improve logging and errors
                     this.disconnect(e.getComponent(), e.kickCause); // Paper - kick event causes
                 }
             }
@@ -3887,6 +3957,7 @@ public class ServerGamePacketListenerImpl
         }
 
         this.receivedMovementThisTick = false;
+        this.receivedPositionThisTick = false;
     }
 
     private void handlePlayerKnownMovement(final Vec3 movement) {
@@ -3901,6 +3972,11 @@ public class ServerGamePacketListenerImpl
     @Override
     public boolean hasInfiniteMaterials() {
         return this.player.hasInfiniteMaterials();
+    }
+
+    @Override
+    public boolean canUseCommandBlocks() {
+        return this.player.canUseGameMasterBlocks();
     }
 
     @Override

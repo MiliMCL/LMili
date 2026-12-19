@@ -236,7 +236,7 @@ public class AreaEffectCloud extends Entity implements TraceableEntity {
                                     double dist = xd * xd + zd * zd;
                                     if (dist <= radius * radius) {
                                         // CraftBukkit start
-                                        bukkitEntities.add((org.bukkit.entity.LivingEntity) entity.getBukkitEntity());
+                                        bukkitEntities.add(entity.getBukkitEntity());
                                     }
                                 }
                             }
@@ -374,7 +374,7 @@ public class AreaEffectCloud extends Entity implements TraceableEntity {
 
     @Override
     public PushReaction getPistonPushReaction() {
-        return PushReaction.IGNORE;
+        return PushReaction.IGNORE_ENTITY;
     }
 
     @Override

@@ -31,7 +31,17 @@ public class PlayerChunkSender {
     private static final int MAX_UNACKNOWLEDGED_BATCHES = 10;
     private final LongSet pendingChunks = new LongOpenHashSet();
     private final boolean memoryConnection;
-    private float desiredChunksPerTick = 16.0F;
+    // Mili start - network-optimizer: chunk-send-batch-size 真正生效（以 5 为基准缩放，默认 5 = 不改变现状）
+    private static float optimizerRateFactor() {
+        if (!fun.bm.mili.config.modules.optimizations.NetworkOptimizerConfig.enabled) {
+            return 1.0F;
+        }
+        return Mth.clamp(
+                fun.bm.mili.utils.network.NetworkOptimizer.getOptimalChunkBatchSize() / 5.0F,
+                MIN_CHUNKS_PER_TICK, 8.0F);
+    }
+    // Mili end
+    private float desiredChunksPerTick = 16.0F * optimizerRateFactor();
     private float batchQuota;
     private int unacknowledgedBatches;
     // Start with higher maxUnacknowledgedBatches to skip slow-start during join.
@@ -68,6 +78,12 @@ public class PlayerChunkSender {
                     ChunkMap chunkMap = level.getChunkSource().chunkMap;
                     List<LevelChunk> chunksToSend = this.collectChunksToSend(chunkMap, player.chunkPosition());
                     if (!chunksToSend.isEmpty()) {
+                        // Mili start - network-optimizer: 加入阶段突发上限（每 tick 计；超过则本 tick 不发，下一 tick 继续）
+                        if (fun.bm.mili.config.modules.optimizations.NetworkOptimizerConfig.enabled
+                                && !fun.bm.mili.utils.network.NetworkOptimizer.trackJoinPacket(chunksToSend.size())) {
+                            return;
+                        }
+                        // Mili end
                         ServerGamePacketListenerImpl connection = player.connection;
                         this.unacknowledgedBatches++;
                         connection.send(ClientboundChunkBatchStartPacket.INSTANCE);
@@ -136,7 +152,7 @@ public class PlayerChunkSender {
             this.unacknowledgedBatches = 0;
         }
 
-        this.desiredChunksPerTick = Double.isNaN(desiredChunksPerTick) ? 0.01F : Mth.clamp(desiredChunksPerTick, 0.01F, 64.0F);
+        this.desiredChunksPerTick = (Double.isNaN(desiredChunksPerTick) ? 0.01F : Mth.clamp(desiredChunksPerTick, 0.01F, 64.0F)) * optimizerRateFactor();
         if (this.unacknowledgedBatches == 0) {
             // Mili start - fix: higher initial batchQuota when no pending acks for faster join
             this.batchQuota = Math.min(this.desiredChunksPerTick, 8.0F);

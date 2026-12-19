@@ -118,7 +118,7 @@ public final class EntityReference<StoredEntityType extends Entity> { // Folia -
     }
 
     public static <StoredEntityType extends Entity> @Nullable EntityReference<StoredEntityType> read(final ValueInput input, final String key) { // Folia - region threading - force Entity Type
-        return (EntityReference<StoredEntityType>)input.read(key, codec()).orElse(null);
+        return input.read(key, EntityReference.<StoredEntityType>codec()).orElse(null);
     }
 
     public static <StoredEntityType extends Entity> @Nullable EntityReference<StoredEntityType> readWithOldOwnerConversion( // Folia - region threading - force Entity Type
@@ -127,9 +127,9 @@ public final class EntityReference<StoredEntityType extends Entity> { // Folia -
         Optional<UUID> uuid = input.read(key, UUIDUtil.CODEC);
         return uuid.isPresent()
             ? of(uuid.get())
-            : (EntityReference<StoredEntityType>)input.getString(key)
+            : input.getString(key)
                 .map(oldName -> OldUsersConverter.convertMobOwnerIfNecessary(level.getServer(), oldName))
-                .map(EntityReference::new)
+                .map(EntityReference<StoredEntityType>::new)
                 .orElse(null);
     }
 

@@ -1,6 +1,5 @@
 package net.minecraft.world.level.block;
 
-import com.mojang.serialization.MapCodec;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.sounds.SoundEvents;
@@ -15,15 +14,9 @@ import net.minecraft.world.level.redstone.Orientation;
 import org.jspecify.annotations.Nullable;
 
 public class SpongeBlock extends Block {
-    public static final MapCodec<SpongeBlock> CODEC = simpleCodec(SpongeBlock::new);
     public static final int MAX_DEPTH = 6;
     public static final int MAX_COUNT = 64;
     private static final Direction[] ALL_DIRECTIONS = Direction.values();
-
-    @Override
-    public MapCodec<SpongeBlock> codec() {
-        return CODEC;
-    }
 
     protected SpongeBlock(final BlockBehaviour.Properties properties) {
         super(properties);
@@ -62,26 +55,25 @@ public class SpongeBlock extends Block {
                 return BlockPos.TraversalNodeStatus.ACCEPT;
             } else {
                 // CraftBukkit start
-                BlockState blockState = blockList.getBlockState(pos);
+                BlockState state = blockList.getBlockState(pos);
                 FluidState fluidState = blockList.getFluidState(pos);
                 // CraftBukkit end
                 if (!fluidState.is(FluidTags.WATER)) {
                     return BlockPos.TraversalNodeStatus.SKIP;
-                } else if (blockState.getBlock() instanceof BucketPickup bucketPickup
-                    && !bucketPickup.pickupBlock(null, blockList, pos, blockState).isEmpty()) { // CraftBukkit
+                } else if (state.getBlock() instanceof BucketPickup bucketPickup && !bucketPickup.pickupBlock(null, blockList, pos, state).isEmpty()) { // CraftBukkit
                     return BlockPos.TraversalNodeStatus.ACCEPT;
                 } else {
-                    if (blockState.getBlock() instanceof LiquidBlock) {
-                        blockList.setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL); // CraftBukkit
+                    if (state.getBlock() instanceof LiquidBlock) {
+                        blockList.setBlockAndUpdate(pos, Blocks.AIR.defaultBlockState()); // CraftBukkit
                     } else {
-                        if (!blockState.is(Blocks.KELP) && !blockState.is(Blocks.KELP_PLANT) && !blockState.is(Blocks.SEAGRASS) && !blockState.is(Blocks.TALL_SEAGRASS)) {
+                        if (!state.is(Blocks.KELP) && !state.is(Blocks.KELP_PLANT) && !state.is(Blocks.SEAGRASS) && !state.is(Blocks.TALL_SEAGRASS)) {
                             return BlockPos.TraversalNodeStatus.SKIP;
                         }
 
                         // CraftBukkit start
-                        // BlockEntity blockEntity = blockState.hasBlockEntity() ? level.getBlockEntity(pos) : null;
-                        // dropResources(blockState, level, pos, blockEntity);
-                        blockList.setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL);
+                        // BlockEntity blockEntity = state.hasBlockEntity() ? level.getBlockEntity(pos) : null;
+                        // dropResources(state, level, pos, blockEntity);
+                        blockList.setBlockAndUpdate(pos, Blocks.AIR.defaultBlockState());
                         // CraftBukkit end
                     }
 
@@ -101,17 +93,17 @@ public class SpongeBlock extends Block {
 
             for (org.bukkit.craftbukkit.block.CraftBlockState snapshot : snapshots) {
                 BlockPos blockPos = snapshot.getPosition();
-                BlockState blockState = level.getBlockState(blockPos);
+                BlockState state = level.getBlockState(blockPos);
                 FluidState fluidState = level.getFluidState(blockPos);
 
                 if (!fluidState.is(FluidTags.WATER)) {
-                } else if (blockState.getBlock() instanceof BucketPickup bucketPickup && !bucketPickup.pickupBlock(null, level, blockPos, blockState).isEmpty()) {
-                } else if (blockState.getBlock() instanceof LiquidBlock) {
-                } else if (blockState.is(Blocks.KELP) || blockState.is(Blocks.KELP_PLANT) || blockState.is(Blocks.SEAGRASS) || blockState.is(Blocks.TALL_SEAGRASS)) {
-                    BlockEntity blockEntity = blockState.hasBlockEntity() ? level.getBlockEntity(blockPos) : null;
+                } else if (state.getBlock() instanceof BucketPickup bucketPickup && !bucketPickup.pickupBlock(null, level, blockPos, state).isEmpty()) {
+                } else if (state.getBlock() instanceof LiquidBlock) {
+                } else if (state.is(Blocks.KELP) || state.is(Blocks.KELP_PLANT) || state.is(Blocks.SEAGRASS) || state.is(Blocks.TALL_SEAGRASS)) {
+                    BlockEntity blockEntity = state.hasBlockEntity() ? level.getBlockEntity(blockPos) : null;
 
                     if (snapshot.getHandle().isAir()) {
-                        dropResources(blockState, level, blockPos, blockEntity);
+                        dropResources(state, level, blockPos, blockEntity);
                     }
                 }
                 snapshot.place(snapshot.getFlags());

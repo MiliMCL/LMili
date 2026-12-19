@@ -1,6 +1,5 @@
 package net.minecraft.world.level.block;
 
-import com.mojang.serialization.MapCodec;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.particles.ParticleTypes;
@@ -40,16 +39,10 @@ import net.minecraft.world.phys.shapes.VoxelShape;
 import org.jspecify.annotations.Nullable;
 
 public class EnderChestBlock extends AbstractChestBlock<EnderChestBlockEntity> implements SimpleWaterloggedBlock {
-    public static final MapCodec<EnderChestBlock> CODEC = simpleCodec(EnderChestBlock::new);
     public static final EnumProperty<Direction> FACING = HorizontalDirectionalBlock.FACING;
     public static final BooleanProperty WATERLOGGED = BlockStateProperties.WATERLOGGED;
     private static final VoxelShape SHAPE = Block.column(14.0, 0.0, 14.0);
     private static final Component CONTAINER_TITLE = Component.translatable("container.enderchest");
-
-    @Override
-    public MapCodec<EnderChestBlock> codec() {
-        return CODEC;
-    }
 
     protected EnderChestBlock(final BlockBehaviour.Properties properties) {
         super(properties, () -> BlockEntityTypes.ENDER_CHEST);

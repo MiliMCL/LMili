@@ -5,12 +5,16 @@ import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import java.util.function.Function;
 import net.minecraft.core.Holder;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.util.ExtraCodecs;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Rotation;
 
 public record TestData<EnvironmentType>(
     EnvironmentType environment,
+    ResourceKey<Level> dimension,
     Identifier structure,
     int maxTicks,
     int setupTicks,
@@ -25,6 +29,7 @@ public record TestData<EnvironmentType>(
     public static final MapCodec<TestData<Holder<TestEnvironmentDefinition<?>>>> CODEC = RecordCodecBuilder.mapCodec(
         i -> i.group(
                 TestEnvironmentDefinition.CODEC.fieldOf("environment").forGetter(TestData::environment),
+                ResourceKey.codec(Registries.DIMENSION).optionalFieldOf("dimension", Level.OVERWORLD).forGetter(TestData::dimension),
                 Identifier.CODEC.fieldOf("structure").forGetter(TestData::structure),
                 ExtraCodecs.POSITIVE_INT.fieldOf("max_ticks").forGetter(TestData::maxTicks),
                 ExtraCodecs.NON_NEGATIVE_INT.optionalFieldOf("setup_ticks", 0).forGetter(TestData::setupTicks),
@@ -47,7 +52,7 @@ public record TestData<EnvironmentType>(
         final boolean required,
         final Rotation rotation
     ) {
-        this(environment, structure, maxTicks, setupTicks, required, rotation, false, 1, 1, false, 0);
+        this(environment, Level.OVERWORLD, structure, maxTicks, setupTicks, required, rotation, false, 1, 1, false, 0);
     }
 
     public TestData(final EnvironmentType environment, final Identifier structure, final int maxTicks, final int setupTicks, final boolean required) {
@@ -57,6 +62,7 @@ public record TestData<EnvironmentType>(
     public <T> TestData<T> map(final Function<EnvironmentType, T> mapper) {
         return new TestData<>(
             mapper.apply(this.environment),
+            this.dimension,
             this.structure,
             this.maxTicks,
             this.setupTicks,

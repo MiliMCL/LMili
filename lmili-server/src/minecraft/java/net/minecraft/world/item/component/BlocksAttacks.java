@@ -7,8 +7,8 @@ import java.util.List;
 import java.util.Optional;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderSet;
-import net.minecraft.core.RegistryCodecs;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.core.registries.codec.RegistryCodecs;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.ByteBufCodecs;
 import net.minecraft.network.codec.StreamCodec;
@@ -45,7 +45,7 @@ public record BlocksAttacks(
                 BlocksAttacks.ItemDamageFunction.CODEC
                     .optionalFieldOf("item_damage", BlocksAttacks.ItemDamageFunction.DEFAULT)
                     .forGetter(BlocksAttacks::itemDamage),
-                RegistryCodecs.homogeneousList(Registries.DAMAGE_TYPE).optionalFieldOf("bypassed_by").forGetter(BlocksAttacks::bypassedBy),
+                RegistryCodecs.holderSet(Registries.DAMAGE_TYPE).optionalFieldOf("bypassed_by").forGetter(BlocksAttacks::bypassedBy),
                 SoundEvent.CODEC.optionalFieldOf("block_sound").forGetter(BlocksAttacks::blockSound),
                 SoundEvent.CODEC.optionalFieldOf("disabled_sound").forGetter(BlocksAttacks::disableSound)
             )
@@ -151,7 +151,7 @@ public record BlocksAttacks(
                     ExtraCodecs.POSITIVE_FLOAT
                         .optionalFieldOf("horizontal_blocking_angle", 90.0F)
                         .forGetter(BlocksAttacks.DamageReduction::horizontalBlockingAngle),
-                    RegistryCodecs.homogeneousList(Registries.DAMAGE_TYPE).optionalFieldOf("type").forGetter(BlocksAttacks.DamageReduction::type),
+                    RegistryCodecs.holderSet(Registries.DAMAGE_TYPE).optionalFieldOf("type").forGetter(BlocksAttacks.DamageReduction::type),
                     Codec.FLOAT.fieldOf("base").forGetter(BlocksAttacks.DamageReduction::base),
                     Codec.FLOAT.fieldOf("factor").forGetter(BlocksAttacks.DamageReduction::factor)
                 )

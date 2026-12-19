@@ -60,10 +60,8 @@ public class CommandBlockEntity extends BlockEntity {
                 new Vec2(0.0F, facing.toYRot()),
                 level,
                 LevelBasedPermissionSet.forLevel(net.minecraft.server.permissions.PermissionLevel.byId(level.paperConfig().commandBlocks.permissionsLevel)), // Paper - configurable command block perm level
-                this.getName().getString(),
                 this.getName(),
-                level.getServer(),
-                null
+                level.getServer()
             );
         }
 

@@ -32,6 +32,7 @@ import java.util.stream.Stream;
 import net.minecraft.CrashReport;
 import net.minecraft.CrashReportCategory;
 import net.minecraft.ReportedException;
+import net.minecraft.SharedConstants;
 import net.minecraft.advancements.triggers.CriteriaTriggers;
 import net.minecraft.commands.CommandSource;
 import net.minecraft.commands.CommandSourceStack;
@@ -39,6 +40,7 @@ import net.minecraft.commands.arguments.EntityAnchorArgument;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
+import net.minecraft.core.PositionAndRotation;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.SectionPos;
 import net.minecraft.core.TypedInstance;
@@ -77,7 +79,6 @@ import net.minecraft.tags.DamageTypeTags;
 import net.minecraft.tags.EntityTypeTags;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.tags.TagKey;
-import net.minecraft.util.ARGB;
 import net.minecraft.util.BlockUtil;
 import net.minecraft.util.Mth;
 import net.minecraft.util.ProblemReporter;
@@ -152,6 +153,7 @@ import net.minecraft.world.scores.Scoreboard;
 import net.minecraft.world.scores.Team;
 import net.minecraft.world.waypoints.WaypointTransmitter;
 import org.jetbrains.annotations.Contract;
+import org.joml.Quaternionf;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 
@@ -237,6 +239,7 @@ public abstract class Entity
     public static final String TAG_SILENT = "Silent";
     public static final String TAG_GLOWING = "Glowing";
     public static final String TAG_INVULNERABLE = "Invulnerable";
+    public static final String TAG_INVULNERABLE_TIME = "invulnerable_time";
     public static final String TAG_CUSTOM_NAME = "CustomName";
     public static final int INVALID_ENTITY_ID = 0;
     public static final int CONTENTS_SLOT_INDEX = 0;
@@ -259,6 +262,7 @@ public abstract class Entity
     private static final double LAVA_SLOW_FLOW_SCALE = 0.0023333333333333335;
     private static final int MAX_BLOCK_ITERATIONS_ALONG_TRAVEL_PER_TICK = 16;
     private static final double MAX_MOVEMENT_RESETTING_TRACE_DISTANCE = 8.0;
+    private static final Set<TagKey<Fluid>> FLUIDS_WITH_CURRENT = Set.of(FluidTags.WATER, FluidTags.LAVA);
     private static double viewScale = 1.0;
     private final EntityType<?> type;
     private boolean requiresPrecisePosition;
@@ -285,7 +289,6 @@ public abstract class Entity
     public boolean verticalCollision;
     public boolean verticalCollisionBelow;
     public boolean minorHorizontalCollision;
-    public boolean hurtMarked;
     protected Vec3 stuckSpeedMultiplier = Vec3.ZERO;
     private Entity.@Nullable RemovalReason removalReason;
     public static final float DEFAULT_BB_WIDTH = 0.6F;
@@ -301,10 +304,10 @@ public abstract class Entity
     protected final RandomSource random = fun.bm.mili.config.modules.fixes.VanillaRandomSourceConfig.useLegacyRandomSourceForPlayers ? RandomSource.create() : SHARED_RANDOM; // Paper - Share random for entities to make them more random // Lmili - Add config for vanilla random SHARED_RANDOM
     public int tickCount;
     private int remainingFireTicks;
-    private final EntityFluidInteraction fluidInteraction = new EntityFluidInteraction(Set.of(FluidTags.WATER, FluidTags.LAVA));
+    private final EntityFluidInteraction fluidInteraction = new EntityFluidInteraction(FLUIDS_WITH_CURRENT);
     protected boolean wasTouchingWater;
     protected boolean wasEyeInWater;
-    public int invulnerableTime;
+    private int invulnerableTime;
     protected boolean firstTick = true;
     protected final SynchedEntityData entityData;
     protected static final EntityDataAccessor<Byte> DATA_SHARED_FLAGS_ID = SynchedEntityData.defineId(Entity.class, EntityDataSerializers.BYTE);
@@ -328,9 +331,10 @@ public abstract class Entity
     private final VecDeltaCodec packetPositionCodec = new VecDeltaCodec();
     public boolean needsSync;
     public boolean syncPosition;
+    public boolean syncVelocity;
     public @Nullable PortalProcessor portalProcess;
     private int portalCooldown;
-    private boolean invulnerable;
+    private boolean permanentlyInvulnerable;
     protected UUID uuid = Mth.createInsecureUUID(this.random);
     protected String stringUUID = this.uuid.toString();
     private boolean hasGlowingTag;
@@ -354,11 +358,12 @@ public abstract class Entity
     private final ArrayDeque<Entity.Movement> movementThisTick = new ArrayDeque<>(100);
     private final List<Entity.Movement> finalMovementsThisTick = new ObjectArrayList<>();
     private final LongSet visitedBlocks = new LongOpenHashSet();
-    private final InsideBlockEffectApplier.StepBasedCollector insideEffectCollector = new InsideBlockEffectApplier.StepBasedCollector();
+    protected final InsideBlockEffectApplier.StepBasedCollector insideEffectCollector = new InsideBlockEffectApplier.StepBasedCollector();
+    protected final InterpolationHandler interpolationHandler;
     private CustomData customData = CustomData.EMPTY;
     // CraftBukkit start
     public boolean persist = true;
-    public boolean visibleByDefault = true;
+    public volatile boolean visibleByDefault = true; // Folia - region threading - volatile
     public boolean valid;
     public boolean inWorld = false;
     public boolean generation;
@@ -370,6 +375,7 @@ public abstract class Entity
     // Marks an entity, that it was removed by a plugin via Entity#remove
     // Main use case currently is for SPIGOT-7487, preventing dropping of leash when leash is removed
     public boolean pluginRemoved = false;
+    public org.bukkit.event.entity.EntityRemoveEvent.@Nullable Cause removeEventCause;
     protected int numCollisions = 0; // Paper - Cap entity collisions
     public boolean fromNetherPortal; // Paper - Add option to nerf pigmen from nether portals
     public boolean spawnedViaMobSpawner; // Paper - Yes this name is similar to above, upstream took the better one
@@ -607,6 +613,7 @@ public abstract class Entity
         entityDataBuilder.define(DATA_TICKS_FROZEN, 0);
         this.defineSynchedData(entityDataBuilder);
         this.entityData = entityDataBuilder.build();
+        this.interpolationHandler = this.createInterpolationHandler();
         this.setPos(0.0, 0.0, 0.0);
         this.eyeHeight = this.dimensions.eyeHeight();
         this.despawnTime = level == null || type == EntityTypes.PLAYER ? -1 : level.paperConfig().entities.spawning.despawnTime.getOrDefault(type, io.papermc.paper.configuration.type.number.IntOr.Disabled.DISABLED).or(-1); // Paper - entity despawn time limit
@@ -719,6 +726,7 @@ public abstract class Entity
 
     // CraftBukkit start
     public void refreshEntityData(ServerPlayer to) {
+        if (this.isRemoved()) return; // Paper - Don't send entity data for removed entities
         List<SynchedEntityData.DataValue<?>> values = this.entityData.packAll(); // Paper - Update EVERYTHING not just not default
 
         if (to.getBukkitEntity().canSee(this.getBukkitEntity())) { // Paper
@@ -895,6 +903,20 @@ public abstract class Entity
         }
         // Paper end - entity despawn time limit
         this.baseTick();
+    }
+
+    public final void commonTick() {
+        if (this.invulnerableTime > 0) {
+            this.invulnerableTime--;
+        }
+
+        this.setOldPosAndRot();
+        if (this.level().isClientSide()) {
+            this.getInterpolation().interpolate();
+        }
+
+        this.tickCount++;
+        this.totalEntityAge++; // Paper - age-like counter for all entities
     }
 
     // CraftBukkit start
@@ -1169,6 +1191,12 @@ public abstract class Entity
     private boolean boundingBoxChanged = false; // Gale - VMP - skip entity move if movement is zero
 
     public void move(final MoverType moverType, Vec3 delta) {
+        if (SharedConstants.IS_RUNNING_IN_IDE && !moverType.isServerAndClientSimulated() && !this.canSimulateMovement()) {
+            throw (IllegalStateException)Util.pauseInIde(
+                new IllegalStateException("Attempted to move entity on a logical side not permitted to simulate movement")
+            );
+        }
+
         // Gale start - VMP - skip entity move if movement is zero
         if (!this.boundingBoxChanged && delta.equals(Vec3.ZERO)) {
             return;
@@ -1200,6 +1228,7 @@ public abstract class Entity
         // Paper end - detailed watchdog information
         if (this.noPhysics) {
             this.setPos(this.getX() + delta.x, this.getY() + delta.y, this.getZ() + delta.z);
+            this.recordMovement(moverType, delta);
             this.horizontalCollision = false;
             this.verticalCollision = false;
             this.verticalCollisionBelow = false;
@@ -1252,6 +1281,7 @@ public abstract class Entity
                 Vec3 newPosition = pos.add(movement);
                 this.addMovementThisTick(new Entity.Movement(pos, newPosition, delta));
                 this.setPos(newPosition);
+                this.recordMovement(moverType, movement);
             }
 
             profiler.pop();
@@ -1337,6 +1367,12 @@ public abstract class Entity
         // Paper end - detailed watchdog information
     }
 
+    public void recordMovement(final MoverType moverType, final Vec3 movement) {
+        if (moverType.isServerAndClientSimulated() || this.getMoveSimulationType() == MoveSimulationType.SERVER_AND_CLIENT) {
+            this.interpolationHandler.applyPredictedMovement(movement);
+        }
+    }
+
     private void restituteMovementAfterCollisions(final BlockState effectState, final boolean xCollision, final boolean zCollision, final Vec3 movement) {
         double restitution = this.isSuppressingBounce() ? 0.0 : this.getEntityBounciness();
         Vec3 currentMovement = this.getDeltaMovement();
@@ -1352,7 +1388,9 @@ public abstract class Entity
         boolean bounced = restitution > 0.0 && (xCollision || zCollision);
         if (this.verticalCollision) {
             if (this.verticalCollisionBelow) {
-                restitution = !(-currentMovement.y < this.getEffectiveGravity()) && !this.isSuppressingBounce() && !effectState.is(BlockTags.SUPPRESSES_BOUNCE)
+                restitution = !(-currentMovement.y <= this.getEffectiveGravity())
+                        && !this.isSuppressingBounce()
+                        && !effectState.is(BlockTags.SUPPRESSES_BOUNCE)
                     ? Math.max(restitution, this.getBlockBounciness(effectState.getBlock()))
                     : 0.0;
             }
@@ -1373,6 +1411,7 @@ public abstract class Entity
         }
 
         if (bounced) {
+            effectState.getBlock().bounceOn(this.level, effectState, this.getBlockPosBelowThatAffectsMyMovement(), this, this.fallDistance);
             this.gameEvent(GameEvent.BOUNCE);
             this.syncPosition = true;
         }
@@ -1701,8 +1740,13 @@ public abstract class Entity
         }
 
         final List<AABB> entityAABBs = new ArrayList<>();
+        // Vanilla expands the entity query by maxUpStep: the step logic below tests raised positions, so
+        // entities fully above this entity's hitbox must be fetched for those checks (MC-310289). When
+        // there is no horizontal movement the step logic cannot run, so keep the smaller query.
+        final AABB entityQueryBox = (xZero & zZero) ? initialCollisionBox
+            : initialCollisionBox.expandTowards(0.0, (double)this.maxUpStep(), 0.0);
         ca.spottedleaf.moonrise.patches.collisions.CollisionUtil.getEntityHardCollisions(
-            this.level, (Entity)(Object)this, initialCollisionBox, entityAABBs, 0, null
+            this.level, (Entity)(Object)this, entityQueryBox, entityAABBs, 0, null
         );
 
         ca.spottedleaf.moonrise.patches.collisions.CollisionUtil.getCollisionsForBlocksOrWorldBorder(
@@ -1720,7 +1764,7 @@ public abstract class Entity
 
         final double stepHeight;
 
-        if ((!collidedDownwards && !this.onGround) || (!collidedX && !collidedZ) || (stepHeight = (double)this.maxUpStep()) <= 0.0) {
+        if ((!collidedDownwards && !this.onGround()) || (!collidedX && !collidedZ) || (stepHeight = (double)this.maxUpStep()) <= 0.0) {
             return collided;
         }
 
@@ -2099,7 +2143,7 @@ public abstract class Entity
         this.entityData.set(DATA_NO_GRAVITY, noGravity);
     }
 
-    protected double getDefaultGravity() {
+    public double getDefaultGravity() {
         return 0.0;
     }
 
@@ -2114,7 +2158,7 @@ public abstract class Entity
         }
     }
 
-    protected float getAirDrag() {
+    public float getAirDrag() {
         return 0.98F;
     }
 
@@ -2142,7 +2186,11 @@ public abstract class Entity
 
         if (onGround) {
             if (this.fallDistance > 0.0) {
-                onState.getBlock().fallOn(this.level(), onState, pos, this, this.fallDistance);
+                // Paper start - Add EntityLandEvent
+                double distance = org.bukkit.craftbukkit.event.CraftEventFactory.callEntityLandEvent(this.level(), pos, this, this.fallDistance);
+                if (distance > 0) {
+                onState.getBlock().fallOn(this.level(), onState, pos, this, distance);
+                // Paper end - Add EntityLandEvent
                 this.level()
                     .gameEvent(
                         GameEvent.HIT_GROUND,
@@ -2151,6 +2199,7 @@ public abstract class Entity
                             this, this.mainSupportingBlockPos.<BlockState>map(blockPos -> this.level().getBlockState(blockPos)).orElse(onState)
                         )
                     );
+                } // Paper - Add EntityLandEvent
             }
 
             this.resetFallDistance();
@@ -2195,6 +2244,10 @@ public abstract class Entity
         return this.isInWater() || this.isInLava();
     }
 
+    public boolean isInFloatableFluid() {
+        return this.fluidInteraction.isInFluid(FluidTags.ENTITY_FLOATABLE);
+    }
+
     public boolean isUnderWater() {
         return this.wasEyeInWater && this.isInWater();
     }
@@ -2204,7 +2257,7 @@ public abstract class Entity
     }
 
     public boolean isInClouds() {
-        if (ARGB.alpha(this.level.environmentAttributes().getValue(EnvironmentAttributes.CLOUD_COLOR, this.position())) == 0) {
+        if (this.level.environmentAttributes().getValue(EnvironmentAttributes.CLOUD_COLOR, this.position()).w() == 0.0F) {
             return false;
         }
 
@@ -2228,7 +2281,7 @@ public abstract class Entity
     }
 
     protected boolean updateFluidInteraction() {
-        this.fluidInteraction.update(this, !this.isPushedByFluid());
+        boolean inAnyFluid = this.fluidInteraction.update(this, !this.isPushedByFluid());
         boolean inWater = this.fluidInteraction.isInFluid(FluidTags.WATER);
         boolean inLava = this.fluidInteraction.isInFluid(FluidTags.LAVA);
         if (inWater) {
@@ -2250,7 +2303,7 @@ public abstract class Entity
             }
         }
 
-        return inWater || inLava;
+        return inAnyFluid;
     }
 
     protected void doWaterSplashEffect() {
@@ -2465,6 +2518,11 @@ public abstract class Entity
         if (!entity.noPhysics && !this.noPhysics) { // Gale - Akarin - collision physics check before vehicle check
         if (!this.isPassengerOfSameVehicle(entity)) {
                 if (this.level.paperConfig().collisions.onlyPlayersCollide && !(entity instanceof ServerPlayer || this instanceof ServerPlayer)) return; // Paper - Collision option for requiring a player participant
+                // Paper start - Add EntityCollideWithEntity Event
+                if (io.papermc.paper.event.entity.EntityCollideWithEntityEvent.getHandlerList().getRegisteredListeners().length != 0 &&
+                    !new io.papermc.paper.event.entity.EntityCollideWithEntityEvent(this.getBukkitEntity(), entity.getBukkitEntity()).callEvent()) return;
+                // Paper end - Add EntityCollideWithEntity Event
+
                 double xa = entity.getX() - this.getX();
                 double za = entity.getZ() - this.getZ();
                 double dd = Mth.absMax(xa, za);
@@ -2499,6 +2557,10 @@ public abstract class Entity
         }
     }
 
+    public void pushFromExplosion(final Vec3 impulse) {
+        this.push(impulse);
+    }
+
     public void push(final double xa, final double ya, final double za) {
         // Paper start - Add EntityKnockbackByEntityEvent and EntityPushedByEntityAttackEvent
         this.push(xa, ya, za, null);
@@ -2523,7 +2585,7 @@ public abstract class Entity
     }
 
     protected void markHurt() {
-        this.hurtMarked = true;
+        this.syncVelocity = true;
     }
 
     @Deprecated
@@ -2545,7 +2607,7 @@ public abstract class Entity
     }
 
     public final Vec3 getViewVector(final float a) {
-        return this.calculateViewVector(this.getViewXRot(a), this.getViewYRot(a));
+        return calculateViewVector(this.getViewXRot(a), this.getViewYRot(a));
     }
 
     public Direction getNearestViewDirection() {
@@ -2568,7 +2630,7 @@ public abstract class Entity
         return partialTicks == 1.0F ? this.getYRot() : Mth.rotLerp(partialTicks, this.yRotO, this.getYRot());
     }
 
-    public final Vec3 calculateViewVector(final float xRot, final float yRot) {
+    public static Vec3 calculateViewVector(final float xRot, final float yRot) {
         float realXRot = xRot * Mth.DEG_TO_RAD;
         float realYRot = -yRot * Mth.DEG_TO_RAD;
         float yCos = Mth.cos(realYRot);
@@ -2578,12 +2640,16 @@ public abstract class Entity
         return new Vec3(ySin * xCos, -xSin, yCos * xCos);
     }
 
-    public final Vec3 getUpVector(final float a) {
-        return this.calculateUpVector(this.getViewXRot(a), this.getViewYRot(a));
+    public static Quaternionf calculateViewQuaternion(final float xRot, final float yRot) {
+        return new Quaternionf().rotationY(-yRot * Mth.DEG_TO_RAD).rotateX(xRot * Mth.DEG_TO_RAD);
     }
 
-    protected final Vec3 calculateUpVector(final float xRot, final float yRot) {
-        return this.calculateViewVector(xRot - 90.0F, yRot);
+    public final Vec3 getUpVector(final float a) {
+        return calculateUpVector(this.getViewXRot(a), this.getViewYRot(a));
+    }
+
+    protected static Vec3 calculateUpVector(final float xRot, final float yRot) {
+        return calculateViewVector(xRot - 90.0F, yRot);
     }
 
     public final Vec3 getEyePosition() {
@@ -2728,8 +2794,12 @@ public abstract class Entity
             output.putShort("Fire", (short)this.remainingFireTicks);
             output.putShort("Air", (short)this.getAirSupply());
             output.putBoolean("OnGround", this.onGround());
-            output.putBoolean("Invulnerable", this.invulnerable);
+            output.putBoolean("Invulnerable", this.permanentlyInvulnerable);
             output.putInt("PortalCooldown", this.portalCooldown);
+            if (this.invulnerableTime > 0) {
+                output.putInt("invulnerable_time", this.invulnerableTime);
+            }
+
             // CraftBukkit start - selectively save uuid and world
             if (includeAll) {
             output.store("UUID", UUIDUtil.CODEC, this.getUUID());
@@ -2862,7 +2932,8 @@ public abstract class Entity
             this.remainingFireTicks = input.getShortOr("Fire", (short)0);
             this.setAirSupply(input.getIntOr("Air", this.getMaxAirSupply()));
             this.onGround = input.getBooleanOr("OnGround", false);
-            this.invulnerable = input.getBooleanOr("Invulnerable", false);
+            this.permanentlyInvulnerable = input.getBooleanOr("Invulnerable", false);
+            this.invulnerableTime = input.getIntOr("invulnerable_time", 0);
             this.portalCooldown = input.getIntOr("PortalCooldown", 0);
             input.read("UUID", UUIDUtil.CODEC).ifPresent(id -> {
                 this.uuid = id;
@@ -2898,6 +2969,15 @@ public abstract class Entity
                 this.customData = input.read("data", CustomData.CODEC).orElse(CustomData.EMPTY);
                 this.tags.clear();
                 input.read("Tags", TAG_LIST_CODEC).ifPresent(this.tags::addAll);
+                input.getString("Team").ifPresent(teamName -> {
+                    Scoreboard scoreboard = this.level().getScoreboard();
+                    PlayerTeam team = scoreboard.getPlayerTeam(teamName);
+                    if (!this.level().paperConfig().scoreboards.allowNonPlayerEntitiesOnScoreboards && !(this instanceof Player)) team = null; // Paper - Perf: Disable Scoreboards for non players by default
+                    boolean success = team != null && scoreboard.addPlayerToTeam(this.getStringUUID(), team);
+                    if (!success) {
+                        LOGGER.warn("Unable to add entity to team \"{}\" (that team probably doesn't exist)", teamName);
+                    }
+                });
                 this.readAdditionalSaveData(input);
                 if (this.repositionEntityAfterLoad()) {
                     this.reapplyPosition();
@@ -2961,6 +3041,9 @@ public abstract class Entity
         }
     }
 
+    public void postDataManipulated() {
+    }
+
     protected boolean repositionEntityAfterLoad() {
         return true;
     }
@@ -3005,7 +3088,7 @@ public abstract class Entity
 
     public record DefaultDrop(Item item, org.bukkit.inventory.ItemStack stack, java.util.function.@Nullable Consumer<ItemStack> dropConsumer) {
         public DefaultDrop(final ItemStack stack, final java.util.function.Consumer<ItemStack> dropConsumer) {
-            this(stack.getItem(), org.bukkit.craftbukkit.inventory.CraftItemStack.asCraftMirror(stack), dropConsumer);
+            this(stack.getItem(), org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitMirror(stack), dropConsumer);
         }
 
         public void runConsumer(final java.util.function.Consumer<org.bukkit.inventory.ItemStack> fallback) {
@@ -3406,8 +3489,8 @@ public abstract class Entity
         if (force || this.canRide(entityToRide) && entityToRide.canAddPassenger(this)) {
             if (this.valid) { // Folia - region threading - suppress entire event logic during worldgen
             // CraftBukkit start
-            if (entityToRide.getBukkitEntity() instanceof org.bukkit.entity.Vehicle && this.getBukkitEntity() instanceof org.bukkit.entity.LivingEntity) {
-                org.bukkit.event.vehicle.VehicleEnterEvent event = new org.bukkit.event.vehicle.VehicleEnterEvent((org.bukkit.entity.Vehicle) entityToRide.getBukkitEntity(), this.getBukkitEntity());
+            if (entityToRide.getBukkitEntity() instanceof org.bukkit.entity.Vehicle vehicle && this instanceof LivingEntity entered) {
+                org.bukkit.event.vehicle.VehicleEnterEvent event = new org.bukkit.event.vehicle.VehicleEnterEvent(vehicle, entered.getBukkitEntity());
                 // Suppress during worldgen
                 if (this.valid) {
                     org.bukkit.Bukkit.getPluginManager().callEvent(event);
@@ -3455,6 +3538,12 @@ public abstract class Entity
         for (int i = this.passengers.size() - 1; i >= 0; i--) {
             this.passengers.get(i).stopRiding();
         }
+    }
+
+    public boolean doTeamsAllowDamage(final Entity other) {
+        Team team = this.getTeam();
+        Team otherTeam = other.getTeam();
+        return team == null || !team.isAlliedTo(otherTeam) || team.isAllowFriendlyFire();
     }
 
     public void removeVehicle() {
@@ -3509,7 +3598,7 @@ public abstract class Entity
         return this.removePassenger(passenger, false);
     }
 
-    protected boolean removePassenger(final Entity passenger, final boolean suppressCancellation) { // CraftBukkit
+    protected boolean removePassenger(final Entity passenger, final boolean suppressCancellation) {
         // Paper end - Force entity dismount during teleportation
         if (passenger.getVehicle() == this) {
             throw new IllegalStateException("Use x.stopRiding(y), not y.removePassenger(x)");
@@ -3518,10 +3607,9 @@ public abstract class Entity
         if (this.valid) { // Folia - region threading - suppress entire event logic during worldgen
         org.bukkit.craftbukkit.entity.CraftEntity craft = (org.bukkit.craftbukkit.entity.CraftEntity) passenger.getBukkitEntity().getVehicle();
         Entity orig = craft == null ? null : craft.getHandle();
-        if (this.getBukkitEntity() instanceof org.bukkit.entity.Vehicle && passenger.getBukkitEntity() instanceof org.bukkit.entity.LivingEntity) {
+        if (this.getBukkitEntity() instanceof org.bukkit.entity.Vehicle vehicle && passenger instanceof LivingEntity exited) {
             org.bukkit.event.vehicle.VehicleExitEvent event = new org.bukkit.event.vehicle.VehicleExitEvent(
-                    (org.bukkit.entity.Vehicle) this.getBukkitEntity(),
-                    (org.bukkit.entity.LivingEntity) passenger.getBukkitEntity(), !suppressCancellation // Paper - Force entity dismount during teleportation
+                    vehicle, exited.getBukkitEntity(), !suppressCancellation // Paper - Force entity dismount during teleportation
             );
             // Suppress during worldgen
             if (this.valid) {
@@ -3563,36 +3651,46 @@ public abstract class Entity
     }
 
     public final boolean isInterpolating() {
-        return this.getInterpolation() != null && this.getInterpolation().hasActiveInterpolation();
+        return this.interpolationHandler.hasActiveInterpolation();
+    }
+
+    public final void moveOrInterpolateTo(final PositionPath position, final float yRot, final float xRot) {
+        this.moveOrInterpolateTo(position, yRot, xRot, true);
     }
 
     public final void moveOrInterpolateTo(final Vec3 position, final float yRot, final float xRot) {
-        this.moveOrInterpolateTo(Optional.of(position), Optional.of(yRot), Optional.of(xRot));
+        this.moveOrInterpolateTo(PositionPath.of(position), yRot, xRot, true);
     }
 
     public final void moveOrInterpolateTo(final float yRot, final float xRot) {
-        this.moveOrInterpolateTo(Optional.empty(), Optional.of(yRot), Optional.of(xRot));
+        this.moveOrInterpolateTo(null, yRot, xRot, true);
     }
 
-    public final void moveOrInterpolateTo(final Vec3 position) {
-        this.moveOrInterpolateTo(Optional.of(position), Optional.empty(), Optional.empty());
+    public final void moveOrInterpolateTo(final PositionPath position) {
+        this.moveOrInterpolateTo(position, 0.0F, 0.0F, false);
     }
 
-    public final void moveOrInterpolateTo(final Optional<Vec3> position, final Optional<Float> yRot, final Optional<Float> xRot) {
-        InterpolationHandler interpolationHandler = this.getInterpolation();
-        if (interpolationHandler != null) {
-            interpolationHandler.interpolateTo(
-                position.orElse(interpolationHandler.position()), yRot.orElse(interpolationHandler.yRot()), xRot.orElse(interpolationHandler.xRot())
-            );
-        } else {
-            position.ifPresent(this::setPos);
-            yRot.ifPresent(y -> this.setYRot(y % 360.0F));
-            xRot.ifPresent(x -> this.setXRot(x % 360.0F));
+    public final void moveOrInterpolateTo(final @Nullable PositionPath position, final float yRot, final float xRot, final boolean hasRotation) {
+        if (!this.interpolationHandler.interpolateTo(position, yRot, xRot, hasRotation)) {
+            if (position != null) {
+                this.setPos(position.endPosition());
+            }
+
+            if (hasRotation) {
+                this.setRot(yRot, xRot);
+            }
         }
     }
 
-    public @Nullable InterpolationHandler getInterpolation() {
-        return null;
+    public void onInterpolationStart(final InterpolationHandler interpolation) {
+    }
+
+    protected InterpolationHandler createInterpolationHandler() {
+        return InterpolationHandler.NO_OP;
+    }
+
+    public final InterpolationHandler getInterpolation() {
+        return this.interpolationHandler;
     }
 
     public void lerpHeadTo(final float yRot, final int steps) {
@@ -3604,11 +3702,15 @@ public abstract class Entity
     }
 
     public Vec3 getLookAngle() {
-        return this.calculateViewVector(this.getXRot(), this.getYRot());
+        return calculateViewVector(this.getXRot(), this.getYRot());
+    }
+
+    public Quaternionf getLookQuaternion() {
+        return calculateViewQuaternion(this.getXRot(), this.getYRot());
     }
 
     public Vec3 getHeadLookAngle() {
-        return this.calculateViewVector(this.getXRot(), this.getYHeadRot());
+        return calculateViewVector(this.getXRot(), this.getYHeadRot());
     }
 
     public Vec3 getHandHoldingItemAngle(final Item item) {
@@ -3617,7 +3719,7 @@ public abstract class Entity
         } else {
             boolean itemOnlyInOffhand = player.getOffhandItem().is(item) && !player.getMainHandItem().is(item);
             HumanoidArm itemArm = itemOnlyInOffhand ? player.getMainArm().getOpposite() : player.getMainArm();
-            return this.calculateViewVector(0.0F, this.getYRot() + (itemArm == HumanoidArm.RIGHT ? 80 : -80)).scale(0.5);
+            return calculateViewVector(0.0F, this.getYRot() + (itemArm == HumanoidArm.RIGHT ? 80 : -80)).scale(0.5);
         }
     }
 
@@ -3667,6 +3769,13 @@ public abstract class Entity
         return false; // Folia - region threading
     }
 
+    public void teleportToPortalDestination(final ServerLevel level, final TeleportTransition teleportTransition) {
+        ServerLevel newLevel = teleportTransition.newLevel();
+        if (level.isAllowedToEnterPortal(newLevel) && (newLevel.dimension() == level.dimension() || this.canTeleport(level, newLevel))) {
+            this.teleport(teleportTransition);
+        }
+    }
+
     public int getDimensionChangingDelay() {
         Entity firstPassenger = this.getFirstPassenger();
         return firstPassenger instanceof ServerPlayer ? firstPassenger.getDimensionChangingDelay() : 300;
@@ -3679,7 +3788,7 @@ public abstract class Entity
     public void handleDamageEvent(final DamageSource source) {
     }
 
-    public void handleEntityEvent(final byte id) {
+    public void handleEntityEvent(final @EntityEvent.Value byte id) {
         switch (id) {
             case 53:
                 HoneyBlock.showSlideParticles(this);
@@ -3817,7 +3926,7 @@ public abstract class Entity
     }
 
     protected boolean considersEntityAsAlly(final Entity other) {
-        return this.isAlliedTo(other.getTeam());
+        return this.isAlliedTo(other.getTeam()) || this.getBukkitEntity().considersEntityAsAlly0(other.getBukkitEntity()); // Paper - Allies API
     }
 
     public boolean isAlliedTo(final @Nullable Team other) {
@@ -3854,20 +3963,20 @@ public abstract class Entity
     }
 
     public void setAirSupply(final int supply) {
-        // CraftBukkit start
-        org.bukkit.event.entity.EntityAirChangeEvent event = new org.bukkit.event.entity.EntityAirChangeEvent(this.getBukkitEntity(), supply);
+        // Paper start - EntityAirChangeEvent
+        int newAmount = supply;
         // Suppress during worldgen
-        if (this.valid) {
-            event.getEntity().getServer().getPluginManager().callEvent(event);
-        }
-        if (event.isCancelled() && this.getAirSupply() != supply) {
-            if (this instanceof ServerPlayer player) {
-                this.resendPossiblyDesyncedDataValues(java.util.List.of(DATA_AIR_SUPPLY_ID), player); // todo is that even needed?
+        if (this.valid && org.bukkit.event.entity.EntityAirChangeEvent.getHandlerList().hasListeners() && this.getAirSupply() != supply) {
+            final org.bukkit.event.entity.EntityAirChangeEvent event = new org.bukkit.event.entity.EntityAirChangeEvent(this.getBukkitEntity(), supply);
+            if (!event.callEvent()) {
+                return;
             }
-            return;
+
+            newAmount = event.getAmount();
         }
-        this.entityData.set(DATA_AIR_SUPPLY_ID, event.getAmount());
-        // CraftBukkit end
+
+        this.entityData.set(DATA_AIR_SUPPLY_ID, newAmount);
+        // Paper end - EntityAirChangeEvent
     }
 
     public void clearFreeze() {
@@ -3909,10 +4018,10 @@ public abstract class Entity
             pluginManager.callEvent(entityCombustEvent);
             if (!entityCombustEvent.isCancelled()) {
                 this.igniteForSeconds(entityCombustEvent.getDuration(), false);
-            // Paper start - fix EntityCombustEvent cancellation
+                // Paper start - fix EntityCombustEvent cancellation
             } else {
                 this.setRemainingFireTicks(this.remainingFireTicks - 1);
-            // Paper end - fix EntityCombustEvent cancellation
+                // Paper end - fix EntityCombustEvent cancellation
             }
             // CraftBukkit end
         }
@@ -3926,10 +4035,6 @@ public abstract class Entity
             }
         }
 
-        if (this.fireImmune()) {
-            return;
-        }
-
         if (!this.hurtServer(level, damageSource, 5.0F)) { // Paper - fix DamageSource API
             return;
         }
@@ -3941,15 +4046,18 @@ public abstract class Entity
     }
 
     protected static void handleOnAboveBubbleColumn(final Entity entity, final boolean dragDown, final BlockPos pos) {
-        Vec3 movement = entity.getDeltaMovement();
-        double yd;
-        if (dragDown) {
-            yd = Math.max(-0.9, movement.y - 0.03);
-        } else {
-            yd = Math.min(1.8, movement.y + 0.1);
+        if (entity.canSimulateMovement()) {
+            Vec3 movement = entity.getDeltaMovement();
+            double yd;
+            if (dragDown) {
+                yd = Math.max(-0.9, movement.y - 0.03);
+            } else {
+                yd = Math.min(1.8, movement.y + 0.1);
+            }
+
+            entity.setDeltaMovement(movement.x, yd, movement.z);
         }
 
-        entity.setDeltaMovement(movement.x, yd, movement.z);
         sendBubbleColumnParticles(entity.level, pos);
     }
 
@@ -3973,15 +4081,18 @@ public abstract class Entity
     }
 
     protected static void handleOnInsideBubbleColumn(final Entity entity, final boolean dragDown) {
-        Vec3 movement = entity.getDeltaMovement();
-        double yd;
-        if (dragDown) {
-            yd = Math.max(-0.3, movement.y - 0.03);
-        } else {
-            yd = Math.min(0.7, movement.y + 0.06);
+        if (entity.canSimulateMovement()) {
+            Vec3 movement = entity.getDeltaMovement();
+            double yd;
+            if (dragDown) {
+                yd = Math.max(-0.3, movement.y - 0.03);
+            } else {
+                yd = Math.min(0.7, movement.y + 0.06);
+            }
+
+            entity.setDeltaMovement(movement.x, yd, movement.z);
         }
 
-        entity.setDeltaMovement(movement.x, yd, movement.z);
         entity.resetFallDistance();
     }
 
@@ -3992,6 +4103,10 @@ public abstract class Entity
     // Paper end
 
     public boolean killedEntity(final ServerLevel level, final LivingEntity entity, final DamageSource source) {
+        return true;
+    }
+
+    public boolean projectileReceivesSideEffectsOnHit(final boolean wasHurt) {
         return true;
     }
 
@@ -4118,21 +4233,29 @@ public abstract class Entity
 
     public final boolean isInvulnerableToBase(final DamageSource source) {
         return this.isRemoved()
-            || this.invulnerable && !source.is(DamageTypeTags.BYPASSES_INVULNERABILITY) && !source.isCreativePlayer()
+            || this.isInvulnerable() && !source.is(DamageTypeTags.BYPASSES_INVULNERABILITY) && !source.isCreativePlayer()
             || source.is(DamageTypeTags.IS_FIRE) && this.fireImmune()
             || source.is(DamageTypeTags.IS_FALL) && this.is(EntityTypeTags.FALL_DAMAGE_IMMUNE);
     }
 
     public boolean isInvulnerable() {
-        return this.invulnerable;
+        return this.isPermanentlyInvulnerable() || this.isTemporarilyInvulnerable();
+    }
+
+    public boolean isPermanentlyInvulnerable() {
+        return this.permanentlyInvulnerable;
+    }
+
+    public boolean isTemporarilyInvulnerable() {
+        return this.invulnerableTime > 0;
     }
 
     public boolean isInvulnerableToPiercingWeapon() {
         return this.isInvulnerable();
     }
 
-    public void setInvulnerable(final boolean invulnerable) {
-        this.invulnerable = invulnerable;
+    public void setPermanentlyInvulnerable(final boolean permanentlyInvulnerable) {
+        this.permanentlyInvulnerable = permanentlyInvulnerable;
     }
 
     public void copyPosition(final Entity target) {
@@ -4366,7 +4489,7 @@ public abstract class Entity
         // ensure the region is always ticking in case of a shutdown
         // otherwise, the shutdown will not be able to complete the shutdown as it requires a ticking region
         Long teleportHoldId = Long.valueOf(TELEPORT_HOLD_TICKET_GEN.getAndIncrement());
-        originWorld.moonrise$getChunkTaskScheduler().chunkHolderManager.addTicketAtLevel(
+        destination.moonrise$getChunkTaskScheduler().chunkHolderManager.addTicketAtLevel(
             TicketType.TELEPORT_HOLD_TICKET, posChunk,
             ca.spottedleaf.moonrise.patches.chunk_system.scheduling.ChunkHolderManager.MAX_TICKET_LEVEL,
             teleportHoldId
@@ -4384,7 +4507,7 @@ public abstract class Entity
                         // we do not produce any errors here
                         return;
                     }
-                    originWorld.moonrise$getChunkTaskScheduler().chunkHolderManager.removeTicketAtLevel(
+                    destination.moonrise$getChunkTaskScheduler().chunkHolderManager.removeTicketAtLevel(
                         TicketType.TELEPORT_HOLD_TICKET, posChunk,
                         ca.spottedleaf.moonrise.patches.chunk_system.scheduling.ChunkHolderManager.MAX_TICKET_LEVEL,
                         teleportHoldId
@@ -4955,7 +5078,8 @@ public abstract class Entity
     protected boolean portalToAsync(ServerLevel destination, BlockPos portalPos, boolean takePassengers,
                                     PortalType type, java.util.function.Consumer<Entity> teleportComplete) {
         ca.spottedleaf.moonrise.common.util.TickThread.ensureTickThread(this, "Cannot portal entity async");
-        if (!this.canPortalAsync(destination, takePassengers)) {
+        if (!((ServerLevel)this.level).isAllowedToEnterPortal(destination)
+            || !this.canPortalAsync(destination, takePassengers)) {
             return false;
         }
         // Lmili start - Add missing teleportation events
@@ -5156,7 +5280,7 @@ public abstract class Entity
             // Paper start - gateway-specific teleport event
             final org.bukkit.event.entity.EntityTeleportEvent teleEvent;
             if (this.portalProcess != null && this.portalProcess.isSamePortal(((net.minecraft.world.level.block.EndGatewayBlock) Blocks.END_GATEWAY)) && this.level.getBlockEntity(this.portalProcess.getEntryPosition()) instanceof net.minecraft.world.level.block.entity.TheEndGatewayBlockEntity theEndGatewayBlockEntity) {
-                teleEvent = new com.destroystokyo.paper.event.entity.EntityTeleportEndGatewayEvent(this.getBukkitEntity(), this.getBukkitEntity().getLocation(), to, new org.bukkit.craftbukkit.block.CraftEndGateway(to.getWorld(), theEndGatewayBlockEntity));
+                teleEvent = new com.destroystokyo.paper.event.entity.EntityTeleportEndGatewayEvent(this.getBukkitEntity(), this.getBukkitEntity().getLocation(), to, new org.bukkit.craftbukkit.block.CraftEndGateway(to.getWorld(), theEndGatewayBlockEntity, true));
                 teleEvent.callEvent();
             } else {
                 teleEvent = org.bukkit.craftbukkit.event.CraftEventFactory.callEntityTeleportEvent(this, to);
@@ -5222,7 +5346,7 @@ public abstract class Entity
         profiler.push("teleportSameDimension");
         this.teleportSetPosition(PositionMoveRotation.of(transition), transition.relatives());
         if (!transition.asPassenger()) {
-            this.sendTeleportTransitionToRidingPlayers(transition);
+            this.sendTeleportTransitionToPlayers(level, transition);
         }
 
         transition.postTeleportTransition().onTransition(this);
@@ -5300,10 +5424,11 @@ public abstract class Entity
         return transition.withPosition(passengerPos).withRotation(passengerYRot, passengerXRot).transitionAsPassenger();
     }
 
-    private void sendTeleportTransitionToRidingPlayers(final TeleportTransition transition) {
+    private void sendTeleportTransitionToPlayers(final ServerLevel serverLevel, final TeleportTransition transition) {
         Entity controller = this.getControllingPassenger();
+        List<Entity> passengers = this.getIndirectPassengersStream().toList();
 
-        for (Entity passenger : this.getIndirectPassengers()) {
+        for (Entity passenger : passengers) {
             if (passenger instanceof ServerPlayer player) {
                 if (controller != null && player.getId() == controller.getId()) {
                     player.connection
@@ -5314,6 +5439,15 @@ public abstract class Entity
                     player.connection.send(ClientboundTeleportEntityPacket.teleport(this.getId(), PositionMoveRotation.of(this), Set.of(), this.onGround));
                 }
             }
+        }
+
+        if (!this.type.hasUpdateInterval() || this.getMoveSimulationType() == MoveSimulationType.SERVER_AND_CLIENT) {
+            serverLevel.getChunkSource()
+                .sendToTrackingPlayersFiltered(
+                    this,
+                    ClientboundTeleportEntityPacket.teleport(this.getId(), PositionMoveRotation.of(this), Set.of(), this.onGround),
+                    playerx -> !passengers.contains(playerx)
+                );
         }
     }
 
@@ -5648,6 +5782,17 @@ public abstract class Entity
         return this.bb;
     }
 
+    public AABB getInterpolatedBoundingBox(final float partialTicks) {
+        return this.xOld == this.getX() && this.yOld == this.getY() && this.zOld == this.getZ()
+            ? this.bb
+            : this.bb
+                .move(
+                    Mth.lerp(partialTicks, this.xOld, this.getX()) - this.getX(),
+                    Mth.lerp(partialTicks, this.yOld, this.getY()) - this.getY(),
+                    Mth.lerp(partialTicks, this.zOld, this.getZ()) - this.getZ()
+                );
+    }
+
     public final void setBoundingBox(final AABB bb) {
         // Gale start - VMP - skip entity move if movement is zero
         if (!this.bb.equals(bb)) {
@@ -5849,8 +5994,16 @@ public abstract class Entity
         return passenger != null && passenger.isClientAuthoritative();
     }
 
-    public boolean canSimulateMovement() {
-        return this.isLocalInstanceAuthoritative();
+    public MoveSimulationType getMoveSimulationType() {
+        return MoveSimulationType.AUTHORITATIVE_SIDE;
+    }
+
+    public final boolean canSimulateMovement() {
+        return switch (this.getMoveSimulationType()) {
+            case SERVER_AND_CLIENT -> true;
+            case AUTHORITATIVE_SIDE -> this.isLocalInstanceAuthoritative();
+            case AUTHORITATIVE_SIDE_AND_SERVER -> !this.level().isClientSide() || this.isLocalClientAuthoritative();
+        };
     }
 
     public boolean isEffectiveAi() {
@@ -5878,7 +6031,7 @@ public abstract class Entity
     }
 
     public PushReaction getPistonPushReaction() {
-        return PushReaction.NORMAL;
+        return PushReaction.PUSH_PULL;
     }
 
     public SoundSource getSoundSource() {
@@ -5920,15 +6073,7 @@ public abstract class Entity
 
     public CommandSourceStack createCommandSourceStackForNameResolution(final ServerLevel level) {
         return new CommandSourceStack(
-            this.commandSource, // CraftBukkit
-            this.position(),
-            this.getRotationVector(),
-            level,
-            PermissionSet.NO_PERMISSIONS,
-            this.getPlainTextName(),
-            this.getDisplayName(),
-            level.getServer(),
-            this
+            this.commandSource, this.position(), this.getRotationVector(), level, PermissionSet.NO_PERMISSIONS, level.getServer(), this // CraftBukkit
         );
     }
 
@@ -6151,7 +6296,7 @@ public abstract class Entity
                 }
             }
             // Paper start - Fix MC-44654
-            if (this.getType().updateInterval() == Integer.MAX_VALUE) {
+            if (!this.getType().hasUpdateInterval()) {
                 this.needsSync = true;
             }
             // Paper end - Fix MC-44654
@@ -6248,6 +6393,19 @@ public abstract class Entity
         }
     }
 
+    public PositionAndRotation storePositionAndRotation() {
+        return PositionAndRotation.of(this.position, this.yRot, this.xRot);
+    }
+
+    public PositionAndRotation getClientPositionAndRotation() {
+        return Objects.requireNonNullElseGet(this.interpolationHandler.target(), this::storePositionAndRotation);
+    }
+
+    public Vec3 getClientPosition() {
+        PositionAndRotation target = this.interpolationHandler.target();
+        return target != null ? target.position() : this.position;
+    }
+
     public boolean canSprint() {
         return false;
     }
@@ -6285,10 +6443,11 @@ public abstract class Entity
         org.bukkit.craftbukkit.event.CraftEventFactory.callEntityRemoveEvent(this, cause); // CraftBukkit
         final boolean alreadyRemoved = this.removalReason != null; // Paper - Folia schedulers
         // Folia start - region threading
-        this.preRemove(removalReason);
+        this.preRemove(reason);
         // Folia end - region threading
         if (this.removalReason == null) {
             this.removalReason = reason;
+            this.removeEventCause = cause; // Paper
         }
 
         if (this.removalReason.shouldDestroy()) {
@@ -6308,6 +6467,10 @@ public abstract class Entity
 
     public void unsetRemoved() {
         this.removalReason = null;
+        // Paper start
+        this.removeEventCause = null;
+        this.pluginRemoved = false;
+        // Paper end
     }
 
     // Folia start - region threading
@@ -6467,6 +6630,14 @@ public abstract class Entity
         }
 
         return box;
+    }
+
+    public void setInvulnerableTime(final int invulnerableTime) {
+        this.invulnerableTime = invulnerableTime;
+    }
+
+    public int getInvulnerableTime() {
+        return this.invulnerableTime;
     }
 
     protected @Nullable AABB modifyPassengerFluidInteractionBox(final AABB passengerBox) {

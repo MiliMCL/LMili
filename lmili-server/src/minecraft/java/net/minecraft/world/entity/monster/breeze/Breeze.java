@@ -59,9 +59,9 @@ public class Breeze extends Monster {
     public final AnimationState inhale = new AnimationState();
     private int jumpTrailStartedTick = 0;
     private int soundTick = 0;
-    private static final ProjectileDeflection PROJECTILE_DEFLECTION = (projectile, entity, random) -> {
+    private static final ProjectileDeflection PROJECTILE_DEFLECTION = (projectile, entity, random, power) -> {
         entity.level().playSound(null, entity, SoundEvents.BREEZE_DEFLECT, entity.getSoundSource(), 1.0F, 1.0F);
-        ProjectileDeflection.REVERSE.deflect(projectile, entity, random);
+        ProjectileDeflection.REVERSE.deflect(projectile, entity, random, power);
     };
 
     public static AttributeSupplier.Builder createAttributes() {

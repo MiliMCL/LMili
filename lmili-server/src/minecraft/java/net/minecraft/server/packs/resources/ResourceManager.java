@@ -4,7 +4,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.function.Predicate;
 import java.util.stream.Stream;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.packs.PackResources;
@@ -14,9 +13,9 @@ public interface ResourceManager extends ResourceProvider {
 
     List<Resource> getResourceStack(Identifier location);
 
-    Map<Identifier, Resource> listResources(String directory, Predicate<Identifier> filter);
+    Map<Identifier, Resource> listResources(String directory, ResourceManager.Selector selector);
 
-    Map<Identifier, List<Resource>> listResourceStacks(String directory, Predicate<Identifier> filter);
+    Map<Identifier, List<Resource>> listResourceStacks(String directory, ResourceManager.Selector selector);
 
     Stream<PackResources> listPacks();
 
@@ -39,12 +38,12 @@ public interface ResourceManager extends ResourceProvider {
         }
 
         @Override
-        public Map<Identifier, Resource> listResources(final String directory, final Predicate<Identifier> filter) {
+        public Map<Identifier, Resource> listResources(final String directory, final ResourceManager.Selector selector) {
             return Map.of();
         }
 
         @Override
-        public Map<Identifier, List<Resource>> listResourceStacks(final String directory, final Predicate<Identifier> filter) {
+        public Map<Identifier, List<Resource>> listResourceStacks(final String directory, final ResourceManager.Selector selector) {
             return Map.of();
         }
 
@@ -52,5 +51,10 @@ public interface ResourceManager extends ResourceProvider {
         public Stream<PackResources> listPacks() {
             return Stream.of();
         }
+    }
+
+    @FunctionalInterface
+    interface Selector {
+        boolean isIncluded(Identifier resourceId);
     }
 }

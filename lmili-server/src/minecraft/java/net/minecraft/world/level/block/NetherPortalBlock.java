@@ -1,7 +1,6 @@
 package net.minecraft.world.level.block;
 
 import com.mojang.logging.LogUtils;
-import com.mojang.serialization.MapCodec;
 import java.util.Map;
 import java.util.Optional;
 import net.minecraft.core.BlockPos;
@@ -46,14 +45,8 @@ import org.slf4j.Logger;
 
 public class NetherPortalBlock extends Block implements Portal {
     private static final Logger LOGGER = LogUtils.getLogger();
-    public static final MapCodec<NetherPortalBlock> CODEC = simpleCodec(NetherPortalBlock::new);
     public static final EnumProperty<Direction.Axis> AXIS = BlockStateProperties.HORIZONTAL_AXIS;
     private static final Map<Direction.Axis, VoxelShape> SHAPES = Shapes.rotateHorizontalAxis(Block.column(4.0, 16.0, 0.0, 16.0));
-
-    @Override
-    public MapCodec<NetherPortalBlock> codec() {
-        return CODEC;
-    }
 
     public NetherPortalBlock(final BlockBehaviour.Properties properties) {
         super(properties);
@@ -233,6 +226,9 @@ public class NetherPortalBlock extends Block implements Portal {
             );
             post = TeleportTransition.PLAY_PORTAL_SOUND.then(e -> e.placePortalTicket(pos));
         } else if (result.canCreatePortal()) { // CraftBukkit
+            if (entity.isSpectator()) {
+                return null;
+            }
             Direction.Axis sourcePortalAxis = entity.level().getBlockState(portalEntryPos).getOptionalValue(AXIS).orElse(Direction.Axis.X);
             Optional<BlockUtil.FoundRectangle> createdExit = newLevel.getPortalForcer().createPortal(approximateExitPos, sourcePortalAxis, entity, result.createRadius()); // CraftBukkit
             if (createdExit.isEmpty()) {

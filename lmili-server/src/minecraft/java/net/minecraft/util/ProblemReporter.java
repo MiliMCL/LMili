@@ -11,6 +11,7 @@ import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.stream.Collectors;
 import net.minecraft.resources.ResourceKey;
+import net.minecraft.tags.TagKey;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 
@@ -29,6 +30,13 @@ public interface ProblemReporter {
     ProblemReporter forChild(ProblemReporter.PathElement path);
 
     void report(ProblemReporter.Problem problem);
+
+    record CollectionReferencePathElement(TagKey<?> id) implements ProblemReporter.PathElement {
+        @Override
+        public String get() {
+            return "->{#" + this.id.location() + "@" + this.id.registry() + "}";
+        }
+    }
 
     class Collector implements ProblemReporter {
         public static final ProblemReporter.PathElement EMPTY_ROOT = () -> "";
@@ -64,6 +72,16 @@ public interface ProblemReporter {
 
         public boolean isEmpty() {
             return this.problems.isEmpty();
+        }
+
+        public boolean hasFatalProblems() {
+            for (ProblemReporter.Collector.Entry entry : this.problems) {
+                if (entry.problem.isFatal()) {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         public void forEach(final BiConsumer<String, ProblemReporter.Problem> output) {
@@ -212,6 +230,10 @@ public interface ProblemReporter {
 
     interface Problem {
         String description();
+
+        default boolean isFatal() {
+            return false;
+        }
     }
 
     record RootElementPathElement(ResourceKey<?> id) implements ProblemReporter.PathElement {

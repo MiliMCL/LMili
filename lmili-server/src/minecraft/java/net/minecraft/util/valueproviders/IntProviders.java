@@ -40,6 +40,7 @@ public class IntProviders {
         Registry.register(registry, "constant", ConstantInt.MAP_CODEC);
         Registry.register(registry, "uniform", UniformInt.MAP_CODEC);
         Registry.register(registry, "biased_to_bottom", BiasedToBottomInt.MAP_CODEC);
+        Registry.register(registry, "very_biased_to_bottom", VeryBiasedToBottomInt.MAP_CODEC);
         Registry.register(registry, "clamped", ClampedInt.MAP_CODEC);
         Registry.register(registry, "weighted_list", WeightedListInt.MAP_CODEC);
         Registry.register(registry, "clamped_normal", ClampedNormalInt.MAP_CODEC);

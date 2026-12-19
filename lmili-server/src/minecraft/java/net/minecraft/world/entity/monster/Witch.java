@@ -126,7 +126,7 @@ public class Witch extends Raider implements RangedAttackMob {
                     PotionContents potion = itemStack.get(DataComponents.POTION_CONTENTS);
                     // Paper start - WitchConsumePotionEvent
                     if (itemStack.is(Items.POTION)) {
-                        com.destroystokyo.paper.event.entity.WitchConsumePotionEvent event = new com.destroystokyo.paper.event.entity.WitchConsumePotionEvent((org.bukkit.entity.Witch) this.getBukkitEntity(), org.bukkit.craftbukkit.inventory.CraftItemStack.asCraftMirror(itemStack));
+                        com.destroystokyo.paper.event.entity.WitchConsumePotionEvent event = new com.destroystokyo.paper.event.entity.WitchConsumePotionEvent((org.bukkit.entity.Witch) this.getBukkitEntity(), org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitMirror(itemStack));
                         potion = event.callEvent() ? org.bukkit.craftbukkit.inventory.CraftItemStack.unwrap(event.getPotion()).get(DataComponents.POTION_CONTENTS) : null;
                     }
                     // Paper end - WitchConsumePotionEvent
@@ -190,7 +190,7 @@ public class Witch extends Raider implements RangedAttackMob {
     }
 
     @Override
-    public void handleEntityEvent(final byte id) {
+    public void handleEntityEvent(final @EntityEvent.Value byte id) {
         if (id == EntityEvent.WITCH_HAT_MAGIC) {
             for (int i = 0; i < this.random.nextInt(35) + 10; i++) {
                 this.level()
@@ -251,14 +251,22 @@ public class Witch extends Raider implements RangedAttackMob {
             if (this.level() instanceof ServerLevel serverLevel) {
                 ItemStack itemStack = PotionContents.createItemStack(Items.SPLASH_POTION, potion);
                 // Paper start - WitchThrowPotionEvent
-                com.destroystokyo.paper.event.entity.WitchThrowPotionEvent event = new com.destroystokyo.paper.event.entity.WitchThrowPotionEvent((org.bukkit.entity.Witch) this.getBukkitEntity(), (org.bukkit.entity.LivingEntity) target.getBukkitEntity(), org.bukkit.craftbukkit.inventory.CraftItemStack.asCraftMirror(itemStack));
+                com.destroystokyo.paper.event.entity.WitchThrowPotionEvent event = new com.destroystokyo.paper.event.entity.WitchThrowPotionEvent((org.bukkit.entity.Witch) this.getBukkitEntity(), target.getBukkitEntity(), org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitMirror(itemStack));
                 if (!event.callEvent()) {
                     return;
                 }
                 itemStack = org.bukkit.craftbukkit.inventory.CraftItemStack.asNMSCopy(event.getPotion());
                 // Paper end - WitchThrowPotionEven
                 Projectile.spawnProjectileUsingShoot(
-                    ThrownSplashPotion::new, serverLevel, itemStack, this, xd, yd + dist * 0.2, zd, dist <= 2.0 ? 0.45F : 0.75F, 8.0F
+                    ThrownSplashPotion::new,
+                    serverLevel,
+                    itemStack,
+                    this,
+                    xd,
+                    yd + dist * 0.2,
+                    zd,
+                    dist <= 2.0 ? 0.45F : 0.75F,
+                    this.rangedAttackUncertainty(serverLevel)
                 );
             }
 
@@ -276,6 +284,11 @@ public class Witch extends Raider implements RangedAttackMob {
                     );
             }
         }
+    }
+
+    @Override
+    public float rangedAttackUncertainty(final Level level) {
+        return 8.0F;
     }
 
     @Override

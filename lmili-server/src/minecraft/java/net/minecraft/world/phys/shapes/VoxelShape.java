@@ -361,7 +361,7 @@ public abstract class VoxelShape implements ca.spottedleaf.moonrise.patches.coll
                     for (int x = sMinX; x < sMaxX; ++x) {
                         for (int y = sMinY; y < sMaxY; ++y) {
                             final int baseIndex = y*sizeZ + x*(sizeZ*sizeY);
-                            if (!ca.spottedleaf.moonrise.common.util.FlatBitsetUtil.isRangeSet(bitset, baseIndex + sMinZ, baseIndex + sMaxZ)) {
+                            if (!ca.spottedleaf.common.util.FlatBitsetUtil.isRangeSet(bitset, baseIndex + sMinZ, baseIndex + sMaxZ)) {
                                 ret = Boolean.FALSE;
                                 break check_full;
                             }

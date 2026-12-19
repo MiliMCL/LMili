@@ -1,7 +1,5 @@
 package net.minecraft.world.level.block;
 
-import com.mojang.serialization.MapCodec;
-import com.mojang.serialization.codecs.RecordCodecBuilder;
 import java.util.Map;
 import java.util.function.BiConsumer;
 import net.minecraft.core.BlockPos;
@@ -38,20 +36,12 @@ import net.minecraft.world.phys.shapes.VoxelShape;
 import org.jspecify.annotations.Nullable;
 
 public class TrapDoorBlock extends HorizontalDirectionalBlock implements SimpleWaterloggedBlock {
-    public static final MapCodec<TrapDoorBlock> CODEC = RecordCodecBuilder.mapCodec(
-        i -> i.group(BlockSetType.CODEC.fieldOf("block_set_type").forGetter(b -> b.type), propertiesCodec()).apply(i, TrapDoorBlock::new)
-    );
     public static final BooleanProperty OPEN = BlockStateProperties.OPEN;
     public static final EnumProperty<Half> HALF = BlockStateProperties.HALF;
     public static final BooleanProperty POWERED = BlockStateProperties.POWERED;
     public static final BooleanProperty WATERLOGGED = BlockStateProperties.WATERLOGGED;
     private static final Map<Direction, VoxelShape> SHAPES = Shapes.rotateAll(Block.boxZ(16.0, 13.0, 16.0));
     private final BlockSetType type;
-
-    @Override
-    public MapCodec<? extends TrapDoorBlock> codec() {
-        return CODEC;
-    }
 
     protected TrapDoorBlock(final BlockSetType type, final BlockBehaviour.Properties properties) {
         super(properties.sound(type.soundType()));
@@ -142,7 +132,7 @@ public class TrapDoorBlock extends HorizontalDirectionalBlock implements SimpleW
                     // in this case, first check for the redstone on top first
                     BlockPos abovePos = pos.above();
                     BlockState above = level.getBlockState(abovePos);
-                    if (above.getBlock() instanceof RedStoneWireBlock) {
+                    if (above.getBlock() instanceof RedstoneWireBlock) {
                         level.setBlock(abovePos, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS | Block.UPDATE_NEIGHBORS);
                         Block.popResource(level, abovePos, new ItemStack(net.minecraft.world.item.Items.REDSTONE));
                         // now check that this didn't change our state

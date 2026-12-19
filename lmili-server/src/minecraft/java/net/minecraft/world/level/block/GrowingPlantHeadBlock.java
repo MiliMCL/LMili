@@ -1,6 +1,5 @@
 package net.minecraft.world.level.block;
 
-import com.mojang.serialization.MapCodec;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
@@ -32,9 +31,6 @@ public abstract class GrowingPlantHeadBlock extends GrowingPlantBlock implements
         this.growPerTickProbability = growPerTickProbability;
         this.registerDefaultState(this.stateDefinition.any().setValue(AGE, 0));
     }
-
-    @Override
-    protected abstract MapCodec<? extends GrowingPlantHeadBlock> codec();
 
     @Override
     public BlockState getStateForPlacement(final RandomSource random) {
@@ -129,18 +125,18 @@ public abstract class GrowingPlantHeadBlock extends GrowingPlantBlock implements
     }
 
     @Override
-    public boolean isValidBonemealTarget(final LevelReader level, final BlockPos pos, final BlockState state) {
+    public boolean isValidBonemealTarget(final LevelReader level, final BlockPos pos, final BlockState state, final BonemealSource source) {
         BlockPos growthPos = pos.relative(this.growthDirection);
         return this.canGrowInto(level.getBlockState(growthPos)) && level.isInsideBuildHeight(growthPos);
     }
 
     @Override
-    public boolean isBonemealSuccess(final Level level, final RandomSource random, final BlockPos pos, final BlockState state) {
+    public boolean isBonemealSuccess(final Level level, final RandomSource random, final BlockPos pos, final BlockState state, final BonemealSource source) {
         return true;
     }
 
     @Override
-    public void performBonemeal(final ServerLevel level, final RandomSource random, final BlockPos pos, final BlockState state) {
+    public void performBonemeal(final ServerLevel level, final RandomSource random, final BlockPos pos, final BlockState state, final BonemealSource source) {
         BlockPos forwardPos = pos.relative(this.growthDirection);
         int nextAge = Math.min(state.getValue(AGE) + 1, 25);
         int blocksToGrow = this.getBlocksToGrowWhenBonemealed(random);

@@ -27,7 +27,6 @@ import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.monster.creaking.Creaking;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.CreakingHeartBlock;
 import net.minecraft.world.level.block.MultifaceBlock;
@@ -103,7 +102,7 @@ public class CreakingHeartBlockEntity extends BlockEntity {
                 entity.ticker = entity.level == null ? 20 : entity.level.getRandom().nextInt(5) + 20;
                 BlockState updatedState = updateCreakingState(level, state, pos, entity);
                 if (updatedState != state) {
-                    level.setBlock(pos, updatedState, Block.UPDATE_ALL);
+                    level.setBlockAndUpdate(pos, updatedState);
                     if (updatedState.getValue(CreakingHeartBlock.STATE) == CreakingHeartState.UPROOTED) {
                         return;
                     }
@@ -276,7 +275,7 @@ public class CreakingHeartBlockEntity extends BlockEntity {
                 }
 
                 if (neighbourState.is(Blocks.RESIN_CLUMP) && !MultifaceBlock.hasFace(neighbourState, opposite)) {
-                    level.setBlock(neightbourPos, neighbourState.setValue(MultifaceBlock.getFaceProperty(opposite), true), Block.UPDATE_ALL);
+                    level.setBlockAndUpdate(neightbourPos, neighbourState.setValue(MultifaceBlock.getFaceProperty(opposite), true));
                     placedResin.setValue(neightbourPos);
                     return BlockPos.TraversalNodeStatus.STOP;
                 }

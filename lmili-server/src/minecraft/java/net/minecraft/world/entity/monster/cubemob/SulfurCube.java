@@ -94,7 +94,7 @@ public class SulfurCube extends AbstractCubeMob implements Bucketable, Shearable
     private SulfurCubeArchetype.KnockbackModifiers knockbackModifier = SulfurCubeArchetype.DEFAULT_KNOCKBACK_MODIFIERS;
     private SulfurCubeArchetype.SoundSettings soundSettings = SulfurCubeArchetype.DEFAULT_SOUND_SETTINGS;
     private int fuse = -1;
-    private List<SulfurCubeArchetype.ContactDamage> contactDamages = new ArrayList<>();
+    private final List<SulfurCubeArchetype.ContactDamage> contactDamages = new ArrayList<>();
     public static final EntityDataAccessor<Integer> MAX_FUSE = SynchedEntityData.defineId(SulfurCube.class, EntityDataSerializers.INT);
     private static final EntityDataAccessor<Boolean> FROM_BUCKET = SynchedEntityData.defineId(SulfurCube.class, EntityDataSerializers.BOOLEAN);
     private static final boolean DEFAULT_FROM_BUCKET = false;
@@ -219,7 +219,7 @@ public class SulfurCube extends AbstractCubeMob implements Bucketable, Shearable
     }
 
     @Override
-    protected boolean isDealsDamage() {
+    protected boolean canDealDamage() {
         return false;
     }
 
@@ -319,6 +319,7 @@ public class SulfurCube extends AbstractCubeMob implements Bucketable, Shearable
                         if (primeEvent.isCancelled()) {
                             this.setFuse(PrimedTnt.NO_FUSE);
                             this.entityData.set(MAX_FUSE, PrimedTnt.NO_FUSE);
+                            this.setPermanentlyInvulnerable(false);
                             return;
                         }
                         afterEvent.run();
@@ -345,6 +346,12 @@ public class SulfurCube extends AbstractCubeMob implements Bucketable, Shearable
 
                 this.discard(org.bukkit.event.entity.EntityRemoveEvent.Cause.EXPLODE); // CraftBukkit - add Bukkit remove cause
             }
+        // Paper start - properly reset fuse if explosion data was unset by game
+        } else if (this.tickCount > 1 && this.isPrimed()) {
+            this.setFuse(PrimedTnt.NO_FUSE);
+            this.entityData.set(MAX_FUSE, PrimedTnt.NO_FUSE);
+            this.setPermanentlyInvulnerable(false);
+        // Paper end - properly reset fuse if explosion data was unset by game
         }
     }
 
@@ -371,7 +378,7 @@ public class SulfurCube extends AbstractCubeMob implements Bucketable, Shearable
                 return false;
             }
             // Paper end - call EntityIgniteEvent
-            this.setInvulnerable(true);
+            this.setPermanentlyInvulnerable(true);
             this.setFuse(fuseTime);
             this.entityData.set(MAX_FUSE, fuseTime);
             this.makeSound(SoundEvents.TNT_PRIMED);
@@ -503,10 +510,10 @@ public class SulfurCube extends AbstractCubeMob implements Bucketable, Shearable
                     return InteractionResult.SUCCESS;
                 } else if (isSwallowableItem(heldItem)) {
                     // Paper start - SulfurCubeSwallowItemEvent
-                    org.bukkit.inventory.ItemStack craftSwallowedItem = org.bukkit.craftbukkit.inventory.CraftItemStack.asCraftMirror(this.getItemBySlot(EquipmentSlot.BODY));
-                    org.bukkit.inventory.ItemStack craftHeldItem = org.bukkit.craftbukkit.inventory.CraftItemStack.asCraftMirror(heldItem);
+                    org.bukkit.inventory.ItemStack craftSwallowedItem = org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitMirror(this.getItemBySlot(EquipmentSlot.BODY));
+                    org.bukkit.inventory.ItemStack craftHeldItem = org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitMirror(heldItem);
                     io.papermc.paper.event.entity.SulfurCubeSwallowItemEvent event = new io.papermc.paper.event.entity.SulfurCubeSwallowItemEvent(
-                        (org.bukkit.entity.SulfurCube) this.getBukkitLivingEntity(), (org.bukkit.entity.Player) player.getBukkitLivingEntity(), craftSwallowedItem, craftHeldItem
+                        (org.bukkit.entity.SulfurCube) this.getBukkitEntity(), (org.bukkit.entity.Player) player.getBukkitEntity(), craftSwallowedItem, craftHeldItem
                     );
                     if (!event.callEvent()) {
                         if (player instanceof final ServerPlayer serverPlayer) serverPlayer.containerMenu.forceHeldSlot(hand);
@@ -543,16 +550,22 @@ public class SulfurCube extends AbstractCubeMob implements Bucketable, Shearable
         }
     }
 
+    // Paper start - move out equip item checks
+    public boolean canEquipItem(final ItemStack heldItem) {
+        if (this.isBaby()) return false;
+
+        final Item swallowedItem = this.getItemBySlot(EquipmentSlot.BODY).getItem();
+        if (heldItem.is(swallowedItem)) return false;
+
+        return true;
+    }
+    // Paper end - move out equip item checks
+
     public boolean equipItem(final ItemStack heldItem) {
-        if (this.isBaby()) {
-            return false;
-        }
+        if (!canEquipItem(heldItem)) return false; // Paper - move out equip item checks
 
         if (this.hasBodyItem()) {
-            Item swallowedItem = this.getItemBySlot(EquipmentSlot.BODY).getItem();
-            if (heldItem.is(swallowedItem)) {
-                return false;
-            }
+            // Paper - move out equip item checks
 
             Vec3 equipmentSpawnOffset = this.getAttachments().getAverage(EntityAttachment.PASSENGER);
             if (this.level() instanceof ServerLevel serverLevel) {
@@ -577,9 +590,8 @@ public class SulfurCube extends AbstractCubeMob implements Bucketable, Shearable
     private void applyContactDamage(final Entity entity) {
         if (this.level() instanceof ServerLevel serverLevel) {
             for (SulfurCubeArchetype.ContactDamage damage : this.contactDamages) {
-                entity.hurtServer(
-                    serverLevel, new DamageSource(damage.damageType(), damage.attributeToSource() ? this : null).eventEntityDamager(this).knownCause(org.bukkit.event.entity.EntityDamageEvent.DamageCause.CONTACT), damage.amount().sample(this.getRandom()) // Paper - add damager for EntityDamageEvent
-                );
+                Entity damageSource = !damage.attributeToSource() && !(entity instanceof Player) ? null : this;
+                entity.hurtServer(serverLevel, new DamageSource(damage.damageType(), damageSource).eventEntityDamager(this).knownCause(org.bukkit.event.entity.EntityDamageEvent.DamageCause.CONTACT), damage.amount().sample(this.getRandom())); // Paper - add damager for EntityDamageEvent
             }
         }
     }
@@ -815,6 +827,10 @@ public class SulfurCube extends AbstractCubeMob implements Bucketable, Shearable
             double sulfurCubeTopPosition = sulfurCubeBottomPosition + this.getBbHeight();
             double pusherTopPosition = pusherFeetPosition + pusher.getBbHeight();
             if (cubeToPusher.horizontalDistance() < 1.3F && pusherFeetPosition <= sulfurCubeTopPosition && pusherTopPosition > sulfurCubeBottomPosition) {
+                // Paper start - Add EntityCollideWithEntity Event
+                if (io.papermc.paper.event.entity.EntityCollideWithEntityEvent.getHandlerList().getRegisteredListeners().length != 0 &&
+                    !new io.papermc.paper.event.entity.EntityCollideWithEntityEvent(this.getBukkitEntity(), pusher.getBukkitEntity()).callEvent()) return;
+                // Paper end - Add EntityCollideWithEntity Event
                 double knockback = Math.max(0.0, 1.0 - this.getAttributeValue(Attributes.KNOCKBACK_RESISTANCE));
                 Vec3 pushDirection = cubeToPusher.horizontal().normalize().scale(knockback);
                 float pushSpeedScale = player.isPassenger() ? 0.16F : 0.3F;
@@ -943,7 +959,7 @@ public class SulfurCube extends AbstractCubeMob implements Bucketable, Shearable
                 deltaMovement.x - horizontalKnockback.x, deltaMovement.y + verticalPower * 1.2, deltaMovement.z - horizontalKnockback.z
             );
             Vec3 knockback = targetMovement.subtract(deltaMovement);
-            io.papermc.paper.event.entity.EntityKnockbackEvent event = org.bukkit.craftbukkit.event.CraftEventFactory.callEntityKnockbackEvent((org.bukkit.craftbukkit.entity.CraftLivingEntity) this.getBukkitEntity(), attacker, attacker, eventCause, power, knockback);
+            io.papermc.paper.event.entity.EntityKnockbackEvent event = org.bukkit.craftbukkit.event.CraftEventFactory.callEntityKnockbackEvent(this.getBukkitEntity(), attacker, attacker, eventCause, power, knockback);
             if (!event.isCancelled()) {
                 this.needsSync = true;
                 this.setDeltaMovement(deltaMovement.add(event.getKnockback().getX(), event.getKnockback().getY(), event.getKnockback().getZ()));
@@ -992,13 +1008,13 @@ public class SulfurCube extends AbstractCubeMob implements Bucketable, Shearable
     }
 
     @Override
-    protected void setcubeMobHealth(final int actualSize) {
+    protected void setCubeMobHealth(final int actualSize) {
         this.getAttribute(Attributes.MAX_HEALTH).setBaseValue(4 * actualSize);
     }
 
     @Override
     public boolean isInvulnerableToPiercingWeapon() {
-        return this.isInvulnerable() && !this.isPrimed();
+        return super.isInvulnerableToPiercingWeapon() && !this.isPrimed();
     }
 
     @Override

@@ -94,8 +94,11 @@ git add -A && git commit -m "lmili: 你的改动说明"
 1. 更新 `gradle.properties` 的 `foliaRef` 到新基线 commit。
 2. 清理生成仓库并重新 apply：根 `./gradlew applyAllPatches`（= `applyFoliaPatches` + `applyAllServerPatches`）。
 3. 逐个处理冲突：冲突时**优先保留 LMili 自有修改**（尤其调度接线、身份引导、配置系统），再补回上游新行为。
-4. 核对关键补丁是否仍然必要：例如 `99-wire-lmili-schedulers`、`95-remove-folia-supported-check`、
-   `34-ensure-region-scheduler-before-postworld`（启动顺序，最容易被上游同步覆盖）。
+4. 核对关键改动是否仍然生效：例如 `99-wire-lmili-schedulers`、`95-remove-folia-supported-check`；
+   启动顺序（调度器先于插件启用）由 `lmili-server/src/minecraft/java` 的源码直接承载——
+   `DedicatedServer` 在 `loadPlugins` 前调用 `RegionizedServer.init()`，`MinecraftServer.initPostWorld`
+   保留幂等兜底调用。上游同步最容易覆盖这三处，需重点检查 `RegionizedServer.initialised`
+   与 `TickRegions.start()` 的幂等分支没有被还原。
 5. 全量重建补丁并 diff 检查：`./gradlew :lmili-server:rebuildAllServerPatches`。
 6. 编译验证：`./gradlew :lmili-server:compileJava`；低配机加
    `--offline --no-daemon -Dorg.gradle.jvmargs="-Xmx1400m -XX:+UseG1GC"`。

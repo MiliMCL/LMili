@@ -1,6 +1,6 @@
 package net.minecraft.world.level.levelgen.feature;
 
-import com.mojang.serialization.Codec;
+import com.mojang.serialization.MapCodec;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import java.util.stream.IntStream;
 import net.minecraft.core.BlockPos;
@@ -13,20 +13,21 @@ import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.levelgen.Heightmap;
-import net.minecraft.world.level.levelgen.feature.configurations.NoneFeatureConfiguration;
 import net.minecraft.world.level.storage.loot.BuiltInLootTables;
 
-public class BonusChestFeature extends Feature<NoneFeatureConfiguration> {
-    public BonusChestFeature(final Codec<NoneFeatureConfiguration> codec) {
-        super(codec);
+public record BonusChestFeature() implements Feature {
+    public static final MapCodec<BonusChestFeature> CODEC = MapCodec.unit(BonusChestFeature::new);
+
+    @Override
+    public MapCodec<BonusChestFeature> codec() {
+        return CODEC;
     }
 
     @Override
-    public boolean place(final FeaturePlaceContext<NoneFeatureConfiguration> context) {
-        RandomSource random = context.random();
-        WorldGenLevel level = context.level();
-        ChunkPos chunkPos = ChunkPos.containing(context.origin());
+    public boolean place(final WorldGenLevel level, final ChunkGenerator chunkGenerator, final RandomSource random, final BlockPos origin) {
+        ChunkPos chunkPos = ChunkPos.containing(origin);
         IntArrayList xPoses = Util.toShuffledList(IntStream.rangeClosed(chunkPos.getMinBlockX(), chunkPos.getMaxBlockX()), random);
         IntArrayList zPoses = Util.toShuffledList(IntStream.rangeClosed(chunkPos.getMinBlockZ(), chunkPos.getMaxBlockZ()), random);
         BlockPos.MutableBlockPos mutPos = new BlockPos.MutableBlockPos();

@@ -186,7 +186,7 @@ public class Ocelot extends Animal {
     }
 
     @Override
-    public void handleEntityEvent(final byte id) {
+    public void handleEntityEvent(final @EntityEvent.Value byte id) {
         if (id == EntityEvent.TRUSTING_SUCCEEDED) {
             this.spawnTrustingParticles(true);
         } else if (id == EntityEvent.TRUSTING_FAILED) {

@@ -164,7 +164,7 @@ public class Ravager extends Raider {
                 }
 
                 if (!destroyedBlock && this.onGround()) {
-                    if (new com.destroystokyo.paper.event.entity.EntityJumpEvent(getBukkitLivingEntity()).callEvent()) { // Paper - Entity Jump API
+                    if (new com.destroystokyo.paper.event.entity.EntityJumpEvent(this.getBukkitEntity()).callEvent()) { // Paper - Entity Jump API
                     this.jumpFromGround();
                     } else { this.setJumping(false); } // Paper - Entity Jump API; setJumping(false) stops a potential loop
                 }
@@ -213,7 +213,7 @@ public class Ravager extends Raider {
     }
 
     @Override
-    protected void blockedByItem(final LivingEntity defender, final DamageSource source, final float damage) {
+    protected void blockedByItem(final LivingEntity defender, final DamageSource source, final float damage, final boolean fullyBlocked) {
         if (this.roarTick == 0) {
             if (this.random.nextDouble() < 0.5) {
                 this.stunnedTick = 40;
@@ -224,7 +224,7 @@ public class Ravager extends Raider {
                 this.strongKnockback(defender);
             }
 
-            defender.hurtMarked = true;
+            defender.syncVelocity = true;
         }
     }
 
@@ -261,7 +261,7 @@ public class Ravager extends Raider {
     }
 
     @Override
-    public void handleEntityEvent(final byte id) {
+    public void handleEntityEvent(final @EntityEvent.Value byte id) {
         if (id == EntityEvent.START_ATTACKING) {
             this.attackTick = 10;
             this.playSound(SoundEvents.RAVAGER_ATTACK, 1.0F, 1.0F);

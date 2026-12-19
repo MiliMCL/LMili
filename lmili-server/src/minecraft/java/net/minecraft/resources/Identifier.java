@@ -15,7 +15,7 @@ import net.minecraft.network.codec.ByteBufCodecs;
 import net.minecraft.network.codec.StreamCodec;
 import org.jspecify.annotations.Nullable;
 
-public final class Identifier implements Comparable<Identifier> {
+public final class Identifier implements Comparable<Identifier>, ca.spottedleaf.moonrise.patches.typed_instance.InternIdentifier { // Paper - optimise TypedInstance
     public static final Codec<Identifier> CODEC = Codec.STRING.<Identifier>comapFlatMap(Identifier::read, Identifier::toString).stable();
     public static final StreamCodec<ByteBuf, Identifier> STREAM_CODEC = ByteBufCodecs.STRING_UTF8.map(Identifier::parse, Identifier::toString);
     public static final SimpleCommandExceptionType ERROR_INVALID = new SimpleCommandExceptionType(Component.translatable("argument.id.invalid"));
@@ -26,6 +26,19 @@ public final class Identifier implements Comparable<Identifier> {
     public static final String PAPER_NAMESPACE = "paper"; // Paper
     private final String namespace;
     private final String path;
+
+    // Paper start - optimise TypedInstance
+    private static final com.google.common.collect.Interner<Identifier> IDENTIFIER_INTERNER = com.google.common.collect.Interners.newWeakInterner();
+    private static final com.google.common.collect.Interner<String> STRING_INTERNER = com.google.common.collect.Interners.newWeakInterner();
+
+    @Override
+    public final Identifier moonrise$intern() {
+        final String namespace = STRING_INTERNER.intern(this.namespace);
+        final String path = STRING_INTERNER.intern(this.path);
+
+        return IDENTIFIER_INTERNER.intern(new Identifier(namespace, path));
+    }
+    // Paper end - optimise TypedInstance
 
     private Identifier(final String namespace, final String path) {
         assert isValidNamespace(namespace);
@@ -135,7 +148,7 @@ public final class Identifier implements Comparable<Identifier> {
     }
 
     @Override
-    public boolean equals(final Object o) {
+    public boolean equals(final @Nullable Object o) {
         return this == o || o instanceof Identifier that && this.namespace.equals(that.namespace) && this.path.equals(that.path);
     }
 

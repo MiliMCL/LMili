@@ -20,6 +20,7 @@ import java.util.function.Predicate;
 import net.minecraft.advancements.triggers.CriteriaTriggers;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.Holder;
 import net.minecraft.core.UUIDUtil;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.data.worldgen.features.EndFeatures;
@@ -57,9 +58,8 @@ import net.minecraft.world.level.block.state.predicate.BlockPredicate;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.levelgen.Heightmap;
-import net.minecraft.world.level.levelgen.feature.EndPodiumFeature;
 import net.minecraft.world.level.levelgen.feature.EndSpikeFeature;
-import net.minecraft.world.level.levelgen.feature.configurations.FeatureConfiguration;
+import net.minecraft.world.level.levelgen.feature.Feature;
 import net.minecraft.world.level.saveddata.SavedData;
 import net.minecraft.world.level.saveddata.SavedDataType;
 import net.minecraft.world.phys.AABB;
@@ -77,6 +77,7 @@ public class EnderDragonFight extends SavedData {
     private static final int GATEWAY_DISTANCE = 96;
     public static final int DRAGON_SPAWN_Y = 128;
     private static final Component EVENT_DISPLAY_NAME = Component.translatable("entity.minecraft.ender_dragon");
+    private static final BlockPos END_PODIUM_LOCATION = BlockPos.ZERO;
     private Predicate<Entity> validPlayer;
     public ServerBossEvent dragonEvent;
     public ServerLevel level;
@@ -103,6 +104,7 @@ public class EnderDragonFight extends SavedData {
     public @Nullable DragonRespawnStage respawnStage;
     private int respawnTime;
     public List<EntityReference<EndCrystal>> respawnCrystals;
+    public boolean emptyCrystalRespawnAllowed = false; // Paper - Support allowing the dragon to respawn if no crystals are found
     public static final Codec<EnderDragonFight> CODEC = RecordCodecBuilder.create(
         i -> i.group(
                 ExtraCodecs.optionalAlwaysPresentFieldOf(Codec.BOOL, "needs_state_scanning", true).forGetter(fight -> fight.needsStateScanning),
@@ -145,6 +147,10 @@ public class EnderDragonFight extends SavedData {
         this.exitPortalLocation = exitPortalLocation.orElse(null);
         this.gateways = new ObjectArrayList<>(gateways);
         this.respawnCrystals = respawnCrystals;
+    }
+
+    public static BlockPos getPodiumLocation(final BlockPos offset) {
+        return END_PODIUM_LOCATION.offset(offset);
     }
 
     public void init(final ServerLevel level, final long seed, final BlockPos origin) {
@@ -200,7 +206,7 @@ public class EnderDragonFight extends SavedData {
                     .map(e -> e.getEntity(this.level, EndCrystal.class))
                     .filter(Objects::nonNull)
                     .toList();
-                if (respawnCrystals.isEmpty()) {
+                if (respawnCrystals.isEmpty() && !this.emptyCrystalRespawnAllowed) { // Paper - Support allowing the dragon to respawn if no crystals are found
                     this.abortRespawnSequence();
                     return;
                 }
@@ -288,6 +294,7 @@ public class EnderDragonFight extends SavedData {
         if (stage == DragonRespawnStage.END) {
             this.respawnStage = null;
             this.dragonKilled = false;
+            this.emptyCrystalRespawnAllowed = false; // Paper - Support allowing the dragon to respawn if no crystals are found
             EnderDragon dragon = this.createNewDragon();
             if (dragon != null) {
                 for (ServerPlayer player : this.dragonEvent.getPlayers()) {
@@ -353,15 +360,15 @@ public class EnderDragonFight extends SavedData {
                 if (cachePortalOriginIteratorY != -1) {
                     i = cachePortalOriginIteratorY;
                 } else {
-                    i = this.level.getHeightmapPos(Heightmap.Types.MOTION_BLOCKING, EndPodiumFeature.getLocation(BlockPos.ZERO)).getY();
+                    i = this.level.getHeightmapPos(Heightmap.Types.MOTION_BLOCKING, getPodiumLocation(BlockPos.ZERO)).getY();
                 }
                 boolean notFirstSearch = false;
                 for (j = i; j >= 0; --j) {
                     BlockPattern.BlockPatternMatch result2 = null;
                     if (notFirstSearch) {
-                        result2 = org.leavesmc.leaves.util.BlockPatternHelper.partialSearchAround(this.exitPortalPattern, this.level, new BlockPos(EndPodiumFeature.getLocation(BlockPos.ZERO).getY(), j, EndPodiumFeature.getLocation(BlockPos.ZERO).getZ()));
+                        result2 = org.leavesmc.leaves.util.BlockPatternHelper.partialSearchAround(this.exitPortalPattern, this.level, new BlockPos(getPodiumLocation(BlockPos.ZERO).getY(), j, getPodiumLocation(BlockPos.ZERO).getZ()));
                     } else {
-                        result2 = this.exitPortalPattern.find(this.level, new BlockPos(EndPodiumFeature.getLocation(BlockPos.ZERO).getX(), j, EndPodiumFeature.getLocation(BlockPos.ZERO).getZ()));
+                        result2 = this.exitPortalPattern.find(this.level, new BlockPos(getPodiumLocation(BlockPos.ZERO).getX(), j, getPodiumLocation(BlockPos.ZERO).getZ()));
                     }
                     if (result2 != null) {
                         if (this.exitPortalLocation == null) {
@@ -401,7 +408,7 @@ public class EnderDragonFight extends SavedData {
             }
         }
 
-        BlockPos endPodiumLocation = EndPodiumFeature.getLocation(this.origin);
+        BlockPos endPodiumLocation = getPodiumLocation(this.origin);
         int maxY = this.level.getHeightmapPos(Heightmap.Types.MOTION_BLOCKING, endPodiumLocation).getY();
 
         for (int y = maxY; y >= this.level.getMinY(); y--) {
@@ -483,7 +490,7 @@ public class EnderDragonFight extends SavedData {
             this.spawnExitPortal(true);
             this.spawnNewGateway();
             // Paper start - Add DragonEggFormEvent
-            BlockPos eggPosition = this.level.getHeightmapPos(Heightmap.Types.MOTION_BLOCKING, EndPodiumFeature.getLocation(this.origin));
+            BlockPos eggPosition = this.level.getHeightmapPos(Heightmap.Types.MOTION_BLOCKING, getPodiumLocation(this.origin));
             org.bukkit.craftbukkit.block.CraftBlockState eggState = org.bukkit.craftbukkit.block.CraftBlockStates.getBlockState(this.level, eggPosition);
             eggState.setBlock(Blocks.DRAGON_EGG.defaultBlockState());
             io.papermc.paper.event.block.DragonEggFormEvent eggEvent = new io.papermc.paper.event.block.DragonEggFormEvent(
@@ -536,15 +543,14 @@ public class EnderDragonFight extends SavedData {
         this.level.levelEvent(LevelEvent.ANIMATION_END_GATEWAY_SPAWN, pos, 0);
         this.level
             .registryAccess()
-            .lookup(Registries.CONFIGURED_FEATURE)
+            .lookup(Registries.FEATURE)
             .flatMap(registry -> registry.get(EndFeatures.END_GATEWAY_DELAYED))
             .ifPresent(endGateway -> endGateway.value().place(this.level, this.level.getChunkSource().getGenerator(), RandomSource.create(), pos));
     }
 
     public void spawnExitPortal(final boolean activated) {
-        EndPodiumFeature feature = new EndPodiumFeature(activated);
         if (this.exitPortalLocation == null) {
-            this.exitPortalLocation = this.level.getHeightmapPos(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, EndPodiumFeature.getLocation(this.origin)).below();
+            this.exitPortalLocation = this.level.getHeightmapPos(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, getPodiumLocation(this.origin)).below();
 
             while (this.level.getBlockState(this.exitPortalLocation).is(Blocks.BEDROCK) && this.exitPortalLocation.getY() > 63) {
                 this.exitPortalLocation = this.exitPortalLocation.below();
@@ -560,7 +566,8 @@ public class EnderDragonFight extends SavedData {
         }
         // Paper end - Prevent "softlocked" exit portal generation
 
-        if (feature.place(FeatureConfiguration.NONE, this.level, this.level.getChunkSource().getGenerator(), RandomSource.create(), this.exitPortalLocation)) {
+        Holder.Reference<Feature> feature = this.level.registryAccess().getOrThrow(activated ? EndFeatures.END_PODIUM_ACTIVE : EndFeatures.END_PODIUM_INACTIVE);
+        if (feature.value().place(this.level, this.level.getChunkSource().getGenerator(), RandomSource.create(), this.exitPortalLocation)) {
             int chunkRadius = Mth.positiveCeilDiv(4, 16);
             this.level.getChunkSource().chunkMap.waitForLightBeforeSending(ChunkPos.containing(this.exitPortalLocation), chunkRadius);
         }
@@ -619,6 +626,7 @@ public class EnderDragonFight extends SavedData {
 
     private void abortRespawnSequence() {
         LOGGER.debug("Aborting respawn sequence");
+        this.emptyCrystalRespawnAllowed = false; // Paper - Support allowing the dragon to respawn if no crystals are found
         this.respawnStage = null;
         this.respawnTime = 0;
         this.resetSpikeCrystals();
@@ -716,7 +724,7 @@ public class EnderDragonFight extends SavedData {
     public void resetSpikeCrystals() {
         for (EndSpikeFeature.EndSpike spike : EndSpikeFeature.getSpikesForLevel(this.level)) {
             for (EndCrystal crystal : this.level.getEntitiesOfClass(EndCrystal.class, spike.getTopBoundingBox())) {
-                crystal.setInvulnerable(false);
+                crystal.setPermanentlyInvulnerable(false);
                 crystal.setBeamTarget(null);
             }
         }

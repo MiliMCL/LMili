@@ -1,39 +1,28 @@
 package net.minecraft.network.protocol.game;
 
 import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.network.codec.ByteBufCodecs;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.PacketType;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.phys.BlockHitResult;
 
-public class ServerboundUseItemOnPacket implements Packet<ServerGamePacketListener> {
-    public static final StreamCodec<FriendlyByteBuf, ServerboundUseItemOnPacket> STREAM_CODEC = Packet.codec(
-        ServerboundUseItemOnPacket::write, ServerboundUseItemOnPacket::new
+// Paper start - timestamp of use item packet
+public record ServerboundUseItemOnPacket(InteractionHand hand, BlockHitResult hitResult, int sequence, long timestamp) implements Packet<ServerGamePacketListener> {
+    public ServerboundUseItemOnPacket(final InteractionHand hand, final BlockHitResult hitResult, final int sequence) {
+        this(hand, hitResult, sequence, System.currentTimeMillis());
+    }
+// Paper end - timestamp of use item packet
+    public static final StreamCodec<FriendlyByteBuf, ServerboundUseItemOnPacket> STREAM_CODEC = StreamCodec.composite(
+        InteractionHand.STREAM_CODEC,
+        ServerboundUseItemOnPacket::hand,
+        BlockHitResult.STREAM_CODEC,
+        ServerboundUseItemOnPacket::hitResult,
+        ByteBufCodecs.VAR_INT,
+        ServerboundUseItemOnPacket::sequence,
+        ServerboundUseItemOnPacket::new
     );
-    private final BlockHitResult blockHit;
-    private final InteractionHand hand;
-    private final int sequence;
-    public long timestamp; // Spigot
-
-    public ServerboundUseItemOnPacket(final InteractionHand hand, final BlockHitResult blockHit, final int sequence) {
-        this.hand = hand;
-        this.blockHit = blockHit;
-        this.sequence = sequence;
-    }
-
-    private ServerboundUseItemOnPacket(final FriendlyByteBuf input) {
-        this.timestamp = System.currentTimeMillis(); // Spigot
-        this.hand = input.readEnum(InteractionHand.class);
-        this.blockHit = input.readBlockHitResult();
-        this.sequence = input.readVarInt();
-    }
-
-    private void write(final FriendlyByteBuf output) {
-        output.writeEnum(this.hand);
-        output.writeBlockHitResult(this.blockHit);
-        output.writeVarInt(this.sequence);
-    }
 
     @Override
     public PacketType<ServerboundUseItemOnPacket> type() {
@@ -43,17 +32,5 @@ public class ServerboundUseItemOnPacket implements Packet<ServerGamePacketListen
     @Override
     public void handle(final ServerGamePacketListener listener) {
         listener.handleUseItemOn(this);
-    }
-
-    public InteractionHand getHand() {
-        return this.hand;
-    }
-
-    public BlockHitResult getHitResult() {
-        return this.blockHit;
-    }
-
-    public int getSequence() {
-        return this.sequence;
     }
 }

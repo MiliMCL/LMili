@@ -35,7 +35,6 @@ import net.minecraft.world.item.alchemy.Potions;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelAccessor;
 import net.minecraft.world.level.block.BeehiveBlock;
-import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.BucketPickup;
 import net.minecraft.world.level.block.CarvedPumpkinBlock;
@@ -84,7 +83,7 @@ public interface DispenseItemBehavior {
                     // CraftBukkit start
                     ItemStack singleItemStack = dispensed.copyWithCount(1);
                     org.bukkit.block.Block block = org.bukkit.craftbukkit.block.CraftBlock.at(serverLevel, source.pos());
-                    org.bukkit.craftbukkit.inventory.CraftItemStack craftItem = org.bukkit.craftbukkit.inventory.CraftItemStack.asCraftMirror(singleItemStack);
+                    org.bukkit.inventory.ItemStack craftItem = org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitMirror(singleItemStack);
 
                     org.bukkit.event.block.BlockDispenseEvent event = new org.bukkit.event.block.BlockDispenseEvent(block, craftItem.clone(), new org.bukkit.util.Vector(0, 0, 0));
                     serverLevel.getCraftServer().getPluginManager().callEvent(event);
@@ -134,8 +133,8 @@ public interface DispenseItemBehavior {
                             if (slot != null/* && slot.set(dispensed)*/) {
                                 ItemStack singleCopy = dispensed.copyWithCount(1);
                                 org.bukkit.block.Block block = org.bukkit.craftbukkit.block.CraftBlock.at(source.level(), source.pos());
-                                org.bukkit.craftbukkit.inventory.CraftItemStack craftItem = org.bukkit.craftbukkit.inventory.CraftItemStack.asCraftMirror(singleCopy);
-                                org.bukkit.event.block.BlockDispenseArmorEvent event = new org.bukkit.event.block.BlockDispenseArmorEvent(block, craftItem.clone(), abstractChestedHorse.getBukkitLivingEntity());
+                                org.bukkit.inventory.ItemStack craftItem = org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitMirror(singleCopy);
+                                org.bukkit.event.block.BlockDispenseArmorEvent event = new org.bukkit.event.block.BlockDispenseArmorEvent(block, craftItem.clone(), abstractChestedHorse.getBukkitEntity());
 
                                 if (!event.callEvent()) {
                                     this.setSuccess(false);
@@ -175,6 +174,7 @@ public interface DispenseItemBehavior {
         DispenserBlock.registerBehavior(Items.ACACIA_BOAT, new BoatDispenseItemBehavior(EntityTypes.ACACIA_BOAT));
         DispenserBlock.registerBehavior(Items.CHERRY_BOAT, new BoatDispenseItemBehavior(EntityTypes.CHERRY_BOAT));
         DispenserBlock.registerBehavior(Items.MANGROVE_BOAT, new BoatDispenseItemBehavior(EntityTypes.MANGROVE_BOAT));
+        DispenserBlock.registerBehavior(Items.POPLAR_BOAT, new BoatDispenseItemBehavior(EntityTypes.POPLAR_BOAT));
         DispenserBlock.registerBehavior(Items.PALE_OAK_BOAT, new BoatDispenseItemBehavior(EntityTypes.PALE_OAK_BOAT));
         DispenserBlock.registerBehavior(Items.BAMBOO_RAFT, new BoatDispenseItemBehavior(EntityTypes.BAMBOO_RAFT));
         DispenserBlock.registerBehavior(Items.OAK_CHEST_BOAT, new BoatDispenseItemBehavior(EntityTypes.OAK_CHEST_BOAT));
@@ -185,6 +185,7 @@ public interface DispenseItemBehavior {
         DispenserBlock.registerBehavior(Items.ACACIA_CHEST_BOAT, new BoatDispenseItemBehavior(EntityTypes.ACACIA_CHEST_BOAT));
         DispenserBlock.registerBehavior(Items.CHERRY_CHEST_BOAT, new BoatDispenseItemBehavior(EntityTypes.CHERRY_CHEST_BOAT));
         DispenserBlock.registerBehavior(Items.MANGROVE_CHEST_BOAT, new BoatDispenseItemBehavior(EntityTypes.MANGROVE_CHEST_BOAT));
+        DispenserBlock.registerBehavior(Items.POPLAR_CHEST_BOAT, new BoatDispenseItemBehavior(EntityTypes.POPLAR_CHEST_BOAT));
         DispenserBlock.registerBehavior(Items.PALE_OAK_CHEST_BOAT, new BoatDispenseItemBehavior(EntityTypes.PALE_OAK_CHEST_BOAT));
         DispenserBlock.registerBehavior(Items.BAMBOO_CHEST_RAFT, new BoatDispenseItemBehavior(EntityTypes.BAMBOO_CHEST_RAFT));
         DispenseItemBehavior filledBucketBehavior = new DefaultDispenseItemBehavior() {
@@ -206,7 +207,7 @@ public interface DispenseItemBehavior {
                 if (willEmptyContentsSolidBucketItem || willEmptyBucketItem) {
                 // Paper end - correctly check if the bucket place will succeed
                     org.bukkit.block.Block block = org.bukkit.craftbukkit.block.CraftBlock.at(level, source.pos());
-                    org.bukkit.craftbukkit.inventory.CraftItemStack craftItem = org.bukkit.craftbukkit.inventory.CraftItemStack.asCraftMirror(dispensed.copyWithCount(1)); // Paper - single item in event
+                    org.bukkit.inventory.ItemStack craftItem = org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitMirror(dispensed.copyWithCount(1)); // Paper - single item in event
 
                     org.bukkit.event.block.BlockDispenseEvent event = new org.bukkit.event.block.BlockDispenseEvent(block, craftItem.clone(), org.bukkit.craftbukkit.util.CraftVector.toBukkit(target));
                     level.getCraftServer().getPluginManager().callEvent(event);
@@ -262,14 +263,14 @@ public interface DispenseItemBehavior {
                         return super.execute(source, dispensed);
                     }
 
-                    level.gameEvent(null, GameEvent.FLUID_PICKUP, target);
-                    Item targetType = pickup.getItem();
                     // Paper start - Call BlockDispenseEvent
                     ItemStack result = org.bukkit.craftbukkit.event.CraftEventFactory.handleBlockDispenseEvent(source, target, dispensed, this);
                     if (result != null) {
                         return result;
                     }
                     // Paper end - Call BlockDispenseEvent
+                    level.gameEvent(null, GameEvent.FLUID_PICKUP, target);
+                    Item targetType = pickup.getItem();
                     pickup = bucket.pickupBlock(null, level, target, blockState); // CraftBukkit - from above
                     return this.consumeWithRemainder(source, dispensed, new ItemStack(targetType));
                 } else {
@@ -355,7 +356,7 @@ public interface DispenseItemBehavior {
                 // CraftBukkit start
                 ItemStack singleItemStack = dispensed.copyWithCount(1); // Paper - shrink at end and single item in event
                 org.bukkit.block.Block block = org.bukkit.craftbukkit.block.CraftBlock.at(level, source.pos());
-                org.bukkit.craftbukkit.inventory.CraftItemStack craftItem = org.bukkit.craftbukkit.inventory.CraftItemStack.asCraftMirror(singleItemStack);
+                org.bukkit.inventory.ItemStack craftItem = org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitMirror(singleItemStack);
 
                 org.bukkit.event.block.BlockDispenseEvent event = new org.bukkit.event.block.BlockDispenseEvent(block, craftItem.clone(), new org.bukkit.util.Vector((double) target.getX() + 0.5D, (double) target.getY(), (double) target.getZ() + 0.5D));
                 level.getCraftServer().getPluginManager().callEvent(event);
@@ -394,18 +395,16 @@ public interface DispenseItemBehavior {
                     Level level = source.level();
                     Direction direction = source.state().getValue(DispenserBlock.FACING);
                     BlockPos target = source.pos().relative(direction);
-                    // Paper start - Call BlockDispenseEvent
-                    ItemStack result = org.bukkit.craftbukkit.event.CraftEventFactory.handleBlockDispenseEvent(source, target, dispensed, this);
-                    if (result != null) {
-                        this.setSuccess(false);
-                        return result;
-                    }
-                    // Paper end - Call BlockDispenseEvent
                     if (level.isEmptyBlock(target) && WitherSkullBlock.canSpawnMob(level, target, dispensed)) {
-                        level.setBlock(
-                            target,
-                            Blocks.WITHER_SKELETON_SKULL.defaultBlockState().setValue(SkullBlock.ROTATION, RotationSegment.convertToSegment(direction)),
-                            Block.UPDATE_ALL
+                        // Paper start - Call BlockDispenseEvent
+                        ItemStack result = org.bukkit.craftbukkit.event.CraftEventFactory.handleBlockDispenseEvent(source, target, dispensed, this);
+                        if (result != null) {
+                            this.setSuccess(false);
+                            return result;
+                        }
+                        // Paper end - Call BlockDispenseEvent
+                        level.setBlockAndUpdate(
+                            target, Blocks.WITHER_SKELETON_SKULL.defaultBlockState().setValue(SkullBlock.ROTATION, RotationSegment.convertToSegment(direction))
                         );
                         level.gameEvent(null, GameEvent.BLOCK_PLACE, target);
                         if (level.getBlockEntity(target) instanceof SkullBlockEntity skullBlockEntity) {
@@ -428,16 +427,16 @@ public interface DispenseItemBehavior {
                 Level level = source.level();
                 BlockPos target = source.pos().relative(source.state().getValue(DispenserBlock.FACING));
                 CarvedPumpkinBlock pumpkinBlock = (CarvedPumpkinBlock)Blocks.CARVED_PUMPKIN;
-                // Paper start - Call BlockDispenseEvent
-                ItemStack result = org.bukkit.craftbukkit.event.CraftEventFactory.handleBlockDispenseEvent(source, target, dispensed, this);
-                if (result != null) {
-                    this.setSuccess(false);
-                    return result;
-                }
-                // Paper end - Call BlockDispenseEvent
                 if (level.isEmptyBlock(target) && pumpkinBlock.canSpawnGolem(level, target)) {
+                    // Paper start - Call BlockDispenseEvent
+                    ItemStack result = org.bukkit.craftbukkit.event.CraftEventFactory.handleBlockDispenseEvent(source, target, dispensed, this);
+                    if (result != null) {
+                        this.setSuccess(false);
+                        return result;
+                    }
+                    // Paper end - Call BlockDispenseEvent
                     if (!level.isClientSide()) {
-                        level.setBlock(target, pumpkinBlock.defaultBlockState(), Block.UPDATE_ALL);
+                        level.setBlockAndUpdate(target, pumpkinBlock.defaultBlockState());
                         level.gameEvent(null, GameEvent.BLOCK_PLACE, target);
                     }
 
@@ -467,19 +466,25 @@ public interface DispenseItemBehavior {
                     ServerLevel level = source.level();
                     BlockPos target = source.pos().relative(source.state().getValue(DispenserBlock.FACING));
                     BlockState state = level.getBlockState(target);
-                    // Paper start - Call BlockDispenseEvent
-                    ItemStack result = org.bukkit.craftbukkit.event.CraftEventFactory.handleBlockDispenseEvent(source, target, dispensed, this);
-                    if (result != null) {
-                        return result;
-                    }
-                    // Paper end - Call BlockDispenseEvent
                     if (state.is(BlockTags.BEEHIVES, s -> s.hasProperty(BeehiveBlock.HONEY_LEVEL) && s.getBlock() instanceof BeehiveBlock)
                         && state.getValue(BeehiveBlock.HONEY_LEVEL) >= 5) {
+                        // Paper start - Call BlockDispenseEvent
+                        ItemStack result = org.bukkit.craftbukkit.event.CraftEventFactory.handleBlockDispenseEvent(source, target, dispensed, this);
+                        if (result != null) {
+                            return result;
+                        }
+                        // Paper end - Call BlockDispenseEvent
                         ((BeehiveBlock)state.getBlock())
                             .releaseBeesAndResetHoneyLevel(level, state, target, null, BeehiveBlockEntity.BeeReleaseStatus.BEE_RELEASED);
                         this.setSuccess(true);
                         return this.takeLiquid(source, dispensed, new ItemStack(Items.HONEY_BOTTLE));
                     } else if (level.getFluidState(target).is(FluidTags.WATER)) {
+                        // Paper start - Call BlockDispenseEvent
+                        ItemStack result = org.bukkit.craftbukkit.event.CraftEventFactory.handleBlockDispenseEvent(source, target, dispensed, this);
+                        if (result != null) {
+                            return result;
+                        }
+                        // Paper end - Call BlockDispenseEvent
                         this.setSuccess(true);
                         return this.takeLiquid(source, dispensed, PotionContents.createItemStack(Items.POTION, Potions.WATER));
                     } else {
@@ -531,9 +536,9 @@ public interface DispenseItemBehavior {
 
                 // CraftBukkit start
                 org.bukkit.block.Block block = org.bukkit.craftbukkit.block.CraftBlock.at(level, source.pos());
-                org.bukkit.craftbukkit.inventory.CraftItemStack craftItem = org.bukkit.craftbukkit.inventory.CraftItemStack.asCraftMirror(dispensed); // Paper - ignore stack size on damageable items
+                org.bukkit.inventory.ItemStack craftItem = org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitMirror(dispensed); // Paper - ignore stack size on damageable items
 
-                org.bukkit.event.block.BlockDispenseEvent event = new org.bukkit.event.block.BlockDispenseArmorEvent(block, craftItem.clone(), armadillos.get(0).getBukkitLivingEntity());
+                org.bukkit.event.block.BlockDispenseEvent event = new org.bukkit.event.block.BlockDispenseArmorEvent(block, craftItem.clone(), armadillos.get(0).getBukkitEntity());
                 level.getCraftServer().getPluginManager().callEvent(event);
 
                 if (event.isCancelled()) {
@@ -578,7 +583,8 @@ public interface DispenseItemBehavior {
                     }
                     // Paper end - Call BlockDispenseEvent
                     level.setBlockAndUpdate(pos, maybeWaxed.get());
-                    level.levelEvent(LevelEvent.PARTICLES_AND_SOUND_WAX_ON, pos, 0);
+                    level.levelEvent(LevelEvent.PARTICLES_WAX_ON, pos, 0);
+                    level.playSound(null, pos, SoundEvents.HONEYCOMB_WAX_ON, SoundSource.BLOCKS, 1.0F, 1.0F);
                     dispensed.shrink(1);
                     this.setSuccess(true);
                     return dispensed;
@@ -602,7 +608,7 @@ public interface DispenseItemBehavior {
                     ServerLevel level = source.level();
                     BlockPos pos = source.pos();
                     BlockPos target = source.pos().relative(source.state().getValue(DispenserBlock.FACING));
-                    if (!level.getBlockState(target).is(BlockTags.CONVERTABLE_TO_MUD)) {
+                    if (!level.getBlockState(target).is(BlockTags.CONVERTIBLE_TO_MUD)) {
                         return this.defaultDispenseItemBehavior.dispense(source, dispensed);
                     }
 

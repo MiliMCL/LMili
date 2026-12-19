@@ -17,7 +17,6 @@ import net.minecraft.world.inventory.CrafterMenu;
 import net.minecraft.world.inventory.CraftingContainer;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.CrafterBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.storage.ValueInput;
@@ -62,6 +61,7 @@ public class CrafterBlockEntity extends RandomizableContainerBlockEntity impleme
 
     // CraftBukkit start - add fields and methods
     public java.util.List<org.bukkit.entity.HumanEntity> transaction = new java.util.ArrayList<>();
+    private net.minecraft.world.item.crafting.@org.jspecify.annotations.Nullable RecipeHolder<net.minecraft.world.item.crafting.CraftingRecipe> currentRecipe;
     private int maxStack = MAX_STACK;
 
     @Override
@@ -98,6 +98,16 @@ public class CrafterBlockEntity extends RandomizableContainerBlockEntity impleme
     public org.bukkit.@org.jspecify.annotations.Nullable Location getLocation() {
         if (this.level == null) return null;
         return org.bukkit.craftbukkit.util.CraftLocation.toBukkit(this.worldPosition, this.level);
+    }
+
+    @Override
+    public net.minecraft.world.item.crafting.@org.jspecify.annotations.Nullable RecipeHolder<net.minecraft.world.item.crafting.CraftingRecipe> getCurrentRecipe() {
+        return this.currentRecipe;
+    }
+
+    @Override
+    public void setCurrentRecipe(net.minecraft.world.item.crafting.@org.jspecify.annotations.Nullable RecipeHolder<net.minecraft.world.item.crafting.CraftingRecipe> currentRecipe) {
+        this.currentRecipe = currentRecipe;
     }
     // CraftBukkit end
 
@@ -277,7 +287,7 @@ public class CrafterBlockEntity extends RandomizableContainerBlockEntity impleme
         if (craftingTicksRemaining >= 0) {
             entity.craftingTicksRemaining = craftingTicksRemaining;
             if (craftingTicksRemaining == 0) {
-                level.setBlock(blockPos, blockState.setValue(CrafterBlock.CRAFTING, false), Block.UPDATE_ALL);
+                level.setBlockAndUpdate(blockPos, blockState.setValue(CrafterBlock.CRAFTING, false));
             }
         }
     }

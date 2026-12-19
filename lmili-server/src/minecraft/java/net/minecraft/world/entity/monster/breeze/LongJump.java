@@ -21,7 +21,6 @@ import net.minecraft.world.entity.Pose;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.ai.behavior.Behavior;
 import net.minecraft.world.entity.ai.behavior.LongJumpUtil;
-import net.minecraft.world.entity.ai.behavior.Swim;
 import net.minecraft.world.entity.ai.memory.MemoryModuleType;
 import net.minecraft.world.entity.ai.memory.MemoryStatus;
 import net.minecraft.world.level.ClipContext;
@@ -69,48 +68,48 @@ public class LongJump extends Behavior<Breeze> {
             return false;
         }
 
-        if (Swim.shouldSwim(breeze)) {
-            return false;
-        }
+        if (!breeze.isInFluidDeeperThan(breeze.getFluidJumpThreshold(), FluidTags.ENTITY_FLOATABLE) && !breeze.isInLava()) {
+            if (breeze.getBrain().checkMemory(MemoryModuleType.BREEZE_JUMP_TARGET, MemoryStatus.VALUE_PRESENT)) {
+                return true;
+            }
 
-        if (breeze.getBrain().checkMemory(MemoryModuleType.BREEZE_JUMP_TARGET, MemoryStatus.VALUE_PRESENT)) {
+            LivingEntity attackTarget = breeze.getBrain().getMemory(MemoryModuleType.ATTACK_TARGET).orElse(null);
+            if (attackTarget == null) {
+                return false;
+            }
+
+            if (outOfAggroRange(breeze, attackTarget)) {
+                breeze.getBrain().eraseMemory(MemoryModuleType.ATTACK_TARGET);
+                return false;
+            }
+
+            if (tooCloseForJump(breeze, attackTarget)) {
+                return false;
+            }
+
+            if (!canJumpFromCurrentPosition(level, breeze)) {
+                return false;
+            }
+
+            BlockPos targetPos = snapToSurface(breeze, BreezeUtil.randomPointBehindTarget(attackTarget, breeze.getRandom()));
+            if (targetPos == null) {
+                return false;
+            }
+
+            BlockState bs = level.getBlockState(targetPos.below());
+            if (breeze.getType().isBlockDangerous(bs)) {
+                return false;
+            }
+
+            if (!BreezeUtil.hasLineOfSight(breeze, Vec3.atCenterOf(targetPos)) && !BreezeUtil.hasLineOfSight(breeze, Vec3.atCenterOf(targetPos.above(4)))) {
+                return false;
+            }
+
+            breeze.getBrain().setMemory(MemoryModuleType.BREEZE_JUMP_TARGET, targetPos);
             return true;
-        }
-
-        LivingEntity attackTarget = breeze.getBrain().getMemory(MemoryModuleType.ATTACK_TARGET).orElse(null);
-        if (attackTarget == null) {
+        } else {
             return false;
         }
-
-        if (outOfAggroRange(breeze, attackTarget)) {
-            breeze.getBrain().eraseMemory(MemoryModuleType.ATTACK_TARGET);
-            return false;
-        }
-
-        if (tooCloseForJump(breeze, attackTarget)) {
-            return false;
-        }
-
-        if (!canJumpFromCurrentPosition(level, breeze)) {
-            return false;
-        }
-
-        BlockPos targetPos = snapToSurface(breeze, BreezeUtil.randomPointBehindTarget(attackTarget, breeze.getRandom()));
-        if (targetPos == null) {
-            return false;
-        }
-
-        BlockState bs = level.getBlockState(targetPos.below());
-        if (breeze.getType().isBlockDangerous(bs)) {
-            return false;
-        }
-
-        if (!BreezeUtil.hasLineOfSight(breeze, Vec3.atCenterOf(targetPos)) && !BreezeUtil.hasLineOfSight(breeze, Vec3.atCenterOf(targetPos.above(4)))) {
-            return false;
-        }
-
-        breeze.getBrain().setMemory(MemoryModuleType.BREEZE_JUMP_TARGET, targetPos);
-        return true;
     }
 
     @Override

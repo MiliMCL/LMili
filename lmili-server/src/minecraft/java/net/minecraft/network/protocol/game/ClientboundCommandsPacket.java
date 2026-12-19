@@ -22,6 +22,7 @@ import net.minecraft.commands.synchronization.ArgumentTypeInfo;
 import net.minecraft.commands.synchronization.ArgumentTypeInfos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.network.codec.ByteBufCodecs;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.PacketType;
@@ -29,8 +30,11 @@ import net.minecraft.resources.Identifier;
 import org.jspecify.annotations.Nullable;
 
 public class ClientboundCommandsPacket implements Packet<ClientGamePacketListener> {
-    public static final StreamCodec<FriendlyByteBuf, ClientboundCommandsPacket> STREAM_CODEC = Packet.codec(
-        ClientboundCommandsPacket::write, ClientboundCommandsPacket::new
+    private static final StreamCodec<FriendlyByteBuf, ClientboundCommandsPacket.Entry> ENTRY_STREAM_CODEC = StreamCodec.of(
+        (output, entry) -> entry.write(output), ClientboundCommandsPacket::readNode
+    );
+    public static final StreamCodec<FriendlyByteBuf, ClientboundCommandsPacket> STREAM_CODEC = StreamCodec.composite(
+        ENTRY_STREAM_CODEC.apply(ByteBufCodecs.list()), p -> p.entries, ByteBufCodecs.VAR_INT, p -> p.rootIndex, ClientboundCommandsPacket::new
     );
     private static final byte MASK_TYPE = 3;
     private static final byte FLAG_EXECUTABLE = 4;
@@ -49,15 +53,10 @@ public class ClientboundCommandsPacket implements Packet<ClientGamePacketListene
         this.rootIndex = nodeToId.getInt(root);
     }
 
-    private ClientboundCommandsPacket(final FriendlyByteBuf input) {
-        this.entries = input.readList(ClientboundCommandsPacket::readNode);
-        this.rootIndex = input.readVarInt();
+    private ClientboundCommandsPacket(final List<ClientboundCommandsPacket.Entry> entries, final int rootIndex) {
+        this.entries = entries;
+        this.rootIndex = rootIndex;
         validateEntries(this.entries);
-    }
-
-    private void write(final FriendlyByteBuf output) {
-        output.writeCollection(this.entries, (buffer, entry) -> entry.write(buffer));
-        output.writeVarInt(this.rootIndex);
     }
 
     private static void validateEntries(

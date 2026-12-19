@@ -109,7 +109,7 @@ jobs:
           echo "当前版本 (Current version): $RAW_VERSION"
           
           # 正则匹配最后一位数字并自增 1
-          # 例如：26.2-R0.1 -> 拆分为 26.2-R0. 和 1，然后 1+1=2，拼起来变成 26.2-R0.2
+          # 例如：26.3-R0.1 -> 拆分为 26.2-R0. 和 1，然后 1+1=2，拼起来变成 26.2-R0.2
           if [[ "$RAW_VERSION" =~ ^(.*\.)([0-9]+)$ ]]; then
             BASE="${BASH_REMATCH[1]}"
             PATCH="${BASH_REMATCH[2]}"

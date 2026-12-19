@@ -40,6 +40,19 @@ public record ItemLore(List<Component> lines, List<Component> styledLines) imple
         return new ItemLore(Util.copyAndAdd(this.lines, component));
     }
 
+    // Paper start - perf: skip styledLines in equals and hash code
+    @Override
+    public boolean equals(final Object obj) {
+        if (this == obj) return true;
+        return obj instanceof ItemLore other && this.lines.equals(other.lines);
+    }
+
+    @Override
+    public int hashCode() {
+        return this.lines.hashCode();
+    }
+    // Paper end - perf: skip styledLines and hash code
+
     @Override
     public void addToTooltip(
         final Item.TooltipContext context, final Consumer<Component> consumer, final TooltipFlag flag, final DataComponentGetter components

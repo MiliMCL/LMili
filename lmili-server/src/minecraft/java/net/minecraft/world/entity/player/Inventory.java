@@ -14,12 +14,14 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundSetPlayerInventoryPacket;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.TagKey;
+import net.minecraft.util.Prediction;
 import net.minecraft.world.Container;
 import net.minecraft.world.ContainerHelper;
 import net.minecraft.world.ItemStackWithSlot;
 import net.minecraft.world.Nameable;
 import net.minecraft.world.entity.EntityEquipment;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.storage.ValueInput;
@@ -284,14 +286,13 @@ public class Inventory implements Container, Nameable {
         return this.selected;
     }
 
-    public int clearOrCountMatchingItems(final Predicate<ItemStack> predicate, final int amountToRemove, final Container craftSlots) {
+    public int clearOrCountMatchingItems(final Predicate<ItemStack> predicate, final boolean countingOnly, final int amountToRemove, final Container craftSlots) {
         int count = 0;
-        boolean countingOnly = amountToRemove == 0;
         count += ContainerHelper.clearOrCountMatchingItems(this, predicate, amountToRemove - count, countingOnly);
         count += ContainerHelper.clearOrCountMatchingItems(craftSlots, predicate, amountToRemove - count, countingOnly);
         ItemStack carried = this.player.containerMenu.getCarried();
         count += ContainerHelper.clearOrCountMatchingItems(carried, predicate, amountToRemove - count, countingOnly);
-        if (carried.isEmpty()) {
+        if (!countingOnly && carried.isEmpty()) {
             this.player.containerMenu.setCarried(ItemStack.EMPTY);
         }
 
@@ -407,11 +408,11 @@ public class Inventory implements Container, Nameable {
         }
     }
 
-    public void placeItemBackInInventory(final ItemStack itemStack) {
-        this.placeItemBackInInventory(itemStack, true);
+    public void placeItemBackInInventory(final ItemStack itemStack, final Prediction prediction) {
+        this.placeItemBackInInventory(itemStack, true, prediction);
     }
 
-    public void placeItemBackInInventory(final ItemStack itemStack, final boolean shouldSendSetSlotPacket) {
+    public void placeItemBackInInventory(final ItemStack itemStack, final boolean shouldSendSetSlotPacket, final Prediction prediction) {
         while (!itemStack.isEmpty()) {
             int slot = this.getSlotWithRemainingSpace(itemStack);
             if (slot == NOT_FOUND_INDEX) {
@@ -419,7 +420,7 @@ public class Inventory implements Container, Nameable {
             }
 
             if (slot == NOT_FOUND_INDEX) {
-                this.player.drop(itemStack, false);
+                this.player.drop(itemStack, false, prediction);
                 break;
             }
 
@@ -552,7 +553,11 @@ public class Inventory implements Container, Nameable {
         for (int i = 0; i < this.items.size(); i++) {
             ItemStack itemStack = this.items.get(i);
             if (!itemStack.isEmpty()) {
-                this.player.drop(itemStack, true, false);
+                ItemEntity drop = this.player.createItemStackToDrop(itemStack, true, false);
+                if (drop != null) {
+                    this.player.level().addFreshEntity(drop);
+                }
+
                 this.items.set(i, ItemStack.EMPTY);
             }
         }

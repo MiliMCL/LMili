@@ -45,13 +45,22 @@ public final class FluidState extends StateHolder<Fluid, FluidState> implements 
     }
     // Paper end - fluid method optimisations
 
+    // Paper start - optimise TypedInstance
+    private final Fluid fluidOwner;
+    private final Holder.Reference<Fluid> reference;
+    // Paper end - optimise TypedInstance
+
     public FluidState(final Fluid owner, final Property<?>[] propertyKeys, final Comparable<?>[] propertyValues) {
         super(owner, propertyKeys, propertyValues);
+        // Paper start - optimise TypedInstance
+        this.fluidOwner = owner;
+        this.reference = owner.builtInRegistryHolder();
+        // Paper end - optimise TypedInstance
         this.isEmpty = owner.isEmpty(); // Paper - Perf: moved from isEmpty()
     }
 
     public Fluid getType() {
-        return this.owner;
+        return this.fluidOwner; // Paper - optimise TypedInstance
     }
 
     public boolean isSource() {
@@ -68,6 +77,17 @@ public final class FluidState extends StateHolder<Fluid, FluidState> implements 
 
     public float getHeight(final BlockGetter level, final BlockPos pos) {
         return this.getType().getHeight(this, level, pos);
+    }
+
+    public float getHeightForCamera(final BlockGetter level, final BlockPos pos) {
+        if (this.isSource()) {
+            BlockPos posAbove = pos.above();
+            if (level.getBlockState(posAbove).isFaceSturdy(level, posAbove, Direction.DOWN)) {
+                return 1.0F;
+            }
+        }
+
+        return this.getHeight(level, pos);
     }
 
     public float getOwnHeight() {
@@ -131,8 +151,40 @@ public final class FluidState extends StateHolder<Fluid, FluidState> implements 
 
     @Override
     public Holder<Fluid> typeHolder() {
-        return this.getType().builtInRegistryHolder();
+        return this.reference; // Paper - optimise TypedInstance
     }
+
+    // Paper start - optimise TypedInstance
+    @Override
+    public final java.util.stream.Stream<net.minecraft.tags.TagKey<Fluid>> tags() {
+        return this.reference.tags();
+    }
+
+    @Override
+    public final boolean is(final net.minecraft.tags.TagKey<Fluid> tag) {
+        return this.reference.is(tag);
+    }
+
+    @Override
+    public final boolean is(final net.minecraft.core.HolderSet<Fluid> set) {
+        return set.contains(this.reference);
+    }
+
+    @Override
+    public final boolean is(final Fluid rawType) {
+        return this.fluidOwner == rawType;
+    }
+
+    @Override
+    public final boolean is(final Holder<Fluid> type) {
+        return this.reference == type;
+    }
+
+    @Override
+    public final boolean is(final net.minecraft.resources.ResourceKey<Fluid> type) {
+        return this.reference.is(type);
+    }
+    // Paper end - optimise TypedInstance
 
     public float getExplosionResistance() {
         return this.getType().getExplosionResistance();

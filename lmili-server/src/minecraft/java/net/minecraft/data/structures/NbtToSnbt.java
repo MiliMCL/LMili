@@ -18,11 +18,14 @@ import java.util.stream.Stream;
 import net.minecraft.data.CachedOutput;
 import net.minecraft.data.DataProvider;
 import net.minecraft.data.PackOutput;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.nbt.NbtUtils;
 import net.minecraft.util.FastBufferedInputStream;
 import net.minecraft.util.Util;
+import net.minecraft.util.datafix.DataFixTypes;
+import net.minecraft.util.datafix.DataFixers;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 
@@ -83,7 +86,16 @@ public class NbtToSnbt implements DataProvider {
             InputStream input = new FastBufferedInputStream(rawInput);
         ) {
             Path resultPath = output.resolve(name + ".snbt");
-            writeSnbt(cache, resultPath, NbtUtils.structureToSnbt(NbtIo.readCompressed(input, NbtAccounter.unlimitedHeap())));
+            CompoundTag structure = NbtIo.readCompressed(input, NbtAccounter.unlimitedHeap());
+            writeSnbt(
+                cache,
+                resultPath,
+                NbtUtils.structureToSnbt(
+                    NbtUtils.addCurrentDataVersion(
+                        DataFixTypes.STRUCTURE.updateToCurrentVersion(DataFixers.getDataFixer(), structure, NbtUtils.getDataVersion(structure))
+                    )
+                )
+            );
             LOGGER.info("Converted {} from NBT to SNBT", name);
             return resultPath;
         } catch (IOException e) {

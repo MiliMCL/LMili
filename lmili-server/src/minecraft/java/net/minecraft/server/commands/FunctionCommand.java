@@ -64,7 +64,7 @@ public class FunctionCommand {
     public static void register(final CommandDispatcher<CommandSourceStack> dispatcher) {
         LiteralArgumentBuilder<CommandSourceStack> sources = Commands.literal("with");
 
-        for (DataCommands.DataProvider provider : DataCommands.SOURCE_PROVIDERS) {
+        for (ArgProvider<DataAccessor> provider : DataCommands.SOURCE_PROVIDERS) {
             provider.wrap(sources, p -> p.executes(new FunctionCommand.FunctionCustomExecutor() {
                 @Override
                 protected CompoundTag arguments(final CommandContext<CommandSourceStack> context) throws CommandSyntaxException {

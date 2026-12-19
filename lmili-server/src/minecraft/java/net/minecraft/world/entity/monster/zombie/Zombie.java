@@ -21,6 +21,7 @@ import net.minecraft.world.Difficulty;
 import net.minecraft.world.DifficultyInstance;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.ConversionParams;
+import net.minecraft.world.entity.ConversionTracker;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityAttachment;
 import net.minecraft.world.entity.EntityAttachments;
@@ -71,7 +72,7 @@ import org.jspecify.annotations.Nullable;
 
 public class Zombie extends Monster {
     private static final Identifier SPEED_MODIFIER_BABY_ID = Identifier.withDefaultNamespace("baby");
-    // Paper start  - Make baby speed configurable
+    // Paper start - Make baby speed configurable
     private final AttributeModifier SPEED_MODIFIER_BABY = new AttributeModifier(
         SPEED_MODIFIER_BABY_ID, this.level().paperConfig().entities.behavior.babyZombieMovementModifier, AttributeModifier.Operation.ADD_MULTIPLIED_BASE
     // Paper end
@@ -89,7 +90,6 @@ public class Zombie extends Monster {
     public static final int REINFORCEMENT_ATTEMPTS = 50;
     public static final int REINFORCEMENT_RANGE_MAX = 40;
     public static final int REINFORCEMENT_RANGE_MIN = 7;
-    private static final int NOT_CONVERTING = -1;
     private static final EntityDimensions BABY_DIMENSIONS = EntityDimensions.scalable(0.49F, 0.98F)
         .withEyeHeight(0.775F)
         .withAttachments(EntityAttachments.builder().attach(EntityAttachment.VEHICLE, 0.0F, 0.1875F, 0.0F));
@@ -97,11 +97,22 @@ public class Zombie extends Monster {
     public static final Predicate<Difficulty> DOOR_BREAKING_PREDICATE = d -> d == Difficulty.HARD;
     private static final boolean DEFAULT_BABY = false;
     private static final boolean DEFAULT_CAN_BREAK_DOORS = false;
-    private static final int DEFAULT_IN_WATER_TIME = 0;
     private final BreakDoorGoal breakDoorGoal; // Paper - move down
     private boolean canBreakDoors = false;
-    private int inWaterTime = 0;
-    public int conversionTime;
+    public final ConversionTracker<Zombie> drowningTracker = new ConversionTracker<>(
+        this,
+        DATA_DROWNED_CONVERSION_ID,
+        this::convertsToWhenDrowning,
+        this::getConversionSound,
+        () -> this.isEyeInFluid(FluidTags.WATER),
+        "InWaterTime",
+        600,
+        "DrownedConversionTime",
+        300,
+        (converted, serverLevel) -> converted.handleAttributes(
+            serverLevel.getCurrentDifficultyAt(converted.blockPosition()).getSpecialMultiplier(), EntitySpawnReason.CONVERSION
+        )
+    ).setEventReasons(org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.DROWNED, org.bukkit.event.entity.EntityTransformEvent.TransformReason.DROWNED); // Paper - Spawn reason for drownned
     private boolean shouldBurnInDay = true; // Paper - Add more Zombie API
 
     public Zombie(final EntityType<? extends Zombie> type, final Level level) {
@@ -151,7 +162,7 @@ public class Zombie extends Monster {
     }
 
     public boolean isUnderWaterConverting() {
-        return this.getEntityData().get(DATA_DROWNED_CONVERSION_ID);
+        return this.drowningTracker.isConverting();
     }
 
     public boolean canBreakDoors() {
@@ -221,59 +232,10 @@ public class Zombie extends Monster {
 
     @Override
     public void tick() {
-        if (this.level() instanceof ServerLevel serverLevel && this.isAlive() && !this.isNoAi()) {
-            if (this.isUnderWaterConverting()) {
-                this.conversionTime--;
-                if (this.conversionTime < 0) {
-                    this.doUnderWaterConversion(serverLevel);
-                }
-            } else if (this.convertsInWater()) {
-                if (this.isEyeInFluid(FluidTags.WATER)) {
-                    this.inWaterTime++;
-                    if (this.inWaterTime >= 600) {
-                        this.startUnderWaterConversion(300);
-                    }
-                } else {
-                    this.inWaterTime = -1;
-                }
-            }
-        }
-
         super.tick();
-    }
-
-    // Paper start - Add more Zombie API
-    public void stopDrowning() {
-        this.conversionTime = -1;
-        this.getEntityData().set(DATA_DROWNED_CONVERSION_ID, false);
-    }
-    // Paper end - Add more Zombie API
-
-    public void startUnderWaterConversion(final int time) {
-        this.conversionTime = time;
-        this.getEntityData().set(DATA_DROWNED_CONVERSION_ID, true);
-    }
-
-    protected void doUnderWaterConversion(final ServerLevel level) {
-        this.convertToZombieType(level, EntityTypes.DROWNED);
-        if (!this.isSilent()) {
-            level.levelEvent(null, LevelEvent.SOUND_ZOMBIE_TO_DROWNED, this.blockPosition(), 0);
+        if (this.convertsInWater()) {
+            this.drowningTracker.tick();
         }
-    }
-
-    protected void convertToZombieType(final ServerLevel level, final EntityType<? extends Zombie> zombieType) {
-        Zombie converted = this.convertTo( // CraftBukkit
-            zombieType,
-            ConversionParams.single(this, true, true),
-            // CraftBukkit start
-            newZombie -> { newZombie.handleAttributes(
-                level.getCurrentDifficultyAt(newZombie.blockPosition()).getSpecialMultiplier(), EntitySpawnReason.CONVERSION
-            ); },
-            org.bukkit.event.entity.EntityTransformEvent.TransformReason.DROWNED, org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.DROWNED);
-        if (converted == null) {
-            ((org.bukkit.entity.Zombie) this.getBukkitEntity()).setConversionTime(-1); // CraftBukkit - SPIGOT-5208: End conversion to stop event spam
-        }
-        // CraftBukkit end
     }
 
     @VisibleForTesting
@@ -284,6 +246,13 @@ public class Zombie extends Monster {
 
     public static @Nullable ZombieVillager convertVillagerToZombieVillager(final ServerLevel level, final Villager villager, final net.minecraft.core.BlockPos blockPosition, boolean silent, org.bukkit.event.entity.EntityTransformEvent.TransformReason transformReason, org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason creatureSpawnReason) {
         // CraftBukkit end
+        // Paper start - Clear display items before conversion
+        for (net.minecraft.world.entity.ai.behavior.BehaviorControl<? super Villager> behavior : villager.getBrain().getRunningBehaviors()) {
+            if (behavior instanceof net.minecraft.world.entity.ai.behavior.ShowTradesToPlayer) {
+                behavior.doStop(level, villager, level.getGameTime());
+            }
+        }
+        // Paper end - Clear display items before conversion
         ZombieVillager zombieVillager = villager.convertTo(
             EntityTypes.ZOMBIE_VILLAGER,
             ConversionParams.single(villager, true, true),
@@ -415,6 +384,14 @@ public class Zombie extends Monster {
         return SoundEvents.ZOMBIE_STEP;
     }
 
+    protected @LevelEvent.Value int getConversionSound() {
+        return LevelEvent.SOUND_ZOMBIE_TO_DROWNED;
+    }
+
+    protected EntityType<? extends Zombie> convertsToWhenDrowning() {
+        return EntityTypes.DROWNED;
+    }
+
     @Override
     protected void playStepSound(final BlockPos pos, final BlockState blockState) {
         this.playSound(this.getStepSound(), 0.15F, 1.0F);
@@ -449,8 +426,7 @@ public class Zombie extends Monster {
         super.addAdditionalSaveData(output);
         output.putBoolean("IsBaby", this.isBaby());
         output.putBoolean("CanBreakDoors", this.canBreakDoors());
-        output.putInt("InWaterTime", this.isInWater() ? this.inWaterTime : -1);
-        output.putInt("DrownedConversionTime", this.isUnderWaterConverting() ? this.conversionTime : -1);
+        this.drowningTracker.addAdditionalSaveData(output);
         output.putBoolean("Paper.ShouldBurnInDay", this.shouldBurnInDay); // Paper - Add more Zombie API
     }
 
@@ -459,13 +435,7 @@ public class Zombie extends Monster {
         super.readAdditionalSaveData(input);
         this.setBaby(input.getBooleanOr("IsBaby", false));
         this.setCanBreakDoors(input.getBooleanOr("CanBreakDoors", false));
-        this.inWaterTime = input.getIntOr("InWaterTime", 0);
-        int conversionTime = input.getIntOr("DrownedConversionTime", -1);
-        if (conversionTime != -1) {
-            this.startUnderWaterConversion(conversionTime);
-        } else {
-            this.getEntityData().set(DATA_DROWNED_CONVERSION_ID, false);
-        }
+        this.drowningTracker.readAdditionalSaveData(input);
         this.shouldBurnInDay = input.getBooleanOr("Paper.ShouldBurnInDay", true); // Paper - Add more Zombie API
     }
 
@@ -568,12 +538,12 @@ public class Zombie extends Monster {
 
     @VisibleForTesting
     public void setInWaterTime(final int inWaterTime) {
-        this.inWaterTime = inWaterTime;
+        this.drowningTracker.setAfflictionTime(inWaterTime);
     }
 
     @VisibleForTesting
     public void setConversionTime(final int conversionTime) {
-        this.conversionTime = conversionTime;
+        this.drowningTracker.setConversionTime(conversionTime);
     }
 
     public static boolean getSpawnAsBabyOdds(final RandomSource random) {

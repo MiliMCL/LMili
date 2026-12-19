@@ -3,6 +3,7 @@ package net.minecraft.world.level.levelgen.structure.templatesystem;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
+import net.minecraft.core.BlockPos;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.block.state.BlockState;
 
@@ -20,7 +21,7 @@ public class RandomBlockStateMatchTest extends RuleTest {
     }
 
     @Override
-    public boolean test(final BlockState blockState, final RandomSource random) {
+    public boolean test(final BlockState blockState, final BlockPos pos, final RandomSource random) {
         return blockState == this.blockState && random.nextFloat() < this.probability;
     }
 

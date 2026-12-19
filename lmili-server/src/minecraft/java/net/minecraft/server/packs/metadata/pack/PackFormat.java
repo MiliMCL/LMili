@@ -206,7 +206,7 @@ public record PackFormat(int major, int minor) implements Comparable<PackFormat>
                         () -> context
                             + " declares support for format "
                             + majorMin
-                            + ", but game versions supporting formats 17 to "
+                            + ", but game versions supporting formats 15 to "
                             + lastPreMinorVersion
                             + " require a "
                             + oldFieldName
@@ -255,7 +255,7 @@ public record PackFormat(int major, int minor) implements Comparable<PackFormat>
                             () -> context
                                 + " declares support for formats up to "
                                 + lastPreMinorVersion
-                                + ", but game versions supporting formats 17 to "
+                                + ", but game versions supporting formats 15 to "
                                 + lastPreMinorVersion
                                 + " require a pack_format field. Add \"pack_format\": "
                                 + majorMin
@@ -296,7 +296,7 @@ public record PackFormat(int major, int minor) implements Comparable<PackFormat>
                         () -> context
                             + " declares support for formats up to "
                             + lastPreMinorVersion
-                            + ", but game versions supporting formats 17 to "
+                            + ", but game versions supporting formats 15 to "
                             + lastPreMinorVersion
                             + " require a pack_format field. Add \"pack_format\": "
                             + min

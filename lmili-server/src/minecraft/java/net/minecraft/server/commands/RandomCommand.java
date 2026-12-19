@@ -42,7 +42,7 @@ public class RandomCommand {
                 .then(drawRandomValueTree("roll", true))
                 .then(
                     Commands.literal("reset")
-                        .requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
+                        .requires(stack -> stack.getBukkitSender().hasPermission("minecraft.command.random.reset")) // Paper - specific permissions for sub command
                         .then(
                             Commands.literal("*")
                                 .executes(c -> resetAllSequences(c.getSource()))
@@ -122,7 +122,7 @@ public class RandomCommand {
                     .then(
                         Commands.argument("sequence", IdentifierArgument.id())
                             .suggests(RandomCommand::suggestRandomSequence)
-                            .requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
+                            .requires(stack -> stack.getBukkitSender().hasPermission("minecraft.command.random.sequence." + (announce ? "roll" : "value"))) // Paper - specific permissions for sub command
                             .executes(
                                 c -> randomSample(c.getSource(), RangeArgument.Ints.getRange(c, "range"), IdentifierArgument.getId(c, "sequence"), announce)
                             )

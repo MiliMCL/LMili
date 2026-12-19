@@ -4,6 +4,8 @@ import com.mojang.brigadier.Command;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.FloatArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
+import com.mojang.brigadier.exceptions.CommandSyntaxException;
+import com.mojang.brigadier.exceptions.SimpleCommandExceptionType;
 import java.util.Arrays;
 import java.util.Locale;
 import net.minecraft.commands.CommandSourceStack;
@@ -17,6 +19,15 @@ import net.minecraft.util.TimeUtil;
 public class TickCommand {
     private static final float MAX_TICKRATE = 10000.0F;
     private static final String DEFAULT_TICKRATE = String.valueOf(20);
+    private static final SimpleCommandExceptionType ERROR_TICK_STEP_NOT_FROZEN = new SimpleCommandExceptionType(
+        Component.translatable("commands.tick.step.fail")
+    );
+    private static final SimpleCommandExceptionType ERROR_STEP_STOP_NOT_STEPPING = new SimpleCommandExceptionType(
+        Component.translatable("commands.tick.step.stop.fail")
+    );
+    private static final SimpleCommandExceptionType ERROR_SPRINT_STOP_NOT_SPRINTING = new SimpleCommandExceptionType(
+        Component.translatable("commands.tick.sprint.stop.fail")
+    );
 
     public static void register(final CommandDispatcher<CommandSourceStack> dispatcher) {
         dispatcher.register(
@@ -129,39 +140,30 @@ public class TickCommand {
         return freeze ? 1 : 0;
     }
 
-    private static int step(final CommandSourceStack source, final int advance) {
-        ServerTickRateManager manager = source.getServer().tickRateManager();
-        boolean success = manager.stepGameIfPaused(advance);
-        if (success) {
-            source.sendSuccess(() -> Component.translatable("commands.tick.step.success", advance), true);
-        } else {
-            source.sendFailure(Component.translatable("commands.tick.step.fail"));
+    private static int step(final CommandSourceStack source, final int advance) throws CommandSyntaxException {
+        if (!source.getServer().tickRateManager().stepGameIfPaused(advance)) {
+            throw ERROR_TICK_STEP_NOT_FROZEN.create();
         }
 
+        source.sendSuccess(() -> Component.translatable("commands.tick.step.success", advance), true);
         return Command.SINGLE_SUCCESS;
     }
 
-    private static int stopStepping(final CommandSourceStack source) {
-        ServerTickRateManager manager = source.getServer().tickRateManager();
-        boolean success = manager.stopStepping();
-        if (success) {
-            source.sendSuccess(() -> Component.translatable("commands.tick.step.stop.success"), true);
-            return Command.SINGLE_SUCCESS;
-        } else {
-            source.sendFailure(Component.translatable("commands.tick.step.stop.fail"));
-            return 0;
+    private static int stopStepping(final CommandSourceStack source) throws CommandSyntaxException {
+        if (!source.getServer().tickRateManager().stopStepping()) {
+            throw ERROR_STEP_STOP_NOT_STEPPING.create();
         }
+
+        source.sendSuccess(() -> Component.translatable("commands.tick.step.stop.success"), true);
+        return Command.SINGLE_SUCCESS;
     }
 
-    private static int stopSprinting(final CommandSourceStack source) {
-        ServerTickRateManager manager = source.getServer().tickRateManager();
-        boolean success = manager.stopSprinting();
-        if (success) {
-            source.sendSuccess(() -> Component.translatable("commands.tick.sprint.stop.success"), true);
-            return Command.SINGLE_SUCCESS;
-        } else {
-            source.sendFailure(Component.translatable("commands.tick.sprint.stop.fail"));
-            return 0;
+    private static int stopSprinting(final CommandSourceStack source) throws CommandSyntaxException {
+        if (!source.getServer().tickRateManager().stopSprinting()) {
+            throw ERROR_SPRINT_STOP_NOT_SPRINTING.create();
         }
+
+        source.sendSuccess(() -> Component.translatable("commands.tick.sprint.stop.success"), true);
+        return Command.SINGLE_SUCCESS;
     }
 }

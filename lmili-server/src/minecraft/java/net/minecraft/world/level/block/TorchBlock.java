@@ -2,7 +2,6 @@ package net.minecraft.world.level.block;
 
 import com.mojang.serialization.DataResult;
 import com.mojang.serialization.MapCodec;
-import com.mojang.serialization.codecs.RecordCodecBuilder;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.particles.ParticleType;
 import net.minecraft.core.particles.ParticleTypes;
@@ -21,15 +20,7 @@ public class TorchBlock extends BaseTorchBlock {
             type -> (ParticleType<?>)type
         )
         .fieldOf("particle_options");
-    public static final MapCodec<TorchBlock> CODEC = RecordCodecBuilder.mapCodec(
-        i -> i.group(PARTICLE_OPTIONS_FIELD.forGetter(b -> b.flameParticle), propertiesCodec()).apply(i, TorchBlock::new)
-    );
     protected final SimpleParticleType flameParticle;
-
-    @Override
-    public MapCodec<? extends TorchBlock> codec() {
-        return CODEC;
-    }
 
     protected TorchBlock(final SimpleParticleType flameParticle, final BlockBehaviour.Properties properties) {
         super(properties);

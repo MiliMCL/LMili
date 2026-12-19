@@ -13,7 +13,7 @@ import net.minecraft.world.entity.ai.Brain;
 import net.minecraft.world.entity.ai.memory.MemoryModuleType;
 import net.minecraft.world.entity.ai.memory.MemoryStatus;
 import net.minecraft.world.entity.schedule.Activity;
-import net.minecraft.world.level.block.BedBlock;
+import net.minecraft.world.level.block.AbstractBedBlock;
 import net.minecraft.world.level.block.state.BlockState;
 
 public class SleepInBed extends Behavior<LivingEntity> {
@@ -64,7 +64,9 @@ public class SleepInBed extends Behavior<LivingEntity> {
         // Lmili -end
         BlockState blockState = level.getBlockStateIfLoaded(target.pos()); // Paper - Prevent sync chunk loads when villagers try to find beds
         if (blockState == null) return false; // Paper - Prevent sync chunk loads when villagers try to find beds
-        return target.pos().closerToCenterThan(body.position(), 2.0) && blockState.is(BlockTags.BEDS) && !blockState.getValue(BedBlock.OCCUPIED);
+        return target.pos().closerToCenterThan(body.position(), 2.0)
+            && blockState.is(BlockTags.VILLAGERS_CAN_SLEEP_ON_BED)
+            && !blockState.getValue(AbstractBedBlock.OCCUPIED);
     }
 
     @Override
@@ -94,8 +96,10 @@ public class SleepInBed extends Behavior<LivingEntity> {
                 InteractWithDoor.closeDoorsThatIHaveOpenedOrPassedThrough(level, body, null, null, doors, nearestEntities);
             }
 
-            body.startSleeping(body.getBrain().getMemory(MemoryModuleType.HOME).get().pos());
-            brain.setMemory(MemoryModuleType.LAST_SLEPT, timestamp);
+            if (body.startSleeping(body.getBrain().getMemory(MemoryModuleType.HOME).get().pos())) {
+                brain.setMemory(MemoryModuleType.LAST_SLEPT, timestamp);
+            }
+
             brain.eraseMemory(MemoryModuleType.WALK_TARGET);
             brain.eraseMemory(MemoryModuleType.CANT_REACH_WALK_TARGET_SINCE);
         }

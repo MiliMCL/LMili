@@ -37,17 +37,17 @@ public class WorldLoader {
                     List<Registry.PendingTags<?>> staticLayerTags = TagLoader.loadTagsForExistingRegistries(
                         resources, initialLayers.getLayer(RegistryLayer.STATIC), io.papermc.paper.plugin.lifecycle.event.registrar.ReloadableRegistrarEvent.Cause.INITIAL // Paper - tag lifecycle - add cause
                     );
-                    RegistryAccess.Frozen worldgenLoadContext = initialLayers.getAccessForLoading(RegistryLayer.WORLDGEN);
-                    List<HolderLookup.RegistryLookup<?>> worldgenContextRegistries = TagLoader.buildUpdatedLookups(worldgenLoadContext, staticLayerTags);
-                    return RegistryDataLoader.load(resources, worldgenContextRegistries, RegistryDataLoader.WORLDGEN_REGISTRIES, backgroundExecutor)
+                    RegistryAccess.Frozen worldLoadContext = initialLayers.getAccessForLoading(RegistryLayer.WORLD);
+                    List<HolderLookup.RegistryLookup<?>> worldContextRegistries = TagLoader.buildUpdatedLookups(worldLoadContext, staticLayerTags);
+                    return RegistryDataLoader.load(resources, worldContextRegistries, RegistryDataLoader.WORLD_REGISTRIES, backgroundExecutor, io.papermc.paper.plugin.lifecycle.event.registrar.ReloadableRegistrarEvent.Cause.INITIAL) // Paper - tag lifecycle - add cause
                         .thenComposeAsync(
-                            loadedWorldgenRegistries -> {
+                            loadedWorldRegistries -> {
                                 List<HolderLookup.RegistryLookup<?>> dimensionContextRegistries = Stream.concat(
-                                        worldgenContextRegistries.stream(), loadedWorldgenRegistries.listRegistries()
+                                        worldContextRegistries.stream(), loadedWorldRegistries.listRegistries()
                                     )
                                     .toList();
                                 return RegistryDataLoader.load(
-                                        resources, dimensionContextRegistries, RegistryDataLoader.DIMENSION_REGISTRIES, backgroundExecutor
+                                        resources, dimensionContextRegistries, RegistryDataLoader.DIMENSION_REGISTRIES, backgroundExecutor, io.papermc.paper.plugin.lifecycle.event.registrar.ReloadableRegistrarEvent.Cause.INITIAL // Paper - tag lifecycle - add cause
                                     )
                                     .thenComposeAsync(
                                         initialWorldgenDimensions -> {
@@ -59,7 +59,7 @@ public class WorldLoader {
                                                 )
                                             );
                                             LayeredRegistryAccess<RegistryLayer> resourcesLoadContext = initialLayers.replaceFrom(
-                                                RegistryLayer.WORLDGEN, loadedWorldgenRegistries, worldDataAndRegistries.finalDimensions
+                                                RegistryLayer.WORLD, loadedWorldRegistries, worldDataAndRegistries.finalDimensions
                                             );
                                             return ReloadableServerResources.loadResources(
                                                     resources,
@@ -70,6 +70,7 @@ public class WorldLoader {
                                                     config.functionCompilationPermissions(),
                                                     backgroundExecutor,
                                                     mainThreadExecutor
+                                                    , io.papermc.paper.plugin.lifecycle.event.registrar.ReloadableRegistrarEvent.Cause.INITIAL // Paper - add registrar event cause
                                                 )
                                                 .whenComplete((managers, throwable) -> {
                                                     if (throwable != null) {
@@ -92,7 +93,10 @@ public class WorldLoader {
     }
 
     public record DataLoadContext(
-        ResourceManager resources, WorldDataConfiguration dataConfiguration, HolderLookup.Provider datapackWorldgen, RegistryAccess.Frozen datapackDimensions
+        ResourceManager resources,
+        WorldDataConfiguration dataConfiguration,
+        HolderLookup.Provider datapackWorldRegistries,
+        RegistryAccess.Frozen datapackDimensions
     ) {
     }
 

@@ -1,6 +1,5 @@
 package net.minecraft.world.level.block;
 
-import com.mojang.serialization.MapCodec;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
@@ -22,13 +21,6 @@ import net.minecraft.world.level.storage.loot.BuiltInLootTables;
 import net.minecraft.world.phys.BlockHitResult;
 
 public class PumpkinBlock extends Block {
-    public static final MapCodec<PumpkinBlock> CODEC = simpleCodec(PumpkinBlock::new);
-
-    @Override
-    public MapCodec<PumpkinBlock> codec() {
-        return CODEC;
-    }
-
     protected PumpkinBlock(final BlockBehaviour.Properties properties) {
         super(properties);
     }
@@ -52,17 +44,18 @@ public class PumpkinBlock extends Block {
             dropFromBlockInteractLootTable(
                 serverLevel,
                 BuiltInLootTables.CARVE_PUMPKIN,
+                pos,
                 state,
                 level.getBlockEntity(pos),
                 itemStack,
                 player,
                 (ignored, pumpkinSeeds) -> {
-                    drops.add(org.bukkit.craftbukkit.inventory.CraftItemStack.asCraftMirror(pumpkinSeeds)); // Paper - move spawn logic after event call
+                    drops.add(org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitMirror(pumpkinSeeds)); // Paper - move spawn logic after event call
                 }
             );
             // Paper start - Add PlayerShearBlockEvent
             io.papermc.paper.event.block.PlayerShearBlockEvent event = new io.papermc.paper.event.block.PlayerShearBlockEvent(
-                (org.bukkit.entity.Player) player.getBukkitEntity(), org.bukkit.craftbukkit.block.CraftBlock.at(level, pos), org.bukkit.craftbukkit.inventory.CraftItemStack.asCraftMirror(itemStack), org.bukkit.craftbukkit.CraftEquipmentSlot.getHand(hand), drops);
+                (org.bukkit.entity.Player) player.getBukkitEntity(), org.bukkit.craftbukkit.block.CraftBlock.at(level, pos), org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitMirror(itemStack), org.bukkit.craftbukkit.CraftEquipmentSlot.getHand(hand), drops);
             if (!event.callEvent()) {
                 return InteractionResult.PASS;
             }

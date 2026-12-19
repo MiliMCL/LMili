@@ -2,7 +2,6 @@ package net.minecraft.world.level.block;
 
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Maps;
-import com.mojang.serialization.MapCodec;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.function.BooleanSupplier;
@@ -32,7 +31,6 @@ import net.minecraft.world.phys.shapes.VoxelShape;
 import org.jspecify.annotations.Nullable;
 
 public class MossyCarpetBlock extends Block implements BonemealableBlock {
-    public static final MapCodec<MossyCarpetBlock> CODEC = simpleCodec(MossyCarpetBlock::new);
     public static final BooleanProperty BASE = BlockStateProperties.BOTTOM;
     public static final EnumProperty<WallSide> NORTH = BlockStateProperties.NORTH_WALL;
     public static final EnumProperty<WallSide> EAST = BlockStateProperties.EAST_WALL;
@@ -42,11 +40,6 @@ public class MossyCarpetBlock extends Block implements BonemealableBlock {
         Maps.newEnumMap(Map.of(Direction.NORTH, NORTH, Direction.EAST, EAST, Direction.SOUTH, SOUTH, Direction.WEST, WEST))
     );
     private final Function<BlockState, VoxelShape> shapes;
-
-    @Override
-    public MapCodec<MossyCarpetBlock> codec() {
-        return CODEC;
-    }
 
     public MossyCarpetBlock(final BlockBehaviour.Properties properties) {
         super(properties);
@@ -181,7 +174,7 @@ public class MossyCarpetBlock extends Block implements BonemealableBlock {
             RandomSource random = level.getRandom();
             BlockState topper = createTopperWithSideChance(level, pos, random::nextBoolean);
             if (!topper.isAir()) {
-                level.setBlock(pos.above(), topper, Block.UPDATE_ALL);
+                level.setBlockAndUpdate(pos.above(), topper);
             }
         }
     }
@@ -264,20 +257,20 @@ public class MossyCarpetBlock extends Block implements BonemealableBlock {
     }
 
     @Override
-    public boolean isValidBonemealTarget(final LevelReader level, final BlockPos pos, final BlockState state) {
+    public boolean isValidBonemealTarget(final LevelReader level, final BlockPos pos, final BlockState state, final BonemealSource source) {
         return state.getValue(BASE) && !createTopperWithSideChance(level, pos, () -> true).isAir();
     }
 
     @Override
-    public boolean isBonemealSuccess(final Level level, final RandomSource random, final BlockPos pos, final BlockState state) {
+    public boolean isBonemealSuccess(final Level level, final RandomSource random, final BlockPos pos, final BlockState state, final BonemealSource source) {
         return true;
     }
 
     @Override
-    public void performBonemeal(final ServerLevel level, final RandomSource random, final BlockPos pos, final BlockState state) {
+    public void performBonemeal(final ServerLevel level, final RandomSource random, final BlockPos pos, final BlockState state, final BonemealSource source) {
         BlockState topper = createTopperWithSideChance(level, pos, () -> true);
         if (!topper.isAir()) {
-            level.setBlock(pos.above(), topper, Block.UPDATE_ALL);
+            level.setBlockAndUpdate(pos.above(), topper);
         }
     }
 }

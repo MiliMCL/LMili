@@ -15,6 +15,7 @@ import net.minecraft.world.entity.EntityReference;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.MoveSimulationType;
 import net.minecraft.world.entity.MoverType;
 import net.minecraft.world.entity.TraceableEntity;
 import net.minecraft.world.level.BlockGetter;
@@ -98,7 +99,7 @@ public class PrimedTnt extends Entity implements TraceableEntity {
     }
 
     @Override
-    protected double getDefaultGravity() {
+    public double getDefaultGravity() {
         return 0.04;
     }
 
@@ -136,9 +137,11 @@ public class PrimedTnt extends Entity implements TraceableEntity {
                 this.level().addParticle(ParticleTypes.SMOKE, this.getX(), this.getY() + 0.5, this.getZ(), 0.0, 0.0, 0.0);
             }
         }
+
+        this.setRequiresPrecisePosition(this.horizontalCollision || this.verticalCollision);
         // Paper start - Option to prevent TNT from moving in water
         if (!this.isRemoved() && this.wasTouchingWater && this.level().paperConfig().fixes.preventTntFromMovingInWater) {
-            this.hurtMarked = true;
+            this.syncVelocity = true;
             this.needsSync = true;
         }
         // Paper end - Option to prevent TNT from moving in water
@@ -244,6 +247,11 @@ public class PrimedTnt extends Entity implements TraceableEntity {
     @Override
     public final boolean hurtServer(final ServerLevel level, final DamageSource source, final float damage) {
         return false;
+    }
+
+    @Override
+    public MoveSimulationType getMoveSimulationType() {
+        return MoveSimulationType.SERVER_AND_CLIENT;
     }
 
     // Paper start - Option to prevent TNT from moving in water

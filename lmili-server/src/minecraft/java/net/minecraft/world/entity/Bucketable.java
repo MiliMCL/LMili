@@ -48,8 +48,8 @@ public interface Bucketable {
                 tag.putBoolean("Glowing", entity.hasGlowingTag());
             }
 
-            if (entity.isInvulnerable()) {
-                tag.putBoolean("Invulnerable", entity.isInvulnerable());
+            if (entity.isPermanentlyInvulnerable()) {
+                tag.putBoolean("Invulnerable", entity.isPermanentlyInvulnerable());
             }
 
             if (entity.isPersistenceRequired()) {
@@ -66,7 +66,7 @@ public interface Bucketable {
         tag.getBoolean("Silent").ifPresent(entity::setSilent);
         tag.getBoolean("NoGravity").ifPresent(entity::setNoGravity);
         tag.getBoolean("Glowing").ifPresent(entity::setGlowingTag);
-        tag.getBoolean("Invulnerable").ifPresent(entity::setInvulnerable);
+        tag.getBoolean("Invulnerable").ifPresent(entity::setPermanentlyInvulnerable);
         tag.getBoolean("PersistenceRequired").ifPresent(required -> {
             if (required) {
                 entity.setPersistenceRequired();

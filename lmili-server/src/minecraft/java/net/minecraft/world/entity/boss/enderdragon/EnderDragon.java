@@ -25,6 +25,7 @@ import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.ExperienceOrb;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.MoveSimulationType;
 import net.minecraft.world.entity.MoverType;
 import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
 import net.minecraft.world.entity.ai.attributes.Attributes;
@@ -42,7 +43,6 @@ import net.minecraft.world.level.dimension.end.EnderDragonFight;
 import net.minecraft.world.level.gameevent.GameEvent;
 import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.level.levelgen.Heightmap;
-import net.minecraft.world.level.levelgen.feature.EndPodiumFeature;
 import net.minecraft.world.level.pathfinder.BinaryHeap;
 import net.minecraft.world.level.pathfinder.Node;
 import net.minecraft.world.level.pathfinder.Path;
@@ -92,6 +92,7 @@ public class EnderDragon extends Mob implements Enemy {
     private final net.minecraft.world.level.Explosion explosionSource; // Paper - reusable source for CraftTNTPrimed.getSource()
     private @Nullable BlockPos podium;
     // Paper end
+    private boolean partsPositioned; // Folia - region threading
 
     public EnderDragon(final EntityType<? extends EnderDragon> type, final Level level) {
         super(EntityTypes.ENDER_DRAGON, level);
@@ -129,7 +130,7 @@ public class EnderDragon extends Mob implements Enemy {
     // Paper start - Allow changing the EnderDragon podium
     public BlockPos getPodium() {
         if (this.podium == null) {
-            return EndPodiumFeature.getLocation(this.getFightOrigin());
+            return EnderDragonFight.getPodiumLocation(this.getFightOrigin());
         }
         return this.podium;
     }
@@ -171,6 +172,14 @@ public class EnderDragon extends Mob implements Enemy {
 
     @Override
     public void aiStep() {
+        // Folia start - region threading - parts start at 0,0,0, position them before they are first used
+        if (!this.partsPositioned) {
+            this.partsPositioned = true;
+            for (final EnderDragonPart part : this.subEntities) {
+                this.tickPart(part, 0.0, 0.0, 0.0);
+            }
+        }
+        // Folia end - region threading - parts start at 0,0,0, position them before they are first used
         this.processFlappingMovement();
         if (this.level().isClientSide()) {
             this.setHealth(this.getHealth());
@@ -268,7 +277,6 @@ public class EnderDragon extends Mob implements Enemy {
                         this.setDeltaMovement(this.getDeltaMovement().multiply(slide, 0.91F, slide));
                     }
                 } else {
-                    this.interpolation.interpolate();
                     this.phaseManager.getCurrentPhase().doClientTick();
                 }
 
@@ -292,7 +300,7 @@ public class EnderDragon extends Mob implements Enemy {
                 this.tickPart(this.body, ss1 * 0.5F, 0.0, -cc1 * 0.5F);
                 this.tickPart(this.wing1, cc1 * 4.5F, 2.0, ss1 * 4.5F);
                 this.tickPart(this.wing2, cc1 * -4.5F, 2.0, ss1 * -4.5F);
-                if (this.level() instanceof ServerLevel serverLevel && this.hurtTime == 0) {
+                if (this.level() instanceof ServerLevel serverLevel && !this.wasHurtRecently()) {
                     this.knockBack(
                         serverLevel,
                         serverLevel.getEntities(
@@ -415,7 +423,9 @@ public class EnderDragon extends Mob implements Enemy {
                 double zd = entity.getZ() - zm;
                 double dd = Math.max(xd * xd + zd * zd, 0.1);
                 entity.push(xd / dd * 4.0, 0.2F, zd / dd * 4.0, this); // Paper - Add EntityKnockbackByEntityEvent and EntityPushedByEntityAttackEvent
-                if (!this.phaseManager.getCurrentPhase().isSitting() && livingTarget.getLastHurtByMobTimestamp() < entity.tickCount - 2) {
+                if (!this.phaseManager.getCurrentPhase().isSitting()
+                    && livingTarget.getLastHurtByMobTimestamp() < entity.tickCount - 2
+                    && this.doTeamsAllowDamage(livingTarget)) {
                     DamageSource damageSource = this.damageSources().mobAttack(this);
                     entity.hurtServer(serverLevel, damageSource, 5.0F);
                     EnchantmentHelper.doPostAttackEffects(serverLevel, entity, damageSource);
@@ -426,7 +436,7 @@ public class EnderDragon extends Mob implements Enemy {
 
     private void hurt(final ServerLevel level, final List<Entity> entities) {
         for (Entity target : entities) {
-            if (target instanceof LivingEntity) {
+            if (target instanceof LivingEntity && this.doTeamsAllowDamage(target)) {
                 DamageSource damageSource = this.damageSources().mobAttack(this);
                 target.hurtServer(level, damageSource, 10.0F);
                 EnchantmentHelper.doPostAttackEffects(level, target, damageSource);
@@ -538,7 +548,7 @@ public class EnderDragon extends Mob implements Enemy {
         }
 
         damage = this.phaseManager.getCurrentPhase().onHurt(source, damage);
-        if (part != this.head) {
+        if (part != this.head && part != this.neck) {
             damage = damage / 4.0F + Math.min(damage, 1.0F);
         }
 
@@ -991,6 +1001,11 @@ public class EnderDragon extends Mob implements Enemy {
     @Override
     protected float sanitizeScale(final float scale) {
         return 1.0F;
+    }
+
+    @Override
+    public MoveSimulationType getMoveSimulationType() {
+        return this.isDeadOrDying() ? MoveSimulationType.SERVER_AND_CLIENT : super.getMoveSimulationType();
     }
 
     // CraftBukkit start - SPIGOT-2420: Special case, the ender dragon drops 12000 xp for the first kill and 500 xp for every other kill and this over time.

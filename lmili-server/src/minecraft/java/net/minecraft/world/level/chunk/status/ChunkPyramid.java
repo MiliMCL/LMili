@@ -14,24 +14,16 @@ public record ChunkPyramid(ImmutableList<ChunkStep> steps) {
         .step(ChunkStatus.STRUCTURE_REFERENCES, s -> s.addRequirement(ChunkStatus.STRUCTURE_STARTS, 8).setTask(ChunkStatusTasks::generateStructureReferences))
         .step(ChunkStatus.BIOMES, s -> s.addRequirement(ChunkStatus.STRUCTURE_STARTS, 8).setTask(ChunkStatusTasks::generateBiomes))
         .step(
-            ChunkStatus.NOISE,
+            ChunkStatus.TERRAIN,
             s -> s.addRequirement(ChunkStatus.STRUCTURE_STARTS, 8)
                 .addRequirement(ChunkStatus.BIOMES, 1)
                 .blockStateWriteRadius(0)
-                .setTask(ChunkStatusTasks::generateNoise)
+                .setTask(ChunkStatusTasks::buildTerrain)
         )
-        .step(
-            ChunkStatus.SURFACE,
-            s -> s.addRequirement(ChunkStatus.STRUCTURE_STARTS, 8)
-                .addRequirement(ChunkStatus.BIOMES, 1)
-                .blockStateWriteRadius(0)
-                .setTask(ChunkStatusTasks::generateSurface)
-        )
-        .step(ChunkStatus.CARVERS, s -> s.addRequirement(ChunkStatus.STRUCTURE_STARTS, 8).blockStateWriteRadius(0).setTask(ChunkStatusTasks::generateCarvers))
         .step(
             ChunkStatus.FEATURES,
             s -> s.addRequirement(ChunkStatus.STRUCTURE_STARTS, 8)
-                .addRequirement(ChunkStatus.CARVERS, 1)
+                .addRequirement(ChunkStatus.TERRAIN, 1)
                 .blockStateWriteRadius(1)
                 .setTask(ChunkStatusTasks::generateFeatures)
         )
@@ -45,9 +37,7 @@ public record ChunkPyramid(ImmutableList<ChunkStep> steps) {
         .step(ChunkStatus.STRUCTURE_STARTS, s -> s.setTask(ChunkStatusTasks::loadStructureStarts))
         .step(ChunkStatus.STRUCTURE_REFERENCES, s -> s)
         .step(ChunkStatus.BIOMES, s -> s)
-        .step(ChunkStatus.NOISE, s -> s)
-        .step(ChunkStatus.SURFACE, s -> s)
-        .step(ChunkStatus.CARVERS, s -> s)
+        .step(ChunkStatus.TERRAIN, s -> s)
         .step(ChunkStatus.FEATURES, s -> s)
         .step(ChunkStatus.INITIALIZE_LIGHT, s -> s.setTask(ChunkStatusTasks::initializeLight))
         .step(ChunkStatus.LIGHT, s -> s.setTask(ChunkStatusTasks::light)) // Paper - rewrite chunk system - starlight does not need neighbours

@@ -1,6 +1,5 @@
 package net.minecraft.world.level.block;
 
-import com.mojang.serialization.MapCodec;
 import java.util.List;
 import java.util.function.BiConsumer;
 import net.minecraft.advancements.triggers.CriteriaTriggers;
@@ -16,6 +15,7 @@ import net.minecraft.stats.Stats;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.EnchantmentTags;
 import net.minecraft.util.Mth;
+import net.minecraft.util.Prediction;
 import net.minecraft.util.RandomSource;
 import net.minecraft.util.Util;
 import net.minecraft.world.Containers;
@@ -62,15 +62,9 @@ import net.minecraft.world.phys.shapes.VoxelShape;
 import org.jspecify.annotations.Nullable;
 
 public class BeehiveBlock extends BaseEntityBlock {
-    public static final MapCodec<BeehiveBlock> CODEC = simpleCodec(BeehiveBlock::new);
     public static final EnumProperty<Direction> FACING = HorizontalDirectionalBlock.FACING;
     public static final IntegerProperty HONEY_LEVEL = BlockStateProperties.LEVEL_HONEY;
     public static final int MAX_HONEY_LEVELS = 5;
-
-    @Override
-    public MapCodec<BeehiveBlock> codec() {
-        return CODEC;
-    }
 
     public BeehiveBlock(final BlockBehaviour.Properties properties) {
         super(properties);
@@ -89,8 +83,8 @@ public class BeehiveBlock extends BaseEntityBlock {
 
     @Override
     public void playerDestroy(
-        final Level level,
-        final Player player,
+        final ServerLevel level,
+        final ServerPlayer player,
         final BlockPos pos,
         final BlockState state,
         final @Nullable BlockEntity blockEntity,
@@ -98,14 +92,14 @@ public class BeehiveBlock extends BaseEntityBlock {
         , boolean includeDrops, boolean dropExp // Paper - fix drops not preventing stats/food exhaustion
     ) {
         super.playerDestroy(level, player, pos, state, blockEntity, destroyedWith, includeDrops, dropExp); // Paper - fix drops not preventing stats/food exhaustion
-        if (!level.isClientSide() && blockEntity instanceof BeehiveBlockEntity beehiveBlockEntity) {
+        if (blockEntity instanceof BeehiveBlockEntity beehiveBlockEntity) {
             if (!EnchantmentHelper.hasTag(destroyedWith, EnchantmentTags.PREVENTS_BEE_SPAWNS_WHEN_MINING)) {
                 beehiveBlockEntity.emptyAllLivingFromHive(player, state, BeehiveBlockEntity.BeeReleaseStatus.EMERGENCY);
                 Containers.updateNeighboursAfterDestroy(state, level, pos);
                 this.angerNearbyBees(level, pos);
             }
 
-            // CriteriaTriggers.BEE_NEST_DESTROYED.trigger((ServerPlayer)player, state, destroyedWith, beehiveBlockEntity.getOccupantCount()); // Paper - Trigger bee_nest_destroyed trigger in the correct place; moved until after items are dropped
+            // CriteriaTriggers.BEE_NEST_DESTROYED.trigger(player, state, destroyedWith, beehiveBlockEntity.getOccupantCount()); // Paper - Trigger bee_nest_destroyed trigger in the correct place; moved until after items are dropped
         }
     }
 
@@ -144,7 +138,7 @@ public class BeehiveBlock extends BaseEntityBlock {
         final BlockPos pos
     ) {
         dropFromBlockInteractLootTable(
-            level, BuiltInLootTables.HARVEST_BEEHIVE, blockState, blockEntity, tool, entity, (serverLevel, stack) -> popResource(serverLevel, pos, stack) // Paper - diff on change - copied below
+            level, BuiltInLootTables.HARVEST_BEEHIVE, pos, blockState, blockEntity, tool, entity, (serverLevel, stack) -> popResource(serverLevel, pos, stack) // Paper - diff on change - copied below
         );
     }
 
@@ -166,9 +160,9 @@ public class BeehiveBlock extends BaseEntityBlock {
                 // Paper start - Add PlayerShearBlockEvent
                 List<org.bukkit.inventory.ItemStack> drops = new java.util.ArrayList<>();
                 dropFromBlockInteractLootTable(
-                    serverLevel, BuiltInLootTables.HARVEST_BEEHIVE, state, level.getBlockEntity(pos), itemStack, player, (_, stack) -> drops.add(org.bukkit.craftbukkit.inventory.CraftItemStack.asCraftMirror(stack))
+                    serverLevel, BuiltInLootTables.HARVEST_BEEHIVE, pos, state, level.getBlockEntity(pos), itemStack, player, (_, stack) -> drops.add(org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitMirror(stack))
                 );
-                io.papermc.paper.event.block.PlayerShearBlockEvent event = new io.papermc.paper.event.block.PlayerShearBlockEvent((org.bukkit.entity.Player) player.getBukkitEntity(), org.bukkit.craftbukkit.block.CraftBlock.at(level, pos), org.bukkit.craftbukkit.inventory.CraftItemStack.asCraftMirror(itemStack), org.bukkit.craftbukkit.CraftEquipmentSlot.getHand(hand), drops);
+                io.papermc.paper.event.block.PlayerShearBlockEvent event = new io.papermc.paper.event.block.PlayerShearBlockEvent((org.bukkit.entity.Player) player.getBukkitEntity(), org.bukkit.craftbukkit.block.CraftBlock.at(level, pos), org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitMirror(itemStack), org.bukkit.craftbukkit.CraftEquipmentSlot.getHand(hand), drops);
                 if (!event.callEvent()) {
                     return InteractionResult.PASS;
                 }
@@ -186,7 +180,7 @@ public class BeehiveBlock extends BaseEntityBlock {
                 if (itemStack.isEmpty()) {
                     player.setItemInHand(hand, new ItemStack(Items.HONEY_BOTTLE));
                 } else if (!player.getInventory().add(new ItemStack(Items.HONEY_BOTTLE))) {
-                    player.drop(new ItemStack(Items.HONEY_BOTTLE), false);
+                    player.drop(new ItemStack(Items.HONEY_BOTTLE), false, Prediction.PREDICTED);
                 }
 
                 hiveEmptied = true;
@@ -233,7 +227,7 @@ public class BeehiveBlock extends BaseEntityBlock {
     }
 
     public void resetHoneyLevel(final Level level, final BlockState state, final BlockPos pos) {
-        level.setBlock(pos, state.setValue(HONEY_LEVEL, 0), Block.UPDATE_ALL);
+        level.setBlockAndUpdate(pos, state.setValue(HONEY_LEVEL, 0));
     }
 
     @Override

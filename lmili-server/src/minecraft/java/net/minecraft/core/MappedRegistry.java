@@ -414,6 +414,11 @@ public class MappedRegistry<T> implements WritableRegistry<T> {
             public HolderSet.Named<T> getOrThrow(final TagKey<T> id) {
                 return MappedRegistry.this.getOrCreateTagForRegistration(id);
             }
+
+            @Override
+            public boolean canSerialize(final HolderOwner<T> owner) {
+                return MappedRegistry.this.canSerialize(owner);
+            }
         };
     }
 

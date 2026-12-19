@@ -114,7 +114,7 @@ public class Hoglin extends Animal implements Enemy, HoglinBase {
     }
 
     @Override
-    protected void blockedByItem(final LivingEntity defender, final DamageSource source, final float damage) {
+    protected void blockedByItem(final LivingEntity defender, final DamageSource source, final float damage, final boolean fullyBlocked) {
         if (this.isAdult()) {
             HoglinBase.throwTarget(this, defender);
         }
@@ -225,7 +225,7 @@ public class Hoglin extends Animal implements Enemy, HoglinBase {
     }
 
     @Override
-    public void handleEntityEvent(final byte id) {
+    public void handleEntityEvent(final @EntityEvent.Value byte id) {
         if (id == EntityEvent.START_ATTACKING) {
             this.attackAnimationRemainingTicks = 10;
             this.makeSound(SoundEvents.HOGLIN_ATTACK);

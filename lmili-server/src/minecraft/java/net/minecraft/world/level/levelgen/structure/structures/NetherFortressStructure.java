@@ -5,6 +5,8 @@ import java.util.List;
 import java.util.Optional;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.random.WeightedList;
+import net.minecraft.util.valueproviders.ConstantInt;
+import net.minecraft.util.valueproviders.UniformInt;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.biome.MobSpawnSettings;
@@ -15,11 +17,11 @@ import net.minecraft.world.level.levelgen.structure.pieces.StructurePiecesBuilde
 
 public class NetherFortressStructure extends Structure {
     public static final WeightedList<MobSpawnSettings.SpawnerData> FORTRESS_ENEMIES = WeightedList.<MobSpawnSettings.SpawnerData>builder()
-        .add(new MobSpawnSettings.SpawnerData(EntityTypes.BLAZE, 2, 3), 10)
-        .add(new MobSpawnSettings.SpawnerData(EntityTypes.ZOMBIFIED_PIGLIN, 4, 4), 5)
-        .add(new MobSpawnSettings.SpawnerData(EntityTypes.WITHER_SKELETON, 5, 5), 8)
-        .add(new MobSpawnSettings.SpawnerData(EntityTypes.SKELETON, 5, 5), 2)
-        .add(new MobSpawnSettings.SpawnerData(EntityTypes.MAGMA_CUBE, 4, 4), 3)
+        .add(new MobSpawnSettings.SpawnerData(EntityTypes.BLAZE, new UniformInt(2, 3)), 10)
+        .add(new MobSpawnSettings.SpawnerData(EntityTypes.ZOMBIFIED_PIGLIN, new ConstantInt(4)), 5)
+        .add(new MobSpawnSettings.SpawnerData(EntityTypes.WITHER_SKELETON, new ConstantInt(5)), 8)
+        .add(new MobSpawnSettings.SpawnerData(EntityTypes.SKELETON, new ConstantInt(5)), 2)
+        .add(new MobSpawnSettings.SpawnerData(EntityTypes.MAGMA_CUBE, new ConstantInt(4)), 3)
         .build();
     public static final MapCodec<NetherFortressStructure> CODEC = simpleCodec(NetherFortressStructure::new);
 
@@ -34,7 +36,7 @@ public class NetherFortressStructure extends Structure {
         return Optional.of(new Structure.GenerationStub(startPos, builder -> generatePieces(builder, context)));
     }
 
-    private static void generatePieces(final StructurePiecesBuilder builder, final Structure.GenerationContext context) {
+    private static synchronized void generatePieces(final StructurePiecesBuilder builder, final Structure.GenerationContext context) { // Paper - Synchronize structure generation; NetherFortressPieces has mutable static piece weights shared by all worlds
         NetherFortressPieces.StartPiece start = new NetherFortressPieces.StartPiece(
             context.random(), context.chunkPos().getBlockX(2), context.chunkPos().getBlockZ(2)
         );

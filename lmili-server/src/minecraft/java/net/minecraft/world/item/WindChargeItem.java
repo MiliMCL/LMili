@@ -38,7 +38,7 @@ public class WindChargeItem extends Item implements ProjectileItem {
                 1.0F
             );
             // Paper start - PlayerLaunchProjectileEvent
-            com.destroystokyo.paper.event.player.PlayerLaunchProjectileEvent event = new com.destroystokyo.paper.event.player.PlayerLaunchProjectileEvent((org.bukkit.entity.Player) player.getBukkitEntity(), org.bukkit.craftbukkit.inventory.CraftItemStack.asCraftMirror(stack), (org.bukkit.entity.Projectile) windCharge.projectile().getBukkitEntity());
+            com.destroystokyo.paper.event.player.PlayerLaunchProjectileEvent event = new com.destroystokyo.paper.event.player.PlayerLaunchProjectileEvent((org.bukkit.entity.Player) player.getBukkitEntity(), org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitMirror(stack), (org.bukkit.entity.Projectile) windCharge.projectile().getBukkitEntity());
             if (!event.callEvent() || !windCharge.attemptSpawn()) {
                 player.containerMenu.forceHeldSlot(hand);
                 if (player instanceof net.minecraft.server.level.ServerPlayer serverPlayer) {

@@ -110,7 +110,7 @@ public class MagmaCube extends AbstractCubeMob implements Enemy {
     }
 
     @Override
-    protected boolean isDealsDamage() {
+    protected boolean canDealDamage() {
         return this.isEffectiveAi();
     }
 

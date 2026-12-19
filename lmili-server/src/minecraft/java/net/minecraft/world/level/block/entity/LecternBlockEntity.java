@@ -127,7 +127,7 @@ public class LecternBlockEntity extends BlockEntity implements Clearable, MenuPr
             // CraftBukkit start
             if (slot == 0) {
                 LecternBlockEntity.this.setBook(itemStack);
-                if (LecternBlockEntity.this.getLevel() != null) {
+                if (LecternBlockEntity.this.getLevel() != null && LecternBlockEntity.this.real) { // Paper - don't update the block for fake block entities
                     LecternBlock.resetBookState(null, LecternBlockEntity.this.getLevel(), LecternBlockEntity.this.getBlockPos(), LecternBlockEntity.this.getBlockState(), LecternBlockEntity.this.hasBook());
                 }
             }
@@ -199,7 +199,7 @@ public class LecternBlockEntity extends BlockEntity implements Clearable, MenuPr
     private void onBookItemRemove() {
         this.page = 0;
         this.pageCount = 0;
-        LecternBlock.resetBookState(null, this.getLevel(), this.getBlockPos(), this.getBlockState(), false);
+        if (this.level != null && this.real) LecternBlock.resetBookState(null, this.getLevel(), this.getBlockPos(), this.getBlockState(), false); // Paper - don't update the block for fake block entities
     }
 
     public void setBook(final ItemStack book, final @Nullable Player resolutionContext) {
@@ -214,7 +214,7 @@ public class LecternBlockEntity extends BlockEntity implements Clearable, MenuPr
         if (newPage != this.page) {
             this.page = newPage;
             this.setChanged();
-            if (this.level != null) LecternBlock.signalPageChange(this.getLevel(), this.getBlockPos(), this.getBlockState()); // CraftBukkit
+            if (this.level != null && this.real) LecternBlock.signalPageChange(this.getLevel(), this.getBlockPos(), this.getBlockState()); // CraftBukkit // Paper - don't update the block for fake block entities
         }
     }
 
@@ -267,20 +267,12 @@ public class LecternBlockEntity extends BlockEntity implements Clearable, MenuPr
     };
     // CraftBukkit end
     private CommandSourceStack createCommandSourceStack(final @Nullable Player player, final ServerLevel level) {
-        String textName;
-        Component displayName;
-        if (player == null) {
-            textName = "Lectern";
-            displayName = Component.literal("Lectern");
-        } else {
-            textName = player.getPlainTextName();
-            displayName = player.getDisplayName();
-        }
-
         Vec3 pos = Vec3.atCenterOf(this.worldPosition);
-        return new CommandSourceStack(
-            this.commandSource, pos, Vec2.ZERO, level, LevelBasedPermissionSet.GAMEMASTER, textName, displayName, level.getServer(), player // CraftBukkit - commandSource
-        );
+        return player != null
+            ? new CommandSourceStack(this.commandSource, pos, Vec2.ZERO, level, LevelBasedPermissionSet.GAMEMASTER, level.getServer(), player) // CraftBukkit - commandSource
+            : new CommandSourceStack(
+                this.commandSource, pos, Vec2.ZERO, level, LevelBasedPermissionSet.GAMEMASTER, Component.literal("Lectern"), level.getServer() // CraftBukkit - commandSource
+            );
     }
 
     @Override

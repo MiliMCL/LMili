@@ -53,9 +53,10 @@ public class WindCharge extends AbstractWindCharge {
         final ProjectileDeflection deflection,
         final @Nullable Entity deflectingEntity,
         final @Nullable EntityReference<Entity> newOwner,
-        final boolean byAttack
+        final boolean byAttack,
+        final Vec3 power
     ) {
-        return this.noDeflectTicks <= 0 && super.deflect(deflection, deflectingEntity, newOwner, byAttack);
+        return this.noDeflectTicks <= 0 && super.deflect(deflection, deflectingEntity, newOwner, byAttack, power);
     }
 
     @Override

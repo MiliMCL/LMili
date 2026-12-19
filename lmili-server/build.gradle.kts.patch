@@ -1,72 +1,78 @@
 --- a/folia-server/build.gradle.kts
 +++ b/folia-server/build.gradle.kts
-@@ -7,7 +_,7 @@
+@@ -1,22 +1,31 @@
+ import io.papermc.fill.model.BuildChannel
+ import io.papermc.paperweight.attribute.DevBundleOutput
+ import io.papermc.paperweight.util.*
++import java.nio.file.Files
++import java.nio.file.StandardCopyOption
+ import java.time.Instant
++import java.util.zip.ZipEntry
++import java.util.zip.ZipFile
++import java.util.zip.ZipOutputStream
+ 
+ plugins {
      `java-library`
      `maven-publish`
      idea
 -    id("io.papermc.paperweight.core")
+-    id("io.papermc.paperweight.paper-checkstyle")
+-    id("io.papermc.fill.gradle") version "1.0.14"
++    kotlin("jvm") version "2.3.21"
 +    id("moe.luminolmc.hyacinthusweight.core")
-     id("io.papermc.fill.gradle") version "1.0.12"
++    id("io.papermc.fill.gradle") version "1.0.12"
++}
++
++kotlin {
++    jvmToolchain(25)
  }
  
-@@ -15,7 +_,7 @@
+ val paperMavenPublicUrl = "https://repo.papermc.io/repository/maven-public/"
  
  dependencies {
-     mache("io.papermc:mache:26.2+build.1")
+     mache("io.papermc:mache:26.3+build.2")
 -    paperclip("io.papermc:paperclip:3.0.4")
-+    hyacinthusclip("moe.luminolmc:hyacinthusclip:${providers.gradleProperty("clipVersion").get()}")
++    hyacinthusclip(files(rootProject.layout.projectDirectory.file("libs/hyacinthusclip.jar")))
  }
  
  paperweight {
-@@ -24,6 +_,7 @@
-     gitFilePatches = false
+@@ -118,12 +127,22 @@ if (project.providers.gradleProperty("publishDevBundle").isPresent) {
  
-     val fork = forks.register("folia") {
-+        rootDirectory = upstreamsDirectory().map { it.dir("folia") }
-         upstream.patchDir("paperServer") {
-             upstreamPath = "paper-server"
-             excludes = setOf("src/minecraft", "patches", "build.gradle.kts")
-@@ -32,7 +_,23 @@
-         }
-     }
- 
--    activeFork = fork
-+    val mili = forks.register("mili") {
-+        forks = fork
-+        upstream.patchRepo("paperServer") {
-+            upstreamRepo = fork.patchedRepo("paperServer")
-+            patchesDir = rootDirectory.dir("lmili-server/paper-patches")
-+            outputDir = rootDirectory.dir("paper-server")
-+        }
-+
-+        upstream.patchDir("foliaServer") {
-+            upstreamPath = "folia-server"
-+            excludes = setOf("src/minecraft", "paper-patches", "minecraft-patches", "build.gradle.kts", "build.gradle.kts.patch")
-+            patchesDir = rootDirectory.dir("lmili-server/folia-patches")
-+            outputDir = rootDirectory.dir("folia-server")
-+        }
-+    }
-+
-+    activeFork = mili
- 
- 
-     updatingMinecraft {
-@@ -103,10 +_,14 @@
+ sourceSets {
      main {
-         java { srcDir("../paper-server/src/main/java"); srcDir("../paper-server/src/generated/java") }
+-        java { srcDir("../paper-server/src/main/java") }
++        java { srcDir("../paper-server/src/main/java"); srcDir("../paper-server/src/generated/java") }
          resources { srcDir("../paper-server/src/main/resources") }
 +        java { srcDir("../folia-server/src/main/java") }
 +        resources { srcDir("../folia-server/src/main/resources") }
++        java { srcDir("src/main/java") }
++        resources { srcDir("src/main/resources") }
      }
      test {
          java { srcDir("../paper-server/src/test/java") }
          resources { srcDir("../paper-server/src/test/resources") }
 +        java { srcDir("../folia-server/src/test/java") }
 +        resources { srcDir("../folia-server/src/test/resources") }
++        // LMili start - fix: 本模块自有测试此前从未进入 test sourceSet（CI 覆盖率为 0）
++        java { srcDir("src/test/java") }
++        resources { srcDir("src/test/resources") }
++        // LMili end
      }
  }
  val log4jPlugins = sourceSets.create("log4jPlugins") {
-@@ -134,7 +_,22 @@
+@@ -132,9 +151,9 @@ val log4jPlugins = sourceSets.create("log4jPlugins") {
+ configurations.named(log4jPlugins.compileClasspathConfigurationName) {
+     extendsFrom(configurations.compileClasspath.get())
+ }
+-val alsoShade: Configuration = configurations.create("alsoShade")
++val alsoShade: Configuration by configurations.creating
+ 
+-configurations.consumable("runtimeConfiguration") {
++val runtimeConfiguration by configurations.consumable("runtimeConfiguration") {
+     attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage.JAVA_RUNTIME))
+     extendsFrom(configurations.getByName(sourceSets.main.get().runtimeElementsConfigurationName))
+ }
+@@ -151,7 +170,22 @@ abstract class MockitoAgentProvider : CommandLineArgumentProvider {
  }
  
  dependencies {
@@ -74,7 +80,7 @@
 +    implementation(project(":lmili-api")) // Mili
 +    // LMili start - Dependenices insert
 +    implementation("net.objecthunter:exp4j:0.4.8")
-+    implementation("io.netty:netty-all:4.2.9.Final") // used for io_uring
++    implementation("io.netty:netty-all:4.2.15.Final") // used for io_uring
 +    implementation("com.electronwill.night-config:toml:3.8.3") // Night config
 +    implementation("com.github.luben:zstd-jni:1.5.4-1")
 +    implementation("net.openhft:zero-allocation-hashing:0.16")
@@ -87,24 +93,59 @@
 +    }
 +    // Leaves end - leaves plugin
 +    // LMili end
-     implementation("ca.spottedleaf:leafpile:1.0.0")
-     implementation("org.jline:jline-terminal-ffm:3.27.1") // use ffm on java 22+
-     implementation("org.jline:jline-terminal-jni:3.27.1") // fall back to jni on java 21
-@@ -152,7 +_,7 @@
+     implementation(platform("ca.spottedleaf.leafpile:bom:1.3.3"))
+     implementation("ca.spottedleaf.leafpile:common")
+     implementation("ca.spottedleaf.leafpile:concurrentutil")
+@@ -173,12 +207,12 @@ dependencies {
      runtimeOnly(log4jPlugins.output)
      alsoShade(log4jPlugins.output)
  
--    implementation("com.velocitypowered:velocity-native:3.4.0-SNAPSHOT") {
+-    implementation("com.velocitypowered:velocity-native:4.1.0") {
 +    implementation("com.velocitypowered:velocity-native:3.4.0-SNAPSHOT") { // VelocityNT ReastLib
          isTransitive = false
      }
-     implementation("io.netty:netty-codec-haproxy:4.2.15.Final") // Add support for proxy protocol
-@@ -184,26 +_,43 @@
-     implementation("me.lucko:spark-paper:1.10.152")
+     implementation("io.netty:netty-codec-haproxy:4.2.16.Final") // Add support for proxy protocol
+     implementation("org.apache.logging.log4j:log4j-iostreams:2.26.0")
+-    implementation("org.ow2.asm:asm-commons:9.11.1")
++    implementation("org.ow2.asm:asm-commons:9.9.1")
+     implementation("org.spongepowered:configurate-yaml:4.2.0")
+ 
+     // Deps that were previously in the API but have now been moved here for backwards compat, eventually to be removed
+@@ -197,34 +231,72 @@ dependencies {
+     testImplementation("org.hamcrest:hamcrest:2.2")
+     testImplementation("org.mockito:mockito-core:5.22.0")
+     mockitoAgent("org.mockito:mockito-core:5.22.0") { isTransitive = false } // Configure mockito agent that is needed in newer java versions
+-    testImplementation("org.ow2.asm:asm-tree:9.11.1")
++    testImplementation("org.ow2.asm:asm-tree:9.9.1")
+     testImplementation("org.junit-pioneer:junit-pioneer:2.3.0") // CartesianTest
+ 
+     // Spark
+     implementation("me.lucko:spark-api:0.1-20240720.200737-2")
+-    implementation("me.lucko:spark-paper:1.10.191")
++    implementation("me.lucko:spark-paper:1.10.152")
++
 +    // bStats
 +    implementation("org.bstats:bstats-base:3.1.0")
++}
++
++// LMili start - 内置 spark 插件（源码并入本仓库的 lmili-spark/*，CI 无需外部检出即可构建）
++// 上游/Maven 的 spark 无法在 LMili 上运行（Folia 强制禁用了服务端内置 spark），
++// 因此把 spark-lmili 的 shadowJar 产物嵌入服务端 jar 的 builtin-plugins/，
++// 由 fun.bm.mili.lmili.bootstrap.BundledPluginInstaller 在进程入口释放到 plugins/。
++// 惰性解析：lmili-server 的配置阶段早于 spark-lmili 的 shadow 插件应用，
++// 必须用 Provider 延迟到任务图构建时再取产物（archiveFile 会携带任务依赖元数据，
++// 且相比直接暴露 Task 对象对 configuration cache 友好）。
++val bundledSparkJarProvider = provider {
++    project(":lmili-spark:spark-lmili").tasks.named<Jar>("shadowJar").get().archiveFile
++}
++tasks.named<Jar>("jar") {
++    from(bundledSparkJarProvider) {
++        into("builtin-plugins")
++        rename { "spark-lmili.jar" }
++    }
  }
- 
++// LMili end
++
 +// Pufferfish Start
 +tasks.withType<JavaCompile> {
 +    val compilerArgs = options.compilerArgs
@@ -121,7 +162,7 @@
 +}
 +// LMili end
 +
-+
+ 
  tasks.jar {
      manifest {
          val git = Git(rootProject.layout.projectDirectory.path)
@@ -151,12 +192,83 @@
              "Build-Number" to (build ?: ""),
              "Build-Time" to buildTime.toString(),
              "Git-Branch" to gitBranch,
-@@ -352,7 +_,7 @@
+@@ -255,7 +327,13 @@ tasks.withType<JavaCompile>().configureEach {
+     options.forkOptions.memoryMaximumSize = "1G"
  }
  
- fill {
--    project("folia")
-+    project("mili")
-     versionFamily(paperweight.minecraftVersion.map { it.split(".", "-").takeWhile { part -> part.toIntOrNull() != null }.take(2).joinToString(".") })
-     version(paperweight.minecraftVersion)
+-val scanJarForBadCalls = tasks.register<io.papermc.paperweight.tasks.ScanJarForBadCalls>("scanJarForBadCalls") {
++// Mili - multiple resource source sets (paper-server/folia-server/mili) may contain
++// files with the same name (e.g. mili.properties); let the later source set win
++tasks.withType<ProcessResources>().configureEach {
++    duplicatesStrategy = DuplicatesStrategy.INCLUDE
++}
++
++val scanJarForBadCalls by tasks.registering(io.papermc.paperweight.tasks.ScanJarForBadCalls::class) {
+     badAnnotations.add("Lio/papermc/paper/annotation/DoNotUse;")
+     jarToScan.set(tasks.jar.flatMap { it.archiveFile })
+     classpath.from(configurations.compileClasspath)
+@@ -279,7 +357,10 @@ tasks.jar {
+ }
  
+ tasks.test {
+-    include("**/**TestSuite.class")
++    // 修复：原 include("**/**TestSuite.class") 与仓库中全部测试类名（*Test）不匹配，
++    // 导致 lmili-server 侧测试（MiliCoordinatorTest / PluginI18nTest 等）在 CI 永不执行
++    // （server 端测试覆盖率为 0）。同时保留 *TestSuite 命名以兼容聚合套件用法。
++    include("**/*Test.class", "**/*TestSuite.class")
+     workingDir = temporaryDir
+     useJUnitPlatform {
+         forkEvery = 1
+@@ -290,19 +371,9 @@ tasks.test {
+     val provider = objects.newInstance<MockitoAgentProvider>()
+     provider.fileCollection.from(mockitoAgent)
+     jvmArgumentProviders.add(provider)
+-
+-    // Hides repeated jline/joml warnings due to forking
+-    jvmArgs("--enable-native-access=ALL-UNNAMED")
+-    systemProperty("joml.nounsafe", true)
+ }
+ 
+-tasks.withType<io.papermc.paperweight.tasks.CreateBundlerJar>().configureEach {
+-    extraManifestMainAttributes = mapOf(
+-        "Enable-Native-Access" to "ALL-UNNAMED",
+-    )
+-}
+-
+-val generatedDir: java.nio.file.Path = layout.projectDirectory.dir("../paper-server/src/generated/java").asFile.toPath()
++val generatedDir: java.nio.file.Path = layout.projectDirectory.dir("src/generated/java").asFile.toPath()
+ idea {
+     module {
+         generatedSourceDirs.add(generatedDir.toFile())
+@@ -328,10 +399,17 @@ fun TaskContainer.registerRunTask(
+         .asFile
+     javaLauncher.set(project.javaToolchains.launcherFor {
+         languageVersion.set(JavaLanguageVersion.of(25))
+-        @Suppress("UnstableApiUsage")
+-        vendor.set(JvmVendorSpec.JETBRAINS)
++        // TODO - JB runtime 25 has issues with spark rn
++        // vendor.set(JvmVendorSpec.JETBRAINS)
+     })
+-    jvmArgs("-XX:+AllowEnhancedClassRedefinition", "--enable-native-access=ALL-UNNAMED")
++    jvmArgs(
++        "-Xms512M",
++        "-Xmx2G",
++        "-XX:+UseSerialGC",
++        // Allow plugins (e.g. spark) and our own backend to reflect into JDK internals
++        "--add-opens=java.base/java.util.concurrent=ALL-UNNAMED",
++        "--add-opens=java.base/java.lang=ALL-UNNAMED",
++    )
+ 
+     if (rootProject.childProjects["test-plugin"] != null) {
+         val testPluginJar = rootProject.project(":test-plugin").tasks.jar.flatMap { it.archiveFile }
+@@ -345,10 +423,8 @@ fun TaskContainer.registerRunTask(
+         systemProperty("disable.watchdog", true)
+     }
+     systemProperty("io.papermc.paper.suppress.sout.nags", true)
+-    systemProperty("paper.alwaysPrintWarningState", true)
+     systemProperty("paper.maxChatCommandInputSize", 32767)
+     systemProperty("paper.disableMigrationDelay", true)
+-    systemProperty("joml.nounsafe", true)
+     systemProperty("paper.updatingMinecraft", providers.gradleProperty("updatingMinecraft").getOrElse("false").toBoolean())
+ 
+     val memoryGb = providers.gradleProperty("paper.runMemoryGb").getOrElse("2")

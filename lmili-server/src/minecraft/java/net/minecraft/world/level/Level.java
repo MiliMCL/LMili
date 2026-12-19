@@ -33,7 +33,7 @@ import net.minecraft.server.level.FullChunkStatus;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
-import net.minecraft.util.AbortableIterationConsumer;
+import net.minecraft.util.Continuation;
 import net.minecraft.util.Mth;
 import net.minecraft.util.RandomSource;
 import net.minecraft.util.StringRepresentable;
@@ -48,22 +48,20 @@ import net.minecraft.world.clock.WorldClocks;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.damagesource.DamageSources;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityEvent;
 import net.minecraft.world.entity.EntitySelector;
 import net.minecraft.world.entity.boss.enderdragon.EnderDragon;
 import net.minecraft.world.entity.boss.enderdragon.EnderDragonPart;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.alchemy.PotionBrewing;
 import net.minecraft.world.item.component.FireworkExplosion;
 import net.minecraft.world.item.crafting.RecipeAccess;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeManager;
-import net.minecraft.world.level.block.BaseFireBlock;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.LevelEvent;
 import net.minecraft.world.level.block.entity.BlockEntity;
-import net.minecraft.world.level.block.entity.FuelValues;
 import net.minecraft.world.level.block.entity.TickingBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.border.WorldBorder;
@@ -194,7 +192,7 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
 
     // Paper start - rewrite chunk system
     private ca.spottedleaf.moonrise.patches.chunk_system.level.entity.EntityLookup entityLookup;
-    private final ca.spottedleaf.concurrentutil.map.concurrent.longs.ConcurrentChainedLong2ReferenceHashTable<ca.spottedleaf.moonrise.patches.chunk_system.level.chunk.ChunkData> chunkData = new ca.spottedleaf.concurrentutil.map.concurrent.longs.ConcurrentChainedLong2ReferenceHashTable<>();
+    private final ca.spottedleaf.concurrentutil.map.concurrent.longs.ConcurrentChainedLong2ReferenceHashTable<ca.spottedleaf.moonrise.patches.chunk_system.level.chunk.ChunkData> chunkData = ca.spottedleaf.concurrentutil.map.concurrent.longs.ConcurrentChainedLong2ReferenceHashTable.createWithCapacity(ca.spottedleaf.concurrentutil.map.concurrent.longs.ConcurrentChainedLong2ReferenceHashTable.defaultCapacity(), 0.25f);
 
     @Override
     public final ca.spottedleaf.moonrise.patches.chunk_system.level.entity.EntityLookup moonrise$getEntityLookup() {
@@ -213,7 +211,7 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
     }
 
     @Override
-    public final <T extends Entity> List<T> getEntitiesOfClass(final Class<T> entityClass, final AABB boundingBox, final Predicate<? super T> predicate) {
+    public <T extends Entity> List<T> getEntitiesOfClass(final Class<T> entityClass, final AABB boundingBox, final Predicate<? super T> predicate) {
         // Mili start - skip tick thread check for virtual threads
         if (fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.getCurrent() == null) {
             ca.spottedleaf.moonrise.common.util.TickThread.ensureTickThread((ServerLevel)this, boundingBox, "Cannot getEntities asynchronously"); // Folia - region threading
@@ -1087,11 +1085,6 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
     }
 
     @Override
-    public boolean setBlock(final BlockPos pos, final BlockState blockState, final @Block.UpdateFlags int updateFlags) {
-        return this.setBlock(pos, blockState, updateFlags, Block.UPDATE_LIMIT);
-    }
-
-    @Override
     public boolean setBlock(final BlockPos pos, final BlockState blockState, final @Block.UpdateFlags int updateFlags, final int updateLimit) {
         // Mili start - skip tick thread check for virtual threads with proper region context
         if (fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.getCurrent() == null) {
@@ -1254,10 +1247,10 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
             return false;
         }
 
-        FluidState fluidState = this.getFluidState(pos);
         // Paper start - BlockDestroyEvent; while the above removeBlock method looks very similar
         // they are NOT used with same intent and the above should not fire this event. The above method is more of a BlockSetToAirEvent,
         // it doesn't imply destruction of a block that plays a sound effect / drops an item.
+        FluidState fluidState = this.getFluidState(pos);
         boolean playEffect = true;
         BlockState effectType = blockState;
         int xp = blockState.getBlock().getExpDrop(blockState, (ServerLevel) this, pos, ItemStack.EMPTY, true);
@@ -1272,8 +1265,8 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
             xp = event.getExpToDrop();
         }
         // Paper end - BlockDestroyEvent
-        if (playEffect && !(blockState.getBlock() instanceof BaseFireBlock)) { // Paper - BlockDestroyEvent
-            this.levelEvent(LevelEvent.PARTICLES_DESTROY_BLOCK, pos, Block.getId(effectType)); // Paper - BlockDestroyEvent
+        if (playEffect) { // Paper - BlockDestroyEvent
+            effectType.getBlock().spawnDestroyParticles(this, pos, effectType); // Paper - BlockDestroyEvent
         }
 
         if (dropResources) {
@@ -1282,6 +1275,7 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
             blockState.getBlock().popExperience((ServerLevel) this, pos, xp, breaker); // Paper - Properly handle xp dropping; custom amount
         }
 
+        // FluidState fluidState = this.getFluidState(pos); // Paper - move up
         boolean destroyed = this.setBlock(pos, fluidState.createLegacyBlock(), Block.UPDATE_ALL, updateLimit);
         if (destroyed) {
             this.gameEvent(GameEvent.BLOCK_DESTROY, pos, GameEvent.Context.of(breaker, blockState));
@@ -1291,10 +1285,6 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
     }
 
     public void addDestroyBlockEffect(final BlockPos pos, final BlockState blockState) {
-    }
-
-    public boolean setBlockAndUpdate(final BlockPos pos, final BlockState blockState) {
-        return this.setBlock(pos, blockState, Block.UPDATE_ALL);
     }
 
     public abstract void sendBlockUpdated(BlockPos pos, BlockState old, BlockState current, @Block.UpdateFlags int updateFlags);
@@ -1487,6 +1477,17 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
         final @Nullable Entity except, final Entity sourceEntity, final SoundEvent sound, final SoundSource source, final float volume, final float pitch
     ) {
         this.playSeededSound(except, sourceEntity, BuiltInRegistries.SOUND_EVENT.wrapAsHolder(sound), source, volume, pitch, this.soundSeedGenerator.nextLong());
+    }
+
+    public void playSound(
+        final @Nullable Entity except,
+        final Entity sourceEntity,
+        final Holder<SoundEvent> sound,
+        final SoundSource source,
+        final float volume,
+        final float pitch
+    ) {
+        this.playSeededSound(except, sourceEntity, sound, source, volume, pitch, this.soundSeedGenerator.nextLong());
     }
 
     public void playLocalSound(
@@ -1995,7 +1996,7 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
         this.getEntities().get(type, bb, e -> {
             if (selector.test(e)) {
                 hasEntities.setTrue();
-                return AbortableIterationConsumer.Continuation.ABORT;
+                return Continuation.ABORT;
             }
 
             if (e instanceof EnderDragon enderDragon) {
@@ -2003,12 +2004,12 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
                     T castSubPart = type.tryCast(subEntity);
                     if (castSubPart != null && selector.test(castSubPart)) {
                         hasEntities.setTrue();
-                        return AbortableIterationConsumer.Continuation.ABORT;
+                        return Continuation.ABORT;
                     }
                 }
             }
 
-            return AbortableIterationConsumer.Continuation.CONTINUE;
+            return Continuation.CONTINUE;
         });
         return hasEntities.isTrue();
     }
@@ -2100,14 +2101,14 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
     }
 
     private long getClockTimeTicks(final Optional<? extends Holder<WorldClock>> clock) {
-        return clock.<Long>map(holder -> this.clockManager().getTotalTicks((Holder<WorldClock>)holder)).orElse(0L);
+        return clock.<Long>map(holder -> this.clockManager().getInstance((Holder<WorldClock>)holder).totalTicks()).orElse(0L);
     }
 
     public boolean mayInteract(final Entity entity, final BlockPos pos) {
         return true;
     }
 
-    public void broadcastEntityEvent(final Entity entity, final byte event) {
+    public void broadcastEntityEvent(final Entity entity, final @EntityEvent.Value byte event) {
     }
 
     public void broadcastDamageEvent(final Entity entity, final DamageSource source) {
@@ -2123,6 +2124,10 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
     }
 
     public abstract TickRateManager tickRateManager();
+
+    public float getRelativeTickSpeed() {
+        return 1.0F;
+    }
 
     public float getThunderLevel(final float a) {
         return Mth.lerp(a, this.oThunderLevel, this.thunderLevel) * this.getRainLevel(a);
@@ -2179,7 +2184,7 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
 
     public abstract @Nullable MapItemSavedData getMapData(MapId id);
 
-    public void globalLevelEvent(final int type, final BlockPos pos, final int data) {
+    public void globalLevelEvent(final @LevelEvent.Value int type, final BlockPos pos, final int data) {
     }
 
     public CrashReportCategory fillReportDetails(final CrashReport report) {
@@ -2204,7 +2209,14 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
     public abstract void destroyBlockProgress(final int id, final BlockPos blockPos, final int progress);
 
     public void createFireworks(
-        final double x, final double y, final double z, final double xd, final double yd, final double zd, final List<FireworkExplosion> explosions
+        final double x,
+        final double y,
+        final double z,
+        final double xd,
+        final double yd,
+        final double zd,
+        final List<FireworkExplosion> explosions,
+        final boolean playSound
     ) {
     }
 
@@ -2308,10 +2320,6 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
 
     @Override
     public abstract EnvironmentAttributeSystem environmentAttributes();
-
-    public abstract PotionBrewing potionBrewing();
-
-    public abstract FuelValues fuelValues();
 
     public int getClientLeafTintColor(final BlockPos pos) {
         return 0;

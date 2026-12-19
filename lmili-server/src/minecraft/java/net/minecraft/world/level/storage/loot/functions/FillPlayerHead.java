@@ -2,8 +2,9 @@ package net.minecraft.world.level.storage.loot.functions;
 
 import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
-import java.util.List;
+import java.util.Optional;
 import java.util.Set;
+import net.minecraft.core.Holder;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.util.context.ContextKey;
 import net.minecraft.world.entity.player.Player;
@@ -19,8 +20,8 @@ public class FillPlayerHead extends LootItemConditionalFunction {
     );
     private final LootContext.EntityTarget entityTarget;
 
-    public FillPlayerHead(final List<LootItemCondition> predicates, final LootContext.EntityTarget entityTarget) {
-        super(predicates);
+    public FillPlayerHead(final Optional<Holder<LootItemCondition>> condition, final LootContext.EntityTarget entityTarget) {
+        super(condition);
         this.entityTarget = entityTarget;
     }
 
@@ -36,7 +37,7 @@ public class FillPlayerHead extends LootItemConditionalFunction {
 
     @Override
     public ItemStack run(final ItemStack itemStack, final LootContext context) {
-        if (itemStack.is(Items.PLAYER_HEAD) && context.getOptionalParameter(this.entityTarget.contextParam()) instanceof Player dataDonor) {
+        if (itemStack.is(Items.PLAYER_HEAD) && context.getOptional(this.entityTarget.contextParam()) instanceof Player dataDonor) {
             itemStack.set(DataComponents.PROFILE, ResolvableProfile.createResolved(dataDonor.getGameProfile()));
         }
 

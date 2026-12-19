@@ -6,12 +6,14 @@ import java.util.stream.Stream;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.ColorCollection;
 import net.minecraft.world.level.block.WeatheringCopperCollection;
 import org.jspecify.annotations.Nullable;
 
 public class BlockFamilies {
     private static final Map<Block, BlockFamily> MAP = Maps.newHashMap();
     private static final String RECIPE_GROUP_PREFIX_WOODEN = "wooden";
+    private static final String RECIPE_GROUP_PREFIX_WOOLEN = "woolen";
     private static final String RECIPE_UNLOCKED_BY_HAS_PLANKS = "has_planks";
     public static final BlockFamily ACACIA_PLANKS = familyBuilder(Blocks.ACACIA_PLANKS)
         .log(Blocks.ACACIA_LOG)
@@ -138,6 +140,22 @@ public class BlockFamilies {
         .stairs(Blocks.PALE_OAK_STAIRS)
         .door(Blocks.PALE_OAK_DOOR)
         .trapdoor(Blocks.PALE_OAK_TRAPDOOR)
+        .recipeGroupPrefix("wooden")
+        .recipeUnlockedBy("has_planks")
+        .getFamily();
+    public static final BlockFamily POPLAR_PLANKS = familyBuilder(Blocks.POPLAR_PLANKS)
+        .log(Blocks.POPLAR_LOG)
+        .strippedLog(Blocks.STRIPPED_POPLAR_LOG)
+        .button(Blocks.POPLAR_BUTTON)
+        .fence(Blocks.POPLAR_FENCE)
+        .fenceGate(Blocks.POPLAR_FENCE_GATE)
+        .pressurePlate(Blocks.POPLAR_PRESSURE_PLATE)
+        .hangingSign(Blocks.POPLAR_HANGING_SIGN, Blocks.POPLAR_WALL_HANGING_SIGN)
+        .sign(Blocks.POPLAR_SIGN, Blocks.POPLAR_WALL_SIGN)
+        .slab(Blocks.POPLAR_SLAB)
+        .stairs(Blocks.POPLAR_STAIRS)
+        .door(Blocks.POPLAR_DOOR)
+        .trapdoor(Blocks.POPLAR_TRAPDOOR)
         .recipeGroupPrefix("wooden")
         .recipeUnlockedBy("has_planks")
         .getFamily();
@@ -539,6 +557,24 @@ public class BlockFamilies {
         .cracked(Blocks.CRACKED_DEEPSLATE_TILES)
         .generateStonecutterRecipe()
         .getFamily();
+    public static final ColorCollection<BlockFamily> WOOL = ColorCollection.VALUES
+        .map(
+            color -> familyBuilder(Blocks.WOOL.pick(color))
+                .carpet(Blocks.CARPET.pick(color))
+                .stairs(Blocks.WOOL_STAIRS.pick(color))
+                .slab(Blocks.WOOL_SLAB.pick(color))
+                .recipeGroupPrefix("woolen")
+                .getFamily()
+        );
+    public static final ColorCollection<BlockFamily> CONCRETE = ColorCollection.VALUES
+        .map(
+            color -> familyBuilder(Blocks.CONCRETE.pick(color))
+                .stairs(Blocks.CONCRETE_STAIRS.pick(color))
+                .slab(Blocks.CONCRETE_SLAB.pick(color))
+                .recipeGroupPrefix("concrete")
+                .generateStonecutterRecipe()
+                .getFamily()
+        );
 
     private static BlockFamily.Builder familyBuilder(final Block base) {
         BlockFamily.Builder builder = new BlockFamily.Builder(base);

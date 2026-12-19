@@ -33,7 +33,7 @@ public class ThrownExperienceBottle extends ThrowableItemProjectile {
     }
 
     @Override
-    protected double getDefaultGravity() {
+    public double getDefaultGravity() {
         return 0.07;
     }
 
@@ -41,7 +41,13 @@ public class ThrownExperienceBottle extends ThrowableItemProjectile {
     protected void onHit(final HitResult hitResult) {
         super.onHit(hitResult);
         if (this.level() instanceof ServerLevel level) {
-            // CraftBukkit - moved to after event
+            Runnable afterEvent = () -> { // Paper - delay after event
+            level.levelEvent(LevelEvent.PARTICLES_SPELL_POTION_SPLASH, this.blockPosition(), -13083194);
+            if (!this.isSilent()) {
+                level.levelEvent(LevelEvent.SOUND_SPELL_POTION_SPLASH, this.blockPosition(), 0);
+            }
+            }; // Paper - delay after event
+
             int xpCount = 3 + this.random.nextInt(5) + this.random.nextInt(5);
             // Paper start - exp bottle event
             org.bukkit.event.entity.ExpBottleEvent event = org.bukkit.craftbukkit.event.CraftEventFactory.callExpBottleEvent(this, hitResult, xpCount);
@@ -55,7 +61,7 @@ public class ThrownExperienceBottle extends ThrowableItemProjectile {
             }
             // Paper start - exp bottle event
             if (event.getShowEffect()) {
-                level.levelEvent(LevelEvent.PARTICLES_SPELL_POTION_SPLASH, this.blockPosition(), net.minecraft.world.item.alchemy.PotionContents.BASE_POTION_COLOR);
+                afterEvent.run();
             }
             // Paper end - exp bottle event
 

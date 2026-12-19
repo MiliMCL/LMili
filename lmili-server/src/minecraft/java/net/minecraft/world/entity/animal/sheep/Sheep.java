@@ -116,7 +116,7 @@ public class Sheep extends Animal implements Shearable {
     }
 
     @Override
-    public void handleEntityEvent(final byte id) {
+    public void handleEntityEvent(final @EntityEvent.Value byte id) {
         if (id == EntityEvent.EAT_GRASS) {
             this.eatAnimationTick = 40;
         } else {

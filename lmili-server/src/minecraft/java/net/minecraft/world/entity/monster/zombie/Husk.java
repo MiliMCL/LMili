@@ -80,11 +80,13 @@ public class Husk extends Zombie {
     }
 
     @Override
-    protected void doUnderWaterConversion(final ServerLevel level) {
-        this.convertToZombieType(level, EntityTypes.ZOMBIE);
-        if (!this.isSilent()) {
-            level.levelEvent(null, LevelEvent.SOUND_HUSK_TO_ZOMBIE, this.blockPosition(), 0);
-        }
+    protected @LevelEvent.Value int getConversionSound() {
+        return LevelEvent.SOUND_HUSK_TO_ZOMBIE;
+    }
+
+    @Override
+    protected EntityType<? extends Zombie> convertsToWhenDrowning() {
+        return EntityTypes.ZOMBIE;
     }
 
     @Override

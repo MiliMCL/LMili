@@ -280,7 +280,7 @@ public class Goat extends Animal {
     }
 
     @Override
-    public void handleEntityEvent(final byte id) {
+    public void handleEntityEvent(final @EntityEvent.Value byte id) {
         if (id == EntityEvent.START_RAM) {
             this.isLoweringHead = true;
         } else if (id == EntityEvent.END_RAM) {

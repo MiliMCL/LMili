@@ -35,7 +35,7 @@ public class TickThrottler {
     }
 
     public boolean isIncrementAndUnderThreshold(int incrementStep, int threshold) {
-        return this.count.addAndGet(incrementStep) < threshold;
+        return threshold <= 0 || this.count.addAndGet(incrementStep) < threshold;
         // CraftBukkit end
     }
 }

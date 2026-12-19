@@ -98,10 +98,7 @@ public class TextComponentHoverAndClickEventFix extends DataFix {
             case "show_text" -> dynamic.renameField("contents", "value");
             case "show_item" -> {
                 Dynamic<?> contents = dynamic.get("contents").orElseEmptyMap();
-                Optional<String> simpleId = contents.asString().result();
-                yield simpleId.isPresent()
-                    ? dynamic.renameField("contents", "id")
-                    : copyFields(dynamic.remove("contents"), contents, "id", "count", "components");
+                yield copyFields(dynamic.remove("contents"), contents, "id", "count", "components");
             }
             case "show_entity" -> {
                 Dynamic<?> contents = dynamic.get("contents").orElseEmptyMap();

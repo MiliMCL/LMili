@@ -26,7 +26,7 @@ public class TradeWithPlayerGoal extends Goal {
             return false;
         }
 
-        if (this.mob.hurtMarked) {
+        if (this.mob.wasHurtRecently()) {
             return false;
         }
 

@@ -15,6 +15,7 @@ import fun.bm.mili.nexus.protocol.NexusPayload;
 import fun.bm.mili.nexus.protocol.NexusProtocol;
 import fun.bm.mili.nexus.resourcepack.ResourcePackMessages;
 import fun.bm.mili.nexus.protocol.WireType;
+import fun.bm.mili.nexus.render.RenderMessages;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
@@ -156,6 +157,7 @@ public final class NexusClientMod implements ClientModInitializer {
         this.positionTickCounter = 0;
         this.heartbeatCounter = 0;
         this.mediaPlayback.clear();
+        RenderContentIndex.getInstance().clear();
         LOGGER.debug("[Nexus] left server, session state cleared");
     }
 
@@ -330,6 +332,9 @@ public final class NexusClientMod implements ClientModInitializer {
                 if (welcome.status() == HandshakeMessages.Status.OK) {
                     LOGGER.debug("[Nexus] handshake ok: session={} caps=0x{} server={}",
                             welcome.sessionId(), Long.toHexString(welcome.capabilities()), welcome.serverVersion());
+                    if ((welcome.capabilities() & CapabilitySet.RENDER) != 0L) {
+                        LOGGER.debug("[Nexus] render collaboration negotiated; awaiting REGISTRY_DELTA");
+                    }
                     submitDemoRequests();
                 } else {
                     // 版本/能力不匹配属可支持事件，保留一条 warn；不对玩家呈现。
@@ -426,6 +431,35 @@ public final class NexusClientMod implements ClientModInitializer {
                 final int length = passthrough.payload() == null ? 0 : passthrough.payload().length;
                 LOGGER.debug("[Nexus] passthrough in: channel={} bytes={}",
                         passthrough.channel(), length);
+            }
+            case REGISTRY_DELTA -> {
+                // 权威内容身份表：替换本地镜像，供渲染类 mod（如 jera/玉）查询 kind，
+                // 不再把 CraftEngine 自定义物品误判为原版方块/物品。
+                try {
+                    final RenderMessages.RegistryDelta delta = RenderMessages.RegistryDelta.decode(payload);
+                    final int count = RenderContentIndex.getInstance().applyDelta(delta);
+                    LOGGER.debug("[Nexus] content registry applied: revision={} entries={}",
+                            delta.revision(), count);
+                } catch (final Throwable t) {
+                    LOGGER.warn("[Nexus] malformed registry delta: {}", t.toString());
+                }
+            }
+            case RENDER_PRELOAD -> {
+                try {
+                    final RenderMessages.RenderPreload preload = RenderMessages.RenderPreload.decode(payload);
+                    final int unknown = RenderContentIndex.getInstance().markPreloaded(preload);
+                    final PacketSender sender = this.joinedSender;
+                    if (sender != null) {
+                        sendFramed(sender, WireType.RENDER_ACK, new RenderMessages.RenderAck(
+                                unknown == 0 ? RenderMessages.Status.OK : RenderMessages.Status.FAILED,
+                                preload.revision(),
+                                unknown == 0 ? "" : unknown + " id(s) missing from registry").encode());
+                    }
+                    LOGGER.debug("[Nexus] preload handled: revision={} ids={} unknown={}",
+                            preload.revision(), preload.contentIds().size(), unknown);
+                } catch (final Throwable t) {
+                    LOGGER.warn("[Nexus] malformed preload request: {}", t.toString());
+                }
             }
             default -> LOGGER.debug("[Nexus] unhandled wire type {}", type);
         }

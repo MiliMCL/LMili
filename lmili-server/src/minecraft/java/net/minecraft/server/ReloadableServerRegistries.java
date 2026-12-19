@@ -1,35 +1,25 @@
 package net.minecraft.server;
 
-import com.google.gson.JsonElement;
 import com.mojang.logging.LogUtils;
-import com.mojang.serialization.JsonOps;
 import com.mojang.serialization.Lifecycle;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.stream.Stream;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.LayeredRegistryAccess;
-import net.minecraft.core.MappedRegistry;
 import net.minecraft.core.RegistrationInfo;
 import net.minecraft.core.Registry;
 import net.minecraft.core.RegistryAccess;
-import net.minecraft.core.WritableRegistry;
 import net.minecraft.core.registries.Registries;
-import net.minecraft.resources.Identifier;
-import net.minecraft.resources.RegistryOps;
+import net.minecraft.resources.RegistryDataLoader;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.packs.resources.ResourceManager;
-import net.minecraft.server.packs.resources.SimpleJsonResourceReloadListener;
 import net.minecraft.tags.TagLoader;
 import net.minecraft.util.ProblemReporter;
-import net.minecraft.util.Util;
 import net.minecraft.world.level.storage.loot.LootDataType;
 import net.minecraft.world.level.storage.loot.LootTable;
-import net.minecraft.world.level.storage.loot.Validatable;
 import net.minecraft.world.level.storage.loot.ValidationContextSource;
 import org.slf4j.Logger;
 
@@ -42,48 +32,23 @@ public class ReloadableServerRegistries {
         final List<Registry.PendingTags<?>> updatedContextTags,
         final ResourceManager manager,
         final Executor executor
+        , final io.papermc.paper.plugin.lifecycle.event.registrar.ReloadableRegistrarEvent.Cause cause // Paper - tag lifecycle - add registrar event cause
     ) {
         List<HolderLookup.RegistryLookup<?>> contextRegistriesWithTags = TagLoader.buildUpdatedLookups(
             context.getAccessForLoading(RegistryLayer.RELOADABLE), updatedContextTags
         );
         HolderLookup.Provider loadingContextWithTags = HolderLookup.Provider.create(contextRegistriesWithTags.stream());
-        RegistryOps<JsonElement> ops = loadingContextWithTags.createSerializationContext(JsonOps.INSTANCE);
-        final io.papermc.paper.registry.data.util.Conversions conversions = new io.papermc.paper.registry.data.util.Conversions(ops.lookupProvider); // Paper
-        List<CompletableFuture<WritableRegistry<?>>> registryLoads = LootDataType.values()
-            .map(type -> scheduleRegistryLoad((LootDataType<?>)type, ops, manager, executor, conversions)) // Paper
-            .toList();
-        CompletableFuture<List<WritableRegistry<?>>> sequence = Util.sequence(registryLoads);
-        return sequence.thenApplyAsync(
-            newlyLoadedRegistries -> createAndValidateFullContext(context, loadingContextWithTags, (List<WritableRegistry<?>>)newlyLoadedRegistries), executor
-        );
-    }
-
-    private static <T extends Validatable> CompletableFuture<WritableRegistry<?>> scheduleRegistryLoad(
-        final LootDataType<T> type, final RegistryOps<JsonElement> ops, final ResourceManager manager, final Executor taskExecutor, final io.papermc.paper.registry.data.util.Conversions conversions // Paper
-    ) {
-        return CompletableFuture.supplyAsync(() -> {
-            WritableRegistry<T> registry = new MappedRegistry<>(type.registryKey(), Lifecycle.experimental());
-            io.papermc.paper.registry.PaperRegistryAccess.instance().registerReloadableRegistry(registry); // Paper - register reloadable registry
-            Map<Identifier, T> elements = new HashMap<>();
-            SimpleJsonResourceReloadListener.scanDirectory(manager, type.registryKey(), ops, type.codec(), elements);
-            // Paper start - register with listeners
-            elements.forEach((id, element) -> {
-                io.papermc.paper.registry.PaperRegistryListenerManager.INSTANCE.registerWithListeners(
-                    registry, ResourceKey.create(type.registryKey(), id), (T)element, DEFAULT_REGISTRATION_INFO, conversions);
-            });
-            // Paper end - register with listeners
-            TagLoader.loadTagsForRegistry(manager, registry, io.papermc.paper.plugin.lifecycle.event.registrar.ReloadableRegistrarEvent.Cause.RELOAD); // Paper - tag life cycle - reload
-            return registry;
-        }, taskExecutor);
+        return RegistryDataLoader.load(manager, contextRegistriesWithTags, RegistryDataLoader.RELOADABLE_REGISTRIES, executor, cause) // Paper - tag lifecycle - add registrar event cause
+            .thenApplyAsync(newlyLoadedRegistries -> createAndValidateFullContext(context, loadingContextWithTags, newlyLoadedRegistries), executor);
     }
 
     private static ReloadableServerRegistries.LoadResult createAndValidateFullContext(
         final LayeredRegistryAccess<RegistryLayer> contextLayers,
         final HolderLookup.Provider contextLookupWithUpdatedTags,
-        final List<WritableRegistry<?>> newRegistries
+        final RegistryAccess.Frozen reloadableRegistries
     ) {
-        LayeredRegistryAccess<RegistryLayer> fullLayers = createUpdatedRegistries(contextLayers, newRegistries);
-        HolderLookup.Provider fullLookupWithUpdatedTags = concatenateLookups(contextLookupWithUpdatedTags, fullLayers.getLayer(RegistryLayer.RELOADABLE));
+        LayeredRegistryAccess<RegistryLayer> fullLayers = contextLayers.replaceFrom(RegistryLayer.RELOADABLE, reloadableRegistries);
+        HolderLookup.Provider fullLookupWithUpdatedTags = concatenateLookups(contextLookupWithUpdatedTags, reloadableRegistries);
         validateLootRegistries(fullLookupWithUpdatedTags);
         return new ReloadableServerRegistries.LoadResult(fullLayers, fullLookupWithUpdatedTags);
     }
@@ -95,21 +60,11 @@ public class ReloadableServerRegistries {
     private static void validateLootRegistries(final HolderLookup.Provider fullContextWithNewTags) {
         ProblemReporter.Collector problems = new ProblemReporter.Collector();
         ValidationContextSource contextSource = new ValidationContextSource(problems, fullContextWithNewTags);
-        LootDataType.values().forEach(lootDataType -> validateRegistry(contextSource, (LootDataType<?>)lootDataType, fullContextWithNewTags));
+        LootDataType.values().forEach(lootDataType -> lootDataType.runValidation(contextSource, fullContextWithNewTags));
         problems.forEach((id, problem) -> LOGGER.warn("Found loot table element validation problem in {}: {}", id, problem.description()));
-    }
-
-    private static LayeredRegistryAccess<RegistryLayer> createUpdatedRegistries(
-        final LayeredRegistryAccess<RegistryLayer> context, final List<WritableRegistry<?>> registries
-    ) {
-        return context.replaceFrom(RegistryLayer.RELOADABLE, new RegistryAccess.ImmutableRegistryAccess(registries).freeze());
-    }
-
-    private static <T extends Validatable> void validateRegistry(
-        final ValidationContextSource contextSource, final LootDataType<T> type, final HolderLookup.Provider registries
-    ) {
-        HolderLookup<T> registry = registries.lookupOrThrow(type.registryKey());
-        type.runValidation(contextSource, registry);
+        if (problems.hasFatalProblems()) {
+            throw new IllegalStateException("Found loot table validation problems");
+        }
     }
 
     public static class Holder {

@@ -18,6 +18,8 @@
 | [LMili核心插件开发指南.md](LMili核心插件开发指南.md) | 最小可用插件、三条硬规则、调度 API 用法、常见坑与验证清单 |
 | [UNIFIED_SCHEDULER_API.md](UNIFIED_SCHEDULER_API.md) | `Mili.scheduler()` / `UnifiedSchedulerAPI` / 两个同名 `PluginScheduler` 消歧与签名 |
 | [Plugin-Identity-System-zh.md](Plugin-Identity-System-zh.md) | `lmili.json`、PluginId、状态机、运行时上下文、`/pluginid` 排查 |
+| [LMili插件统一管理与开放能力设计.md](LMili插件统一管理与开放能力设计.md) | 区块调度开放、渲染下发与预加载、内容嵌入与专有时间刻、运行时插件加载的统一设计 |
+| [LMili插件开发者契约.md](LMili插件开发者契约.md) | 面向插件开发者的对外的元数据声明、运行时义务、调度与冲突处置契约 |
 
 ## 维护与内部
 

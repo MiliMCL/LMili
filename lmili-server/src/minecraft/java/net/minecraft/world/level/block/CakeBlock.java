@@ -1,6 +1,5 @@
 package net.minecraft.world.level.block;
 
-import com.mojang.serialization.MapCodec;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.sounds.SoundEvents;
@@ -30,16 +29,10 @@ import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.VoxelShape;
 
 public class CakeBlock extends Block {
-    public static final MapCodec<CakeBlock> CODEC = simpleCodec(CakeBlock::new);
     public static final int MAX_BITES = 6;
     public static final IntegerProperty BITES = BlockStateProperties.BITES;
     public static final int FULL_CAKE_SIGNAL = getOutputSignal(0);
     private static final VoxelShape[] SHAPES = Block.boxes(6, bite -> Block.box(1 + bite * 2, 0.0, 1.0, 15.0, 8.0, 15.0));
-
-    @Override
-    public MapCodec<CakeBlock> codec() {
-        return CODEC;
-    }
 
     protected CakeBlock(final BlockBehaviour.Properties properties) {
         super(properties);
@@ -126,7 +119,7 @@ public class CakeBlock extends Block {
         // CraftBukkit end
         level.gameEvent(player, GameEvent.EAT, pos);
         if (bites < 6) {
-            level.setBlock(pos, state.setValue(BITES, bites + 1), Block.UPDATE_ALL);
+            level.setBlockAndUpdate(pos, state.setValue(BITES, bites + 1));
         } else {
             level.removeBlock(pos, false);
             level.gameEvent(player, GameEvent.BLOCK_DESTROY, pos);

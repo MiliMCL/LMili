@@ -1,6 +1,5 @@
 package net.minecraft.world.level.block;
 
-import com.mojang.serialization.MapCodec;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.RandomSource;
@@ -14,13 +13,7 @@ import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.VoxelShape;
 
 public class ShortDryGrassBlock extends DryVegetationBlock implements BonemealableBlock {
-    public static final MapCodec<ShortDryGrassBlock> CODEC = simpleCodec(ShortDryGrassBlock::new);
     private static final VoxelShape SHAPE = Block.column(12.0, 0.0, 10.0);
-
-    @Override
-    public MapCodec<ShortDryGrassBlock> codec() {
-        return CODEC;
-    }
 
     protected ShortDryGrassBlock(final BlockBehaviour.Properties properties) {
         super(properties);
@@ -37,17 +30,17 @@ public class ShortDryGrassBlock extends DryVegetationBlock implements Bonemealab
     }
 
     @Override
-    public boolean isValidBonemealTarget(final LevelReader level, final BlockPos pos, final BlockState state) {
+    public boolean isValidBonemealTarget(final LevelReader level, final BlockPos pos, final BlockState state, final BonemealSource source) {
         return true;
     }
 
     @Override
-    public boolean isBonemealSuccess(final Level level, final RandomSource random, final BlockPos pos, final BlockState state) {
+    public boolean isBonemealSuccess(final Level level, final RandomSource random, final BlockPos pos, final BlockState state, final BonemealSource source) {
         return true;
     }
 
     @Override
-    public void performBonemeal(final ServerLevel level, final RandomSource random, final BlockPos pos, final BlockState state) {
+    public void performBonemeal(final ServerLevel level, final RandomSource random, final BlockPos pos, final BlockState state, final BonemealSource source) {
         level.setBlockAndUpdate(pos, Blocks.TALL_DRY_GRASS.defaultBlockState());
     }
 }

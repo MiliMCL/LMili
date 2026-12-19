@@ -4,6 +4,9 @@ import com.google.common.base.MoreObjects;
 import it.unimi.dsi.fastutil.doubles.DoubleDoubleImmutablePair;
 import java.util.function.Consumer;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.component.DataComponentGetter;
+import net.minecraft.core.component.DataComponentType;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
@@ -17,14 +20,17 @@ import net.minecraft.world.entity.EntityReference;
 import net.minecraft.world.entity.EntitySelector;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.MoveSimulationType;
 import net.minecraft.world.entity.TraceableEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.arrow.AbstractArrow;
-import net.minecraft.world.item.Item;
+import net.minecraft.world.item.AdventureModePredicate;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.enchantment.EnchantmentHelper;
+import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.pattern.BlockInWorld;
 import net.minecraft.world.level.gameevent.GameEvent;
 import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.level.storage.ValueInput;
@@ -39,7 +45,12 @@ import org.jspecify.annotations.Nullable;
 public abstract class Projectile extends Entity implements TraceableEntity {
     private static final boolean DEFAULT_LEFT_OWNER = false;
     private static final boolean DEFAULT_HAS_BEEN_SHOT = false;
+    private static final String TAG_OWNER = "Owner";
+    private static final String TAG_LEFT_OWNER = "LeftOwner";
+    private static final String TAG_HAS_BEEN_SHOT = "HasBeenShot";
+    private static final String TAG_CAN_BREAK = "can_break";
     public @Nullable EntityReference<Entity> owner;
+    private @Nullable AdventureModePredicate canBreak;
     public boolean leftOwner = false;
     private boolean leftOwnerChecked;
     public boolean hasBeenShot = false;
@@ -48,6 +59,22 @@ public abstract class Projectile extends Entity implements TraceableEntity {
 
     protected Projectile(final EntityType<? extends Projectile> type, final Level level) {
         super(type, level);
+    }
+
+    @Override
+    protected void applyImplicitComponents(final DataComponentGetter components) {
+        this.applyImplicitComponentIfPresent(components, DataComponents.CAN_BREAK);
+        super.applyImplicitComponents(components);
+    }
+
+    @Override
+    protected <T> boolean applyImplicitComponent(final DataComponentType<T> type, final T value) {
+        if (type == DataComponents.CAN_BREAK) {
+            this.canBreak = castComponentValue(DataComponents.CAN_BREAK, value);
+            return true;
+        } else {
+            return super.applyImplicitComponent(type, value);
+        }
     }
 
     protected void setOwner(final @Nullable EntityReference<Entity> owner) {
@@ -118,6 +145,9 @@ public abstract class Projectile extends Entity implements TraceableEntity {
         }
 
         output.putBoolean("HasBeenShot", this.hasBeenShot);
+        if (this.canBreak != null) {
+            output.store("can_break", AdventureModePredicate.CODEC, this.canBreak);
+        }
     }
 
     protected boolean ownedBy(final Entity entity) {
@@ -130,6 +160,7 @@ public abstract class Projectile extends Entity implements TraceableEntity {
         if (this instanceof net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownEnderpearl && this.level().paperConfig().fixes.disableUnloadedChunkEnderpearlExploit && this.level().paperConfig().misc.legacyEnderPearlBehavior) { this.owner = null; } // Paper - Reset pearls when they stop being ticked; Don't store shooter name for pearls to block enderpearl travel exploit
         this.leftOwner = input.getBooleanOr("LeftOwner", false);
         this.hasBeenShot = input.getBooleanOr("HasBeenShot", false);
+        this.canBreak = input.read("can_break", AdventureModePredicate.CODEC).orElse(null);
     }
 
     @Override
@@ -222,6 +253,14 @@ public abstract class Projectile extends Entity implements TraceableEntity {
         double yd = dragDown ? -0.03 : 0.06;
         this.setDeltaMovement(this.getDeltaMovement().add(0.0, yd, 0.0));
         this.resetFallDistance();
+    }
+
+    public boolean canBreakBlockInAdventureMode(final ServerLevel level, final BlockInWorld blockInWorld) {
+        Entity owner = this.getOwner();
+        GameType worldGameMode = level.getServer().getDefaultGameType();
+        return owner == null && worldGameMode != GameType.ADVENTURE
+            || owner instanceof Player player && player.gameMode() != GameType.ADVENTURE
+            || this.canBreak != null && this.canBreak.test(blockInWorld);
     }
 
     public static <T extends Projectile> T spawnProjectileFromRotation(
@@ -368,22 +407,27 @@ public abstract class Projectile extends Entity implements TraceableEntity {
     // CraftBukkit end
 
     protected ProjectileDeflection hitTargetOrDeflectSelf(final HitResult hitResult) {
-        if (hitResult.getType() == HitResult.Type.ENTITY) {
-            EntityHitResult entityHitResult = (EntityHitResult)hitResult;
+        if (hitResult instanceof EntityHitResult entityHitResult) {
             Entity entity = entityHitResult.getEntity();
             ProjectileDeflection deflection = entity.deflection(this);
             if (deflection != ProjectileDeflection.NONE) {
-                if (entity != this.lastDeflectedBy && this.deflect(deflection, entity, this.owner, false)) {
+                if (entity != this.lastDeflectedBy && this.deflect(deflection, entity, this.owner, false, 1.0)) {
                     this.lastDeflectedBy = entity;
                 }
 
                 return deflection;
             }
-        } else if (this.shouldBounceOnWorldBorder() && hitResult instanceof BlockHitResult blockHit && blockHit.isWorldBorderHit()) {
-            ProjectileDeflection deflection = ProjectileDeflection.REVERSE;
-            if (this.deflect(deflection, null, this.owner, false)) {
-                this.setDeltaMovement(this.getDeltaMovement().scale(0.2));
-                return deflection;
+        } else if (hitResult instanceof BlockHitResult blockHitResult) {
+            if (!blockHitResult.isWorldBorderHit()) {
+                BlockState collidedWith = this.level().getBlockState(blockHitResult.getBlockPos());
+                if (collidedWith.isAir()) {
+                    return ProjectileDeflection.NONE;
+                }
+            } else if (this.shouldBounceOnWorldBorder()) {
+                ProjectileDeflection deflection = ProjectileDeflection.REVERSE;
+                if (this.deflect(deflection, null, this.owner, false, 0.2)) {
+                    return deflection;
+                }
             }
         }
 
@@ -399,10 +443,11 @@ public abstract class Projectile extends Entity implements TraceableEntity {
         final ProjectileDeflection deflection,
         final @Nullable Entity deflectingEntity,
         final @Nullable EntityReference<Entity> newOwner,
-        final boolean byAttack
+        final boolean byAttack,
+        final Vec3 power
     ) {
-        deflection.deflect(this, deflectingEntity, this.random);
         if (!this.level().isClientSide()) {
+            deflection.deflect(this, deflectingEntity, this.random, power);
             this.setOwner(newOwner);
             this.onDeflection(byAttack);
         }
@@ -410,10 +455,20 @@ public abstract class Projectile extends Entity implements TraceableEntity {
         return true;
     }
 
+    public boolean deflect(
+        final ProjectileDeflection deflection,
+        final @Nullable Entity deflectingEntity,
+        final @Nullable EntityReference<Entity> newOwner,
+        final boolean byAttack,
+        final double power
+    ) {
+        return this.deflect(deflection, deflectingEntity, newOwner, byAttack, new Vec3(power, power, power));
+    }
+
     protected void onDeflection(final boolean byAttack) {
     }
 
-    protected void onItemBreak(final Item item) {
+    protected void onItemBreak(final ItemStack item) {
     }
 
     protected void onHit(final HitResult hitResult) {
@@ -422,7 +477,7 @@ public abstract class Projectile extends Entity implements TraceableEntity {
             EntityHitResult entityHitResult = (EntityHitResult)hitResult;
             Entity entityHit = entityHitResult.getEntity();
             if (entityHit.is(EntityTypeTags.REDIRECTABLE_PROJECTILE) && entityHit instanceof Projectile projectile) {
-                projectile.deflect(ProjectileDeflection.AIM_DEFLECT, this.getOwner(), this.owner, true);
+                this.onRedirectProjectile(projectile);
             }
 
             this.onHitEntity(entityHitResult);
@@ -453,6 +508,10 @@ public abstract class Projectile extends Entity implements TraceableEntity {
         return this.canHitEntity(target);
     }
     // Paper end
+
+    protected void onRedirectProjectile(final Projectile hitProjectile) {
+        hitProjectile.deflect(ProjectileDeflection.AIM_DEFLECT, this.getOwner(), this.owner, true, 1.0);
+    }
 
     protected boolean canHitEntity(final Entity entity) {
         if (!entity.canBeHitByProjectile()) {
@@ -506,8 +565,10 @@ public abstract class Projectile extends Entity implements TraceableEntity {
         return owner instanceof Player && ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(owner) ? owner.mayInteract(level, pos) : owner == null || level.getGameRules().get(GameRules.MOB_GRIEFING); // Folia - region threading
     }
 
-    public boolean mayBreak(final ServerLevel level) {
-        return this.is(EntityTypeTags.IMPACT_PROJECTILES) && level.getGameRules().get(GameRules.PROJECTILES_CAN_BREAK_BLOCKS);
+    public boolean mayBreak(final ServerLevel level, final BlockPos pos) {
+        return this.is(EntityTypeTags.IMPACT_PROJECTILES)
+            && level.getGameRules().get(GameRules.PROJECTILES_CAN_BREAK_BLOCKS)
+            && this.canBreakBlockInAdventureMode(level, new BlockInWorld(level, pos, false));
     }
 
     @Override
@@ -538,6 +599,11 @@ public abstract class Projectile extends Entity implements TraceableEntity {
         }
 
         return false;
+    }
+
+    @Override
+    public MoveSimulationType getMoveSimulationType() {
+        return MoveSimulationType.SERVER_AND_CLIENT;
     }
 
     @FunctionalInterface

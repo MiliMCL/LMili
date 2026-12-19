@@ -346,7 +346,7 @@ public class Llama extends AbstractChestedHorse implements RangedAttackMob {
         double zd = target.getZ() - this.getZ();
         double yo = Math.sqrt(xd * xd + zd * zd) * 0.2F;
         if (this.level() instanceof ServerLevel serverLevel) {
-            Projectile.spawnProjectileUsingShoot(spit, serverLevel, ItemStack.EMPTY, xd, yd + yo, zd, 1.5F, 10.0F);
+            Projectile.spawnProjectileUsingShoot(spit, serverLevel, ItemStack.EMPTY, xd, yd + yo, zd, 1.5F, this.rangedAttackUncertainty(serverLevel));
         }
 
         if (!this.isSilent()) {
@@ -436,6 +436,11 @@ public class Llama extends AbstractChestedHorse implements RangedAttackMob {
     @Override
     public void performRangedAttack(final LivingEntity target, final float power) {
         this.spit(target);
+    }
+
+    @Override
+    public float rangedAttackUncertainty(final Level level) {
+        return 10.0F;
     }
 
     @Override

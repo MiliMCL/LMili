@@ -1,6 +1,5 @@
 package net.minecraft.world.level.block;
 
-import com.mojang.serialization.MapCodec;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalInt;
@@ -47,7 +46,6 @@ import net.minecraft.world.phys.shapes.VoxelShape;
 import org.jspecify.annotations.Nullable;
 
 public class ShelfBlock extends BaseEntityBlock implements SelectableSlotContainer, SideChainPartBlock, SimpleWaterloggedBlock {
-    public static final MapCodec<ShelfBlock> CODEC = simpleCodec(ShelfBlock::new);
     public static final BooleanProperty POWERED = BlockStateProperties.POWERED;
     public static final EnumProperty<Direction> FACING = BlockStateProperties.HORIZONTAL_FACING;
     public static final EnumProperty<SideChainPart> SIDE_CHAIN_PART = BlockStateProperties.SIDE_CHAIN_PART;
@@ -55,11 +53,6 @@ public class ShelfBlock extends BaseEntityBlock implements SelectableSlotContain
     private static final Map<Direction, VoxelShape> SHAPES = Shapes.rotateHorizontal(
         Shapes.or(Block.box(0.0, 12.0, 11.0, 16.0, 16.0, 13.0), Block.box(0.0, 0.0, 13.0, 16.0, 16.0, 16.0), Block.box(0.0, 0.0, 11.0, 16.0, 4.0, 13.0))
     );
-
-    @Override
-    public MapCodec<ShelfBlock> codec() {
-        return CODEC;
-    }
 
     public ShelfBlock(final BlockBehaviour.Properties properties) {
         super(properties);
@@ -121,7 +114,7 @@ public class ShelfBlock extends BaseEntityBlock implements SelectableSlotContain
                     newState = newState.setValue(SIDE_CHAIN_PART, SideChainPart.UNCONNECTED);
                 }
 
-                level.setBlock(pos, newState, Block.UPDATE_ALL);
+                level.setBlockAndUpdate(pos, newState);
                 this.playSound(level, pos, signal ? SoundEvents.SHELF_ACTIVATE : SoundEvents.SHELF_DEACTIVATE);
                 level.gameEvent(signal ? GameEvent.BLOCK_ACTIVATE : GameEvent.BLOCK_DEACTIVATE, pos, GameEvent.Context.of(newState));
             }
@@ -175,7 +168,7 @@ public class ShelfBlock extends BaseEntityBlock implements SelectableSlotContain
 
             Inventory inventory = player.getInventory();
             if (level.isClientSide()) {
-                return inventory.getSelectedItem().isEmpty() ? InteractionResult.PASS : InteractionResult.SUCCESS;
+                return inventory.getSelectedItem().isEmpty() ? InteractionResult.PASS : InteractionResult.CONSUME;
             }
 
             if (!state.getValue(POWERED)) {
@@ -190,7 +183,7 @@ public class ShelfBlock extends BaseEntityBlock implements SelectableSlotContain
                     this.playSound(level, pos, SoundEvents.SHELF_PLACE_ITEM);
                 }
 
-                return InteractionResult.SUCCESS.heldItemTransformedTo(itemStack);
+                return InteractionResult.SUCCESS_SERVER.heldItemTransformedTo(itemStack);
             } else {
                 ItemStack previousItem = inventory.getSelectedItem();
                 boolean anySwapped = this.swapHotbar(level, pos, inventory);
@@ -200,8 +193,8 @@ public class ShelfBlock extends BaseEntityBlock implements SelectableSlotContain
 
                 this.playSound(level, pos, SoundEvents.SHELF_MULTI_SWAP);
                 return previousItem == inventory.getSelectedItem()
-                    ? InteractionResult.SUCCESS
-                    : InteractionResult.SUCCESS.heldItemTransformedTo(inventory.getSelectedItem());
+                    ? InteractionResult.SUCCESS_SERVER
+                    : InteractionResult.SUCCESS_SERVER.heldItemTransformedTo(inventory.getSelectedItem());
             }
         } else {
             return InteractionResult.PASS;

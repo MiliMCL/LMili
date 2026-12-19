@@ -1,6 +1,5 @@
 package net.minecraft.world.level.block;
 
-import com.mojang.serialization.MapCodec;
 import java.util.Map;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -43,7 +42,6 @@ import net.minecraft.world.phys.shapes.VoxelShape;
 import org.jspecify.annotations.Nullable;
 
 public class LecternBlock extends BaseEntityBlock {
-    public static final MapCodec<LecternBlock> CODEC = simpleCodec(LecternBlock::new);
     public static final EnumProperty<Direction> FACING = HorizontalDirectionalBlock.FACING;
     public static final BooleanProperty POWERED = BlockStateProperties.POWERED;
     public static final BooleanProperty HAS_BOOK = BlockStateProperties.HAS_BOOK;
@@ -57,11 +55,6 @@ public class LecternBlock extends BaseEntityBlock {
         )
     );
     private static final int PAGE_CHANGE_IMPULSE_TICKS = 2;
-
-    @Override
-    public MapCodec<LecternBlock> codec() {
-        return CODEC;
-    }
 
     protected LecternBlock(final BlockBehaviour.Properties properties) {
         super(properties);
@@ -148,7 +141,7 @@ public class LecternBlock extends BaseEntityBlock {
                 final io.papermc.paper.event.player.PlayerInsertLecternBookEvent event = new io.papermc.paper.event.player.PlayerInsertLecternBookEvent(
                     serverPlayer.getBukkitEntity(),
                     org.bukkit.craftbukkit.block.CraftBlock.at(level, pos),
-                    org.bukkit.craftbukkit.inventory.CraftItemStack.asCraftMirror(book.copyWithCount(1))
+                    org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitMirror(book.copyWithCount(1))
                 );
                 if (!event.callEvent()) return;
                 eventSourcedBookStack = org.bukkit.craftbukkit.inventory.CraftItemStack.unwrap(event.getBook());
@@ -167,7 +160,7 @@ public class LecternBlock extends BaseEntityBlock {
 
     public static void resetBookState(final @Nullable Entity sourceEntity, final Level level, final BlockPos pos, final BlockState state, final boolean hasBook) {
         BlockState newState = state.setValue(POWERED, false).setValue(HAS_BOOK, hasBook);
-        level.setBlock(pos, newState, Block.UPDATE_ALL);
+        level.setBlockAndUpdate(pos, newState);
         level.gameEvent(GameEvent.BLOCK_CHANGE, pos, GameEvent.Context.of(sourceEntity, newState));
         updateBelow(level, pos, state);
     }
@@ -186,7 +179,7 @@ public class LecternBlock extends BaseEntityBlock {
             }
         }
         // Paper end - Call BlockRedstoneEvent
-        level.setBlock(pos, state.setValue(POWERED, isPowered), Block.UPDATE_ALL);
+        level.setBlockAndUpdate(pos, state.setValue(POWERED, isPowered));
         updateBelow(level, pos, state);
     }
 

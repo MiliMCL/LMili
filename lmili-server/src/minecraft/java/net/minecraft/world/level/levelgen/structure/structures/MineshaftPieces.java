@@ -29,9 +29,9 @@ import net.minecraft.world.level.block.state.properties.RailShape;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.level.levelgen.structure.StructurePiece;
-import net.minecraft.world.level.levelgen.structure.StructurePieceAccessor;
 import net.minecraft.world.level.levelgen.structure.pieces.StructurePieceSerializationContext;
 import net.minecraft.world.level.levelgen.structure.pieces.StructurePieceType;
+import net.minecraft.world.level.levelgen.structure.pieces.StructurePiecesBuilder;
 import net.minecraft.world.level.storage.loot.BuiltInLootTables;
 import net.minecraft.world.level.storage.loot.LootTable;
 import org.jspecify.annotations.Nullable;
@@ -46,7 +46,7 @@ public class MineshaftPieces {
     public static final int MAGIC_START_Y = 50;
 
     private static MineshaftPieces.@Nullable MineShaftPiece createRandomShaftPiece(
-        final StructurePieceAccessor structurePieceAccessor,
+        final StructurePiecesBuilder builder,
         final RandomSource random,
         final int footX,
         final int footY,
@@ -57,17 +57,17 @@ public class MineshaftPieces {
     ) {
         int randomSelection = random.nextInt(100);
         if (randomSelection >= 80) {
-            BoundingBox crossingBox = MineshaftPieces.MineShaftCrossing.findCrossing(structurePieceAccessor, random, footX, footY, footZ, direction);
+            BoundingBox crossingBox = MineshaftPieces.MineShaftCrossing.findCrossing(builder, random, footX, footY, footZ, direction);
             if (crossingBox != null) {
                 return new MineshaftPieces.MineShaftCrossing(genDepth, crossingBox, direction, type);
             }
         } else if (randomSelection >= 70) {
-            BoundingBox stairsBox = MineshaftPieces.MineShaftStairs.findStairs(structurePieceAccessor, random, footX, footY, footZ, direction);
+            BoundingBox stairsBox = MineshaftPieces.MineShaftStairs.findStairs(builder, random, footX, footY, footZ, direction);
             if (stairsBox != null) {
                 return new MineshaftPieces.MineShaftStairs(genDepth, stairsBox, direction, type);
             }
         } else {
-            BoundingBox corridorBox = MineshaftPieces.MineShaftCorridor.findCorridorSize(structurePieceAccessor, random, footX, footY, footZ, direction);
+            BoundingBox corridorBox = MineshaftPieces.MineShaftCorridor.findCorridorSize(builder, random, footX, footY, footZ, direction);
             if (corridorBox != null) {
                 return new MineshaftPieces.MineShaftCorridor(genDepth, random, corridorBox, direction, type);
             }
@@ -78,7 +78,7 @@ public class MineshaftPieces {
 
     private static MineshaftPieces.@Nullable MineShaftPiece generateAndAddPiece(
         final StructurePiece startPiece,
-        final StructurePieceAccessor structurePieceAccessor,
+        final StructurePiecesBuilder builder,
         final RandomSource random,
         final int footX,
         final int footY,
@@ -92,10 +92,10 @@ public class MineshaftPieces {
 
         if (Math.abs(footX - startPiece.getBoundingBox().minX()) <= 80 && Math.abs(footZ - startPiece.getBoundingBox().minZ()) <= 80) {
             MineshaftStructure.Type type = ((MineshaftPieces.MineShaftPiece)startPiece).type;
-            MineshaftPieces.MineShaftPiece newPiece = createRandomShaftPiece(structurePieceAccessor, random, footX, footY, footZ, direction, depth + 1, type);
+            MineshaftPieces.MineShaftPiece newPiece = createRandomShaftPiece(builder, random, footX, footY, footZ, direction, depth + 1, type);
             if (newPiece != null) {
-                structurePieceAccessor.addPiece(newPiece);
-                newPiece.addChildren(startPiece, structurePieceAccessor, random);
+                builder.addPiece(newPiece);
+                newPiece.addChildren(startPiece, builder, random);
             }
 
             return newPiece;
@@ -142,12 +142,7 @@ public class MineshaftPieces {
         }
 
         public static @Nullable BoundingBox findCorridorSize(
-            final StructurePieceAccessor structurePieceAccessor,
-            final RandomSource random,
-            final int footX,
-            final int footY,
-            final int footZ,
-            final Direction direction
+            final StructurePiecesBuilder builder, final RandomSource random, final int footX, final int footY, final int footZ, final Direction direction
         ) {
             for (int corridorLength = random.nextInt(3) + 2; corridorLength > 0; corridorLength--) {
                 int blockLength = corridorLength * 5;
@@ -159,7 +154,7 @@ public class MineshaftPieces {
                     case EAST -> new BoundingBox(0, 0, 0, blockLength - 1, 2, 2);
                 };
                 box.move(footX, footY, footZ);
-                if (structurePieceAccessor.findCollisionPiece(box) == null) {
+                if (builder.findCollisionPiece(box) == null) {
                     return box;
                 }
             }
@@ -168,7 +163,7 @@ public class MineshaftPieces {
         }
 
         @Override
-        public void addChildren(final StructurePiece startPiece, final StructurePieceAccessor structurePieceAccessor, final RandomSource random) {
+        public void addChildren(final StructurePiece startPiece, final StructurePiecesBuilder builder, final RandomSource random) {
             int depth = this.getGenDepth();
             int endSelection = random.nextInt(4);
             Direction orientation = this.getOrientation();
@@ -179,7 +174,7 @@ public class MineshaftPieces {
                         if (endSelection <= 1) {
                             MineshaftPieces.generateAndAddPiece(
                                 startPiece,
-                                structurePieceAccessor,
+                                builder,
                                 random,
                                 this.boundingBox.minX(),
                                 this.boundingBox.minY() - 1 + random.nextInt(3),
@@ -190,7 +185,7 @@ public class MineshaftPieces {
                         } else if (endSelection == 2) {
                             MineshaftPieces.generateAndAddPiece(
                                 startPiece,
-                                structurePieceAccessor,
+                                builder,
                                 random,
                                 this.boundingBox.minX() - 1,
                                 this.boundingBox.minY() - 1 + random.nextInt(3),
@@ -201,7 +196,7 @@ public class MineshaftPieces {
                         } else {
                             MineshaftPieces.generateAndAddPiece(
                                 startPiece,
-                                structurePieceAccessor,
+                                builder,
                                 random,
                                 this.boundingBox.maxX() + 1,
                                 this.boundingBox.minY() - 1 + random.nextInt(3),
@@ -215,7 +210,7 @@ public class MineshaftPieces {
                         if (endSelection <= 1) {
                             MineshaftPieces.generateAndAddPiece(
                                 startPiece,
-                                structurePieceAccessor,
+                                builder,
                                 random,
                                 this.boundingBox.minX(),
                                 this.boundingBox.minY() - 1 + random.nextInt(3),
@@ -226,7 +221,7 @@ public class MineshaftPieces {
                         } else if (endSelection == 2) {
                             MineshaftPieces.generateAndAddPiece(
                                 startPiece,
-                                structurePieceAccessor,
+                                builder,
                                 random,
                                 this.boundingBox.minX() - 1,
                                 this.boundingBox.minY() - 1 + random.nextInt(3),
@@ -237,7 +232,7 @@ public class MineshaftPieces {
                         } else {
                             MineshaftPieces.generateAndAddPiece(
                                 startPiece,
-                                structurePieceAccessor,
+                                builder,
                                 random,
                                 this.boundingBox.maxX() + 1,
                                 this.boundingBox.minY() - 1 + random.nextInt(3),
@@ -251,7 +246,7 @@ public class MineshaftPieces {
                         if (endSelection <= 1) {
                             MineshaftPieces.generateAndAddPiece(
                                 startPiece,
-                                structurePieceAccessor,
+                                builder,
                                 random,
                                 this.boundingBox.minX() - 1,
                                 this.boundingBox.minY() - 1 + random.nextInt(3),
@@ -262,7 +257,7 @@ public class MineshaftPieces {
                         } else if (endSelection == 2) {
                             MineshaftPieces.generateAndAddPiece(
                                 startPiece,
-                                structurePieceAccessor,
+                                builder,
                                 random,
                                 this.boundingBox.minX(),
                                 this.boundingBox.minY() - 1 + random.nextInt(3),
@@ -273,7 +268,7 @@ public class MineshaftPieces {
                         } else {
                             MineshaftPieces.generateAndAddPiece(
                                 startPiece,
-                                structurePieceAccessor,
+                                builder,
                                 random,
                                 this.boundingBox.minX(),
                                 this.boundingBox.minY() - 1 + random.nextInt(3),
@@ -287,7 +282,7 @@ public class MineshaftPieces {
                         if (endSelection <= 1) {
                             MineshaftPieces.generateAndAddPiece(
                                 startPiece,
-                                structurePieceAccessor,
+                                builder,
                                 random,
                                 this.boundingBox.maxX() + 1,
                                 this.boundingBox.minY() - 1 + random.nextInt(3),
@@ -298,7 +293,7 @@ public class MineshaftPieces {
                         } else if (endSelection == 2) {
                             MineshaftPieces.generateAndAddPiece(
                                 startPiece,
-                                structurePieceAccessor,
+                                builder,
                                 random,
                                 this.boundingBox.maxX() - 3,
                                 this.boundingBox.minY() - 1 + random.nextInt(3),
@@ -309,7 +304,7 @@ public class MineshaftPieces {
                         } else {
                             MineshaftPieces.generateAndAddPiece(
                                 startPiece,
-                                structurePieceAccessor,
+                                builder,
                                 random,
                                 this.boundingBox.maxX() - 3,
                                 this.boundingBox.minY() - 1 + random.nextInt(3),
@@ -327,11 +322,11 @@ public class MineshaftPieces {
                         int selection = random.nextInt(5);
                         if (selection == 0) {
                             MineshaftPieces.generateAndAddPiece(
-                                startPiece, structurePieceAccessor, random, x, this.boundingBox.minY(), this.boundingBox.minZ() - 1, Direction.NORTH, depth + 1
+                                startPiece, builder, random, x, this.boundingBox.minY(), this.boundingBox.minZ() - 1, Direction.NORTH, depth + 1
                             );
                         } else if (selection == 1) {
                             MineshaftPieces.generateAndAddPiece(
-                                startPiece, structurePieceAccessor, random, x, this.boundingBox.minY(), this.boundingBox.maxZ() + 1, Direction.SOUTH, depth + 1
+                                startPiece, builder, random, x, this.boundingBox.minY(), this.boundingBox.maxZ() + 1, Direction.SOUTH, depth + 1
                             );
                         }
                     }
@@ -340,11 +335,11 @@ public class MineshaftPieces {
                         int selection = random.nextInt(5);
                         if (selection == 0) {
                             MineshaftPieces.generateAndAddPiece(
-                                startPiece, structurePieceAccessor, random, this.boundingBox.minX() - 1, this.boundingBox.minY(), z, Direction.WEST, depth + 1
+                                startPiece, builder, random, this.boundingBox.minX() - 1, this.boundingBox.minY(), z, Direction.WEST, depth + 1
                             );
                         } else if (selection == 1) {
                             MineshaftPieces.generateAndAddPiece(
-                                startPiece, structurePieceAccessor, random, this.boundingBox.maxX() + 1, this.boundingBox.minY(), z, Direction.EAST, depth + 1
+                                startPiece, builder, random, this.boundingBox.maxX() + 1, this.boundingBox.minY(), z, Direction.EAST, depth + 1
                             );
                         }
                     }
@@ -649,12 +644,7 @@ public class MineshaftPieces {
         }
 
         public static @Nullable BoundingBox findCrossing(
-            final StructurePieceAccessor structurePieceAccessor,
-            final RandomSource random,
-            final int footX,
-            final int footY,
-            final int footZ,
-            final Direction direction
+            final StructurePiecesBuilder builder, final RandomSource random, final int footX, final int footY, final int footZ, final Direction direction
         ) {
             int y1;
             if (random.nextInt(4) == 0) {
@@ -669,140 +659,56 @@ public class MineshaftPieces {
                 case EAST -> new BoundingBox(0, 0, -1, 4, y1, 3);
             };
             box.move(footX, footY, footZ);
-            return structurePieceAccessor.findCollisionPiece(box) != null ? null : box;
+            return builder.findCollisionPiece(box) != null ? null : box;
         }
 
         @Override
-        public void addChildren(final StructurePiece startPiece, final StructurePieceAccessor structurePieceAccessor, final RandomSource random) {
+        public void addChildren(final StructurePiece startPiece, final StructurePiecesBuilder builder, final RandomSource random) {
             int depth = this.getGenDepth();
             switch (this.direction) {
                 case NORTH:
                 default:
                     MineshaftPieces.generateAndAddPiece(
-                        startPiece,
-                        structurePieceAccessor,
-                        random,
-                        this.boundingBox.minX() + 1,
-                        this.boundingBox.minY(),
-                        this.boundingBox.minZ() - 1,
-                        Direction.NORTH,
-                        depth
+                        startPiece, builder, random, this.boundingBox.minX() + 1, this.boundingBox.minY(), this.boundingBox.minZ() - 1, Direction.NORTH, depth
                     );
                     MineshaftPieces.generateAndAddPiece(
-                        startPiece,
-                        structurePieceAccessor,
-                        random,
-                        this.boundingBox.minX() - 1,
-                        this.boundingBox.minY(),
-                        this.boundingBox.minZ() + 1,
-                        Direction.WEST,
-                        depth
+                        startPiece, builder, random, this.boundingBox.minX() - 1, this.boundingBox.minY(), this.boundingBox.minZ() + 1, Direction.WEST, depth
                     );
                     MineshaftPieces.generateAndAddPiece(
-                        startPiece,
-                        structurePieceAccessor,
-                        random,
-                        this.boundingBox.maxX() + 1,
-                        this.boundingBox.minY(),
-                        this.boundingBox.minZ() + 1,
-                        Direction.EAST,
-                        depth
+                        startPiece, builder, random, this.boundingBox.maxX() + 1, this.boundingBox.minY(), this.boundingBox.minZ() + 1, Direction.EAST, depth
                     );
                     break;
                 case SOUTH:
                     MineshaftPieces.generateAndAddPiece(
-                        startPiece,
-                        structurePieceAccessor,
-                        random,
-                        this.boundingBox.minX() + 1,
-                        this.boundingBox.minY(),
-                        this.boundingBox.maxZ() + 1,
-                        Direction.SOUTH,
-                        depth
+                        startPiece, builder, random, this.boundingBox.minX() + 1, this.boundingBox.minY(), this.boundingBox.maxZ() + 1, Direction.SOUTH, depth
                     );
                     MineshaftPieces.generateAndAddPiece(
-                        startPiece,
-                        structurePieceAccessor,
-                        random,
-                        this.boundingBox.minX() - 1,
-                        this.boundingBox.minY(),
-                        this.boundingBox.minZ() + 1,
-                        Direction.WEST,
-                        depth
+                        startPiece, builder, random, this.boundingBox.minX() - 1, this.boundingBox.minY(), this.boundingBox.minZ() + 1, Direction.WEST, depth
                     );
                     MineshaftPieces.generateAndAddPiece(
-                        startPiece,
-                        structurePieceAccessor,
-                        random,
-                        this.boundingBox.maxX() + 1,
-                        this.boundingBox.minY(),
-                        this.boundingBox.minZ() + 1,
-                        Direction.EAST,
-                        depth
+                        startPiece, builder, random, this.boundingBox.maxX() + 1, this.boundingBox.minY(), this.boundingBox.minZ() + 1, Direction.EAST, depth
                     );
                     break;
                 case WEST:
                     MineshaftPieces.generateAndAddPiece(
-                        startPiece,
-                        structurePieceAccessor,
-                        random,
-                        this.boundingBox.minX() + 1,
-                        this.boundingBox.minY(),
-                        this.boundingBox.minZ() - 1,
-                        Direction.NORTH,
-                        depth
+                        startPiece, builder, random, this.boundingBox.minX() + 1, this.boundingBox.minY(), this.boundingBox.minZ() - 1, Direction.NORTH, depth
                     );
                     MineshaftPieces.generateAndAddPiece(
-                        startPiece,
-                        structurePieceAccessor,
-                        random,
-                        this.boundingBox.minX() + 1,
-                        this.boundingBox.minY(),
-                        this.boundingBox.maxZ() + 1,
-                        Direction.SOUTH,
-                        depth
+                        startPiece, builder, random, this.boundingBox.minX() + 1, this.boundingBox.minY(), this.boundingBox.maxZ() + 1, Direction.SOUTH, depth
                     );
                     MineshaftPieces.generateAndAddPiece(
-                        startPiece,
-                        structurePieceAccessor,
-                        random,
-                        this.boundingBox.minX() - 1,
-                        this.boundingBox.minY(),
-                        this.boundingBox.minZ() + 1,
-                        Direction.WEST,
-                        depth
+                        startPiece, builder, random, this.boundingBox.minX() - 1, this.boundingBox.minY(), this.boundingBox.minZ() + 1, Direction.WEST, depth
                     );
                     break;
                 case EAST:
                     MineshaftPieces.generateAndAddPiece(
-                        startPiece,
-                        structurePieceAccessor,
-                        random,
-                        this.boundingBox.minX() + 1,
-                        this.boundingBox.minY(),
-                        this.boundingBox.minZ() - 1,
-                        Direction.NORTH,
-                        depth
+                        startPiece, builder, random, this.boundingBox.minX() + 1, this.boundingBox.minY(), this.boundingBox.minZ() - 1, Direction.NORTH, depth
                     );
                     MineshaftPieces.generateAndAddPiece(
-                        startPiece,
-                        structurePieceAccessor,
-                        random,
-                        this.boundingBox.minX() + 1,
-                        this.boundingBox.minY(),
-                        this.boundingBox.maxZ() + 1,
-                        Direction.SOUTH,
-                        depth
+                        startPiece, builder, random, this.boundingBox.minX() + 1, this.boundingBox.minY(), this.boundingBox.maxZ() + 1, Direction.SOUTH, depth
                     );
                     MineshaftPieces.generateAndAddPiece(
-                        startPiece,
-                        structurePieceAccessor,
-                        random,
-                        this.boundingBox.maxX() + 1,
-                        this.boundingBox.minY(),
-                        this.boundingBox.minZ() + 1,
-                        Direction.EAST,
-                        depth
+                        startPiece, builder, random, this.boundingBox.maxX() + 1, this.boundingBox.minY(), this.boundingBox.minZ() + 1, Direction.EAST, depth
                     );
             }
 
@@ -810,7 +716,7 @@ public class MineshaftPieces {
                 if (random.nextBoolean()) {
                     MineshaftPieces.generateAndAddPiece(
                         startPiece,
-                        structurePieceAccessor,
+                        builder,
                         random,
                         this.boundingBox.minX() + 1,
                         this.boundingBox.minY() + 3 + 1,
@@ -823,7 +729,7 @@ public class MineshaftPieces {
                 if (random.nextBoolean()) {
                     MineshaftPieces.generateAndAddPiece(
                         startPiece,
-                        structurePieceAccessor,
+                        builder,
                         random,
                         this.boundingBox.minX() - 1,
                         this.boundingBox.minY() + 3 + 1,
@@ -836,7 +742,7 @@ public class MineshaftPieces {
                 if (random.nextBoolean()) {
                     MineshaftPieces.generateAndAddPiece(
                         startPiece,
-                        structurePieceAccessor,
+                        builder,
                         random,
                         this.boundingBox.maxX() + 1,
                         this.boundingBox.minY() + 3 + 1,
@@ -849,7 +755,7 @@ public class MineshaftPieces {
                 if (random.nextBoolean()) {
                     MineshaftPieces.generateAndAddPiece(
                         startPiece,
-                        structurePieceAccessor,
+                        builder,
                         random,
                         this.boundingBox.minX() + 1,
                         this.boundingBox.minY() + 3 + 1,
@@ -1115,7 +1021,7 @@ public class MineshaftPieces {
         }
 
         @Override
-        public void addChildren(final StructurePiece startPiece, final StructurePieceAccessor structurePieceAccessor, final RandomSource random) {
+        public void addChildren(final StructurePiece startPiece, final StructurePiecesBuilder builder, final RandomSource random) {
             int depth = this.getGenDepth();
             int heightSpace = this.boundingBox.getYSpan() - 3 - 1;
             if (heightSpace <= 0) {
@@ -1132,7 +1038,7 @@ public class MineshaftPieces {
 
                 MineshaftPieces.MineShaftPiece child = MineshaftPieces.generateAndAddPiece(
                     startPiece,
-                    structurePieceAccessor,
+                    builder,
                     random,
                     this.boundingBox.minX() + pos,
                     this.boundingBox.minY() + random.nextInt(heightSpace) + 1,
@@ -1163,7 +1069,7 @@ public class MineshaftPieces {
 
                 MineshaftPieces.MineShaftPiece child = MineshaftPieces.generateAndAddPiece(
                     startPiece,
-                    structurePieceAccessor,
+                    builder,
                     random,
                     this.boundingBox.minX() + pos,
                     this.boundingBox.minY() + random.nextInt(heightSpace) + 1,
@@ -1194,7 +1100,7 @@ public class MineshaftPieces {
 
                 MineshaftPieces.MineShaftPiece child = MineshaftPieces.generateAndAddPiece(
                     startPiece,
-                    structurePieceAccessor,
+                    builder,
                     random,
                     this.boundingBox.minX() - 1,
                     this.boundingBox.minY() + random.nextInt(heightSpace) + 1,
@@ -1225,7 +1131,7 @@ public class MineshaftPieces {
 
                 StructurePiece child = MineshaftPieces.generateAndAddPiece(
                     startPiece,
-                    structurePieceAccessor,
+                    builder,
                     random,
                     this.boundingBox.maxX() + 1,
                     this.boundingBox.minY() + random.nextInt(heightSpace) + 1,
@@ -1330,12 +1236,7 @@ public class MineshaftPieces {
         }
 
         public static @Nullable BoundingBox findStairs(
-            final StructurePieceAccessor structurePieceAccessor,
-            final RandomSource random,
-            final int footX,
-            final int footY,
-            final int footZ,
-            final Direction direction
+            final StructurePiecesBuilder builder, final RandomSource random, final int footX, final int footY, final int footZ, final Direction direction
         ) {
             BoundingBox box = switch (direction) {
                 default -> new BoundingBox(0, -5, -8, 2, 2, 0);
@@ -1344,11 +1245,11 @@ public class MineshaftPieces {
                 case EAST -> new BoundingBox(0, -5, 0, 8, 2, 2);
             };
             box.move(footX, footY, footZ);
-            return structurePieceAccessor.findCollisionPiece(box) != null ? null : box;
+            return builder.findCollisionPiece(box) != null ? null : box;
         }
 
         @Override
-        public void addChildren(final StructurePiece startPiece, final StructurePieceAccessor structurePieceAccessor, final RandomSource random) {
+        public void addChildren(final StructurePiece startPiece, final StructurePiecesBuilder builder, final RandomSource random) {
             int depth = this.getGenDepth();
             Direction orientation = this.getOrientation();
             if (orientation != null) {
@@ -1356,50 +1257,22 @@ public class MineshaftPieces {
                     case NORTH:
                     default:
                         MineshaftPieces.generateAndAddPiece(
-                            startPiece,
-                            structurePieceAccessor,
-                            random,
-                            this.boundingBox.minX(),
-                            this.boundingBox.minY(),
-                            this.boundingBox.minZ() - 1,
-                            Direction.NORTH,
-                            depth
+                            startPiece, builder, random, this.boundingBox.minX(), this.boundingBox.minY(), this.boundingBox.minZ() - 1, Direction.NORTH, depth
                         );
                         break;
                     case SOUTH:
                         MineshaftPieces.generateAndAddPiece(
-                            startPiece,
-                            structurePieceAccessor,
-                            random,
-                            this.boundingBox.minX(),
-                            this.boundingBox.minY(),
-                            this.boundingBox.maxZ() + 1,
-                            Direction.SOUTH,
-                            depth
+                            startPiece, builder, random, this.boundingBox.minX(), this.boundingBox.minY(), this.boundingBox.maxZ() + 1, Direction.SOUTH, depth
                         );
                         break;
                     case WEST:
                         MineshaftPieces.generateAndAddPiece(
-                            startPiece,
-                            structurePieceAccessor,
-                            random,
-                            this.boundingBox.minX() - 1,
-                            this.boundingBox.minY(),
-                            this.boundingBox.minZ(),
-                            Direction.WEST,
-                            depth
+                            startPiece, builder, random, this.boundingBox.minX() - 1, this.boundingBox.minY(), this.boundingBox.minZ(), Direction.WEST, depth
                         );
                         break;
                     case EAST:
                         MineshaftPieces.generateAndAddPiece(
-                            startPiece,
-                            structurePieceAccessor,
-                            random,
-                            this.boundingBox.maxX() + 1,
-                            this.boundingBox.minY(),
-                            this.boundingBox.minZ(),
-                            Direction.EAST,
-                            depth
+                            startPiece, builder, random, this.boundingBox.maxX() + 1, this.boundingBox.minY(), this.boundingBox.minZ(), Direction.EAST, depth
                         );
                 }
             }

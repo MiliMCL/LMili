@@ -104,7 +104,6 @@ public abstract class Display extends Entity {
     private boolean updateStartTick;
     private boolean updateInterpolationDuration;
     private Display.@Nullable RenderState renderState;
-    private final InterpolationHandler interpolation = new InterpolationHandler(this, 0);
 
     public Display(final EntityType<?> type, final Level level) {
         super(type, level);
@@ -123,8 +122,8 @@ public abstract class Display extends Entity {
             this.updateStartTick = true;
         }
 
-        if (DATA_POS_ROT_INTERPOLATION_DURATION_ID.equals(accessor)) {
-            this.interpolation.setInterpolationLength(this.getPosRotInterpolationDuration());
+        if (DATA_POS_ROT_INTERPOLATION_DURATION_ID.equals(accessor) && this.interpolationHandler instanceof LinearInterpolationHandler interpolation) {
+            interpolation.setInterpolationLength(this.getPosRotInterpolationDuration());
         }
 
         if (DATA_TRANSFORMATION_INTERPOLATION_DURATION_ID.equals(accessor)) {
@@ -179,14 +178,12 @@ public abstract class Display extends Entity {
 
                 this.updateRenderSubState(shouldInterpolate, this.lastProgress);
             }
-
-            this.interpolation.interpolate();
         }
     }
 
     @Override
-    public InterpolationHandler getInterpolation() {
-        return this.interpolation;
+    protected InterpolationHandler createInterpolationHandler() {
+        return LinearInterpolationHandler.create(this, 0);
     }
 
     protected abstract void updateRenderSubState(boolean shouldInterpolate, float progress);
@@ -249,8 +246,16 @@ public abstract class Display extends Entity {
         output.storeNullable("brightness", Brightness.CODEC, this.getBrightnessOverride());
     }
 
-    public AABB getBoundingBoxForCulling() {
-        return this.cullingBoundingBox;
+    @Override
+    public AABB getInterpolatedBoundingBox(final float partialTicks) {
+        return this.xOld == this.getX() && this.yOld == this.getY() && this.zOld == this.getZ()
+            ? this.cullingBoundingBox
+            : this.cullingBoundingBox
+                .move(
+                    Mth.lerp(partialTicks, this.xOld, this.getX()) - this.getX(),
+                    Mth.lerp(partialTicks, this.yOld, this.getY()) - this.getY(),
+                    Mth.lerp(partialTicks, this.zOld, this.getZ()) - this.getZ()
+                );
     }
 
     public boolean affectedByCulling() {
@@ -259,7 +264,7 @@ public abstract class Display extends Entity {
 
     @Override
     public PushReaction getPistonPushReaction() {
-        return PushReaction.IGNORE;
+        return PushReaction.IGNORE_ENTITY;
     }
 
     @Override

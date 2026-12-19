@@ -4,6 +4,7 @@ import java.util.function.Predicate;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.network.chat.contents.objects.ObjectInfo;
 import net.minecraft.world.entity.Entity;
+import org.apache.commons.lang3.mutable.MutableInt;
 import org.jspecify.annotations.Nullable;
 
 public record ResolutionContext(
@@ -11,8 +12,12 @@ public record ResolutionContext(
     @Nullable Entity defaultScoreboardEntity,
     Predicate<ObjectInfo> objectInfoValidator,
     int depthLimit,
-    ResolutionContext.LimitBehavior depthLimitBehavior
+    ResolutionContext.LimitBehavior depthLimitBehavior,
+    int resolvedComponentLimit,
+    MutableInt resolvedComponentCount
 ) {
+    private static final int DEFAULT_RESOLVED_COMPONENT_LIMIT = 65536;
+
     public @Nullable ObjectInfo validate(final ObjectInfo description) {
         return this.objectInfoValidator.test(description) ? description : null;
     }
@@ -59,7 +64,9 @@ public record ResolutionContext(
         }
 
         public ResolutionContext build() {
-            return new ResolutionContext(this.source, this.defaultScoreboardEntity, this.objectInfoValidator, this.depthLimit, this.depthLimitBehavior);
+            return new ResolutionContext(
+                this.source, this.defaultScoreboardEntity, this.objectInfoValidator, this.depthLimit, this.depthLimitBehavior, 65536, new MutableInt()
+            );
         }
     }
 

@@ -12,11 +12,11 @@ public class BiomeManager {
     private static final int ZOOM_BITS = 2;
     private static final int ZOOM = 4;
     private static final int ZOOM_MASK = 3;
-    private final BiomeManager.NoiseBiomeSource noiseBiomeSource;
+    private final BiomeResolver noiseBiomeSource;
     private final long biomeZoomSeed;
     private static final double maxOffset = 0.4500000001D; // Leaf - Carpet-Fixes - Optimized getBiome method
 
-    public BiomeManager(final BiomeManager.NoiseBiomeSource noiseBiomeSource, final long seed) {
+    public BiomeManager(final BiomeResolver noiseBiomeSource, final long seed) {
         this.noiseBiomeSource = noiseBiomeSource;
         this.biomeZoomSeed = seed;
     }
@@ -25,15 +25,19 @@ public class BiomeManager {
         return Hashing.sha256().hashLong(seed).asLong();
     }
 
-    public BiomeManager withDifferentSource(final BiomeManager.NoiseBiomeSource biomeSource) {
+    public BiomeManager withDifferentSource(final BiomeResolver biomeSource) {
         return new BiomeManager(biomeSource, this.biomeZoomSeed);
     }
 
     public Holder<Biome> getBiome(final BlockPos pos) {
-        // Leaf start - Carpet-Fixes - Optimized getBiome method
-        int xMinus2 = pos.getX() - 2;
-        int yMinus2 = pos.getY() - 2;
-        int zMinus2 = pos.getZ() - 2;
+        return this.getBiome(pos.getX(), pos.getY(), pos.getZ());
+    }
+
+    // Leaf start - Carpet-Fixes - Optimized getBiome method
+    public Holder<Biome> getBiome(final int blockX, final int blockY, final int blockZ) {
+        int xMinus2 = blockX - 2;
+        int yMinus2 = blockY - 2;
+        int zMinus2 = blockZ - 2;
         int x = xMinus2 >> 2; // BlockPos to BiomePos
         int y = yMinus2 >> 2;
         int z = zMinus2 >> 2;
@@ -131,9 +135,5 @@ public class BiomeManager {
 
     private static double getFiddle(final long rval) {
         return (double)(((rval >> 24) & (1024 - 1)) - (1024/2)) * (0.9 / 1024.0); // Paper - avoid floorMod, fp division, and fp subtraction
-    }
-
-    public interface NoiseBiomeSource {
-        Holder<Biome> getNoiseBiome(final int quartX, final int quartY, final int quartZ);
     }
 }

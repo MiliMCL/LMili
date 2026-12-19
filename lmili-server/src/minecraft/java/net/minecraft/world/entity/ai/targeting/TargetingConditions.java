@@ -88,7 +88,7 @@ public class TargetingConditions {
                     return false;
                 }
 
-                double modifier = this.testInvisible ? target.getVisibilityPercent(targeter) : 1.0;
+                double modifier = this.testInvisible ? target.getVisibilityPercent(level, targeter) : 1.0;
                 double visibilityDistance = Math.max(followRangeRaw * modifier, 2.0);
                 // Gale end - Airplane - check targeting range before getting visibility
                 if (distanceToSqr > visibilityDistance * visibilityDistance) {

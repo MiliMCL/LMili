@@ -1,10 +1,6 @@
 package net.minecraft.world.item.crafting;
 
-import com.google.common.annotations.VisibleForTesting;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParseException;
 import com.mojang.logging.LogUtils;
-import com.mojang.serialization.JsonOps;
 import it.unimi.dsi.fastutil.objects.Object2IntMap;
 import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
 import java.util.ArrayList;
@@ -14,20 +10,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
-import java.util.SortedMap;
-import java.util.TreeMap;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.registries.Registries;
-import net.minecraft.resources.FileToIdConverter;
-import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.server.packs.resources.ResourceManager;
-import net.minecraft.server.packs.resources.SimpleJsonResourceReloadListener;
-import net.minecraft.server.packs.resources.SimplePreparableReloadListener;
-import net.minecraft.util.profiling.ProfilerFiller;
 import net.minecraft.world.flag.FeatureFlagSet;
 import net.minecraft.world.item.crafting.display.RecipeDisplay;
 import net.minecraft.world.item.crafting.display.RecipeDisplayEntry;
@@ -36,7 +24,7 @@ import net.minecraft.world.level.Level;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 
-public class RecipeManager extends SimplePreparableReloadListener<RecipeMap> implements RecipeAccess {
+public class RecipeManager implements RecipeAccess {
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final Map<ResourceKey<RecipePropertySet>, RecipeManager.IngredientExtractor> RECIPE_PROPERTY_SETS = Map.of(
         RecipePropertySet.SMITHING_ADDITION,
@@ -52,39 +40,23 @@ public class RecipeManager extends SimplePreparableReloadListener<RecipeMap> imp
         RecipePropertySet.SMOKER_INPUT,
         forSingleInput(RecipeType.SMOKING),
         RecipePropertySet.CAMPFIRE_INPUT,
-        forSingleInput(RecipeType.CAMPFIRE_COOKING)
+        forSingleInput(RecipeType.CAMPFIRE_COOKING),
+        RecipePropertySet.BREWING_INPUTS,
+        recipe -> recipe instanceof BrewingRecipe brewingRecipe ? Optional.of(brewingRecipe.getInput().ingredient()) : Optional.empty(),
+        RecipePropertySet.BREWING_REAGENTS,
+        recipe -> recipe instanceof BrewingRecipe brewingRecipe ? Optional.of(brewingRecipe.getReagent().ingredient()) : Optional.empty()
     );
-    private static final FileToIdConverter RECIPE_LISTER = FileToIdConverter.registry(Registries.RECIPE);
-    private final HolderLookup.Provider registries;
-    public RecipeMap recipes = RecipeMap.EMPTY;
+    public RecipeMap recipes;
     private Map<ResourceKey<RecipePropertySet>, RecipePropertySet> propertySets = Map.of();
     private SelectableRecipe.SingleInputSet<StonecutterRecipe> stonecutterRecipes = SelectableRecipe.SingleInputSet.empty();
     private List<RecipeManager.ServerDisplayInfo> allDisplays = List.of();
     private Map<ResourceKey<Recipe<?>>, List<RecipeManager.ServerDisplayInfo>> recipeToDisplay = Map.of();
+    private Collection<RecipeHolder<?>> learnableRecipes;
 
     public RecipeManager(final HolderLookup.Provider registries) {
-        this.registries = registries;
-    }
-
-    @Override
-    protected RecipeMap prepare(final ResourceManager manager, final ProfilerFiller profiler) {
-        SortedMap<Identifier, Recipe<?>> recipes = new TreeMap<>();
-        SimpleJsonResourceReloadListener.scanDirectory(
-            manager, RECIPE_LISTER, this.registries.createSerializationContext(JsonOps.INSTANCE), Recipe.CODEC, recipes
-        );
-        List<RecipeHolder<?>> recipeHolders = new ArrayList<>(recipes.size());
-        recipes.forEach((id, recipe) -> {
-            ResourceKey<Recipe<?>> key = ResourceKey.create(Registries.RECIPE, id);
-            RecipeHolder<?> holder = new RecipeHolder<>(key, recipe);
-            recipeHolders.add(holder);
-        });
-        return RecipeMap.create(recipeHolders);
-    }
-
-    @Override
-    protected void apply(final RecipeMap recipes, final ResourceManager manager, final ProfilerFiller profiler) {
-        this.recipes = recipes;
-        LOGGER.info("Loaded {} recipes", recipes.values().size());
+        HolderLookup.RegistryLookup<Recipe<?>> recipeRegistries = registries.lookupOrThrow(Registries.RECIPE);
+        this.recipes = RecipeMap.create(recipeRegistries);
+        this.learnableRecipes = this.recipes.values().stream().filter(r -> !r.value().isSpecial()).collect(Collectors.toUnmodifiableList());
     }
 
     // CraftBukkit start
@@ -97,6 +69,7 @@ public class RecipeManager extends SimplePreparableReloadListener<RecipeMap> imp
     private FeatureFlagSet enabledFlags;
 
     public void finalizeRecipeLoading() {
+        this.learnableRecipes = this.recipes.values().stream().filter(r -> !r.value().isSpecial()).toList(); // Paper - refresh learnable recipes after runtime recipe changes
         if (this.enabledFlags != null) {
             this.finalizeRecipeLoading(this.enabledFlags);
 
@@ -163,10 +136,7 @@ public class RecipeManager extends SimplePreparableReloadListener<RecipeMap> imp
     }
 
     public <I extends RecipeInput, T extends Recipe<I>> Optional<RecipeHolder<T>> getRecipeFor(final RecipeType<T> type, final I input, final Level level) {
-        // CraftBukkit start
-        List<RecipeHolder<T>> list = this.recipes.getRecipesFor(type, input, level).toList();
-        return (list.isEmpty()) ? Optional.empty() : Optional.of(list.getLast()); // CraftBukkit - SPIGOT-4638: last recipe gets priority
-        // CraftBukkit end
+        return this.recipes.getRecipesFor(type, input, level).reduce((first, second) -> second.runtimeAddedRecipe() ? second : first); // Paper - prioritize runtime added recipes and prioritize these by insertion order.
     }
 
     public Optional<RecipeHolder<?>> byKey(final ResourceKey<Recipe<?>> recipeId) {
@@ -200,6 +170,10 @@ public class RecipeManager extends SimplePreparableReloadListener<RecipeMap> imp
         return this.recipes.values();
     }
 
+    public Collection<RecipeHolder<?>> getLearnableRecipes() {
+        return this.learnableRecipes;
+    }
+
     public RecipeManager.@Nullable ServerDisplayInfo getRecipeFromDisplay(final RecipeDisplayId id) {
         int index = id.index();
         return index >= 0 && index < this.allDisplays.size() ? this.allDisplays.get(index) : null;
@@ -210,12 +184,6 @@ public class RecipeManager extends SimplePreparableReloadListener<RecipeMap> imp
         if (recipes != null) {
             recipes.forEach(e -> output.accept(e.display));
         }
-    }
-
-    @VisibleForTesting
-    protected static RecipeHolder<?> fromJson(final ResourceKey<Recipe<?>> id, final JsonObject object, final HolderLookup.Provider registries) {
-        Recipe<?> recipe = Recipe.CODEC.parse(registries.createSerializationContext(JsonOps.INSTANCE), object).getOrThrow(JsonParseException::new);
-        return new RecipeHolder<>(id, recipe);
     }
 
     // CraftBukkit start
@@ -229,7 +197,7 @@ public class RecipeManager extends SimplePreparableReloadListener<RecipeMap> imp
     }
 
     public void clearRecipes() {
-        this.recipes = RecipeMap.create(java.util.Collections.emptyList());
+        this.recipes = RecipeMap.createEmpty();
         this.finalizeRecipeLoading();
     }
     // CraftBukkit end

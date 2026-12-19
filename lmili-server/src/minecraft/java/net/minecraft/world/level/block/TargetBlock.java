@@ -1,6 +1,5 @@
 package net.minecraft.world.level.block;
 
-import com.mojang.serialization.MapCodec;
 import net.minecraft.advancements.triggers.CriteriaTriggers;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -24,15 +23,9 @@ import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 
 public class TargetBlock extends Block {
-    public static final MapCodec<TargetBlock> CODEC = simpleCodec(TargetBlock::new);
     private static final IntegerProperty OUTPUT_POWER = BlockStateProperties.POWER;
     private static final int ACTIVATION_TICKS_ARROWS = 20;
     private static final int ACTIVATION_TICKS_OTHER = 8;
-
-    @Override
-    public MapCodec<TargetBlock> codec() {
-        return CODEC;
-    }
 
     public TargetBlock(final BlockBehaviour.Properties properties) {
         super(properties);
@@ -105,7 +98,7 @@ public class TargetBlock extends Block {
             outputStrength = org.bukkit.craftbukkit.event.CraftEventFactory.callRedstoneChange(level, pos, state.getValue(OUTPUT_POWER), outputStrength).getNewCurrent();
         }
         // Paper end - Call BlockRedstoneEvent
-        level.setBlock(pos, state.setValue(OUTPUT_POWER, outputStrength), Block.UPDATE_ALL);
+        level.setBlockAndUpdate(pos, state.setValue(OUTPUT_POWER, outputStrength));
         level.scheduleTick(pos, state.getBlock(), duration);
     }
 
@@ -118,7 +111,7 @@ public class TargetBlock extends Block {
                 return;
             }
             // Paper end - Call BlockRedstoneEvent
-            level.setBlock(pos, state.setValue(OUTPUT_POWER, 0), Block.UPDATE_ALL);
+            level.setBlockAndUpdate(pos, state.setValue(OUTPUT_POWER, 0));
         }
     }
 

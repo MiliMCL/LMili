@@ -1,5 +1,8 @@
 package net.minecraft.world.entity.ai.goal;
 
+import com.mojang.datafixers.util.Pair;
+import java.util.List;
+import java.util.function.Predicate;
 import net.minecraft.core.BlockPos;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.entity.animal.feline.Cat;
@@ -10,9 +13,18 @@ import net.minecraft.world.level.block.FurnaceBlock;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BedPart;
+import org.apache.commons.lang3.function.TriFunction;
 
 public class CatSitOnBlockGoal extends MoveToBlockGoal {
     private final Cat cat;
+    private static final List<Pair<Predicate<BlockState>, TriFunction<BlockState, LevelReader, BlockPos, Boolean>>> BLOCK_TYPE_VALIDATION = List.of(
+        Pair.of(blockState -> blockState.is(Blocks.CHEST), (blockState, level, pos) -> ChestBlockEntity.getOpenCount(level, pos) < 1),
+        Pair.of(blockState -> blockState.is(Blocks.FURNACE), (blockState, level, pos) -> blockState.getValue(FurnaceBlock.LIT)),
+        Pair.of(
+            blockState -> blockState.is(BlockTags.BEDS),
+            (blockState, level, pos) -> blockState.getOptionalValue(BedBlock.PART).map(v -> v != BedPart.HEAD).orElse(true)
+        )
+    );
 
     public CatSitOnBlockGoal(final Cat cat, final double speedModifier) {
         super(cat, speedModifier, 8);
@@ -49,9 +61,16 @@ public class CatSitOnBlockGoal extends MoveToBlockGoal {
         }
 
         BlockState blockState = level.getBlockState(pos);
-        return blockState.is(Blocks.CHEST)
-            ? ChestBlockEntity.getOpenCount(level, pos) < 1
-            : blockState.is(Blocks.FURNACE) && blockState.getValue(FurnaceBlock.LIT)
-                || blockState.is(BlockTags.BEDS, s -> s.getOptionalValue(BedBlock.PART).map(v -> v != BedPart.HEAD).orElse(true));
+        if (!blockState.is(BlockTags.CATS_CAN_SIT_ON)) {
+            return false;
+        }
+
+        for (Pair<Predicate<BlockState>, TriFunction<BlockState, LevelReader, BlockPos, Boolean>> blockValidation : BLOCK_TYPE_VALIDATION) {
+            if (blockValidation.getFirst().test(blockState)) {
+                return blockValidation.getSecond().apply(blockState, level, pos);
+            }
+        }
+
+        return true;
     }
 }

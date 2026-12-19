@@ -10,7 +10,6 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.item.component.BlockItemStateProperties;
 import net.minecraft.world.item.enchantment.EnchantedItemInUse;
-import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.gameevent.GameEvent;
 import net.minecraft.world.phys.Vec3;
@@ -35,7 +34,7 @@ public record SetBlockProperties(BlockItemStateProperties properties, Vec3i offs
         BlockPos blockPos = BlockPos.containing(position).offset(this.offset);
         BlockState state = entity.level().getBlockState(blockPos);
         BlockState modified = this.properties.apply(state);
-        if (state != modified && entity.level().setBlock(blockPos, modified, Block.UPDATE_ALL)) {
+        if (state != modified && entity.level().setBlockAndUpdate(blockPos, modified)) {
             this.triggerGameEvent.ifPresent(event -> serverLevel.gameEvent(entity, (Holder<GameEvent>)event, blockPos));
         }
     }

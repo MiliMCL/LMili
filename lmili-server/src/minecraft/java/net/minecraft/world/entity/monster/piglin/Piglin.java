@@ -206,11 +206,6 @@ public class Piglin extends AbstractPiglin implements CrossbowAttackMob, Invento
     }
 
     @Override
-    public boolean removeWhenFarAway(final double distSqr) {
-        return !this.isPersistenceRequired();
-    }
-
-    @Override
     protected void populateDefaultEquipmentSlots(final RandomSource random, final DifficultyInstance difficulty) {
         if (this.isAdult()) {
             this.maybeWearArmor(EquipmentSlot.HEAD, new ItemStack(Items.GOLDEN_HELMET), random);

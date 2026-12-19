@@ -11,7 +11,6 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
-import java.util.function.Consumer;
 import java.util.function.Supplier;
 import net.minecraft.CrashReport;
 import net.minecraft.CrashReportCategory;
@@ -141,6 +140,11 @@ public class LevelChunk extends ChunkAccess implements DebugValueSource, ca.spot
     @Override
     public final BlockState moonrise$getBlock(final int x, final int y, final int z) {
         return this.getBlockStateFinal(x, y, z);
+    }
+
+    @Override
+    public FluidState moonrise$getFluid(final int x, final int y, final int z) {
+        return this.getFluidState(x, y, z);
     }
     // Paper end - get block chunk optimisation
 
@@ -726,11 +730,9 @@ public class LevelChunk extends ChunkAccess implements DebugValueSource, ca.spot
         return false;
     }
 
-    public void replaceWithPacketData(
-        final FriendlyByteBuf buffer,
-        final Map<Heightmap.Types, long[]> heightmaps,
-        final Consumer<ClientboundLevelChunkPacketData.BlockEntityTagOutput> blockEntities
-    ) {
+    public void replaceWithPacketData(final int chunkX, final int chunkZ, final ClientboundLevelChunkPacketData chunkData) {
+        FriendlyByteBuf buffer = chunkData.getReadBuffer();
+        Map<Heightmap.Types, long[]> heightmaps = chunkData.getHeightmaps();
         this.clearAllBlockEntities();
 
         for (LevelChunkSection section : this.sections) {
@@ -741,7 +743,7 @@ public class LevelChunk extends ChunkAccess implements DebugValueSource, ca.spot
         this.initializeLightSources();
 
         try (ProblemReporter.ScopedCollector reporter = new ProblemReporter.ScopedCollector(this.problemPath(), LOGGER)) {
-            blockEntities.accept((pos, type, tag) -> {
+            chunkData.forEachBlockEntityTag(chunkX, chunkZ, (pos, type, tag) -> {
                 BlockEntity blockEntity = this.getBlockEntity(pos, LevelChunk.EntityCreationType.IMMEDIATE);
                 if (blockEntity != null && tag != null && blockEntity.getType() == type) {
                     blockEntity.loadWithComponents(TagValueInput.create(reporter.forChild(blockEntity.problemPath()), this.level.registryAccess(), tag));

@@ -18,6 +18,11 @@ public class TransferCommand {
     private static final SimpleCommandExceptionType ERROR_NO_PLAYERS = new SimpleCommandExceptionType(
         Component.translatable("commands.transfer.error.no_players")
     );
+    private static final CommandResponseTracker.MessagesWithArgs<ServerPlayer, String, Integer> RESPONSE_TRANSFER = CommandResponseTracker.messages(
+        ERROR_NO_PLAYERS,
+        (player, var1, hostname, port) -> Component.translatable("commands.transfer.success.single", player.getDisplayName(), hostname, port),
+        (playerCount, totalValue, hostname, port) -> Component.translatable("commands.transfer.success.multiple", playerCount, hostname, port)
+    );
 
     public static void register(final CommandDispatcher<CommandSourceStack> dispatcher) {
         dispatcher.register(
@@ -55,22 +60,13 @@ public class TransferCommand {
     }
 
     private static int transfer(final CommandSourceStack source, final String hostname, final int port, final Collection<ServerPlayer> players) throws CommandSyntaxException {
-        if (players.isEmpty()) {
-            throw ERROR_NO_PLAYERS.create();
-        }
+        CommandResponseTracker<ServerPlayer> tracker = CommandResponseTracker.create();
 
         for (ServerPlayer player : players) {
             player.connection.send(new ClientboundTransferPacket(hostname, port));
+            tracker.track(player);
         }
 
-        if (players.size() == 1) {
-            source.sendSuccess(
-                () -> Component.translatable("commands.transfer.success.single", players.iterator().next().getDisplayName(), hostname, port), true
-            );
-        } else {
-            source.sendSuccess(() -> Component.translatable("commands.transfer.success.multiple", players.size(), hostname, port), true);
-        }
-
-        return players.size();
+        return tracker.sendFeedback(source, true, RESPONSE_TRANSFER, hostname, port);
     }
 }

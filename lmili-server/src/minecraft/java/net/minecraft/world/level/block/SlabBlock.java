@@ -1,6 +1,5 @@
 package net.minecraft.world.level.block;
 
-import com.mojang.serialization.MapCodec;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.tags.FluidTags;
@@ -29,16 +28,10 @@ import net.minecraft.world.phys.shapes.VoxelShape;
 import org.jspecify.annotations.Nullable;
 
 public class SlabBlock extends Block implements SimpleWaterloggedBlock {
-    public static final MapCodec<SlabBlock> CODEC = simpleCodec(SlabBlock::new);
     public static final EnumProperty<SlabType> TYPE = BlockStateProperties.SLAB_TYPE;
     public static final BooleanProperty WATERLOGGED = BlockStateProperties.WATERLOGGED;
     private static final VoxelShape SHAPE_BOTTOM = Block.column(16.0, 0.0, 8.0);
     private static final VoxelShape SHAPE_TOP = Block.column(16.0, 8.0, 16.0);
-
-    @Override
-    public MapCodec<? extends SlabBlock> codec() {
-        return CODEC;
-    }
 
     public SlabBlock(final BlockBehaviour.Properties properties) {
         super(properties);

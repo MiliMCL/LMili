@@ -49,6 +49,11 @@ public class GameEventDispatcher {
 
         for (int chunkX = sectionMinX; chunkX <= sectionMaxX; chunkX++) {
             for (int chunkZ = sectionMinZ; chunkZ <= sectionMaxZ; chunkZ++) {
+                // Folia start - thread check game events
+                if (!ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(this.level, chunkX, chunkZ, 1)) {
+                    continue;
+                }
+                // Folia end - thread check game events
                 ChunkAccess chunk = this.level.getChunkIfLoadedImmediately(chunkX, chunkZ); // Paper - Use getChunkIfLoadedImmediately
                 if (chunk != null) {
                     for (int section = sectionMinY; section <= sectionMaxY; section++) {

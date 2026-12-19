@@ -486,6 +486,17 @@ public class AABB {
         );
     }
 
+    public AABB nextDeflated() {
+        return new AABB(
+            Math.nextUp(this.minX),
+            Math.nextUp(this.minY),
+            Math.nextUp(this.minZ),
+            Math.nextDown(this.maxX),
+            Math.nextDown(this.maxY),
+            Math.nextDown(this.maxZ)
+        );
+    }
+
     public static class Builder {
         private float minX = Float.POSITIVE_INFINITY;
         private float minY = Float.POSITIVE_INFINITY;

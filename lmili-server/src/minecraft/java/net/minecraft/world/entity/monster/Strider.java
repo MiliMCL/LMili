@@ -456,7 +456,7 @@ public class Strider extends Animal implements ItemSteerable {
         }
 
         RandomSource random = level.getRandom();
-        if (random.nextInt(30) == 0) {
+        if (random.nextInt(30) == 0 && level.getLevel().isSpawningMonsters()) {
             Mob jockey = EntityTypes.ZOMBIFIED_PIGLIN.create(level.getLevel(), EntitySpawnReason.JOCKEY);
             if (jockey != null) {
                 groupData = this.spawnJockey(level, difficulty, jockey, new Zombie.ZombieGroupData(Zombie.getSpawnAsBabyOdds(random), false));

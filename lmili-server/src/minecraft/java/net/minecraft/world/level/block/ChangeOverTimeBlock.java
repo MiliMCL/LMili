@@ -3,8 +3,10 @@ package net.minecraft.world.level.block;
 import java.util.Optional;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.util.Continuation;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.block.state.BlockState;
+import org.apache.commons.lang3.mutable.MutableInt;
 
 public interface ChangeOverTimeBlock<T extends Enum<T>> {
     int SCAN_DISTANCE = 4;
@@ -24,34 +26,37 @@ public interface ChangeOverTimeBlock<T extends Enum<T>> {
 
     default Optional<BlockState> getNextState(final BlockState state, final ServerLevel level, final BlockPos pos, final RandomSource random) {
         int ownAge = this.getAge().ordinal();
-        int sameAgeCount = 0;
-        int olderCount = 0;
-
-        for (BlockPos blockPos : BlockPos.withinManhattan(pos, 4, 4, 4)) {
-            int manhattanDistance = blockPos.distManhattan(pos);
-            if (manhattanDistance > 4) {
-                break;
-            }
-
-            if (!blockPos.equals(pos) && level.getBlockState(blockPos).getBlock() instanceof ChangeOverTimeBlock<?> neighborBlock) {
-                Enum<?> neighborAge = neighborBlock.getAge();
-                if (this.getAge().getClass() == neighborAge.getClass()) {
-                    int foundAge = neighborAge.ordinal();
+        MutableInt sameAgeCount = new MutableInt(0);
+        MutableInt olderCount = new MutableInt(0);
+        boolean aborted = level.findBlocksInManhattan(pos, 4)
+            .filterPos(blockPos -> !blockPos.equals(pos))
+            .filterState(this::isSameAgeingType)
+            .forEachUntil((blockPos, var5x) -> {
+                if (level.getBlockState(blockPos).getBlock() instanceof ChangeOverTimeBlock<?> neighborBlock) {
+                    int foundAge = neighborBlock.getAge().ordinal();
                     if (foundAge < ownAge) {
-                        return Optional.empty();
+                        return Continuation.ABORT;
                     }
 
                     if (foundAge > ownAge) {
-                        olderCount++;
+                        olderCount.increment();
                     } else {
-                        sameAgeCount++;
+                        sameAgeCount.increment();
                     }
                 }
-            }
+
+                return Continuation.CONTINUE;
+            });
+        if (aborted) {
+            return Optional.empty();
         }
 
-        float chance = (float)(olderCount + 1) / (olderCount + sameAgeCount + 1);
+        float chance = (float)(olderCount.intValue() + 1) / (olderCount.intValue() + sameAgeCount.intValue() + 1);
         float actualChance = chance * chance * this.getChanceModifier();
         return random.nextFloat() < actualChance ? this.getNext(state) : Optional.empty();
+    }
+
+    private boolean isSameAgeingType(final BlockState state) {
+        return state.getBlock() instanceof ChangeOverTimeBlock<?> neighborBlock && this.getAge().getClass() == neighborBlock.getAge().getClass();
     }
 }

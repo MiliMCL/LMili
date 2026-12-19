@@ -102,7 +102,7 @@ public abstract class TamableAnimal extends Animal implements OwnableEntity {
     }
 
     @Override
-    public void handleEntityEvent(final byte id) {
+    public void handleEntityEvent(final @EntityEvent.Value byte id) {
         if (id == EntityEvent.TAMING_SUCCEEDED) {
             this.spawnTamingParticles(true);
         } else if (id == EntityEvent.TAMING_FAILED) {

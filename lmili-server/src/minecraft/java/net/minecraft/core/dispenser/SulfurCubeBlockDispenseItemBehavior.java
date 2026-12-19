@@ -17,16 +17,14 @@ public class SulfurCubeBlockDispenseItemBehavior extends DefaultDispenseItemBeha
             : super.execute(source, dispensed);
     }
 
-    // Paper start - Call BlockDispenseEvent
-    public static boolean dispenseBlock(final ServerLevel level, final BlockPos pos, final ItemStack dispensed, final BlockSource source, final @org.jspecify.annotations.Nullable DispenseItemBehavior currentBehavior) {
-        ItemStack result = org.bukkit.craftbukkit.event.CraftEventFactory.handleBlockDispenseEvent(source, pos, dispensed, currentBehavior);
-        if (result != null) { // todo - snapshot - setItem should probably override the equipped item + possible event in the for loop
-            return false;
-        }
-        // Paper end - Call BlockDispenseEvent
-
+    public static boolean dispenseBlock(final ServerLevel level, final BlockPos pos, final ItemStack dispensed, final BlockSource source, final @org.jspecify.annotations.Nullable DispenseItemBehavior currentBehavior) { // Paper - Call BlockDispenseEvent
         for (SulfurCube entity : level.getEntitiesOfClass(SulfurCube.class, new AABB(pos))) {
-            if (entity.equipItem(dispensed)) {
+            // Paper start - Call BlockDispenseEvent
+            if (entity.canEquipItem(dispensed)) {
+                final io.papermc.paper.event.block.PaperBlockDispenseEvent event = org.bukkit.craftbukkit.event.CraftEventFactory.handleBlockDispenseEventInspectable(source, pos, dispensed, currentBehavior);
+                if (event.result.preventBehaviour()) return true; // Pretend that we succeeded this so we do not call the normal flow.
+                entity.equipItem(org.bukkit.craftbukkit.inventory.CraftItemStack.asNMSCopy(event.getItem()));
+            // Paper end - Call BlockDispenseEvent
                 dispensed.shrink(1);
                 return true;
             }

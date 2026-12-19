@@ -23,15 +23,26 @@ public class ClearInventoryCommands {
     private static final DynamicCommandExceptionType ERROR_MULTIPLE = new DynamicCommandExceptionType(
         count -> Component.translatableEscape("clear.failed.multiple", count)
     );
+    private static final CommandResponseTracker.Messages<ServerPlayer> RESPONSE_TEST = CommandResponseTracker.messages(
+        (player, totalValue) -> Component.translatable("commands.clear.test.single", totalValue, player.getDisplayName()),
+        (playerCount, totalValue) -> Component.translatable("commands.clear.test.multiple", totalValue, playerCount)
+    );
+    private static final CommandResponseTracker.Messages<ServerPlayer> RESPONSE_CLEAR = CommandResponseTracker.messages(
+        (player, totalValue) -> Component.translatable("commands.clear.success.single", totalValue, player.getDisplayName()),
+        (playerCount, totalValue) -> Component.translatable("commands.clear.success.multiple", totalValue, playerCount)
+    );
+    private static final CommandResponseTracker.Dispatch<CommandSyntaxException, ServerPlayer> ERROR_DISPATCH = new CommandResponseTracker.Dispatch<>(
+        (player, var1) -> ERROR_SINGLE.create(player.getDisplayName()), (playerCount, var1) -> ERROR_MULTIPLE.create(playerCount)
+    );
 
     public static void register(final CommandDispatcher<CommandSourceStack> dispatcher, final CommandBuildContext context) {
         dispatcher.register(
             Commands.literal("clear")
                 .requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
-                .executes(c -> clearUnlimited(c.getSource(), Collections.singleton(c.getSource().getPlayerOrException()), i -> true))
+                .executes(c -> clearUnlimited(c.getSource(), Collections.singleton(c.getSource().getPlayerOrException()), var0x -> true))
                 .then(
                     Commands.argument("targets", EntityArgument.players())
-                        .executes(c -> clearUnlimited(c.getSource(), EntityArgument.getPlayers(c, "targets"), i -> true))
+                        .executes(c -> clearUnlimited(c.getSource(), EntityArgument.getPlayers(c, "targets"), var0x -> true))
                         .then(
                             Commands.argument("item", ItemPredicateArgument.itemPredicate(context))
                                 .executes(
@@ -62,40 +73,26 @@ public class ClearInventoryCommands {
     private static int clearInventory(
         final CommandSourceStack source, final Collection<ServerPlayer> players, final Predicate<ItemStack> predicate, final int maxCount
     ) throws CommandSyntaxException {
-        int count = 0;
+        CommandResponseTracker<ServerPlayer> tracker = CommandResponseTracker.create();
+        boolean countingOnly = maxCount == 0;
 
         for (ServerPlayer player : players) {
             // Folia start - region threading
-            ++count;
+            tracker.track(player);
             player.getBukkitEntity().taskScheduler.scheduleOrExecute((ServerPlayer newPlayer) -> {
-                newPlayer.getInventory().clearOrCountMatchingItems(predicate, maxCount, newPlayer.inventoryMenu.getCraftSlots());
-                newPlayer.containerMenu.broadcastChanges();
-                newPlayer.inventoryMenu.slotsChanged(newPlayer.getInventory());
+                newPlayer.getInventory().clearOrCountMatchingItems(predicate, countingOnly, maxCount, newPlayer.inventoryMenu.getCraftSlots());
+                if (!countingOnly) {
+                    newPlayer.containerMenu.broadcastChanges();
+                    newPlayer.inventoryMenu.slotsChanged(newPlayer.getInventory());
+                }
             });
             // Folia end - region threading
         }
 
-        if (count == 0) {
-            if (players.size() == 1) {
-                throw ERROR_SINGLE.create(players.iterator().next().getName());
-            } else {
-                throw ERROR_MULTIPLE.create(players.size());
-            }
+        if (tracker.totalValue() == 0) {
+            throw (CommandSyntaxException)tracker.dispatch(CommandResponseTracker.ElementType.ANY, ERROR_DISPATCH);
         } else {
-            int finalCount = count;
-            if (maxCount == 0) {
-                if (players.size() == 1) {
-                    source.sendSuccess(() -> Component.translatable("commands.clear.test.single", finalCount, players.iterator().next().getDisplayName()), true);
-                } else {
-                    source.sendSuccess(() -> Component.translatable("commands.clear.test.multiple", finalCount, players.size()), true);
-                }
-            } else if (players.size() == 1) {
-                source.sendSuccess(() -> Component.translatable("commands.clear.success.single", finalCount, players.iterator().next().getDisplayName()), true);
-            } else {
-                source.sendSuccess(() -> Component.translatable("commands.clear.success.multiple", finalCount, players.size()), true);
-            }
-
-            return count;
+            return tracker.sendFeedback(source, true, CommandResponseTracker.ElementType.NON_ZERO, maxCount == 0 ? RESPONSE_TEST : RESPONSE_CLEAR);
         }
     }
 }

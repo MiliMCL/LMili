@@ -7,9 +7,11 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import net.minecraft.advancements.predicates.MinMaxBounds;
+import net.minecraft.core.Holder;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.ByteBufCodecs;
 import net.minecraft.network.codec.StreamCodec;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.ItemStackTemplate;
 import net.minecraft.world.item.Items;
@@ -32,7 +34,7 @@ public class TransmuteRecipe extends NormalCraftingRecipe {
                 Ingredient.CODEC.fieldOf("input").forGetter(o -> o.input),
                 Ingredient.CODEC.fieldOf("material").forGetter(o -> o.material),
                 MATERIAL_COUNT_BOUNDS.optionalFieldOf("material_count", DEFAULT_MATERIAL_COUNT).forGetter(o -> o.materialCount),
-                ItemStackTemplate.CODEC.fieldOf("result").forGetter(o -> o.result),
+                TransmuteResult.CODEC.fieldOf("result").forGetter(o -> o.result),
                 Codec.BOOL.optionalFieldOf("add_material_count_to_result", false).forGetter(o -> o.addMaterialCountToResult)
             )
             .apply(i, TransmuteRecipe::new)
@@ -48,7 +50,7 @@ public class TransmuteRecipe extends NormalCraftingRecipe {
         o -> o.material,
         MinMaxBounds.Ints.STREAM_CODEC,
         o -> o.materialCount,
-        ItemStackTemplate.STREAM_CODEC,
+        TransmuteResult.STREAM_CODEC,
         o -> o.result,
         ByteBufCodecs.BOOL,
         o -> o.addMaterialCountToResult,
@@ -58,7 +60,7 @@ public class TransmuteRecipe extends NormalCraftingRecipe {
     private final Ingredient input;
     private final Ingredient material;
     private final MinMaxBounds.Ints materialCount;
-    private final ItemStackTemplate result;
+    private final TransmuteResult result;
     private final boolean addMaterialCountToResult;
 
     public TransmuteRecipe(
@@ -67,7 +69,7 @@ public class TransmuteRecipe extends NormalCraftingRecipe {
         final Ingredient input,
         final Ingredient material,
         final MinMaxBounds.Ints materialCount,
-        final ItemStackTemplate result,
+        final TransmuteResult result,
         final boolean addMaterialCountToResult
     ) {
         super(commonInfo, bookInfo);
@@ -91,7 +93,7 @@ public class TransmuteRecipe extends NormalCraftingRecipe {
     }
 
     private ItemStack computeResult(final ItemStack inputIngredient, final int materialCount) {
-        return createWithOriginalComponents(this.result, inputIngredient, materialCount);
+        return createWithOriginalComponents(this.result.resolve(inputIngredient.typeHolder()), inputIngredient, materialCount);
     }
 
     @Override
@@ -180,17 +182,27 @@ public class TransmuteRecipe extends NormalCraftingRecipe {
 
         for (int materialCount = minMaterialCount; materialCount <= maxMaterialCount; materialCount++) {
             ingredientSlots.add(materialDisplay);
-            int resultCount = this.computeResultSize(materialCount);
             displays.add(
                 new ShapelessCraftingRecipeDisplay(
                     List.copyOf(ingredientSlots),
-                    new SlotDisplay.ItemStackSlotDisplay(this.result.withCount(resultCount)),
+                    this.resultDisplay(this.computeResultSize(materialCount)),
                     new SlotDisplay.ItemSlotDisplay(Items.CRAFTING_TABLE)
                 )
             );
         }
 
         return displays;
+    }
+
+    private SlotDisplay resultDisplay(final int resultCount) {
+        return this.result
+            .item()
+            .map(item -> this.stackDisplay((Holder<Item>)item, resultCount))
+            .orElseGet(() -> new SlotDisplay.Composite(this.input.items().map(item -> this.stackDisplay((Holder<Item>)item, resultCount)).toList()));
+    }
+
+    private SlotDisplay stackDisplay(final Holder<Item> item, final int resultCount) {
+        return new SlotDisplay.ItemStackSlotDisplay(this.result.resolve(item, resultCount));
     }
 
     private int minMaterialCount() {
@@ -204,7 +216,12 @@ public class TransmuteRecipe extends NormalCraftingRecipe {
     // CraftBukkit start
     @Override
     public org.bukkit.inventory.Recipe toBukkitRecipe(org.bukkit.NamespacedKey id) {
-        return new org.bukkit.craftbukkit.inventory.CraftTransmuteRecipe(id, org.bukkit.craftbukkit.inventory.CraftItemType.minecraftToBukkit(this.result.item().value()), org.bukkit.craftbukkit.inventory.CraftRecipe.toChoice(this.input), org.bukkit.craftbukkit.inventory.CraftRecipe.toChoice(this.material));
+        return new org.bukkit.craftbukkit.inventory.CraftTransmuteRecipe(
+            id,
+            org.bukkit.craftbukkit.inventory.CraftItemType.minecraftToBukkit(this.result.item().orElseGet(() -> this.input.values.iterator().next()).value()),
+            org.bukkit.craftbukkit.inventory.CraftRecipe.toChoice(this.input),
+            org.bukkit.craftbukkit.inventory.CraftRecipe.toChoice(this.material)
+        );
     }
     // CraftBukkit end
 
