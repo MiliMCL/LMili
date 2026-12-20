@@ -1,3 +1,7 @@
+From: xucy10 <xucy0609@gmail.com>
+Date: Mon, 1 Dec 2026 00:00:00 +0800
+Subject: [PATCH] lmili: enable explosion ray cache by default
+
 diff --git a/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java b/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
 --- a/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
 +++ b/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
