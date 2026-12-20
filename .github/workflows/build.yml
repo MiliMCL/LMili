@@ -235,6 +235,42 @@ jobs:
           fi
           ls -la "$D"
 
+      - name: Normalize minecraft source file-name casing (Linux is case-sensitive)
+        run: |
+          set -eux
+          python3 - <<'PY'
+          import os, re, subprocess
+          root = 'lmili-server/src/minecraft/java'
+          pat = re.compile(r'^public\s+(?:final\s+|abstract\s+|sealed\s+|non-sealed\s+)*(?:class|interface|enum|record)\s+(\w+)', re.M)
+          n = 0
+          for dp, _, fs in os.walk(root):
+              for fn in fs:
+                  if not fn.endswith('.java'):
+                      continue
+                  p = os.path.join(dp, fn)
+                  s = open(p, encoding='utf-8', errors='ignore').read()
+                  m = pat.search(s)
+                  if not m:
+                      continue
+                  name = m.group(1)
+                  if fn[:-5] == name:
+                      continue
+                  tgt = os.path.join(dp, name + '.java')
+                  if os.path.exists(tgt):
+                      continue
+                  subprocess.run(['git', 'mv', os.path.relpath(p, root), os.path.relpath(tgt, root)],
+                                 cwd=root, check=False)
+                  print('renamed %s -> %s' % (p, tgt))
+                  n += 1
+          print('normalized %d files' % n)
+          PY
+          if [ -n "$(git -C lmili-server/src/minecraft/java status --porcelain)" ]; then
+            git -C lmili-server/src/minecraft/java add -A
+            git -C lmili-server/src/minecraft/java \
+               -c user.name="Mili CI" -c user.email="282142033+xucy10@users.noreply.github.com" \
+               commit -q -m "normalize minecraft source file name casing"
+          fi
+
       - name: Build Paperclip Jar
         run: ./gradlew :lmili-server:createPaperclipJar --no-configuration-cache --refresh-dependencies -PbstatsPluginId=${{ secrets.BSTATS_PLUGIN_ID }}
 
