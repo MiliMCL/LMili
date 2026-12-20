@@ -3156,9 +3156,9 @@ diff --git a/net/minecraft/world/entity/item/ItemEntity.java b/net/minecraft/wor
              boolean flyAtPlayer = false; // Paper
  
 
-diff --git a/net/minecraft/world/entity/monster/EnderMan.java b/net/minecraft/world/entity/monster/EnderMan.java
---- a/net/minecraft/world/entity/monster/EnderMan.java
-+++ b/net/minecraft/world/entity/monster/EnderMan.java
+diff --git a/net/minecraft/world/entity/monster/Enderman.java b/net/minecraft/world/entity/monster/Enderman.java
+--- a/net/minecraft/world/entity/monster/Enderman.java
++++ b/net/minecraft/world/entity/monster/Enderman.java
 @@ -298,11 +298,18 @@
      private boolean teleport(final double x, final double y, final double z) {
          BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos(x, y, z);

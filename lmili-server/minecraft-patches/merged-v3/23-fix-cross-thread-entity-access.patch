@@ -23,10 +23,10 @@ getBlockState() to avoid loading chunks from another thread. If any position is
 not owned by the current thread, that iteration is skipped, preventing the
 cross-thread access.
 
-diff --git a/net/minecraft/world/level/block/RedStoneWireBlock.java b/net/minecraft/world/level/block/RedStoneWireBlock.java
+diff --git a/net/minecraft/world/level/block/RedstoneWireBlock.java b/net/minecraft/world/level/block/RedstoneWireBlock.java
 index 0000000000000000000000000000000000000000..0000000000000000000000000000000000000000 100644
---- a/net/minecraft/world/level/block/RedStoneWireBlock.java
-+++ b/net/minecraft/world/level/block/RedStoneWireBlock.java
+--- a/net/minecraft/world/level/block/RedstoneWireBlock.java
++++ b/net/minecraft/world/level/block/RedstoneWireBlock.java
 @@ -217,22 +217,30 @@ public class RedStoneWireBlock extends Block {
          for (Direction direction : Direction.Plane.HORIZONTAL) {
              BlockState currState; blockPos.setWithOffset(pos, direction); // Folia - block updates in unloaded chunks
