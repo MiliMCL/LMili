@@ -61,10 +61,29 @@ index 71a75ee..f1e20e9 100644
      }
  }
 diff --git a/paperweight-lib/src/main/kotlin/io/papermc/paperweight/util/git.kt b/paperweight-lib/src/main/kotlin/io/papermc/paperweight/util/git.kt
-index 2fa76bd..aca1c65 100644
+index 2fa76bd..7b953f0 100644
 --- a/paperweight-lib/src/main/kotlin/io/papermc/paperweight/util/git.kt
 +++ b/paperweight-lib/src/main/kotlin/io/papermc/paperweight/util/git.kt
-@@ -277,6 +277,16 @@ fun checkoutRepoFromUpstream(
+@@ -47,7 +47,17 @@ class Git(private val repo: Path, private val env: Map<String, String> = emptyMa
+     fun withEnv(env: Map<String, String>): Git = Git(repo, env)
+ 
+     private fun cmd(args: Array<out String>) =
+-        arrayOf("git", "-c", "commit.gpgsign=false", "-c", "core.safecrlf=false", *args)
++        // -c 身份兜底：CI runner 可能启用 user.useConfigOnly，此时环境变量
++        // (GIT_AUTHOR_*/GIT_COMMITTER_*) 与 GIT_CONFIG_* 都不会被采纳，只有命令行
++        // 级 -c 一定生效——patch 应用后的 commit/tag 才不会报 "empty ident name"。
++        arrayOf(
++            "git",
++            "-c", "commit.gpgsign=false",
++            "-c", "core.safecrlf=false",
++            "-c", "user.name=Mili CI",
++            "-c", "user.email=282142033+xucy10@users.noreply.github.com",
++            *args,
++        )
+ 
+     fun exec(providers: ProviderFactory, vararg args: String): Provider<String> {
+         val cmd = cmd(args)
+@@ -277,6 +287,16 @@ fun checkoutRepoFromUpstream(
      if (git("checkout", branchName).runSilently(silenceErr = true) != 0) {
          git("checkout", "-b", branchName).runSilently(silenceErr = true)
      }
