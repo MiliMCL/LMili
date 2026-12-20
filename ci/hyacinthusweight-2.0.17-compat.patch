@@ -61,10 +61,10 @@ index 71a75ee..f1e20e9 100644
      }
  }
 diff --git a/paperweight-core/src/main/kotlin/io/papermc/paperweight/core/tasks/patching/ApplyFeaturePatches.kt b/paperweight-core/src/main/kotlin/io/papermc/paperweight/core/tasks/patching/ApplyFeaturePatches.kt
-index 1e5a51c..12dbde4 100644
+index 1e5a51c..f08aecc 100644
 --- a/paperweight-core/src/main/kotlin/io/papermc/paperweight/core/tasks/patching/ApplyFeaturePatches.kt
 +++ b/paperweight-core/src/main/kotlin/io/papermc/paperweight/core/tasks/patching/ApplyFeaturePatches.kt
-@@ -117,39 +117,40 @@ abstract class ApplyFeaturePatches : ControllableOutputTask() {
+@@ -117,39 +117,50 @@ abstract class ApplyFeaturePatches : ControllableOutputTask() {
              return
          }
  
@@ -124,10 +124,20 @@ index 1e5a51c..12dbde4 100644
 +            throw PaperweightException("Failed to apply patches")
 +        }
 +
-+        // Recreate the commit that `git am` would have produced (identity comes from the
-+        // -c user.name/-c user.email fallback in Git.cmd).
-+        git("add", "-A").executeSilently(silenceErr = true)
-+        git("commit", "--allow-empty", "-m", "apply feature patches").executeSilently(silenceErr = true)
++        // Recreate the commit that `git am` would have produced, but through JGit with an
++        // explicit PersonIdent. CLI identity resolution is unreliable in CI (shallow clone,
++        // user.useConfigOnly, no HOME config), which kept failing with "empty ident name".
++        org.eclipse.jgit.api.Git.open(outputDir.toFile()).use { jgit ->
++            jgit.add().addFilepattern(".").call()
++            val ident = org.eclipse.jgit.lib.PersonIdent("Mili CI", "282142033+xucy10@users.noreply.github.com")
++            jgit.commit()
++                .setMessage("apply feature patches")
++                .setAuthor(ident)
++                .setCommitter(ident)
++                .setSign(false)
++                .setAllowEmpty(true)
++                .call()
++        }
 +
 +        statusFile.deleteForcefully()
 +        if (printOutput) {
