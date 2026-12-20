@@ -77,32 +77,45 @@ index 1e5a51c..6a2ce5e 100644
          layout.cache.createDirectories()
          val tempDir = createTempDirectory(layout.cache, "paperweight")
          try {
-@@ -151,5 +153,37 @@ abstract class ApplyFeaturePatches : ControllableOutputTask() {
+@@ -151,5 +153,50 @@ abstract class ApplyFeaturePatches : ControllableOutputTask() {
          } finally {
              tempDir.deleteRecursive()
          }
 +
 +        // Mili start - case-only file name normalization.
-+        // Some upstream patches name the file after an older vanilla casing (e.g. EnderMan.java,
-+        // RedStoneWireBlock.java) while declaring a public type with different casing
-+        // (Enderman, RedstoneWireBlock). Windows folds both onto one file, Linux creates a second
-+        // one and javac then fails with "class X is public, should be declared in a file named X.java".
++        // Some upstream sources keep an older vanilla file name (e.g. EnderMan.java,
++        // RedStoneWireBlock.java) while the public type already uses different casing
++        // (Enderman, RedstoneWireBlock). Windows folds both onto one file; Linux keeps
++        // them apart and javac then fails with "class X is public, should be declared
++        // in a file named X.java". Normalize inside this task so a later checkout or
++        // reset cannot silently undo the rename.
 +        var renamedAny = false
-+        val javaFiles = outputDir.toFile().walkTopDown()
-+            .filter { it.isFile && it.name.endsWith(".java") }
-+            .toList()
-+        for (file in javaFiles) {
++        val root = outputDir.toFile()
++        for (file in root.walkTopDown().filter { it.isFile && it.name.endsWith(".java") }) {
 +            val text = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: continue
-+            // 只匹配顶格的 public 类型声明（内部类通常有缩进）
 +            val match = Regex(
-+                """^public\s+(?:final\s+|abstract\s+|sealed\s+|non-sealed\s+)*(?:class|interface|enum|record)\s+(\w+)"""
++                """^public\s+(?:final\s+|abstract\s+|sealed\s+|non-sealed\s+)*(?:class|interface|enum|record)\s+(\w+)""",
++                RegexOption.MULTILINE,
 +            ).find(text) ?: continue
 +            val typeName = match.groupValues[1]
 +            if (file.nameWithoutExtension == typeName) continue
 +            val target = file.parentFile.resolve("$typeName.java")
-+            if (target.exists()) continue
-+            val relFrom = file.toPath().relativeTo(outputDir).invariantSeparatorsPathString
-+            val relTo = target.toPath().relativeTo(outputDir).invariantSeparatorsPathString
++            if (target.exists()) {
++                // Both casings present: identical content means the old name is a stale
++                // duplicate - drop it. Differing content: keep the correctly named file
++                // and surface the clash rather than guessing which one wins.
++                if (file.readBytes().contentEquals(target.readBytes())) {
++                    file.delete()
++                    git("rm", "--ignore-unmatch", file.toPath().relativeTo(root.toPath()).invariantSeparatorsPathString)
++                        .runSilently(silenceErr = true)
++                    renamedAny = true
++                } else {
++                    logger.warn("Case-only file clash, keeping {} over {}", target, file)
++                }
++                continue
++            }
++            val relFrom = file.toPath().relativeTo(root.toPath()).invariantSeparatorsPathString
++            val relTo = target.toPath().relativeTo(root.toPath()).invariantSeparatorsPathString
 +            git("mv", relFrom, relTo).runSilently(silenceErr = true)
 +            renamedAny = true
 +            logger.lifecycle("Normalized file name: ${file.name} -> ${target.name}")

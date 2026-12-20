@@ -249,32 +249,7 @@ jobs:
       - name: Normalize minecraft source file-name casing (Linux is case-sensitive)
         run: |
           set -eux
-          python3 - <<'PY'
-          import os, re, subprocess
-          root = 'lmili-server/src/minecraft/java'
-          pat = re.compile(r'^public\s+(?:final\s+|abstract\s+|sealed\s+|non-sealed\s+)*(?:class|interface|enum|record)\s+(\w+)', re.M)
-          n = 0
-          for dp, _, fs in os.walk(root):
-              for fn in fs:
-                  if not fn.endswith('.java'):
-                      continue
-                  p = os.path.join(dp, fn)
-                  s = open(p, encoding='utf-8', errors='ignore').read()
-                  m = pat.search(s)
-                  if not m:
-                      continue
-                  name = m.group(1)
-                  if fn[:-5] == name:
-                      continue
-                  tgt = os.path.join(dp, name + '.java')
-                  if os.path.exists(tgt):
-                      continue
-                  subprocess.run(['git', 'mv', os.path.relpath(p, root), os.path.relpath(tgt, root)],
-                                 cwd=root, check=False)
-                  print('renamed %s -> %s' % (p, tgt))
-                  n += 1
-          print('normalized %d files' % n)
-          PY
+          python3 "$GITHUB_WORKSPACE/ci/normalize_mc_filenames.py" lmili-server/src/minecraft/java
           if [ -n "$(git -C lmili-server/src/minecraft/java status --porcelain)" ]; then
             git -C lmili-server/src/minecraft/java add -A
             git -C lmili-server/src/minecraft/java \
@@ -285,6 +260,9 @@ jobs:
       - name: Build Paperclip Jar
         run: |
           set -uo pipefail
+          # Re-run the case-only normalization right before compiling: paperweight's
+          # patch tasks may have recreated the sources from an upstream checkout.
+          python3 "$GITHUB_WORKSPACE/ci/normalize_mc_filenames.py" lmili-server/src/minecraft/java || true
           ./gradlew :lmili-server:createPaperclipJar --no-configuration-cache --refresh-dependencies -PbstatsPluginId=${{ secrets.BSTATS_PLUGIN_ID }} 2>&1 | tee build.log
           exit ${PIPESTATUS[0]}
 
@@ -299,7 +277,7 @@ jobs:
             echo "CI failure summary for [${GITHUB_SHA}](https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}) (auto-generated, safe to close)."
             echo
             echo '```'
-            grep -nE "What went wrong|error:|Error:|Could not|FAILURE|Caused by|FAILED|Exception" build.log | head -60 || true
+            grep -nE "What went wrong|error:|Error:|Could not|FAILURE|Caused by|FAILED|Exception|normalize|Normalized" build.log | head -80 || true
             echo '```'
             echo
             echo "Tail:"

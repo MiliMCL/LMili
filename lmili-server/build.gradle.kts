@@ -551,28 +551,48 @@ fill {
 tasks.named<JavaCompile>("compileJava") {
     doFirst {
         val javaRoot = layout.projectDirectory.dir("src/minecraft/java").asFile
-        if (!javaRoot.isDirectory) return@doFirst
+        if (!javaRoot.isDirectory) {
+            logger.lifecycle("[LMili] normalize: $javaRoot is not a directory, skipping")
+            return@doFirst
+        }
         fun git(vararg args: String) {
             val exit = ProcessBuilder(listOf("git") + args).directory(javaRoot).start().waitFor()
             if (exit != 0) {
                 throw GradleException("git ${args.joinToString(separator = " ")} failed in $javaRoot (exit $exit)")
             }
         }
+        val rootPath = javaRoot.toPath()
+        fun rel(file: File): String = file.toPath().relativeTo(rootPath).joinToString(separator = "/")
         val pattern = Regex(
             """^public\s+(?:final\s+|abstract\s+|sealed\s+|non-sealed\s+)*(?:class|interface|enum|record)\s+(\w+)""",
             RegexOption.MULTILINE,
         )
+        var scanned = 0
         var changed = 0
         javaRoot.walkTopDown().filter { it.isFile && it.name.endsWith(".java") }.forEach { f ->
+            scanned++
             val text = runCatching { f.readText(Charsets.UTF_8) }.getOrNull() ?: return@forEach
             val type = pattern.find(text)?.groupValues?.get(1) ?: return@forEach
             if (f.nameWithoutExtension == type) return@forEach
             val target = File(f.parentFile, "$type.java")
-            if (target.exists()) return@forEach
-            git("mv", f.name, target.name)
+            if (target.exists()) {
+                // Both casings present. Identical bytes means the old name is a stale
+                // duplicate; differing bytes keeps the correctly named file.
+                if (runCatching { f.readBytes().contentEquals(target.readBytes()) }.getOrDefault(false)) {
+                    runCatching { f.delete() }
+                    git("rm", "--ignore-unmatch", rel(f))
+                    logger.lifecycle("[LMili] normalized minecraft source file name (duplicate): ${f.name} removed")
+                    changed++
+                } else {
+                    logger.warn("[LMili] case-only file clash, keeping $target over $f")
+                }
+                return@forEach
+            }
+            git("mv", rel(f), rel(target))
             logger.lifecycle("[LMili] normalized minecraft source file name: ${f.name} -> ${target.name}")
             changed++
         }
+        logger.lifecycle("[LMili] normalize minecraft source file names: scanned=$scanned changed=$changed")
         if (changed > 0) {
             git("add", "-A")
             git("commit", "--allow-empty", "-m", "normalize minecraft source file name casing")
