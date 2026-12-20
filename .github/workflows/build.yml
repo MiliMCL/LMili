@@ -290,6 +290,8 @@ jobs:
 
       - name: Publish failure summary as an issue (readable without CI log access)
         if: failure()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -eu
           if [ ! -s build.log ]; then echo "no build.log"; exit 0; fi
@@ -326,6 +328,8 @@ jobs:
 
       - name: Publish failure log for offline diagnosis
         if: always()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -eu
           if [ ! -s build.log ]; then echo "no build.log"; exit 0; fi
