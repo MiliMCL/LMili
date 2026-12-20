@@ -221,6 +221,20 @@ jobs:
             exit 1
           fi
 
+      - name: Install lmili-api into mavenLocal (needed by spark-lmili)
+        run: |
+          set -eux
+          V=$(grep '^version=' gradle.properties | head -n1 | cut -d= -f2)
+          ./gradlew :lmili-api:jar :lmili-api:generatePomFileForMavenPublication --no-daemon
+          D="$HOME/.m2/repository/io/github/xucy10/lmili-api/${V}"
+          mkdir -p "$D"
+          cp lmili-api/build/libs/lmili-api-${V}.jar "$D/"
+          cp lmili-api/build/publications/maven/pom-default.xml "$D/lmili-api-${V}.pom"
+          if [ -f lmili-api/build/publications/maven/module.json ]; then
+            cp lmili-api/build/publications/maven/module.json "$D/lmili-api-${V}.module"
+          fi
+          ls -la "$D"
+
       - name: Build Paperclip Jar
         run: ./gradlew :lmili-server:createPaperclipJar --no-configuration-cache --refresh-dependencies -PbstatsPluginId=${{ secrets.BSTATS_PLUGIN_ID }}
 
