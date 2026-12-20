@@ -90,7 +90,16 @@ jobs:
           git apply "$GITHUB_WORKSPACE/ci/hyacinthusweight-2.0.17-compat.patch"
           sed -i 's/^group = .*/group = io.papermc.paperweight/; s/^version = .*/version = '"$PAPERWEIGHT_VERSION"'/' gradle.properties
           chmod +x gradlew
-          ./gradlew publishToMavenLocal --no-daemon
+          set +e
+          ./gradlew publishToMavenLocal --no-daemon 2>&1 | tee build.log
+          status=${PIPESTATUS[0]}
+          set -e
+          tail -60 build.log >> "$GITHUB_STEP_SUMMARY" || true
+          if [ "$status" -ne 0 ]; then
+            echo "first attempt failed (exit $status), retrying once"
+            ./gradlew publishToMavenLocal --no-daemon 2>&1 | tee -a build.log
+            exit ${PIPESTATUS[0]}
+          fi
           echo "paperweight plugin installed to mavenLocal"
         env:
           PAPERWEIGHT_VERSION: 2.0.3-SNAPSHOT
