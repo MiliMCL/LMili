@@ -12,6 +12,16 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      GIT_AUTHOR_NAME: Mili CI
+      GIT_AUTHOR_EMAIL: 282142033+xucy10@users.noreply.github.com
+      GIT_COMMITTER_NAME: Mili CI
+      GIT_COMMITTER_EMAIL: 282142033+xucy10@users.noreply.github.com
+      GIT_CONFIG_COUNT: 2
+      GIT_CONFIG_KEY_0: user.name
+      GIT_CONFIG_VALUE_0: Mili CI
+      GIT_CONFIG_KEY_1: user.email
+      GIT_CONFIG_VALUE_1: 282142033+xucy10@users.noreply.github.com
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
