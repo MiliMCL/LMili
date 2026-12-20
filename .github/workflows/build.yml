@@ -160,10 +160,11 @@ jobs:
 
       - name: Apply All Patches (generate paper-api + paper-server + folia-server)
         run: |
-          set -eux
+          set -uxo pipefail
           # Run full applyAllPatches to ensure correct task chain for upstream checkout.
           # This regenerates everything including lmili-server/src/minecraft/.
-          ./gradlew applyAllPatches --no-configuration-cache --refresh-dependencies --stacktrace
+          ./gradlew applyAllPatches --no-configuration-cache --refresh-dependencies --stacktrace 2>&1 | tee apply-patches.log
+          exit ${PIPESTATUS[0]}
 
       - name: Collect CI diagnostics (always)
         if: always()
@@ -189,6 +190,10 @@ jobs:
             done
             echo "## lmili gradle props"
             grep -E 'paperweightVersion|clipVersion|riceearSha256' gradle.properties || true
+            echo "## case-sensitive file-name probe (src/minecraft/java)"
+            find lmili-server/src/minecraft/java \( -iname 'EnderMan*.java' -o -iname 'Enderman*.java' -o -iname 'RedStoneWireBlock*.java' -o -iname 'RedstoneWireBlock*.java' \) 2>/dev/null | head -20 || true
+            echo "## normalize markers (apply-patches.log)"
+            grep -nE 'normalize|Normalized|clash' apply-patches.log 2>/dev/null | head -40 || true
           } > "$D/report.txt" 2>&1 || true
           cat "$D/report.txt" || true
           # 同时写入 job summary，方便在 run 页面顶部直接看到
@@ -272,18 +277,27 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -eu
-          if [ ! -s build.log ]; then echo "no build.log"; exit 0; fi
+          FOUND=""
+          for f in build.log apply-patches.log ci-diag/report.txt; do
+            if [ -s "$f" ]; then FOUND="$FOUND $f"; fi
+          done
+          if [ -z "$FOUND" ]; then echo "no logs captured"; exit 0; fi
           {
             echo "CI failure summary for [${GITHUB_SHA}](https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}) (auto-generated, safe to close)."
             echo
-            echo '```'
-            grep -nE "What went wrong|error:|Error:|Could not|FAILURE|Caused by|FAILED|Exception|normalize|Normalized" build.log | head -80 || true
-            echo '```'
-            echo
-            echo "Tail:"
-            echo '```'
-            tail -80 build.log
-            echo '```'
+            echo "Captured logs:$FOUND"
+            for f in $FOUND; do
+              echo
+              echo "### $f (matched lines)"
+              echo '```'
+              grep -nE "What went wrong|error:|Error:|Could not|FAILURE|Caused by|FAILED|Exception|normalize|Normalized|clash" "$f" | head -120 || true
+              echo '```'
+              echo
+              echo "### $f (tail)"
+              echo '```'
+              tail -60 "$f"
+              echo '```'
+            done
           } > /tmp/ci-summary.md
           python3 - "$GITHUB_TOKEN" "$GITHUB_REPOSITORY" "$GITHUB_SHA" <<'PY'
           import json, sys, urllib.request
@@ -310,12 +324,20 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -eu
-          if [ ! -s build.log ]; then echo "no build.log"; exit 0; fi
+          FOUND=""
+          for f in build.log apply-patches.log ci-diag/report.txt; do
+            if [ -s "$f" ]; then FOUND="$FOUND $f"; fi
+          done
+          if [ -z "$FOUND" ]; then echo "no logs captured"; exit 0; fi
           cd "$GITHUB_WORKSPACE"
           git checkout -q --orphan ci-diag-tmp
           git rm -r --cached . >/dev/null 2>&1 || true
-          cp build.log report.txt
-          git add report.txt
+          i=0
+          for f in $FOUND; do
+            i=$((i+1))
+            cp "$f" "report-${i}-$(basename "$f")"
+          done
+          git add report-*.txt report-*.log 2>/dev/null || true
           git -c user.name="Mili CI" -c user.email="282142033+xucy10@users.noreply.github.com" \
              commit -qm "[skip ci] build log for ${GITHUB_RUN_ID} (${GITHUB_SHA})"
           git push -f "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/ci-diagnostics
