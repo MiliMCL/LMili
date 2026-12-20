@@ -13,7 +13,7 @@ plugins {
     `maven-publish`
     idea
     kotlin("jvm") version "2.3.21"
-    id("moe.luminolmc.hyacinthusweight.core")
+    id("io.papermc.paperweight.core")
     id("io.papermc.fill.gradle") version "1.0.12"
 }
 
@@ -25,7 +25,10 @@ val paperMavenPublicUrl = "https://repo.papermc.io/repository/maven-public/"
 
 dependencies {
     mache("io.papermc:mache:26.3+build.2")
-    hyacinthusclip(files(rootProject.layout.projectDirectory.file("libs/hyacinthusclip.jar")))
+    // Lmili - use the Riceear launcher (Hyacinthusclip fork) from libs/, same as Mili.
+    // The rebranded paperweight fork exposes this as `paperclip(...)` again; `hyacinthusclip(...)`
+    // no longer exists on the plugin.
+    paperclip(files(rootProject.layout.projectDirectory.file("libs/riceear.jar")))
 }
 
 paperweight {

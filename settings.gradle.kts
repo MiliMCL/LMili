@@ -1,5 +1,5 @@
 pluginManagement {
-    val weightVersion: String by settings
+    val paperweightVersion: String by settings
 
     repositories {
         gradlePluginPortal()
@@ -9,8 +9,8 @@ pluginManagement {
     }
 
     plugins {
-        id("moe.luminolmc.hyacinthusweight.patcher") version weightVersion
-        id("moe.luminolmc.hyacinthusweight.core") version weightVersion
+        id("io.papermc.paperweight.patcher") version paperweightVersion
+        id("io.papermc.paperweight.core") version paperweightVersion
     }
 }
 

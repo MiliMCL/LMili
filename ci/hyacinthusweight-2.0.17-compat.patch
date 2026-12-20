@@ -1,0 +1,83 @@
+diff --git a/buildSrc/src/main/kotlin/utils.kt b/buildSrc/src/main/kotlin/utils.kt
+index 1c8f11e..46b87b9 100644
+--- a/buildSrc/src/main/kotlin/utils.kt
++++ b/buildSrc/src/main/kotlin/utils.kt
+@@ -15,8 +15,10 @@ fun Configuration.compatibilityAttributes(objects: ObjectFactory) {
+ }
+ 
+ fun GradlePluginDevelopmentExtension.setupPlugin(prefix: String, op: Action<PluginDeclaration>) {
++    // Allow the plugin id prefix to be overridden (e.g. -DpluginIdPrefix=moe.luminolmc.hyacinthusweight)
++    val idPrefix = System.getProperty("pluginIdPrefix", "io.papermc.paperweight")
+     plugins.register("paperweight-$prefix") {
+-        id = "io.papermc.paperweight." + prefix
++        id = idPrefix + "." + prefix
+         displayName = "paperweight $prefix"
+         tags.set(listOf("paper", "minecraft"))
+         op.execute(this)
+diff --git a/paperweight-core/src/main/kotlin/io/papermc/paperweight/core/tasks/RunNestedBuild.kt b/paperweight-core/src/main/kotlin/io/papermc/paperweight/core/tasks/RunNestedBuild.kt
+index 71a75ee..f1e20e9 100644
+--- a/paperweight-core/src/main/kotlin/io/papermc/paperweight/core/tasks/RunNestedBuild.kt
++++ b/paperweight-core/src/main/kotlin/io/papermc/paperweight/core/tasks/RunNestedBuild.kt
+@@ -38,6 +38,7 @@ import org.gradle.api.tasks.Internal
+ import org.gradle.api.tasks.TaskAction
+ import org.gradle.api.tasks.UntrackedTask
+ import org.gradle.internal.build.NestedRootBuildRunner
++import org.gradle.internal.classpath.ClassPath
+ import org.gradle.internal.service.ServiceRegistry
+ 
+ @UntrackedTask(because = "Nested build does it's own up-to-date checking")
+@@ -68,11 +69,27 @@ abstract class RunNestedBuild : BaseTask() {
+ 
+         params.systemPropertiesArgs[PAPERWEIGHT_DEBUG] = System.getProperty(PAPERWEIGHT_DEBUG, "false")
+ 
+-        NestedRootBuildRunner::class.java.getDeclaredMethod(
+-            "runNestedRootBuild",
+-            String::class.java,
+-            StartParameterInternal::class.java,
+-            ServiceRegistry::class.java
+-        ).invoke(null, null, params, services)
++        // Gradle 9.7 added a ClassPath parameter to runNestedRootBuild; older versions only take three.
++        val method = try {
++            NestedRootBuildRunner::class.java.getDeclaredMethod(
++                "runNestedRootBuild",
++                String::class.java,
++                StartParameterInternal::class.java,
++                ServiceRegistry::class.java,
++                ClassPath::class.java
++            )
++        } catch (ignored: NoSuchMethodException) {
++            NestedRootBuildRunner::class.java.getDeclaredMethod(
++                "runNestedRootBuild",
++                String::class.java,
++                StartParameterInternal::class.java,
++                ServiceRegistry::class.java
++            )
++        }
++        if (method.parameterTypes.size == 4) {
++            method.invoke(null, null, params, services, ClassPath.EMPTY)
++        } else {
++            method.invoke(null, null, params, services)
++        }
+     }
+ }
+diff --git a/paperweight-lib/src/main/kotlin/io/papermc/paperweight/util/git.kt b/paperweight-lib/src/main/kotlin/io/papermc/paperweight/util/git.kt
+index 2fa76bd..aca1c65 100644
+--- a/paperweight-lib/src/main/kotlin/io/papermc/paperweight/util/git.kt
++++ b/paperweight-lib/src/main/kotlin/io/papermc/paperweight/util/git.kt
+@@ -277,6 +277,16 @@ fun checkoutRepoFromUpstream(
+     if (git("checkout", branchName).runSilently(silenceErr = true) != 0) {
+         git("checkout", "-b", branchName).runSilently(silenceErr = true)
+     }
++    if (ref) {
++        // Upstreams are often shallow clones. Git refuses to update refs that point at a shallow
++        // root during fetch, so the base ref may be missing locally even though it exists upstream.
++        // Read it straight from the upstream repository and create the local ref ourselves.
++        val baseSha = Git(upstream).invoke("rev-parse", "--verify", "--quiet", upstreamBranch)
++            .captureOut(false).out.trim()
++        if (baseSha.isNotEmpty()) {
++            git("update-ref", "refs/heads/$upstreamBranch", baseSha).runSilently(silenceErr = true)
++        }
++    }
+     git("reset", "--hard", if (ref) upstreamBranch else "$upstreamName/$upstreamBranch")
+         .executeSilently(silenceErr = true)
+     git("gc").runSilently(silenceErr = true)
