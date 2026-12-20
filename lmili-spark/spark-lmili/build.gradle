@@ -21,11 +21,11 @@ dependencies {
 
     // LMili unified scheduling API + the Paper/Folia API surface it bundles.
     // The server provides this at runtime - never bundle it into the jar.
-    compileOnly 'io.github.xucy10:lmili-api:26.3-R0.1'
+    compileOnly 'io.github.xucy10:lmili-api:26.3-R0.2'
 
     // 调度器回归测试（版本与 lmili-server 保持一致，均为离线缓存中已有的 6.0.3）
-    testCompileOnly 'io.github.xucy10:lmili-api:26.3-R0.1'
-    testRuntimeOnly 'io.github.xucy10:lmili-api:26.3-R0.1'
+    testCompileOnly 'io.github.xucy10:lmili-api:26.3-R0.2'
+    testRuntimeOnly 'io.github.xucy10:lmili-api:26.3-R0.2'
     testImplementation 'org.junit.jupiter:junit-jupiter:6.0.3'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher:6.0.3'
 }
