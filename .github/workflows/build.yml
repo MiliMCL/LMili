@@ -62,12 +62,14 @@ jobs:
           git config --global user.name "Mili CI"
           git config --global advice.mergeConflict false
           git config --global init.defaultBranch main
-          # 环境变量对随后启动的 Gradle daemon / 嵌套构建同样生效，避免
-          # paperweight 在应用补丁后 commit 时报 "empty ident name"。
           echo "GIT_AUTHOR_NAME=Mili CI" >> "$GITHUB_ENV"
           echo "GIT_AUTHOR_EMAIL=282142033+xucy10@users.noreply.github.com" >> "$GITHUB_ENV"
           echo "GIT_COMMITTER_NAME=Mili CI" >> "$GITHUB_ENV"
           echo "GIT_COMMITTER_EMAIL=282142033+xucy10@users.noreply.github.com" >> "$GITHUB_ENV"
+          # 诊断：确认身份链路可见（若这里空，commit 必然报 empty ident name）
+          echo "== git var =="; git var GIT_AUTHOR_IDENT || true
+          echo "== useConfigOnly =="; git config --get user.useConfigOnly || echo '(unset)'
+          echo "== HOME =="; echo "$HOME"; ls -l "$HOME/.gitconfig" || true
 
       - name: Set up JDK
         uses: actions/setup-java@v5
