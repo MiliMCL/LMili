@@ -61,87 +61,25 @@ index 71a75ee..f1e20e9 100644
      }
  }
 diff --git a/paperweight-core/src/main/kotlin/io/papermc/paperweight/core/tasks/patching/ApplyFeaturePatches.kt b/paperweight-core/src/main/kotlin/io/papermc/paperweight/core/tasks/patching/ApplyFeaturePatches.kt
-index 1e5a51c..f08aecc 100644
+index 1e5a51c..908ef75 100644
 --- a/paperweight-core/src/main/kotlin/io/papermc/paperweight/core/tasks/patching/ApplyFeaturePatches.kt
 +++ b/paperweight-core/src/main/kotlin/io/papermc/paperweight/core/tasks/patching/ApplyFeaturePatches.kt
-@@ -117,39 +117,50 @@ abstract class ApplyFeaturePatches : ControllableOutputTask() {
+@@ -117,8 +117,10 @@ abstract class ApplyFeaturePatches : ControllableOutputTask() {
              return
          }
  
 -        // This prevents the `git am` command line from getting too big with too many patches
 -        // mostly an issue with Windows
--        layout.cache.createDirectories()
--        val tempDir = createTempDirectory(layout.cache, "paperweight")
--        try {
--            val mailDir = tempDir.resolve("new")
--            mailDir.createDirectories()
--
--            for (patch in patches) {
--                patch.copyTo(mailDir.resolve(patch.fileName))
-+        // Mili start - apply feature patches without `git am`.
-+        //
-+        // `git am` turns each mbox patch into a commit, so it needs a committer identity
-+        // (and authors parsed from the patch headers). In CI the checkout is shallow and no
-+        // git identity is available, which made every run die with "empty ident name".
-+        // Plain `git apply` touches only the working tree; we then create one commit with
-+        // explicit config so the base/file bookkeeping keeps working.
-+        val gitOut = printOutput && verbose
-+        val result = git(
-+            "apply",
-+            "--ignore-whitespace",
-+            *patches.map { it.absolutePathString() }.toTypedArray(),
-+        ).captureOut(gitOut)
-+        if (result.exit != 0) {
-+            statusFile.writeText("1")
-+
-+            if (!gitOut) {
-+                logger.lifecycle(result.out)
-             }
-+            logger.error("***   Please review above details and finish the apply then")
-+            logger.error("***   save the changes with `./gradlew rebuildPatches`")
- 
--            val gitOut = printOutput && verbose
--            val result = git("am", "--3way", "--ignore-whitespace", tempDir.absolutePathString()).captureOut(gitOut)
--            if (result.exit != 0) {
--                statusFile.writeText("1")
--
--                if (!gitOut) {
--                    // Log the output anyway on failure
--                    logger.lifecycle(result.out)
--                }
--                logger.error("***   Please review above details and finish the apply then")
--                logger.error("***   save the changes with `./gradlew rebuildPatches`")
--
--                throw PaperweightException("Failed to apply patches")
--            } else {
--                statusFile.deleteForcefully()
--                if (printOutput) {
--                    logger.lifecycle("${patches.size} patches applied cleanly to $target")
--                }
--            }
--        } finally {
--            tempDir.deleteRecursive()
-+            throw PaperweightException("Failed to apply patches")
-+        }
-+
-+        // Recreate the commit that `git am` would have produced, but through JGit with an
-+        // explicit PersonIdent. CLI identity resolution is unreliable in CI (shallow clone,
-+        // user.useConfigOnly, no HOME config), which kept failing with "empty ident name".
-+        org.eclipse.jgit.api.Git.open(outputDir.toFile()).use { jgit ->
-+            jgit.add().addFilepattern(".").call()
-+            val ident = org.eclipse.jgit.lib.PersonIdent("Mili CI", "282142033+xucy10@users.noreply.github.com")
-+            jgit.commit()
-+                .setMessage("apply feature patches")
-+                .setAuthor(ident)
-+                .setCommitter(ident)
-+                .setSign(false)
-+                .setAllowEmpty(true)
-+                .call()
-+        }
-+
-+        statusFile.deleteForcefully()
-+        if (printOutput) {
-+            logger.lifecycle("${patches.size} patches applied cleanly to $target")
++        // Mili start - keep upstream's `git am`, but make sure a committer identity is always
++        // present: GitHub runners may enable user.useConfigOnly / have no global config, and
++        // `git am` creates a commit per patch (it also handles new files/rename targets and
++        // creates missing directories - plain `git apply` does not).
+         layout.cache.createDirectories()
+         val tempDir = createTempDirectory(layout.cache, "paperweight")
+         try {
+@@ -151,5 +153,6 @@ abstract class ApplyFeaturePatches : ControllableOutputTask() {
+         } finally {
+             tempDir.deleteRecursive()
          }
 +        // Mili end
      }
