@@ -10,18 +10,6 @@ paperweight {
     upstreams.register("folia") {
         repo = github("PaperMC", "Folia")
         ref = providers.gradleProperty("foliaRef")
-
-        patchFile {
-            path = "folia-server/build.gradle.kts"
-            outputFile = file("lmili-server/build.gradle.kts.base")
-            patchFile = file("lmili-server/build.gradle.kts.patch")
-        }
-        patchFile {
-            path = "folia-api/build.gradle.kts"
-            outputFile = file("lmili-api/build.gradle.kts.base")
-            patchFile = file("lmili-api/build.gradle.kts.patch")
-        }
-
         patchRepo("paperApi") {
             upstreamPath = "paper-api"
             patchesDir = file("lmili-api/paper-patches/merged-v3")
