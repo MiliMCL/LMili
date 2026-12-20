@@ -154,6 +154,39 @@ jobs:
           # This regenerates everything including lmili-server/src/minecraft/.
           ./gradlew applyAllPatches --no-configuration-cache --stacktrace
 
+      - name: Collect CI diagnostics (always)
+        if: always()
+        run: |
+          set -eux
+          D="$PWD/ci-diag"
+          mkdir -p "$D"
+          {
+            echo "## git ident"
+            git var GIT_AUTHOR_IDENT || true
+            git var GIT_COMMITTER_IDENT || true
+            echo "## user.useConfigOnly"
+            git config --get user.useConfigOnly || echo '(unset)'
+            echo "## git config (global)"
+            git config --global --list || true
+            echo "## HOME"; echo "$HOME"; ls -l "$HOME/.gitconfig" || true
+            echo "## mavenLocal paperweight-core jars"
+            ls -l "$HOME/.m2/repository/io/papermc/paperweight/paperweight-core/"*/ 2>/dev/null || true
+            echo "## built weight jar contains JGit marker?"
+            for j in $(find "$HOME/.m2/repository/io/papermc/paperweight" -name 'paperweight-core-*.jar' | grep -v sources | grep -v javadoc | head -1); do
+              echo "jar: $j"
+              unzip -p "$j" io/papermc/paperweight/core/tasks/patching/ApplyFeaturePatches.class | strings | grep -c "empty ident name" || true
+            done
+          } > "$D/report.txt" 2>&1 || true
+          cat "$D/report.txt" || true
+
+      - name: Upload CI diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-diagnostics
+          path: ci-diag/
+          if-no-files-found: warn
+
       - name: Restore Committed Sources
         run: |
           set -eux
