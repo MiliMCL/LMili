@@ -156,9 +156,11 @@ val log4jPlugins = sourceSets.create("log4jPlugins") {
 configurations.named(log4jPlugins.compileClasspathConfigurationName) {
     extendsFrom(configurations.compileClasspath.get())
 }
-val alsoShade: Configuration by configurations.creating
+val alsoShade: Configuration = configurations.create("alsoShade")
 
-val runtimeConfiguration by configurations.consumable("runtimeConfiguration") {
+// Gradle 9.6+ 把 `by configurations.consumable(...)` 的 getValue 委托标记为 error，
+// 直接持有 provider/配置对象即可。
+val runtimeConfiguration = configurations.consumable("runtimeConfiguration") {
     attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage.JAVA_RUNTIME))
     extendsFrom(configurations.getByName(sourceSets.main.get().runtimeElementsConfigurationName))
 }
@@ -338,7 +340,7 @@ tasks.withType<ProcessResources>().configureEach {
     duplicatesStrategy = DuplicatesStrategy.INCLUDE
 }
 
-val scanJarForBadCalls by tasks.registering(io.papermc.paperweight.tasks.ScanJarForBadCalls::class) {
+val scanJarForBadCalls = tasks.registering(io.papermc.paperweight.tasks.ScanJarForBadCalls::class) {
     badAnnotations.add("Lio/papermc/paper/annotation/DoNotUse;")
     jarToScan.set(tasks.jar.flatMap { it.archiveFile })
     classpath.from(configurations.compileClasspath)
@@ -473,7 +475,7 @@ tasks.registerRunTask("runPaperclip") {
 // 修法（生成期）：把 patched server jar 直接嵌入 clip 的 META-INF/versions/<ver>/，
 // 并移除 patches.list，让 Riceear 命中内嵌加载分支（"Located target jar inside jar"），
 // 服务端无需在运行时打补丁即可启动。
-val embedServerInPaperclip by tasks.registering {
+val embedServerInPaperclip = tasks.registering {
     val paperclip = tasks.createPaperclipJar.flatMap { it.outputZip }
     val serverJar = tasks.jar.flatMap { it.archiveFile }
 
@@ -562,7 +564,7 @@ tasks.named<JavaCompile>("compileJava") {
             }
         }
         val rootPath = javaRoot.toPath()
-        fun rel(file: File): String = file.toPath().relativeTo(rootPath).joinToString(separator = "/")
+        fun rel(file: File): String = rootPath.relativize(file.toPath()).toString().replace('\\', '/')
         val pattern = Regex(
             """^public\s+(?:final\s+|abstract\s+|sealed\s+|non-sealed\s+)*(?:class|interface|enum|record)\s+(\w+)""",
             RegexOption.MULTILINE,

@@ -106,7 +106,7 @@ index 1e5a51c..6a2ce5e 100644
 +                // and surface the clash rather than guessing which one wins.
 +                if (file.readBytes().contentEquals(target.readBytes())) {
 +                    file.delete()
-+                    git("rm", "--ignore-unmatch", file.toPath().relativeTo(root.toPath()).invariantSeparatorsPathString)
++                    git("rm", "--ignore-unmatch", root.toPath().relativize(file.toPath()).invariantSeparatorsPathString)
 +                        .runSilently(silenceErr = true)
 +                    renamedAny = true
 +                } else {
@@ -114,8 +114,8 @@ index 1e5a51c..6a2ce5e 100644
 +                }
 +                continue
 +            }
-+            val relFrom = file.toPath().relativeTo(root.toPath()).invariantSeparatorsPathString
-+            val relTo = target.toPath().relativeTo(root.toPath()).invariantSeparatorsPathString
++            val relFrom = root.toPath().relativize(file.toPath()).invariantSeparatorsPathString
++            val relTo = root.toPath().relativize(target.toPath()).invariantSeparatorsPathString
 +            git("mv", relFrom, relTo).runSilently(silenceErr = true)
 +            renamedAny = true
 +            logger.lifecycle("Normalized file name: ${file.name} -> ${target.name}")
