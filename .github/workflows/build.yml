@@ -93,7 +93,7 @@ jobs:
           ./gradlew publishToMavenLocal --no-daemon
           echo "paperweight plugin installed to mavenLocal"
         env:
-          PAPERWEIGHT_VERSION: 2.0.0-SNAPSHOT
+          PAPERWEIGHT_VERSION: 2.0.1-SNAPSHOT
 
       - name: Download Riceear (Hyacinthusclip fork)
         run: |
@@ -152,7 +152,7 @@ jobs:
           set -eux
           # Run full applyAllPatches to ensure correct task chain for upstream checkout.
           # This regenerates everything including lmili-server/src/minecraft/.
-          ./gradlew applyAllPatches --no-configuration-cache --stacktrace
+          ./gradlew applyAllPatches --no-configuration-cache --refresh-dependencies --stacktrace
 
       - name: Collect CI diagnostics (always)
         if: always()
@@ -216,7 +216,7 @@ jobs:
           fi
 
       - name: Build Paperclip Jar
-        run: ./gradlew :lmili-server:createPaperclipJar --no-configuration-cache -PbstatsPluginId=${{ secrets.BSTATS_PLUGIN_ID }}
+        run: ./gradlew :lmili-server:createPaperclipJar --no-configuration-cache --refresh-dependencies -PbstatsPluginId=${{ secrets.BSTATS_PLUGIN_ID }}
 
       - name: Post-Build Verification
         run: |

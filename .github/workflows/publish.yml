@@ -63,7 +63,7 @@ jobs:
           ./gradlew publishToMavenLocal --no-daemon
           echo "paperweight plugin installed to mavenLocal"
         env:
-          PAPERWEIGHT_VERSION: 2.0.0-SNAPSHOT
+          PAPERWEIGHT_VERSION: 2.0.1-SNAPSHOT
 
       - name: Download Riceear (Hyacinthusclip fork)
         run: |
