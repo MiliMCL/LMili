@@ -291,17 +291,15 @@ jobs:
         run: |
           set -eu
           if [ ! -s build.log ]; then echo "no build.log"; exit 0; fi
-          WORK="$(mktemp -d)"
-          git worktree add -q --detach "$WORK" HEAD
-          cp build.log "$WORK/report.txt"
-          cd "$WORK"
-          git checkout -q --orphan ci-diagnostics 2>/dev/null || git checkout -q ci-diagnostics
+          cd "$GITHUB_WORKSPACE"
+          git checkout -q --orphan ci-diag-tmp
+          git rm -r --cached . >/dev/null 2>&1 || true
+          cp build.log report.txt
           git add report.txt
           git -c user.name="Mili CI" -c user.email="282142033+xucy10@users.noreply.github.com" \
              commit -qm "[skip ci] build log for ${GITHUB_RUN_ID} (${GITHUB_SHA})"
           git push -f "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/ci-diagnostics
-          cd "$GITHUB_WORKSPACE"
-          git worktree remove --force "$WORK" || true
+          git checkout -q "${GITHUB_SHA}"
 
       - name: Post-Build Verification
         run: |
