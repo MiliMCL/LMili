@@ -171,11 +171,13 @@ jobs:
             echo "## HOME"; echo "$HOME"; ls -l "$HOME/.gitconfig" || true
             echo "## mavenLocal paperweight-core jars"
             ls -l "$HOME/.m2/repository/io/papermc/paperweight/paperweight-core/"*/ 2>/dev/null || true
-            echo "## built weight jar contains JGit marker?"
-            for j in $(find "$HOME/.m2/repository/io/papermc/paperweight" -name 'paperweight-core-*.jar' | grep -v sources | grep -v javadoc | head -1); do
+            echo "## weight jar really contains the JGit-based apply?"
+            for j in $(find "$HOME/.m2/repository/io/papermc/paperweight" -name 'paperweight-core-*.jar' | grep -v sources | grep -v javadoc); do
               echo "jar: $j"
-              unzip -p "$j" io/papermc/paperweight/core/tasks/patching/ApplyFeaturePatches.class | strings | grep -c "empty ident name" || true
+              unzip -p "$j" io/papermc/paperweight/core/tasks/patching/ApplyFeaturePatches.class 2>/dev/null | strings | grep -c 'jgit' || true
             done
+            echo "## lmili gradle props"
+            grep -E 'paperweightVersion|clipVersion|riceearSha256' gradle.properties || true
           } > "$D/report.txt" 2>&1 || true
           cat "$D/report.txt" || true
 
