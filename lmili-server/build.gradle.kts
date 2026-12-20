@@ -340,7 +340,8 @@ tasks.withType<ProcessResources>().configureEach {
     duplicatesStrategy = DuplicatesStrategy.INCLUDE
 }
 
-val scanJarForBadCalls = tasks.registering(io.papermc.paperweight.tasks.ScanJarForBadCalls::class) {
+val scanJarForBadCalls: TaskProvider<io.papermc.paperweight.tasks.ScanJarForBadCalls> =
+    tasks.register<io.papermc.paperweight.tasks.ScanJarForBadCalls>("scanJarForBadCalls") {
     badAnnotations.add("Lio/papermc/paper/annotation/DoNotUse;")
     jarToScan.set(tasks.jar.flatMap { it.archiveFile })
     classpath.from(configurations.compileClasspath)
@@ -475,7 +476,7 @@ tasks.registerRunTask("runPaperclip") {
 // 修法（生成期）：把 patched server jar 直接嵌入 clip 的 META-INF/versions/<ver>/，
 // 并移除 patches.list，让 Riceear 命中内嵌加载分支（"Located target jar inside jar"），
 // 服务端无需在运行时打补丁即可启动。
-val embedServerInPaperclip = tasks.registering {
+val embedServerInPaperclip: TaskProvider<Task> = tasks.register<Task>("embedServerInPaperclip") {
     val paperclip = tasks.createPaperclipJar.flatMap { it.outputZip }
     val serverJar = tasks.jar.flatMap { it.archiveFile }
 
