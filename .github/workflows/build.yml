@@ -181,20 +181,9 @@ jobs:
           } > "$D/report.txt" 2>&1 || true
           cat "$D/report.txt" || true
           # 同时写入 job summary，方便在 run 页面顶部直接看到
-          if [ -n "$GITHUB_STEP_SUMMARY" ]; then cat "$D/report.txt" >> "$GITHUB_STEP_SUMMARY"; fi
-          # 把报告推回 orphan 分支，便于脱离 CI 日志也能拿到证据（[skip ci] 防递归触发）
-          if [ -s "$D/report.txt" ]; then
-            mkdir -p "$PWD/diag-push"
-            cp "$D/report.txt" "$PWD/diag-push/report.txt"
-            git init -q "$PWD/diag-push"
-            cd "$PWD/diag-push"
-            git checkout -q --orphan ci-diagnostics 2>/dev/null || git checkout -q ci-diagnostics
-            cp "$D/report.txt" report.txt
-            git add report.txt
-            git -c user.name="Mili CI" -c user.email="282142033+xucy10@users.noreply.github.com" \
-               commit -qm "[skip ci] CI diagnostics for ${GITHUB_RUN_ID:-unknown} (${GITHUB_SHA:-unknown})"
-            git push -f "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/ci-diagnostics || \
-               echo "WARN: failed to publish diagnostics branch"
+          if [ -n "$GITHUB_STEP_SUMMARY" ]; then
+            cat "$D/report.txt" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Upload CI diagnostics
         if: always()
