@@ -1,6 +1,7 @@
 import io.papermc.fill.model.BuildChannel
 import io.papermc.paperweight.attribute.DevBundleOutput
 import io.papermc.paperweight.util.*
+import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.time.Instant
@@ -539,3 +540,42 @@ fill {
         }
     }
 }
+
+// --- Mili start: normalize minecraft source file-name casing before compiling ---
+// paper 上游补丁的文件名沿用旧 vanilla 大小写（如 EnderMan.java / RedStoneWireBlock.java），
+// 而 public 类名已是 Enderman / RedstoneWireBlock。Windows 大小写不敏感会折叠成同一文件，
+// Linux 下会多出一个文件并让 javac 报 "class X is public, should be declared in a file named X.java"。
+val normalizeMinecraftSourceNames by tasks.registering {
+    val javaRoot = layout.projectDirectory.dir("src/minecraft/java").asFile
+    doLast {
+        // 局部辅助函数，避免持有脚本对象引用（configuration cache 要求）
+        fun git(vararg args: String) {
+            val exit = ProcessBuilder(listOf("git") + args).directory(javaRoot).start().waitFor()
+            if (exit != 0) {
+                throw GradleException("git ${args.joinToString(separator = " ")} failed in $javaRoot (exit $exit)")
+            }
+        }
+        if (!javaRoot.isDirectory) return@doLast
+        val pattern = Regex(
+            """^public\s+(?:final\s+|abstract\s+|sealed\s+|non-sealed\s+)*(?:class|interface|enum|record)\s+(\w+)""",
+            RegexOption.MULTILINE,
+        )
+        var changed = 0
+        javaRoot.walkTopDown().filter { it.isFile && it.name.endsWith(".java") }.forEach { f ->
+            val text = runCatching { f.readText(Charsets.UTF_8) }.getOrNull() ?: return@forEach
+            val type = pattern.find(text)?.groupValues?.get(1) ?: return@forEach
+            if (f.nameWithoutExtension == type) return@forEach
+            val target = File(f.parentFile, "$type.java")
+            if (target.exists()) return@forEach
+                        git("mv", f.name, target.name)
+            logger.lifecycle("[LMili] normalized minecraft source file name: ${f.name} -> ${target.name}")
+            changed++
+        }
+        if (changed > 0) {
+            git("add", "-A")
+            git("commit", "--allow-empty", "-m", "normalize minecraft source file name casing")
+        }
+    }
+}
+tasks.named("compileJava") { dependsOn(normalizeMinecraftSourceNames) }
+// --- Mili end ---
