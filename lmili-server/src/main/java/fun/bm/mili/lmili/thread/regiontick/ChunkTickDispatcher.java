@@ -138,9 +138,28 @@ public final class ChunkTickDispatcher {
         // 修复：定期清理 stale pendingChunkFutures
         cleanupStaleFutures();
 
-        var chunks = context.getOwnedChunks();
-        int chunkCount = chunks.size();
+        // Mili start - perf(P0-1): 随机刻派发范围收敛到 entityTickingChunks（与原版
+        // iterateTickingChunksFaster 同集合），不再对全部 ownedChunks（含 view-distance
+        // 边界非 ticking chunk）做第二遍。DAG chunk_tick 成为随机刻唯一执行者，
+        // 原版遍由 ServerChunkCache 门控跳过。ownedChunks 仅作所有权/边界判定与回退。
+        long[] chunkArray = null;
+        final RegionizedWorldData regionData0 = captureRegionData(context);
+        if (regionData0 != null) {
+            final var ticking = regionData0.getEntityTickingChunks();
+            final net.minecraft.world.level.chunk.LevelChunk[] raw = ticking.getRawDataUnchecked();
+            final int size = ticking.size();
+            chunkArray = new long[size];
+            for (int i = 0; i < size; i++) {
+                chunkArray[i] = raw[i].getPos().pack();
+            }
+        }
+        if (chunkArray == null) {
+            chunkArray = context.getOwnedChunks().toLongArray();
+        }
+        final long[] dispatchChunks = chunkArray;
+        int chunkCount = dispatchChunks.length;
         if (chunkCount == 0) return;
+        // Mili end
 
         long startNanos = System.nanoTime();
         // 修复：region 内并行模式可切换（experiment.region_tick_pool.chunk-parallel-mode）。
@@ -161,11 +180,11 @@ public final class ChunkTickDispatcher {
                     LOGGER.warn("[RegionTickPool] Region #{} degraded to single-slice "
                                     + "after consecutive zero-completion ticks", context.regionId);
                 }
-                tickTimedOut = !dispatchSingleSlice(context, chunks.toLongArray());
+                tickTimedOut = !dispatchSingleSlice(context, dispatchChunks);
             } else if (poolManager.isVirtualThreadMode()) {
-                tickTimedOut = !dispatchParallelVirtual(context, chunks.toLongArray());
+                tickTimedOut = !dispatchParallelVirtual(context, dispatchChunks);
             } else {
-                tickTimedOut = !dispatchParallelPlatform(context, chunks.toLongArray());
+                tickTimedOut = !dispatchParallelPlatform(context, dispatchChunks);
             }
         } catch (Throwable throwable) {
             diagnostics.recordError();

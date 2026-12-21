@@ -1254,7 +1254,8 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
             if (holder != null) {
                 final net.minecraft.world.level.chunk.LevelChunk chunk = holder.moonrise$getFullChunk();
                 if (chunk != null && chunk.moonrise$isPostProcessingDone()) {
-                    this.tickChunk(chunk, (int) tickRateManager.tickrate());
+                    // Mili fix(perf): 随机刻速度取 gamerule（默认 3），原误传 tickrate（默认 20）
+                    this.tickChunk(chunk, this.getGameRules().get(net.minecraft.world.level.gamerules.GameRules.RANDOM_TICK_SPEED));
                 }
             }
         }

@@ -663,7 +663,12 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
         }
 
         profiler.popPush("tickTickingChunks");
-        this.iterateTickingChunksFaster(); // Paper - chunk tick iteration optimizations
+        // Mili start - perf(P0-1): LMili RegionTickDispatcher 运行时，随机刻由 DAG
+        // chunk_tick 节点唯一执行（统一调度接管），原版遍跳过，避免重复一遍。
+        if (fun.bm.mili.lmili.thread.regiontick.RegionTickDispatcher.getInstance() == null) {
+            this.iterateTickingChunksFaster(); // Paper - chunk tick iteration optimizations
+        }
+        // Mili end
         if (doMobSpawning) {
             profiler.popPush("customSpawners");
             foliaProfiler.startTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.MISC_MOB_SPAWN_TICK); try { // Folia - profiler
