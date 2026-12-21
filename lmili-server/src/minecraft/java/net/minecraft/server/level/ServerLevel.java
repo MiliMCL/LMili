@@ -1368,8 +1368,10 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
         // Mili end
 
         for (int sectionIndex = 0, sectionsLen = sections.length; sectionIndex < sectionsLen; sectionIndex++) {
-            // Mili start - check time budget before each section
-            if (tickSpeed > 0 && (System.nanoTime() - chunkStartNanos) >= CHUNK_RANDOM_TICK_BUDGET_NANOS) {
+            // Mili start - perf: budget check every 8 sections (per-section nanoTime
+            // cost ~4% of tick at 5.8k chunks; budget granularity unaffected in practice)
+            if (tickSpeed > 0 && (sectionIndex & 7) == 0 && sectionIndex != 0
+                    && (System.nanoTime() - chunkStartNanos) >= CHUNK_RANDOM_TICK_BUDGET_NANOS) {
                 break;
             }
             // Mili end

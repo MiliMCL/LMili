@@ -179,6 +179,13 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
 
         long sliceStart = System.nanoTime();
         int chunksExecuted = 0;
+        // Mili start - perf: per-slice frontier-guard lookup cache; interior chunks
+        // share neighbors, so each chunk is probed once instead of up to 8 times.
+        final java.util.HashMap<Long, Boolean> neighborCache = new java.util.HashMap<>();
+        final ChunkLookup cachedLookup = (x, z) -> neighborCache.computeIfAbsent(
+                ((long) z << 32) | (x & 0xFFFFFFFFL),
+                k -> level.getChunkSource().getChunk(x, z, ChunkStatus.FULL, false) != null);
+        // Mili end
         // Mili start - fix(perf): 随机刻速度取 gamerule RANDOM_TICK_SPEED（默认 3），
         // 原实现误传 tickRateManager.tickrate()（默认 20），随机刻量为原版 6.7 倍。
         // per-slice 读取一次，避免 per-chunk gamerule 查询。
@@ -213,7 +220,8 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
             // Mili start - fix(perf): frontier 守卫 —— 邻居未 FULL 加载时跳过该 chunk 的随机刻，
             // 避免 SpreadingSnowyBlock 等方块行为经 getBlockState→syncLoad 在区域线程上同步加载区块。
             if (ChunkTickFrontierGuardConfig.frontierGuardEnabled
-                    && !neighborsLoaded(level, chunkX, chunkZ)) {
+                    && !neighborsLoaded(cachedLookup, chunkX, chunkZ,
+                            ChunkTickFrontierGuardConfig.frontierGuardCheckDiagonal)) {
                 totalFrontierSkips.incrementAndGet();
                 logFrontierSkipThrottled(context, chunkX, chunkZ);
                 continue;
