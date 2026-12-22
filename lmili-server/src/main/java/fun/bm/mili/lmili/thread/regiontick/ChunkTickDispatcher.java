@@ -52,6 +52,25 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class ChunkTickDispatcher {
 
     private static final Logger LOGGER = LogUtils.getLogger();
+    // Mili start - perf: true parallel slice execution. Dedicated platform-thread
+    // pool of MiliTickThread workers (not virtual: no carrier self-lock with the
+    // waiting tick thread; MiliTickThread carries moonrise region context fields
+    // so TickThread ownership checks pass on workers). Workers are part of LMili's
+    // unified scheduling: slices are DAG chunk_tick nodes admitted by
+    // RegionTickDispatcher, executed here, joined before the tick proceeds.
+    private static final int SLICE_WORKERS =
+            Math.max(2, Runtime.getRuntime().availableProcessors() - 1);
+    private static final java.util.concurrent.ExecutorService SLICE_POOL =
+            java.util.concurrent.Executors.newFixedThreadPool(SLICE_WORKERS, new java.util.concurrent.ThreadFactory() {
+                private final java.util.concurrent.atomic.AtomicInteger seq =
+                        new java.util.concurrent.atomic.AtomicInteger();
+                @Override
+                public Thread newThread(@NotNull final Runnable r) {
+                    return new fun.bm.mili.lmili.thread.scheduler.MiliTickThread(
+                            r, "MiliSliceWorker-" + seq.getAndIncrement());
+                }
+            });
+    // Mili end
     private static final long SLOW_TICK_THRESHOLD_MS = 50;
     // Tick 间隔：50ms (20 TPS)
     private static final long TICK_INTERVAL_NANOS = TimeUnit.MILLISECONDS.toNanos(50);
@@ -315,8 +334,15 @@ public final class ChunkTickDispatcher {
 
         // P1: 使用 Adaptive Slicer 动态计算 slice 大小
         int dynamicSliceSize = calculateDynamicSliceSize(regionId, total);
+        // Mili start - perf: parallel slices sized to ~2 per worker (contiguous
+        // ranges keep spatial locality; boundary cross-writes are the same class
+        // Folia accepts between regions). Serial sizing (16) would drown in
+        // submission overhead.
         int actualSliceSize = Math.max(1, Math.min(sliceSize, dynamicSliceSize));
+        actualSliceSize = Math.max(actualSliceSize,
+                (total + SLICE_WORKERS * 2 - 1) / (SLICE_WORKERS * 2));
         int sliceCount = Math.max(1, (total + actualSliceSize - 1) / actualSliceSize);
+        // Mili end
 
         long deadline = System.nanoTime() + TICK_INTERVAL_NANOS;
         TickGeneration gen = context.tryBeginTick(sliceCount, deadline);
@@ -344,6 +370,8 @@ public final class ChunkTickDispatcher {
         boolean completed = true;
         try {
             // 提交所有 slice 任务
+            RegionTickSlice firstSlice = null;
+            int firstChunks = 0;
             for (int i = 0; i < sliceCount; i++) {
                 int from = i * actualSliceSize;
                 int to = Math.min(from + actualSliceSize, total);
@@ -352,15 +380,43 @@ public final class ChunkTickDispatcher {
                 final int sliceIndex = i;
                 final int chunksInSlice = to - from;
 
-                // P1 接入：slice 执行体收敛到 executeSliceOnCurrentThread，
-                // virtual（CompletableFuture）与 unified（RuntimeTask）两条路径共用
-                // Mili start - fix: 同 region 的 DAG 节点已能在当前 region tick 线程内联执行。
-                // 再丢到虚拟线程会丢失 moonrise 区域上下文（真实区块刻会被 TickThread 拒绝），
-                // 且与共享 carrier 形成自锁。改为在本 tick 线程串行执行各 slice。
-                executeSliceOnCurrentThread(regionData, slice, sliceIndex, chunksInSlice,
-                        regionId, context, generationId);
-                sliceFutures[i] = CompletableFuture.completedFuture(null);
+                // Mili start - perf: execute slices in parallel on SLICE_POOL.
+                // Each worker installs the region context (currentTickingRegion +
+                // world data + RegionDataThreadLocal via executeSliceOnCurrentThread)
+                // so moonrise ownership checks see the owning region; the tick
+                // thread joins via awaitTickCompletion below. First slice runs on
+                // the tick thread itself to use its core too.
+                if (i == 0) {
+                    // defer: submit parallel slices first, then run slice 0 here
+                    firstSlice = slice;
+                    firstChunks = chunksInSlice;
+                    sliceFutures[i] = CompletableFuture.completedFuture(null);
+                } else {
+                    final var region = io.papermc.paper.threadedregions.TickRegionScheduler
+                            .getCurrentRegion();
+                    sliceFutures[i] = CompletableFuture.runAsync(() -> {
+                        final Thread cur = Thread.currentThread();
+                        if (cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
+                            worker.currentTickingRegion = region;
+                            worker.currentTickingWorldRegionizedData = regionData;
+                        }
+                        try {
+                            executeSliceOnCurrentThread(regionData, slice, sliceIndex,
+                                    chunksInSlice, regionId, context, generationId);
+                        } finally {
+                            if (cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
+                                worker.currentTickingRegion = null;
+                                worker.currentTickingWorldRegionizedData = null;
+                            }
+                        }
+                    }, SLICE_POOL);
+                }
                 // Mili end
+            }
+
+            if (firstSlice != null) {
+                executeSliceOnCurrentThread(regionData, firstSlice, 0, firstChunks,
+                        regionId, context, generationId);
             }
 
             // 创建组合 future 追踪所有 slice 完成
