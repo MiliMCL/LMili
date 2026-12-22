@@ -426,58 +426,8 @@ public final class EntityTickDispatcher {
             return 0;
         }
         final int start = window.isActive() ? window.locateStart(ids, n) : 0;
-        // Mili start - perf: parallel entity tick. Entities are partitioned into
-        // contiguous ranges on the shared slice worker pool with region context
-        // installed (same mechanism as chunk slices); players stay on the tick
-        // thread. Soft budget becomes advisory: parallel execution is what keeps
-        // us under it. Kaiiju/budget paths stay serial (shared mutable state).
-        if (!forceSerial && n - start >= 256) {
-            final var region = io.papermc.paper.threadedregions.TickRegionScheduler
-                    .getCurrentRegion();
-            final int ranges = ChunkTickDispatcher.SLICE_WORKERS * 2;
-            final int rangeSize = Math.max(1, (n - start + ranges - 1) / ranges);
-            final java.util.List<java.util.concurrent.CompletableFuture<Void>> futures =
-                    new java.util.ArrayList<>();
-            for (int r = 0; r < ranges; r++) {
-                final int from = start + r * rangeSize;
-                final int to = Math.min(from + rangeSize, n);
-                if (from >= to) break;
-                if (r == 0) continue; // tick thread takes first range below
-                futures.add(java.util.concurrent.CompletableFuture.runAsync(() -> {
-                    final Thread cur = Thread.currentThread();
-                    if (cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
-                        worker.currentTickingRegion = region;
-                        worker.currentTickingWorldRegionizedData = regionData;
-                        worker.setRegionOwnership(regionId, 1L);
-                    }
-                    RegionDataThreadLocal.setCurrent(regionData);
-                    try {
-                        for (int i = from; i < to; i++) {
-                            if (base[i] instanceof net.minecraft.server.level.ServerPlayer) continue;
-                            tickAction.accept(base[i]);
-                        }
-                    } finally {
-                        RegionDataThreadLocal.clear();
-                        if (cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
-                            worker.clearRegionOwnership();
-                            worker.currentTickingRegion = null;
-                            worker.currentTickingWorldRegionizedData = null;
-                        }
-                    }
-                }, ChunkTickDispatcher.SLICE_POOL));
-            }
-            // tick thread: first range + all players
-            final int firstTo = Math.min(start + rangeSize, n);
-            for (int i = start; i < n; i++) {
-                if (i < firstTo || base[i] instanceof net.minecraft.server.level.ServerPlayer) {
-                    tickAction.accept(base[i]);
-                }
-            }
-            for (final var f : futures) f.join();
-            window.complete();
-            return 0;
-        }
-        // Mili end
+        // NOTE: parallel entity tick attempted and reverted: entity storage
+        // section arrays mutate during tick (despawn/remove) -> AIOOBE.
         final long startNanos = System.nanoTime();
         int i = start;
         do {
