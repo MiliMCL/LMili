@@ -179,13 +179,6 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
 
         long sliceStart = System.nanoTime();
         int chunksExecuted = 0;
-        // Mili start - perf: per-slice frontier-guard lookup cache; interior chunks
-        // share neighbors, so each chunk is probed once instead of up to 8 times.
-        final java.util.HashMap<Long, Boolean> neighborCache = new java.util.HashMap<>();
-        final ChunkLookup cachedLookup = (x, z) -> neighborCache.computeIfAbsent(
-                ((long) z << 32) | (x & 0xFFFFFFFFL),
-                k -> level.getChunkSource().getChunk(x, z, ChunkStatus.FULL, false) != null);
-        // Mili end
         // Mili start - fix(perf): 随机刻速度取 gamerule RANDOM_TICK_SPEED（默认 3），
         // 原实现误传 tickRateManager.tickrate()（默认 20），随机刻量为原版 6.7 倍。
         // per-slice 读取一次，避免 per-chunk gamerule 查询。
@@ -195,8 +188,7 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
 
         // Mili start - perf: verify tick-thread ownership once per slice (first chunk),
         // then let ServerLevel skip the per-chunk moonrise lookup for this slice.
-        boolean ownershipFlagSet = false;
-        try {
+        boolean ownershipVerified = false;
         for (int i = 0; i < sliceSize; i++) {
             // Mili start - fix(perf): slice 预算真的「中断」而不只是告警。
             // 原来超预算只打日志，慢 slice（常见于卡在区块加载）会把整个 region tick 拖长；
@@ -218,11 +210,9 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
             long chunkPosLong = slice.getChunkPos(i);
             int chunkX = net.minecraft.world.level.ChunkPos.getX(chunkPosLong);
             int chunkZ = net.minecraft.world.level.ChunkPos.getZ(chunkPosLong);
-            if (!ownershipFlagSet && ca.spottedleaf.moonrise.common.util.TickThread
-                    .isTickThreadFor(level, chunkX, chunkZ)) {
-                net.minecraft.server.level.ServerLevel.MILI_RANDOM_TICK_OWNERSHIP_VERIFIED
-                        .set(Boolean.TRUE);
-                ownershipFlagSet = true;
+            if (!ownershipVerified) {
+                ownershipVerified = ca.spottedleaf.moonrise.common.util.TickThread
+                        .isTickThreadFor(level, chunkX, chunkZ);
             }
             LevelChunk chunk = level.getChunkSource().getChunk(chunkX, chunkZ, false);
             if (chunk == null) continue;
@@ -230,8 +220,7 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
             // Mili start - fix(perf): frontier 守卫 —— 邻居未 FULL 加载时跳过该 chunk 的随机刻，
             // 避免 SpreadingSnowyBlock 等方块行为经 getBlockState→syncLoad 在区域线程上同步加载区块。
             if (ChunkTickFrontierGuardConfig.frontierGuardEnabled
-                    && !neighborsLoaded(cachedLookup, chunkX, chunkZ,
-                            ChunkTickFrontierGuardConfig.frontierGuardCheckDiagonal)) {
+                    && !neighborsLoaded(level, chunkX, chunkZ)) {
                 totalFrontierSkips.incrementAndGet();
                 logFrontierSkipThrottled(context, chunkX, chunkZ);
                 continue;
@@ -241,7 +230,7 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
             long chunkStart = System.nanoTime();
             try {
                 // 执行 chunk tick
-                tickChunk(worker, chunk, level, context, randomTickSpeed);
+                tickChunk(worker, chunk, level, context, randomTickSpeed, ownershipVerified);
                 chunksExecuted++;
             } catch (OutOfMemoryError oom) {
                 // OOM 是严重问题，需要立即记录
@@ -267,12 +256,6 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
             }
         }
 
-        } finally {
-            if (ownershipFlagSet) {
-                net.minecraft.server.level.ServerLevel.MILI_RANDOM_TICK_OWNERSHIP_VERIFIED
-                        .set(Boolean.FALSE);
-            }
-        }
         // Mili end
 
         // slice 级统计
@@ -349,13 +332,13 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
                            @NotNull LevelChunk chunk,
                            @NotNull ServerLevel level,
                            @NotNull RegionTickContext context,
-                           int randomTickSpeed) {
+                           int randomTickSpeed, boolean ownershipVerified) {
         // Mili start - perf: SyncTaskExecutor 包装已上移至 per-slice（executeSlice），
         // 这里直接执行；慢 chunk 由 executeSliceInner 内计时检测。
         if (!chunk.getLevel().isLoaded(chunk.getPos().getWorldPosition())) {
             return;
         }
-        level.tickChunk(chunk, randomTickSpeed);
+        level.tickChunk(chunk, randomTickSpeed, ownershipVerified);
         // Mili end
     }
 
