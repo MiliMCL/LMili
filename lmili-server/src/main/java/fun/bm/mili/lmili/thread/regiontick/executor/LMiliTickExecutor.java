@@ -193,6 +193,10 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
                 level.getGameRules().get(net.minecraft.world.level.gamerules.GameRules.RANDOM_TICK_SPEED));
         // Mili end
 
+        // Mili start - perf: verify tick-thread ownership once per slice (first chunk),
+        // then let ServerLevel skip the per-chunk moonrise lookup for this slice.
+        boolean ownershipFlagSet = false;
+        try {
         for (int i = 0; i < sliceSize; i++) {
             // Mili start - fix(perf): slice 预算真的「中断」而不只是告警。
             // 原来超预算只打日志，慢 slice（常见于卡在区块加载）会把整个 region tick 拖长；
@@ -214,6 +218,12 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
             long chunkPosLong = slice.getChunkPos(i);
             int chunkX = net.minecraft.world.level.ChunkPos.getX(chunkPosLong);
             int chunkZ = net.minecraft.world.level.ChunkPos.getZ(chunkPosLong);
+            if (!ownershipFlagSet && ca.spottedleaf.moonrise.common.util.TickThread
+                    .isTickThreadFor(level, chunkX, chunkZ)) {
+                net.minecraft.server.level.ServerLevel.MILI_RANDOM_TICK_OWNERSHIP_VERIFIED
+                        .set(Boolean.TRUE);
+                ownershipFlagSet = true;
+            }
             LevelChunk chunk = level.getChunkSource().getChunk(chunkX, chunkZ, false);
             if (chunk == null) continue;
 
@@ -256,6 +266,14 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
                 }
             }
         }
+
+        } finally {
+            if (ownershipFlagSet) {
+                net.minecraft.server.level.ServerLevel.MILI_RANDOM_TICK_OWNERSHIP_VERIFIED
+                        .set(Boolean.FALSE);
+            }
+        }
+        // Mili end
 
         // slice 级统计
         long sliceElapsedMs = (System.nanoTime() - sliceStart) / 1_000_000;

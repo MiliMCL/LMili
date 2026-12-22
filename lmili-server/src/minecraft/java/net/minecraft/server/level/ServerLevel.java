@@ -184,6 +184,10 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 
 public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGetter, ca.spottedleaf.moonrise.patches.chunk_system.level.ChunkSystemServerLevel, ca.spottedleaf.moonrise.patches.chunk_system.level.ChunkSystemLevelReader, ca.spottedleaf.moonrise.patches.chunk_tick_iteration.ChunkTickServerLevel { // Paper - rewrite chunk system // Paper - chunk tick iteration
+    // Mili start - perf: see optimiseRandomTick
+    public static final ThreadLocal<Boolean> MILI_RANDOM_TICK_OWNERSHIP_VERIFIED =
+            ThreadLocal.withInitial(() -> Boolean.FALSE);
+    // Mili end
     public static final BlockPos END_SPAWN_POINT = new BlockPos(100, 50, 0);
     public static final IntProvider RAIN_DELAY = UniformInt.of(12000, 180000);
     public static final IntProvider RAIN_DURATION = UniformInt.of(12000, 24000);
@@ -1350,9 +1354,14 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
         // Mili start - 非拥有者线程（如虚拟线程）跳过 randomTick，避免线程所有权检查异常
         // 串行路径（mili$tickChunksSerial）在拥有者线程上执行，randomTick 正常处理
         final ChunkPos cpos = chunk.getPos();
-        if (!ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor((ServerLevel)(Object)this, cpos.x(), cpos.z())) {
+        // Mili start - perf: LMili slice executor verifies ownership once per slice
+        // (it runs on the owning tick thread) and sets this flag; skip the per-chunk
+        // moonrise lookup (~4% of tick at 5.8k chunks).
+        if (!MILI_RANDOM_TICK_OWNERSHIP_VERIFIED.get()
+                && !ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor((ServerLevel)(Object)this, cpos.x(), cpos.z())) {
             return;
         }
+        // Mili end
         // Mili end
 
         final LevelChunkSection[] sections = chunk.getSections();
