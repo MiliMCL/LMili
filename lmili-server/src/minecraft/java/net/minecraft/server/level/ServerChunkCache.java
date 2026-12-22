@@ -654,9 +654,65 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
 
             foliaProfiler.startTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.SPAWN_TICK); try { // Folia - profiler
             foliaProfiler.addCounter(ca.spottedleaf.leafprofiler.LProfilerRegistry.SPAWN_CHUNK_COUNT, (long)spawningChunks.size()); // Folia - profiler
-            for (LevelChunk chunk : spawningChunks) {
-                this.tickSpawningChunk(chunk, spawningCategories, spawnCookie);
+            // Mili start - perf: parallel natural-spawn checks. Chunks are
+            // partitioned across slice workers with region context installed;
+            // entity additions are queued and applied on the tick thread after
+            // join (entity storage mutation stays single-threaded).
+            if (spawnCookie != null && !spawningCategories.isEmpty() && spawningChunks.size() >= 512
+                    && fun.bm.mili.lmili.thread.regiontick.RegionTickDispatcher.getInstance() != null) {
+                final var mili$region = io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegion();
+                final int mili$workers = fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher.SLICE_WORKERS;
+                final int mili$ranges = mili$workers * 2;
+                final int mili$rangeSize = Math.max(1, (spawningChunks.size() + mili$ranges - 1) / mili$ranges);
+                final java.util.List<java.util.concurrent.CompletableFuture<java.util.List<Object[]>>> mili$futures = new java.util.ArrayList<>();
+                for (int r = 1; r < mili$ranges; r++) {
+                    final int from = r * mili$rangeSize;
+                    final int to = Math.min(from + mili$rangeSize, spawningChunks.size());
+                    if (from >= to) break;
+                    final NaturalSpawner.SpawnState workerState = spawnCookie.copyForWorker();
+                    mili$futures.add(java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                        final Thread cur = Thread.currentThread();
+                        if (cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
+                            worker.currentTickingRegion = mili$region;
+                            worker.currentTickingWorldRegionizedData = regionizedWorldData;
+                            worker.setRegionOwnership(mili$region.id, 1L);
+                        }
+                        fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.setCurrent(regionizedWorldData);
+                        final java.util.List<Object[]> pending = new java.util.ArrayList<>();
+                        NaturalSpawner.PENDING_ADDS.set(pending);
+                        try {
+                            for (int i = from; i < to; i++) {
+                                this.tickSpawningChunk(spawningChunks.get(i), spawningCategories, workerState);
+                            }
+                        } finally {
+                            NaturalSpawner.PENDING_ADDS.remove();
+                            fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.clear();
+                            if (cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
+                                worker.clearRegionOwnership();
+                                worker.currentTickingRegion = null;
+                                worker.currentTickingWorldRegionizedData = null;
+                            }
+                        }
+                        return pending;
+                    }, fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher.SLICE_POOL));
+                }
+                final int mili$firstTo = Math.min(mili$rangeSize, spawningChunks.size());
+                for (int i = 0; i < mili$firstTo; i++) {
+                    this.tickSpawningChunk(spawningChunks.get(i), spawningCategories, spawnCookie);
+                }
+                for (final var f : mili$futures) {
+                    for (final Object[] add : f.join()) {
+                        this.level.addFreshEntityWithPassengers(
+                                (net.minecraft.world.entity.Mob) add[0],
+                                (org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason) add[1]);
+                    }
+                }
+            } else {
+                for (LevelChunk chunk : spawningChunks) {
+                    this.tickSpawningChunk(chunk, spawningCategories, spawnCookie);
+                }
             }
+            // Mili end
             } finally { foliaProfiler.stopTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.SPAWN_TICK); } // Folia - profiler
         } finally {
             spawningChunks.clear();

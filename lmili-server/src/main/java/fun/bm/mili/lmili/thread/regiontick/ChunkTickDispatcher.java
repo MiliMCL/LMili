@@ -58,9 +58,9 @@ public final class ChunkTickDispatcher {
     // so TickThread ownership checks pass on workers). Workers are part of LMili's
     // unified scheduling: slices are DAG chunk_tick nodes admitted by
     // RegionTickDispatcher, executed here, joined before the tick proceeds.
-    static final int SLICE_WORKERS =
+    public static final int SLICE_WORKERS =
             Math.max(2, Runtime.getRuntime().availableProcessors() - 1);
-    static final java.util.concurrent.ExecutorService SLICE_POOL =
+    public static final java.util.concurrent.ExecutorService SLICE_POOL =
             java.util.concurrent.Executors.newFixedThreadPool(SLICE_WORKERS, new java.util.concurrent.ThreadFactory() {
                 private final java.util.concurrent.atomic.AtomicInteger seq =
                         new java.util.concurrent.atomic.AtomicInteger();

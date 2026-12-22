@@ -55,6 +55,10 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 
 public final class NaturalSpawner {
+    // Mili start - perf: parallel spawn checks queue entity additions back to
+    // the tick thread (entity storage is not safe to mutate concurrently).
+    public static final ThreadLocal<java.util.List<Object[]>> PENDING_ADDS = new ThreadLocal<>();
+    // Mili end
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final int MIN_SPAWN_DISTANCE = 24;
     public static final int SPAWN_DISTANCE_CHUNK = 8;
@@ -327,7 +331,15 @@ public final class NaturalSpawner {
                                     );
                                     // CraftBukkit start
                                     // SPIGOT-7045: Give ocelot babies back their special spawn reason. Note: This is the only modification required as ocelots count as monsters which means they only spawn during normal chunk ticking and do not spawn during chunk generation as starter mobs.
-                                    level.addFreshEntityWithPassengers(mob, (mob instanceof net.minecraft.world.entity.animal.feline.Ocelot && !((org.bukkit.entity.Ageable) mob.getBukkitEntity()).isAdult()) ? org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.OCELOT_BABY : org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.NATURAL);
+                                    // Mili start - perf: queue add for tick thread when parallel spawning
+                                    final org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason mili$reason = (mob instanceof net.minecraft.world.entity.animal.feline.Ocelot && !((org.bukkit.entity.Ageable) mob.getBukkitEntity()).isAdult()) ? org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.OCELOT_BABY : org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.NATURAL;
+                                    final java.util.List<Object[]> mili$pending = PENDING_ADDS.get();
+                                    if (mili$pending != null) {
+                                        mili$pending.add(new Object[]{mob, mili$reason});
+                                    } else {
+                                        level.addFreshEntityWithPassengers(mob, mili$reason);
+                                    }
+                                    // Mili end
                                     if (!mob.isRemoved()) {
                                         clusterSize++;
                                         groupSize++;
@@ -673,11 +685,19 @@ public final class NaturalSpawner {
                 }
             }
 
-            this.spawnPotential.addCharge(pos, charge);
+            synchronized (this.spawnPotential) { this.spawnPotential.addCharge(pos, charge); } // Mili - parallel spawn
             MobCategory category = type.getCategory();
             this.mobCategoryCounts.addTo(category, 1);
-            if (this.localMobCapCalculator != null) this.localMobCapCalculator.addMob(ChunkPos.containing(pos), category); // Paper - Optional per player mob spawns
+            if (this.localMobCapCalculator != null) synchronized (this.localMobCapCalculator) { this.localMobCapCalculator.addMob(ChunkPos.containing(pos), category); } // Paper - Optional per player mob spawns // Mili - parallel spawn
         }
+
+        // Mili start - perf: per-worker copy for parallel spawn checks.
+        public SpawnState copyForWorker() {
+            return new SpawnState(this.spawnableChunkCount,
+                    new Object2IntOpenHashMap<>(this.mobCategoryCounts),
+                    this.spawnPotential, this.localMobCapCalculator);
+        }
+        // Mili end
 
         public int getSpawnableChunkCount() {
             return this.spawnableChunkCount;
