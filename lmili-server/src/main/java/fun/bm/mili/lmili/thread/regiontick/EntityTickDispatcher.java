@@ -184,7 +184,7 @@ public final class EntityTickDispatcher {
         final long budgetNanos = (long) (EntityTickPerformanceConfig.entityTickBudgetMs * 1_000_000.0);
         final int shardSize = EntityTickPerformanceConfig.entityTickShardSize;
         final long startNanos = (budgetEnabled || metrics != null) ? System.nanoTime() : 0L;
-        final int[] tickedCounter = {0};
+        final java.util.concurrent.atomic.AtomicInteger tickedCounter = new java.util.concurrent.atomic.AtomicInteger();
 
         // Mili start - perf: 单实体计时按需开启 —— metrics 关闭且慢实体告警阈值设为 0 时，
         // 热路径不再付出每实体两次 System.nanoTime() 的固定成本。
@@ -225,7 +225,7 @@ public final class EntityTickDispatcher {
             }
             // Layer 7: 全局时间/shard 预算
             if (budgetEnabled) {
-                if (shardSize > 0 && tickedCounter[0] >= shardSize) {
+                if (shardSize > 0 && tickedCounter.get() >= shardSize) {
                     throw BUDGET_EXCEEDED;
                 }
                 if (budgetNanos > 0L && System.nanoTime() - startNanos > budgetNanos) {
@@ -233,7 +233,7 @@ public final class EntityTickDispatcher {
                 }
             }
             level.guardEntityTick(level::tickNonPassenger, entity);
-            tickedCounter[0]++;
+            tickedCounter.incrementAndGet();
 
             // Mili start - perf: 计时与慢实体诊断只在需要时进行（见 perEntityTimed）
             if (perEntityTimed) {
@@ -267,7 +267,8 @@ public final class EntityTickDispatcher {
                 for (int i = 0; i < n; i++) {
                     ids[i] = base[i].getId();
                 }
-                final int deferred = rolloutTick(rollout, base, ids, n, smoothBudgetNanos, tickAction);
+                final int deferred = rolloutTick(rollout, base, ids, n, smoothBudgetNanos, tickAction,
+                        regionizedWorldData, kaiijuEnabled || budgetEnabled);
                 if (deferred > 0 && metrics != null) {
                     metrics.recordDeferred(deferred);
                     metrics.recordRolloutTick();
@@ -415,13 +416,65 @@ public final class EntityTickDispatcher {
                             final long[] ids,
                             final int n,
                             final long budgetNanos,
-                            final java.util.function.Consumer<Entity> tickAction) {
+                            final java.util.function.Consumer<Entity> tickAction,
+                            final RegionizedWorldData regionData,
+                            final boolean forceSerial) {
         final RolloutWindow window = rollout.window;
         if (n <= 0) {
             window.complete();
             return 0;
         }
         final int start = window.isActive() ? window.locateStart(ids, n) : 0;
+        // Mili start - perf: parallel entity tick. Entities are partitioned into
+        // contiguous ranges on the shared slice worker pool with region context
+        // installed (same mechanism as chunk slices); players stay on the tick
+        // thread. Soft budget becomes advisory: parallel execution is what keeps
+        // us under it. Kaiiju/budget paths stay serial (shared mutable state).
+        if (!forceSerial && n - start >= 256) {
+            final var region = io.papermc.paper.threadedregions.TickRegionScheduler
+                    .getCurrentRegion();
+            final int ranges = ChunkTickDispatcher.SLICE_WORKERS * 2;
+            final int rangeSize = Math.max(1, (n - start + ranges - 1) / ranges);
+            final java.util.List<java.util.concurrent.CompletableFuture<Void>> futures =
+                    new java.util.ArrayList<>();
+            for (int r = 0; r < ranges; r++) {
+                final int from = start + r * rangeSize;
+                final int to = Math.min(from + rangeSize, n);
+                if (from >= to) break;
+                if (r == 0) continue; // tick thread takes first range below
+                futures.add(java.util.concurrent.CompletableFuture.runAsync(() -> {
+                    final Thread cur = Thread.currentThread();
+                    if (cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
+                        worker.currentTickingRegion = region;
+                        worker.currentTickingWorldRegionizedData = regionData;
+                    }
+                    RegionDataThreadLocal.setCurrent(regionData);
+                    try {
+                        for (int i = from; i < to; i++) {
+                            if (base[i] instanceof net.minecraft.server.level.ServerPlayer) continue;
+                            tickAction.accept(base[i]);
+                        }
+                    } finally {
+                        RegionDataThreadLocal.clear();
+                        if (cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
+                            worker.currentTickingRegion = null;
+                            worker.currentTickingWorldRegionizedData = null;
+                        }
+                    }
+                }, ChunkTickDispatcher.SLICE_POOL));
+            }
+            // tick thread: first range + all players
+            final int firstTo = Math.min(start + rangeSize, n);
+            for (int i = start; i < n; i++) {
+                if (i < firstTo || base[i] instanceof net.minecraft.server.level.ServerPlayer) {
+                    tickAction.accept(base[i]);
+                }
+            }
+            for (final var f : futures) f.join();
+            window.complete();
+            return 0;
+        }
+        // Mili end
         final long startNanos = System.nanoTime();
         int i = start;
         do {
