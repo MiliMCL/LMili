@@ -268,7 +268,7 @@ public final class EntityTickDispatcher {
                     ids[i] = base[i].getId();
                 }
                 final int deferred = rolloutTick(rollout, base, ids, n, smoothBudgetNanos, tickAction,
-                        regionizedWorldData, kaiijuEnabled || budgetEnabled);
+                        regionizedWorldData, kaiijuEnabled || budgetEnabled, regionId);
                 if (deferred > 0 && metrics != null) {
                     metrics.recordDeferred(deferred);
                     metrics.recordRolloutTick();
@@ -418,7 +418,8 @@ public final class EntityTickDispatcher {
                             final long budgetNanos,
                             final java.util.function.Consumer<Entity> tickAction,
                             final RegionizedWorldData regionData,
-                            final boolean forceSerial) {
+                            final boolean forceSerial,
+                            final long regionId) {
         final RolloutWindow window = rollout.window;
         if (n <= 0) {
             window.complete();
@@ -447,6 +448,7 @@ public final class EntityTickDispatcher {
                     if (cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
                         worker.currentTickingRegion = region;
                         worker.currentTickingWorldRegionizedData = regionData;
+                        worker.setRegionOwnership(regionId, 1L);
                     }
                     RegionDataThreadLocal.setCurrent(regionData);
                     try {
@@ -457,6 +459,7 @@ public final class EntityTickDispatcher {
                     } finally {
                         RegionDataThreadLocal.clear();
                         if (cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
+                            worker.clearRegionOwnership();
                             worker.currentTickingRegion = null;
                             worker.currentTickingWorldRegionizedData = null;
                         }

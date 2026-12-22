@@ -399,12 +399,16 @@ public final class ChunkTickDispatcher {
                         if (cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
                             worker.currentTickingRegion = region;
                             worker.currentTickingWorldRegionizedData = regionData;
+                            // DAG ownership: tick thread delegates this generation's
+                            // slice to the worker; join before tick proceeds.
+                            worker.setRegionOwnership(regionId, generationId);
                         }
                         try {
                             executeSliceOnCurrentThread(regionData, slice, sliceIndex,
                                     chunksInSlice, regionId, context, generationId);
                         } finally {
                             if (cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
+                                worker.clearRegionOwnership();
                                 worker.currentTickingRegion = null;
                                 worker.currentTickingWorldRegionizedData = null;
                             }
