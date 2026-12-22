@@ -664,9 +664,11 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
                 final int mili$workers = fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher.SLICE_WORKERS;
                 final int mili$ranges = mili$workers * 2;
                 final int mili$rangeSize = Math.max(1, (spawningChunks.size() + mili$ranges - 1) / mili$ranges);
+                // tick thread also pays createState/collect/join: half range
+                final int mili$tickRange = Math.max(1, mili$rangeSize / 2);
                 final java.util.List<java.util.concurrent.CompletableFuture<java.util.List<Object[]>>> mili$futures = new java.util.ArrayList<>();
-                for (int r = 1; r < mili$ranges; r++) {
-                    final int from = r * mili$rangeSize;
+                for (int r = 0; r < mili$ranges; r++) {
+                    final int from = mili$tickRange + r * mili$rangeSize;
                     final int to = Math.min(from + mili$rangeSize, spawningChunks.size());
                     if (from >= to) break;
                     final NaturalSpawner.SpawnState workerState = spawnCookie.copyForWorker();
@@ -696,7 +698,7 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
                         return pending;
                     }, fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher.SLICE_POOL));
                 }
-                final int mili$firstTo = Math.min(mili$rangeSize, spawningChunks.size());
+                final int mili$firstTo = Math.min(mili$tickRange, spawningChunks.size());
                 for (int i = 0; i < mili$firstTo; i++) {
                     this.tickSpawningChunk(spawningChunks.get(i), spawningCategories, spawnCookie);
                 }
