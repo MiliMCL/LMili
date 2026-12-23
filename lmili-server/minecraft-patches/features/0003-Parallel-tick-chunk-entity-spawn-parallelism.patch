@@ -1038,7 +1038,7 @@ index 8a02c4e4..78a4872a 100644
  
          // Folia start - region threading
          public ValueSampler<Value> copy() {
-@@ -291,31 +304,105 @@ public class EnvironmentAttributeSystem implements EnvironmentAttributeReader {
+@@ -291,31 +304,111 @@ public class EnvironmentAttributeSystem implements EnvironmentAttributeReader {
          }
  
          public void invalidateTickCache() {
@@ -1093,10 +1093,15 @@ index 8a02c4e4..78a4872a 100644
 +        // long+int+ref (~10 KiB); sampler copies exist per attribute per
 +        // region (plus one global set), and only attributes actually
 +        // queried positionally on a thread allocate theirs.
-+        private static final int POS_CACHE_SIZE = 512;
-+        private final ThreadLocal<long[]> posCacheKeys = ThreadLocal.withInitial(() -> new long[POS_CACHE_SIZE]);
-+        private final ThreadLocal<Object[]> posCacheValues = ThreadLocal.withInitial(() -> new Object[POS_CACHE_SIZE]);
-+        private final ThreadLocal<int[]> posCacheTicks = ThreadLocal.withInitial(() -> new int[POS_CACHE_SIZE]);
++        private static final int POS_CACHE_SIZE = 2048;
++        // perf round3: one ThreadLocal holder instead of three
++        // (ThreadLocal.get x3 per query was measurable in spawn checks).
++        private static final class PosCache {
++            final long[] keys = new long[POS_CACHE_SIZE];
++            final Object[] values = new Object[POS_CACHE_SIZE];
++            final int[] ticks = new int[POS_CACHE_SIZE];
++        }
++        private final ThreadLocal<PosCache> posCache = ThreadLocal.withInitial(PosCache::new);
 +
          public Value getValue(final Vec3 pos, final @Nullable SpatialAttributeInterpolator biomeInterpolator) {
 -            return !this.isAffectedByPosition ? this.getDimensionValue() : this.computeValuePositional(pos, biomeInterpolator);
@@ -1122,10 +1127,11 @@ index 8a02c4e4..78a4872a 100644
 +            }
 +            final long key = ((long) (bx & 0x3FFFFFF) << 38) | ((long) (bz & 0x3FFFFFF) << 12) | (by & 0xFFF);
 +            final int slot = (int) ((key ^ (key >>> 33)) & (POS_CACHE_SIZE - 1));
-+            final long[] keys = this.posCacheKeys.get();
-+            final int[] ticks = this.posCacheTicks.get();
++            final PosCache cache = this.posCache.get();
++            final long[] keys = cache.keys;
++            final int[] ticks = cache.ticks;
 +            if (ticks[slot] == tickId && keys[slot] == key) {
-+                @SuppressWarnings("unchecked") final Value cached = (Value) this.posCacheValues.get()[slot];
++                @SuppressWarnings("unchecked") final Value cached = (Value) cache.values[slot];
 +                if (cached != null) {
 +                    return cached;
 +                }
@@ -1134,7 +1140,7 @@ index 8a02c4e4..78a4872a 100644
 +            if (this.cacheTickId == tickId) {
 +                keys[slot] = key;
 +                ticks[slot] = tickId;
-+                this.posCacheValues.get()[slot] = result;
++                cache.values[slot] = result;
 +            }
 +            return result;
          }
@@ -1618,21 +1624,25 @@ diff --git a/net/minecraft/world/level/LocalMobCapCalculator.java b/net/minecraf
 index 5b3808e6..f1ae6194 100644
 --- a/net/minecraft/world/level/LocalMobCapCalculator.java
 +++ b/net/minecraft/world/level/LocalMobCapCalculator.java
-@@ -11,6 +11,13 @@ import net.minecraft.server.level.ChunkMap;
+@@ -11,6 +11,17 @@ import net.minecraft.server.level.ChunkMap;
  import net.minecraft.server.level.ServerPlayer;
  import net.minecraft.world.entity.MobCategory;
  
 +// Mili start - fix: one calculator is shared by every parallel spawn worker
 +// (SpawnState.copyForWorker shares it), so all entry points are synchronized
-+// on `this`: canSpawn reads must not race addMob writes (fastutil/HashMap
++// on a read/write lock (perf round3: canSpawn is called per chunk per
++// category from 4 threads; a plain monitor serialised spawn checks).
++// canSpawn reads must not race addMob writes (fastutil/HashMap
 +// structures are not safe for concurrent read/write), and tryReserve makes
 +// the local-cap check + increment atomic so workers cannot jointly overshoot
 +// a player's local cap. Contention is bounded: critical sections are a few
 +// map operations (getPlayersCloseForSpawning only runs on cache miss).
  public class LocalMobCapCalculator {
++    private final java.util.concurrent.locks.ReentrantReadWriteLock mili$lock =
++            new java.util.concurrent.locks.ReentrantReadWriteLock();
      private final Long2ObjectMap<List<ServerPlayer>> playersNearChunk = new Long2ObjectOpenHashMap<>();
      private final Map<ServerPlayer, LocalMobCapCalculator.MobCounts> playerMobCounts = Maps.newHashMap();
-@@ -20,17 +27,80 @@ public class LocalMobCapCalculator {
+@@ -20,17 +27,104 @@ public class LocalMobCapCalculator {
          this.chunkMap = chunkMap;
      }
  
@@ -1650,18 +1660,28 @@ index 5b3808e6..f1ae6194 100644
      }
  
 -    public boolean canSpawn(final MobCategory mobCategory, final ChunkPos pos) {
-+    public synchronized void addMob(final ChunkPos pos, final MobCategory category) {
-+        this.addMobLocked(pos, category);
++    public void addMob(final ChunkPos pos, final MobCategory category) {
++        this.mili$lock.writeLock().lock();
++        try {
++            this.addMobLocked(pos, category);
++        } finally {
++            this.mili$lock.writeLock().unlock();
++        }
 +    }
 +
 +    // Mili fix: undo one addMob (cancelled-spawn rollback). Floors at zero so
 +    // a double rollback cannot drive counts negative.
-+    public synchronized void removeMob(final ChunkPos pos, final MobCategory category) {
-+        for (ServerPlayer player : this.getPlayersNear(pos)) {
-+            final LocalMobCapCalculator.MobCounts counts = this.playerMobCounts.get(player);
-+            if (counts != null) {
-+                counts.remove(category);
++    public void removeMob(final ChunkPos pos, final MobCategory category) {
++        this.mili$lock.writeLock().lock();
++        try {
++            for (ServerPlayer player : this.getPlayersNear(pos)) {
++                final LocalMobCapCalculator.MobCounts counts = this.playerMobCounts.get(player);
++                if (counts != null) {
++                    counts.remove(category);
++                }
 +            }
++        } finally {
++            this.mili$lock.writeLock().unlock();
 +        }
 +    }
 +
@@ -1670,7 +1690,16 @@ index 5b3808e6..f1ae6194 100644
 +    // least one nearby player is still under the category cap -- the same
 +    // predicate canSpawn exposes. On failure nothing is counted. A held
 +    // reservation is released with removeMob if the spawn does not happen.
-+    public synchronized boolean tryReserve(final ChunkPos pos, final MobCategory category) {
++    public boolean tryReserve(final ChunkPos pos, final MobCategory category) {
++        this.mili$lock.writeLock().lock();
++        try {
++            return this.tryReserveLocked(pos, category);
++        } finally {
++            this.mili$lock.writeLock().unlock();
++        }
++    }
++
++    private boolean tryReserveLocked(final ChunkPos pos, final MobCategory category) {
 +        // No nearby player means no local cap to enforce (the spawn attempt
 +        // may have wandered into a neighbouring chunk); succeed without
 +        // counting, symmetric with addMob/removeMob being no-ops there.
@@ -1691,8 +1720,10 @@ index 5b3808e6..f1ae6194 100644
 +    // worker-local calculators are quiescent; the nested lock on `other`
 +    // only guards against a stray concurrent writer. Merges never run
 +    // concurrently with each other, so lock ordering cannot deadlock.
-+    public synchronized void mergeFrom(final LocalMobCapCalculator other) {
-+        synchronized (other) {
++    public void mergeFrom(final LocalMobCapCalculator other) {
++        this.mili$lock.writeLock().lock();
++        other.mili$lock.writeLock().lock();
++        try {
 +            // Merge the nearby-player cache too (putIfAbsent semantics):
 +            // worker partitions already resolved these chunk -> players
 +            // lists, and the merged calculator is the one spawn checks use,
@@ -1707,6 +1738,9 @@ index 5b3808e6..f1ae6194 100644
 +                final MobCounts mine = this.playerMobCounts.computeIfAbsent(player, key -> new MobCounts());
 +                counts.counts.forEach((category, count) -> mine.counts.put(category, mine.counts.getOrDefault(category, 0) + count));
 +            });
++        } finally {
++            other.mili$lock.writeLock().unlock();
++            this.mili$lock.writeLock().unlock();
 +        }
 +    }
 +
@@ -1715,12 +1749,28 @@ index 5b3808e6..f1ae6194 100644
          for (ServerPlayer serverPlayer : this.getPlayersNear(pos)) {
              LocalMobCapCalculator.MobCounts mobCounts = this.playerMobCounts.get(serverPlayer);
              if (mobCounts == null || mobCounts.canSpawn(mobCategory)) {
-@@ -41,6 +111,10 @@ public class LocalMobCapCalculator {
+@@ -41,6 +111,26 @@ public class LocalMobCapCalculator {
          return false;
      }
  
-+    public synchronized boolean canSpawn(final MobCategory mobCategory, final ChunkPos pos) {
-+        return this.canSpawnLocked(mobCategory, pos);
++    public boolean canSpawn(final MobCategory mobCategory, final ChunkPos pos) {
++        // Fast path: nearby-player list already resolved -> pure read
++        // under the read lock, parallel across spawn workers. Cache
++        // miss mutates playersNearChunk, so it takes the write lock.
++        this.mili$lock.readLock().lock();
++        try {
++            if (this.playersNearChunk.containsKey(pos.pack())) {
++                return this.canSpawnLocked(mobCategory, pos);
++            }
++        } finally {
++            this.mili$lock.readLock().unlock();
++        }
++        this.mili$lock.writeLock().lock();
++        try {
++            return this.canSpawnLocked(mobCategory, pos);
++        } finally {
++            this.mili$lock.writeLock().unlock();
++        }
 +    }
 +
      private static class MobCounts {
@@ -2912,7 +2962,7 @@ diff --git a/net/minecraft/world/level/biome/BiomeManager.java b/net/minecraft/w
 index ed0bb913..ba1658f3 100644
 --- a/net/minecraft/world/level/biome/BiomeManager.java
 +++ b/net/minecraft/world/level/biome/BiomeManager.java
-@@ -29,12 +29,83 @@ public class BiomeManager {
+@@ -29,12 +29,89 @@ public class BiomeManager {
          return new BiomeManager(biomeSource, this.biomeZoomSeed);
      }
  
@@ -2931,16 +2981,20 @@ index ed0bb913..ba1658f3 100644
 +    // (a handful), so worst case is that bound x levels x querying threads.
 +    // Values of a discarded manager (withDifferentSource) stay in pooled
 +    // threads' ThreadLocal maps until expunged on later ThreadLocal access.
-+    private static final int BIOME_CACHE_SIZE = 4096;
-+    private final ThreadLocal<long[]> biomeCacheKeys = ThreadLocal.withInitial(() -> new long[BIOME_CACHE_SIZE]);
-+    @SuppressWarnings("unchecked")
-+    private final ThreadLocal<Holder<Biome>[]> biomeCacheValues =
-+            ThreadLocal.withInitial(() -> new Holder[BIOME_CACHE_SIZE]);
-+    // Stamp starts already-expired: nanoTime's origin is arbitrary and
-+    // may be negative, so a zero stamp could suppress the first expiry
-+    // (and the staleness bound above) for an unbounded wall time.
-+    private final ThreadLocal<long[]> biomeCacheStamp =
-+            ThreadLocal.withInitial(() -> new long[]{System.nanoTime() - 2_000_000_000L});
++    private static final int BIOME_CACHE_SIZE = 8192;
++    // perf round3: single holder + query-counter expiry check
++    // (was 3 ThreadLocal.get + nanoTime per query).
++    private static final class BiomeCache {
++        final long[] keys = new long[BIOME_CACHE_SIZE];
++        @SuppressWarnings("unchecked")
++        final Holder<Biome>[] values = new Holder[BIOME_CACHE_SIZE];
++        long stamp = System.nanoTime() - 2_000_000_000L;
++        int queries;
++    }
++    private final ThreadLocal<BiomeCache> biomeCache = ThreadLocal.withInitial(BiomeCache::new);
++    // Stamp starts already-expired (see BiomeCache): nanoTime's origin
++    // is arbitrary and may be negative, so a zero stamp could suppress
++    // the first expiry (and the staleness bound above) indefinitely.
 +
 +    private static long packPos(final int x, final int y, final int z) {
 +        return ((long) (x & 0x3FFFFFF) << 38) | ((long) (z & 0x3FFFFFF) << 12) | (y & 0xFFF);
@@ -2971,14 +3025,16 @@ index ed0bb913..ba1658f3 100644
 +        }
 +        final long key = packPos(blockX, blockY, blockZ);
 +        final int slot = (int) ((key ^ (key >>> 33)) & (BIOME_CACHE_SIZE - 1));
-+        final long[] stamp = this.biomeCacheStamp.get();
-+        final long now = System.nanoTime();
-+        final Holder<Biome>[] values = this.biomeCacheValues.get();
-+        if (now - stamp[0] > 1_000_000_000L) {
-+            java.util.Arrays.fill(values, null);
-+            stamp[0] = now;
++        final BiomeCache cache = this.biomeCache.get();
++        final Holder<Biome>[] values = cache.values;
++        if ((++cache.queries & 1023) == 0) {
++            final long now = System.nanoTime();
++            if (now - cache.stamp > 1_000_000_000L) {
++                java.util.Arrays.fill(values, null);
++                cache.stamp = now;
++            }
 +        }
-+        final long[] keys = this.biomeCacheKeys.get();
++        final long[] keys = cache.keys;
 +        if (keys[slot] == key) {
 +            final Holder<Biome> cached = values[slot];
 +            if (cached != null) {
@@ -3026,7 +3082,7 @@ index d02ea8f2..681e7644 100644
  
          private Callback(final T entity, final long currentSectionKey, final EntitySection<T> currentSection) {
              this.entity = entity;
-@@ -431,6 +442,36 @@ public class PersistentEntitySectionManager<T extends EntityAccess> implements A
+@@ -431,7 +442,37 @@ public class PersistentEntitySectionManager<T extends EntityAccess> implements A
  
          @Override
          public void onMove() {

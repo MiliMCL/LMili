@@ -629,13 +629,17 @@ public final class EntityTickDispatcher {
             return true;
         }
         if (e instanceof net.minecraft.world.entity.Mob mob) {
-            // perf round2: a mob merely chasing a far target writes only
-            // itself this tick (pathing/movement); it cannot land a hit
-            // from >32 blocks, and a ranged shot's projectile is a
-            // deferred add. Serial only when the target is close enough
-            // to interact this tick. Leashed mobs stay serial.
+            // perf round2/3: a mob merely chasing a far target writes
+            // only itself this tick (pathing/movement). Melee reach is
+            // ~3 blocks and one tick of movement is well under a block,
+            // so 12 blocks is a generous interaction bound; a ranged
+            // shot from beyond that is a deferred add and its damage
+            // event is the documented worker-event residual. The old
+            // 32-block bound serialised essentially every zombie in a
+            // mob-farm/pressure load (they all target the player).
+            // Leashed mobs stay serial.
             final net.minecraft.world.entity.LivingEntity target = mob.getTarget();
-            if (target != null && mob.distanceToSqr(target) <= 32.0 * 32.0) {
+            if (target != null && mob.distanceToSqr(target) <= 12.0 * 12.0) {
                 return true;
             }
             if (mob instanceof net.minecraft.world.entity.Leashable leashable
@@ -701,8 +705,9 @@ public final class EntityTickDispatcher {
         final double distX = Math.min(bb.minX - cellMinX, cellMinX + 64.0 - bb.maxX);
         final double distZ = Math.min(bb.minZ - cellMinZ, cellMinZ + 64.0 - bb.maxZ);
         final net.minecraft.world.phys.Vec3 velocity = e.getDeltaMovement();
-        final double horizontalSpeed = Math.sqrt(
-                velocity.x * velocity.x + velocity.z * velocity.z);
+        // |vx|+|vz| is an upper bound on horizontal speed: no sqrt in
+        // the per-entity classification path, band only widens.
+        final double horizontalSpeed = Math.abs(velocity.x) + Math.abs(velocity.z);
         return Math.min(distX, distZ) < CELL_BOUNDARY_BAND + horizontalSpeed;
     }
 
@@ -792,9 +797,18 @@ public final class EntityTickDispatcher {
                     && !(e instanceof net.minecraft.server.level.ServerPlayer)) {
                 final int cellX = e.getBlockX() >> 6;
                 final int cellZ = e.getBlockZ() >> 6;
+                // perf round3: radius 4 in a 64-block cell only reaches
+                // a neighbouring cell when the entity is within 4 blocks
+                // of that edge; skip the other 8 map lookups otherwise.
+                final int localX = e.getBlockX() & 63;
+                final int localZ = e.getBlockZ() & 63;
+                final int oxFrom = localX < 4 ? -1 : 0;
+                final int oxTo = localX > 59 ? 1 : 0;
+                final int ozFrom = localZ < 4 ? -1 : 0;
+                final int ozTo = localZ > 59 ? 1 : 0;
                 outer:
-                for (int ox = -1; ox <= 1; ox++) {
-                    for (int oz = -1; oz <= 1; oz++) {
+                for (int ox = oxFrom; ox <= oxTo; ox++) {
+                    for (int oz = ozFrom; oz <= ozTo; oz++) {
                         final java.util.List<Entity> near = playerCells.get(
                                 ((long) (cellX + ox) << 32) | ((cellZ + oz) & 0xffffffffL));
                         if (near == null) continue;

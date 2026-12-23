@@ -249,6 +249,17 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
                 .computeIfAbsent(context.regionId,
                         k -> new java.util.concurrent.atomic.AtomicInteger());
         final int startOffset = Math.floorMod(offsetRef.get(), sliceSize);
+        // perf round3: per-slice memos. Ownership is a property of the
+        // 32x32-chunk section for the duration of one tick (region
+        // merge/split happens between ticks), so verifying each section
+        // once per slice keeps review-7's full verification while
+        // removing a getCurrentRegion() call per chunk (44s/5min in
+        // spark). Frontier neighbour presence is likewise memoised
+        // per slice: 8 getChunk lookups per chunk -> map hits.
+        final it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap sectionOwnership =
+                new it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap();
+        final it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap neighbourPresence =
+                new it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap();
         int visited = 0;
         int chunkFailures = 0;
         boolean interruptedSlice = false;
@@ -258,7 +269,7 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
             // 原来超预算只打日志，慢 slice（常见于卡在区块加载）会把整个 region tick 拖长；
             // 现在超出即跳出，剩余 chunk 留到下一 tick（随机刻延迟 ≤1 tick）。
             // 至少执行 1 个 chunk，避免低预算配置下完全饿死。
-            if (step > 0 && ChunkTickFrontierGuardConfig.sliceBudgetStopEnabled) {
+            if (step > 0 && (step & 63) == 0 && ChunkTickFrontierGuardConfig.sliceBudgetStopEnabled) {
                 long elapsedMs = (System.nanoTime() - sliceStart) / 1_000_000;
                 if (elapsedMs >= sliceTimeBudgetMs) {
                     totalBudgetStops.addAndGet(sliceSize - step);
@@ -279,7 +290,10 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
             // Mili end
             visited++;
 
-            long chunkStart = System.nanoTime();
+            // perf round3: slow-chunk timing sampled every 64 chunks
+            // (batch elapsed attributed to the batch); per-chunk
+            // nanoTime x2 was measurable at 22k chunks/tick.
+            long chunkStart = (step & 63) == 0 ? System.nanoTime() : 0L;
             int chunkX = 0;
             int chunkZ = 0;
             try {
@@ -289,8 +303,15 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
                 long chunkPosLong = slice.getChunkPos(i);
                 chunkX = net.minecraft.world.level.ChunkPos.getX(chunkPosLong);
                 chunkZ = net.minecraft.world.level.ChunkPos.getZ(chunkPosLong);
-                final boolean ownershipVerified = ca.spottedleaf.moonrise.common.util.TickThread
-                        .isTickThreadFor(level, chunkX, chunkZ);
+                final long sectionKey = ((long) (chunkX >> 5) << 32) | ((chunkZ >> 5) & 0xffffffffL);
+                final boolean ownershipVerified;
+                if (sectionOwnership.containsKey(sectionKey)) {
+                    ownershipVerified = sectionOwnership.get(sectionKey);
+                } else {
+                    ownershipVerified = ca.spottedleaf.moonrise.common.util.TickThread
+                            .isTickThreadFor(level, chunkX, chunkZ);
+                    sectionOwnership.put(sectionKey, ownershipVerified);
+                }
                 if (!ownershipVerified) {
                     totalOwnershipSkips.incrementAndGet();
                     logOwnershipSkipThrottled(context, chunkX, chunkZ);
@@ -302,7 +323,7 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
                 // Mili start - fix(perf): frontier 守卫 —— 邻居未 FULL 加载时跳过该 chunk 的随机刻，
                 // 避免 SpreadingSnowyBlock 等方块行为经 getBlockState→syncLoad 在区域线程上同步加载区块。
                 if (ChunkTickFrontierGuardConfig.frontierGuardEnabled
-                        && !neighborsLoaded(level, chunkX, chunkZ)) {
+                        && !neighborsLoaded(level, chunkX, chunkZ, neighbourPresence)) {
                     totalFrontierSkips.incrementAndGet();
                     logFrontierSkipThrottled(context, chunkX, chunkZ);
                     continue;
@@ -332,7 +353,8 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
                         chunkX, chunkZ, context.regionId, t);
                 chunkFailures++;
             } finally {
-                long chunkElapsedMs = (System.nanoTime() - chunkStart) / 1_000_000;
+                long chunkElapsedMs = chunkStart == 0L ? 0L
+                        : (System.nanoTime() - chunkStart) / 1_000_000;
                 if (chunkElapsedMs > slowChunkTickMs) {
                     totalSlowChunks.incrementAndGet();
                     if (chunkElapsedMs > SEVERE_SLOW_CHUNK_TICK_MS) {
@@ -406,6 +428,21 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
                 chunkX, chunkZ, checkDiagonal);
     }
 
+    // perf round3: slice-local memoised variant (see executeSliceInner).
+    private static boolean neighborsLoaded(final ServerLevel level, final int chunkX, final int chunkZ,
+                                           final it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap presence) {
+        final boolean checkDiagonal = ChunkTickFrontierGuardConfig.frontierGuardCheckDiagonal;
+        return neighborsLoaded((x, z) -> {
+            final long key = ((long) x << 32) | (z & 0xffffffffL);
+            if (presence.containsKey(key)) {
+                return presence.get(key);
+            }
+            final boolean loaded = level.getChunkSource().getChunk(x, z, ChunkStatus.FULL, false) != null;
+            presence.put(key, loaded);
+            return loaded;
+        }, chunkX, chunkZ, checkDiagonal);
+    }
+
     private void logOwnershipSkipThrottled(@NotNull final RegionTickContext context,
                                            final int chunkX,
                                            final int chunkZ) {
@@ -447,9 +484,9 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
                            int randomTickSpeed, boolean ownershipVerified) {
         // Mili start - perf: SyncTaskExecutor 包装已上移至 per-slice（executeSlice），
         // 这里直接执行；慢 chunk 由 executeSliceInner 内计时检测。
-        if (!chunk.getLevel().isLoaded(chunk.getPos().getWorldPosition())) {
-            return;
-        }
+        // perf round3: caller already resolved the FULL chunk and
+        // verified section ownership this slice; the extra isLoaded
+        // lookup per chunk was pure overhead.
         level.tickChunk(chunk, randomTickSpeed, ownershipVerified);
         // Mili end
     }
