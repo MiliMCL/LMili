@@ -599,9 +599,22 @@ public final class EntityTickDispatcher {
      * 已整 cell 串行，被拴者亦然，持有者为其他实体的情形靠这两
      * 侧覆盖大半，余下为残余。</p>
      */
-    private static boolean isInteractable(final Entity e) {
-        if (e instanceof net.minecraft.server.level.ServerPlayer
-                || e.getVehicle() != null || !e.getPassengers().isEmpty()
+    // perf round4: type-only serial classification cached per class;
+    // the instanceof chain + descriptionId string compare ran per
+    // entity per tick (~0.65ms/tick self in spark NXEg2DGK3c).
+    private static final java.util.concurrent.ConcurrentHashMap<Class<?>, Boolean>
+            SERIAL_TYPE_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static boolean isSerialType(final Entity e) {
+        return SERIAL_TYPE_CACHE.computeIfAbsent(e.getClass(),
+                cls -> isSerialTypeUncached(e));
+    }
+
+    private static boolean isSerialTypeUncached(final Entity e) {
+        if ("entity.minecraft.enderman".equals(e.getType().getDescriptionId())) {
+            return true;
+        }
+        return e instanceof net.minecraft.server.level.ServerPlayer
                 || e instanceof net.minecraft.world.entity.projectile.Projectile
                 || e instanceof net.minecraft.world.entity.projectile.EvokerFangs
                 || e instanceof net.minecraft.world.entity.item.PrimedTnt
@@ -625,21 +638,28 @@ public final class EntityTickDispatcher {
                 || e instanceof net.minecraft.world.entity.monster.ElderGuardian
                 || e instanceof net.minecraft.world.entity.raid.Raider
                 || e instanceof net.minecraft.world.entity.animal.allay.Allay
-                || e instanceof net.minecraft.world.entity.animal.goat.Goat) {
+                || e instanceof net.minecraft.world.entity.animal.goat.Goat;
+    }
+
+    private static boolean isInteractable(final Entity e) {
+        if (e.getVehicle() != null || !e.getPassengers().isEmpty()
+                || isSerialType(e)) {
             return true;
         }
         if (e instanceof net.minecraft.world.entity.Mob mob) {
             // perf round2/3: a mob merely chasing a far target writes
             // only itself this tick (pathing/movement). Melee reach is
             // ~3 blocks and one tick of movement is well under a block,
-            // so 12 blocks is a generous interaction bound; a ranged
+            // so 6 blocks is a generous interaction bound (perf
+            // round4: 12 serialised most of a mob-farm load, tick
+            // thread serial set +5ms/tick in spark NXEg2DGK3c); a ranged
             // shot from beyond that is a deferred add and its damage
             // event is the documented worker-event residual. The old
             // 32-block bound serialised essentially every zombie in a
             // mob-farm/pressure load (they all target the player).
             // Leashed mobs stay serial.
             final net.minecraft.world.entity.LivingEntity target = mob.getTarget();
-            if (target != null && mob.distanceToSqr(target) <= 12.0 * 12.0) {
+            if (target != null && mob.distanceToSqr(target) <= 6.0 * 6.0) {
                 return true;
             }
             if (mob instanceof net.minecraft.world.entity.Leashable leashable
@@ -653,11 +673,6 @@ public final class EntityTickDispatcher {
         }
         if (e instanceof net.minecraft.world.entity.monster.Creeper creeper
                 && creeper.isIgnited()) {
-            return true;
-        }
-        // EnderMan 类在 26.3 不再以该符号存在（CI cannot find symbol），
-        // 改按 EntityType 判定且整类串行（抱方块/瞬移均跨 cell）。
-        if ("entity.minecraft.enderman".equals(e.getType().getDescriptionId())) {
             return true;
         }
         if (e instanceof net.minecraft.world.entity.TamableAnimal tamable

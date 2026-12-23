@@ -646,7 +646,7 @@ index b3b39f18..f65e6b5b 100644
 +            final var mili$tickRegion = io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegion();
 +            if (mili$tickRegion == null
 +                    || fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher.claimRandomTickPass(
-+                            mili$tickRegion.id, !this.level.players().isEmpty())) {
++                            mili$tickRegion.getData().id, !this.level.players().isEmpty())) {
 +                this.iterateTickingChunksFaster();
 +            }
 +        }
@@ -764,7 +764,7 @@ index 656fab48..cf7308fa 100644
 +        // (it runs on the owning tick thread) and sets this flag; skip the per-chunk
 +        // moonrise lookup (~4% of tick at 5.8k chunks).
 +        if (!ownershipVerified
-+                && !ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor((ServerLevel)(Object)this, cpos.x(), cpos.z())) {
++                && !fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher.ownsChunkMemoised((ServerLevel)(Object)this, cpos.x(), cpos.z())) {
              return;
          }
          // Mili end

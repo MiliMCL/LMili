@@ -575,6 +575,42 @@ public final class ChunkTickDispatcher {
         RANDOM_TICK_CLAIMS.put(regionId, CLAIM_COVERED);
     }
 
+    // perf round4: per-thread section ownership memo for the vanilla
+    // random-tick pass. isTickThreadFor per chunk cost ~7.7ms/tick on
+    // the tick thread at 22k chunks (spark NXEg2DGK3c); ownership is a
+    // property of the 32x32 section + current region for one tick, and
+    // region merge/split happens between ticks, so memoising the last
+    // section per thread keeps the full check semantics. Key includes
+    // region id + world identity hash so a thread switching region or
+    // world never reuses a stale verdict.
+    private static final ThreadLocal<long[]> OWNERSHIP_MEMO =
+            ThreadLocal.withInitial(() -> new long[]{Long.MIN_VALUE, Long.MIN_VALUE, 0L});
+
+    public static boolean ownsChunkMemoised(
+            final net.minecraft.server.level.ServerLevel level,
+            final int chunkX, final int chunkZ) {
+        final var region = io.papermc.paper.threadedregions.TickRegionScheduler
+                .getCurrentRegion();
+        if (region == null) {
+            return ca.spottedleaf.moonrise.common.util.TickThread
+                    .isTickThreadFor(level, chunkX, chunkZ);
+        }
+        final long sectionKey = ((long) (chunkX >> 5) << 32)
+                | ((chunkZ >> 5) & 0xffffffffL);
+        final long regionKey = region.getData().id * 31L
+                + System.identityHashCode(level);
+        final long[] memo = OWNERSHIP_MEMO.get();
+        if (memo[0] == sectionKey && memo[1] == regionKey) {
+            return memo[2] != 0L;
+        }
+        final boolean owned = ca.spottedleaf.moonrise.common.util.TickThread
+                .isTickThreadFor(level, chunkX, chunkZ);
+        memo[0] = sectionKey;
+        memo[1] = regionKey;
+        memo[2] = owned ? 1L : 0L;
+        return owned;
+    }
+
     /** 本 tick 未完整覆盖：计数 + 节流日志，claim 不结清（review2-2）。 */
     static void markRandomTickUncovered(final long regionId, final String reason) {
         final long total = UNCOVERED_CLAIMS.incrementAndGet();
@@ -1055,6 +1091,13 @@ public final class ChunkTickDispatcher {
             }
             if (completed && (fence.failed.get() > 0
                     || consumePartialMark(regionId, generationId))) {
+                // perf round4: was silent; an unsettled claim makes the
+                // vanilla pass re-run random ticks next tick (double
+                // pass), so the reason must be visible in the log.
+                LOGGER.warn("[RegionTickPool] Region #{} gen={} chunk tick "
+                                + "partial (failedSlices={}); claim left for "
+                                + "vanilla fallback",
+                        regionId, generationId, fence.failed.get());
                 completed = false; // review2-2: partial 不结清 claim
             }
         } catch (Throwable throwable) {

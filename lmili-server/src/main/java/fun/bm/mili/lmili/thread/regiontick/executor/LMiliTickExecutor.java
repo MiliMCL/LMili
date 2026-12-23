@@ -7,7 +7,6 @@ import fun.bm.mili.lmili.thread.regiontick.RegionTickExecutor;
 import fun.bm.mili.lmili.thread.regiontick.RegionTickSlice;
 import fun.bm.mili.lmili.thread.regiontick.RegionTickWorker;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.chunk.LevelChunk;
 import org.jetbrains.annotations.NotNull;
 import org.slf4j.Logger;
@@ -421,10 +420,11 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
         return true;
     }
 
-    /** 实际调用：用「不创建/不加载」的查询探测邻居（moonrise {@code getChunk(x,z,status,false)}）。 */
+    /** 实际调用：用「不创建/不加载」的查询探测邻居（{@code getChunk(x,z,false)}，
+     * perf round4: status 变体每邻居多一层 holder 状态解析，slice 侧约 7.7ms/tick）。 */
     private static boolean neighborsLoaded(final ServerLevel level, final int chunkX, final int chunkZ) {
         final boolean checkDiagonal = ChunkTickFrontierGuardConfig.frontierGuardCheckDiagonal;
-        return neighborsLoaded((x, z) -> level.getChunkSource().getChunk(x, z, ChunkStatus.FULL, false) != null,
+        return neighborsLoaded((x, z) -> level.getChunkSource().getChunk(x, z, false) != null,
                 chunkX, chunkZ, checkDiagonal);
     }
 
@@ -437,7 +437,7 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
             if (presence.containsKey(key)) {
                 return presence.get(key);
             }
-            final boolean loaded = level.getChunkSource().getChunk(x, z, ChunkStatus.FULL, false) != null;
+            final boolean loaded = level.getChunkSource().getChunk(x, z, false) != null;
             presence.put(key, loaded);
             return loaded;
         }, chunkX, chunkZ, checkDiagonal);
