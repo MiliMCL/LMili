@@ -432,13 +432,13 @@ public final class EntityTickDispatcher {
         // concurrently (AIOOBE in section arrays). This variant:
         //  - partitions by 64-block spatial cells, whole cells per worker,
         //    so interacting entities stay on one thread;
-        //  - players and vehicle/passenger entities stay on the tick thread;
+        //  - players/interactable/near-player cells + boundary band tick
+        //    serially on the tick thread BEFORE workers start (review-3);
         //  - remove/add/section-move are deferred via DeferredEntityOps and
         //    applied serially on the tick thread after joining workers;
         //  - workers install region context + DAG ownership like chunk slices.
         if (!forceSerial && start == 0 && n >= 512
-                && RegionTickPoolConfig.chunkParallelMode
-                   == fun.bm.mili.lmili.enums.EnumChunkParallelMode.PARALLEL
+                && isEntityParallelEnabled()
                 && parallelEntityTick(base, n, tickAction, regionData, regionId)) {
             window.complete();
             return 0;
@@ -463,50 +463,214 @@ public final class EntityTickDispatcher {
 
 
     /**
+     * Mili fix(review-6): 实体并行独立开关。
+     *
+     * <p>配置定义（RegionTickPoolConfig）不在本次可改文件内，先以系统属性
+     * {@code -Dlmili.entity-parallel=true/false} 作为独立开关兜底：未设置时
+     * 跟随 chunk-parallel-mode；chunk-parallel-mode=SERIAL 时实体并行与
+     * 自然生成并行检查全关（serial 服要的是 Folia 原版语义），系统属性也
+     * 不能越过 SERIAL 强开。后续应把 entity-parallel-mode 正式加进
+     * RegionTickPoolConfig 并在此读取。</p>
+     */
+    public static boolean isEntityParallelEnabled() {
+        if (RegionTickPoolConfig.chunkParallelMode
+                == fun.bm.mili.lmili.enums.EnumChunkParallelMode.SERIAL) {
+            return false;
+        }
+        final String prop = System.getProperty("lmili.entity-parallel");
+        if (prop != null) {
+            return Boolean.parseBoolean(prop);
+        }
+        // 独立开关 parallel-entity-tick（默认开），SERIAL 已在上方强制关。
+        return RegionTickPoolConfig.parallelEntityTick
+                && RegionTickPoolConfig.chunkParallelMode
+                == fun.bm.mili.lmili.enums.EnumChunkParallelMode.PARALLEL;
+    }
+
+    /** 邻近玩家的判定半径（格）：cell 与该半径相交即整 cell 串行。 */
+    private static final double PLAYER_SERIAL_RADIUS = 32.0;
+    /** cell 边界带宽（格）：带内实体可能与相邻 cell 实体推挤/攻击，串行。 */
+    private static final double CELL_BOUNDARY_BAND = 2.0;
+
+    /**
+     * Mili fix(review-3): 难以跨 cell 隔离的实体类型/状态。
+     *
+     * <p>命中者所在 cell 整 cell 串行 tick：玩家、载具/乘客、投射物
+     * （飞行中跨 cell 命中）、有攻击目标的 Mob（追击/攻击跨 cell）、
+     * 求偶中的 Animal（繁殖寻伴）、幼年 AgeableMob（跟随亲代）、
+     * 被拴绳实体、PrimedTnt/FallingBlockEntity（爆炸/落地改方块）、
+     * ItemEntity/ExperienceOrb（玩家拾取/吸引）、AreaEffectCloud、
+     * 村民（交易/八卦）、Boss（EnderDragon/Wither）。</p>
+     */
+    private static boolean isInteractable(final Entity e) {
+        if (e instanceof net.minecraft.server.level.ServerPlayer
+                || e.getVehicle() != null || !e.getPassengers().isEmpty()
+                || e instanceof net.minecraft.world.entity.projectile.Projectile
+                || e instanceof net.minecraft.world.entity.item.PrimedTnt
+                || e instanceof net.minecraft.world.entity.item.FallingBlockEntity
+                || e instanceof net.minecraft.world.entity.item.ItemEntity
+                || e instanceof net.minecraft.world.entity.ExperienceOrb
+                || e instanceof net.minecraft.world.entity.AreaEffectCloud
+                || e instanceof net.minecraft.world.entity.npc.villager.Villager
+                || e instanceof net.minecraft.world.entity.boss.enderdragon.EnderDragon
+                || e instanceof net.minecraft.world.entity.boss.wither.WitherBoss) {
+            return true;
+        }
+        if (e instanceof net.minecraft.world.entity.Mob mob
+                && (mob.getTarget() != null
+                    || (mob instanceof net.minecraft.world.entity.Leashable leashable
+                        && leashable.isLeashed()))) {
+            return true;
+        }
+        if (e instanceof net.minecraft.world.entity.animal.Animal animal && animal.isInLove()) {
+            return true;
+        }
+        return e instanceof net.minecraft.world.entity.AgeableMob ageable && ageable.isBaby();
+    }
+
+    private static long cellKey(final int blockX, final int blockZ) {
+        return ((long) (blockX >> 6) << 32) | (blockZ >> 6 & 0xffffffffL);
+    }
+
+    /**
      * Parallel entity tick over spatial cells. Returns false to fall back to
      * the serial rollout when there is not enough spatial spread.
+     *
+     * <p>Mili fix(review-3): 并行条件收紧。旧实现只把玩家/载具放 tick 线程，
+     * 且与 worker <b>同时</b> tick（串行集并不串行），cell 边界两侧的
+     * 推挤/攻击/繁殖/投射物命中全是跨线程并发写。现在：</p>
+     * <ul>
+     *   <li>含玩家/可交互实体（见 {@link #isInteractable}）、或与玩家
+     *       {@value #PLAYER_SERIAL_RADIUS} 格半径相交的 cell，整 cell 串行；</li>
+     *   <li>非串行 cell 中距 cell 边界 {@value #CELL_BOUNDARY_BAND} 格内的
+     *       实体单独串行（边界推挤/攻击带）；</li>
+     *   <li>串行集在 worker 提交<b>之前</b>由 tick 线程独占 tick 完
+     *       （不安装 DeferredEntityOps，存储变更走原版直达路径），
+     *       之后 worker 才 tick 其余 cell —— 串行集与 worker 不并发；</li>
+     *   <li>worker 实体仍可能读/写串行集实体（无目标 Mob 临时锁定玩家、
+     *       跨界推挤等）：此时串行集不在 tick 中，写是单线程的，但事件
+     *       仍在 worker 线程触发。</li>
+     * </ul>
+     *
+     * <p><b>残余风险（Bukkit 事件线程）</b>：worker 上 tick 的实体触发的
+     * Bukkit 事件（EntityDamage、EntityTarget、繁殖/生成等）无法回 tick
+     * 线程 —— 事件在 tick 逻辑中途同步触发，搬运事件等于改写实体 tick
+     * 语义。插件须已是 Folia region 安全的；但 Folia 只保证「事件在所属
+     * region 线程」，LMili worker 不是 region 线程，假设
+     * {@code Bukkit.isPrimaryThread()} / region 线程身份的插件仍可能踩坑。
+     * 这是实体并行的已知代价，serial 模式（或
+     * {@code -Dlmili.entity-parallel=false}）可完全关闭。</p>
      */
     private boolean parallelEntityTick(final Entity[] base, final int n,
                                        final java.util.function.Consumer<Entity> tickAction,
                                        final RegionizedWorldData regionData,
                                        final long regionId) {
-        final java.util.List<Entity> serial = new ArrayList<>();
+        // ---- 分类：cell 划分 + 串行 cell 判定（review-3） ----
+        final java.util.List<Entity> players = new ArrayList<>();
         final java.util.Map<Long, java.util.List<Entity>> cells = new java.util.HashMap<>();
+        final java.util.Set<Long> serialCells = new java.util.HashSet<>();
         for (int i = 0; i < n; i++) {
             final Entity e = base[i];
-            if (e instanceof net.minecraft.server.level.ServerPlayer
-                    || e.getVehicle() != null || !e.getPassengers().isEmpty()) {
-                serial.add(e);
+            final long key = cellKey(e.getBlockX(), e.getBlockZ());
+            cells.computeIfAbsent(key, k -> new ArrayList<>()).add(e);
+            if (e instanceof net.minecraft.server.level.ServerPlayer) {
+                players.add(e);
+            }
+            if (isInteractable(e)) {
+                serialCells.add(key);
+            }
+        }
+        // 邻近玩家 cell：cell 矩形与玩家半径相交即串行
+        if (!players.isEmpty()) {
+            final double r2 = PLAYER_SERIAL_RADIUS * PLAYER_SERIAL_RADIUS;
+            for (final Long key : cells.keySet()) {
+                if (serialCells.contains(key)) {
+                    continue;
+                }
+                final int cellMinX = (int) (key >> 32) << 6;
+                final int cellMinZ = (int) (key & 0xffffffffL) << 6;
+                for (final Entity player : players) {
+                    final double closestX = Math.max(cellMinX,
+                            Math.min(player.getX(), cellMinX + 64.0));
+                    final double closestZ = Math.max(cellMinZ,
+                            Math.min(player.getZ(), cellMinZ + 64.0));
+                    final double dx = player.getX() - closestX;
+                    final double dz = player.getZ() - closestZ;
+                    if (dx * dx + dz * dz <= r2) {
+                        serialCells.add(key);
+                        break;
+                    }
+                }
+            }
+        }
+        final java.util.List<Entity> serial = new ArrayList<>();
+        final java.util.List<java.util.List<Entity>> parallelCells = new ArrayList<>();
+        int parallelCount = 0;
+        for (final java.util.Map.Entry<Long, java.util.List<Entity>> entry : cells.entrySet()) {
+            if (serialCells.contains(entry.getKey())) {
+                serial.addAll(entry.getValue());
                 continue;
             }
-            final long key = ((long) (e.getBlockX() >> 6) << 32) | (e.getBlockZ() >> 6 & 0xffffffffL);
-            cells.computeIfAbsent(key, k -> new ArrayList<>()).add(e);
+            final java.util.List<Entity> cellEntities = new ArrayList<>();
+            for (final Entity e : entry.getValue()) {
+                // 边界带：距 cell 任一边界 < BAND 的实体串行，避免跨 cell 推挤/攻击并发
+                final double localX = e.getX() - Math.floor(e.getX() / 64.0) * 64.0;
+                final double localZ = e.getZ() - Math.floor(e.getZ() / 64.0) * 64.0;
+                if (localX < CELL_BOUNDARY_BAND || localX > 64.0 - CELL_BOUNDARY_BAND
+                        || localZ < CELL_BOUNDARY_BAND || localZ > 64.0 - CELL_BOUNDARY_BAND) {
+                    serial.add(e);
+                } else {
+                    cellEntities.add(e);
+                }
+            }
+            if (!cellEntities.isEmpty()) {
+                parallelCells.add(cellEntities);
+                parallelCount += cellEntities.size();
+            }
         }
         final int workers = ChunkTickDispatcher.SLICE_WORKERS + 1; // + tick thread
-        if (cells.size() < workers) return false;
+        // 收紧后可并行部分太少则整体回退串行 rollout（预算语义不变）
+        if (parallelCells.size() < workers || parallelCount < 256) return false;
         final java.util.List<java.util.List<Entity>> partitions = new ArrayList<>();
         for (int i = 0; i < workers; i++) partitions.add(new ArrayList<>());
-        final java.util.List<java.util.List<Entity>> sortedCells = new ArrayList<>(cells.values());
-        sortedCells.sort((a, b) -> Integer.compare(b.size(), a.size()));
-        for (final java.util.List<Entity> cell : sortedCells) {
+        parallelCells.sort((a, b) -> Integer.compare(b.size(), a.size()));
+        for (final java.util.List<Entity> cell : parallelCells) {
             int smallest = 0;
             for (int i = 1; i < workers; i++) {
                 if (partitions.get(i).size() < partitions.get(smallest).size()) smallest = i;
             }
             partitions.get(smallest).addAll(cell);
         }
+
+        // ---- Phase 1：串行集在 tick 线程独占 tick（worker 尚未提交） ----
+        // 不安装 DeferredEntityOps：无并发，remove/add/section-move 走原版路径。
+        // 异常语义与原版串行一致（向上抛），此时 worker 未启动，无半成品状态。
+        for (final Entity e : serial) {
+            tickAction.accept(e);
+        }
+
+        // ---- Phase 2：worker 并行 tick 其余 cell ----
         final var region = io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegion();
         final java.util.List<java.util.List<Runnable>> deferredQueues =
                 java.util.Collections.synchronizedList(new ArrayList<>());
         final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(workers - 1); // Mili perf(P0-2)
+        // Mili fix(review-5): worker 异常收集（首个带栈 + 总数），不静默。
+        final java.util.concurrent.atomic.AtomicReference<Throwable> firstWorkerError =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        final java.util.concurrent.atomic.AtomicInteger workerErrors =
+                new java.util.concurrent.atomic.AtomicInteger();
+        final Thread submitter = Thread.currentThread();
         for (int i = 1; i < workers; i++) {
             final java.util.List<Entity> partition = partitions.get(i);
             if (partition.isEmpty()) { latch.countDown(); continue; }
-            ChunkTickDispatcher.SLICE_POOL.execute(() -> {
+            final Runnable task = () -> {
                 final Thread cur = Thread.currentThread();
                 final java.util.List<Runnable> queue = new ArrayList<>();
                 deferredQueues.add(queue);
-                if (cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
+                // 内联兜底在 tick 线程执行时不得覆盖/清除其 region 上下文
+                final boolean installContext = cur != submitter;
+                if (installContext
+                        && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
                     worker.currentTickingRegion = region;
                     worker.currentTickingWorldRegionizedData = regionData;
                     worker.setRegionOwnership(regionId, 1L);
@@ -516,39 +680,73 @@ public final class EntityTickDispatcher {
                 try {
                     for (final Entity e : partition) {
                         try { tickAction.accept(e); }
-                        catch (Throwable t) { LOGGER.error("[EntityTickDispatcher] parallel entity tick failed for {} in region #{}", e, regionId, t); }
+                        catch (Throwable t) {
+                            workerErrors.incrementAndGet();
+                            if (firstWorkerError.compareAndSet(null, t)) {
+                                LOGGER.error("[EntityTickDispatcher] parallel entity tick failed for {} in region #{}", e, regionId, t);
+                            }
+                        }
                     }
                 } finally {
                     DeferredEntityOps.QUEUE.remove();
-            DeferredEntityOps.PENDING_ADDS.get().clear(); // Mili perf(P0-4)
+                    DeferredEntityOps.PENDING_ADDS.get().clear(); // Mili perf(P0-4)
                     RegionDataThreadLocal.clear();
-                    if (cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
+                    if (installContext
+                            && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
                         worker.clearRegionOwnership();
                         worker.currentTickingRegion = null;
                         worker.currentTickingWorldRegionizedData = null;
                     }
                     latch.countDown();
                 }
-            });
+            };
+            try {
+                ChunkTickDispatcher.executeSlice(regionId, task);
+            } catch (java.util.concurrent.RejectedExecutionException rejected) {
+                // Mili fix(review-5): 提交被拒内联执行，不让 latch 永久等待。
+                LOGGER.error("[EntityTickDispatcher] Entity slice submission rejected in region #{}; "
+                        + "running inline", regionId, rejected);
+                task.run();
+            }
         }
-        // tick thread: serial entities + partition 0, also deferring storage ops
+        // tick thread: partition 0, also deferring storage ops
         final java.util.List<Runnable> tickQueue = new ArrayList<>();
         deferredQueues.add(tickQueue);
         DeferredEntityOps.QUEUE.set(tickQueue);
         try {
-            for (final Entity e : serial) tickAction.accept(e);
-            for (final Entity e : partitions.get(0)) tickAction.accept(e);
+            for (final Entity e : partitions.get(0)) {
+                try { tickAction.accept(e); }
+                catch (Throwable t) {
+                    workerErrors.incrementAndGet();
+                    if (firstWorkerError.compareAndSet(null, t)) {
+                        LOGGER.error("[EntityTickDispatcher] parallel entity tick failed for {} in region #{}", e, regionId, t);
+                    }
+                }
+            }
         } finally {
             DeferredEntityOps.QUEUE.remove();
             DeferredEntityOps.PENDING_ADDS.get().clear(); // Mili perf(P0-4)
         }
-        try { latch.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); } // Mili perf(P0-2)
+        // Mili fix(review-5): 超时/中断都不放行，worker 全结束才 drain。
+        ChunkTickDispatcher.awaitWorkers(latch, "entity-tick", regionId);
+        if (workerErrors.get() > 0) {
+            LOGGER.error("[EntityTickDispatcher] {} parallel entity tick error(s) in region #{} "
+                    + "(first error logged above)", workerErrors.get(), regionId);
+        }
         // drain deferred storage mutations serially on the tick thread
+        int deferredErrors = 0;
         for (final java.util.List<Runnable> queue : deferredQueues) {
             for (final Runnable op : queue) {
                 try { op.run(); }
-                catch (Throwable t) { LOGGER.error("[EntityTickDispatcher] deferred entity op failed in region #{}", regionId, t); }
+                catch (Throwable t) {
+                    deferredErrors++;
+                    LOGGER.error("[EntityTickDispatcher] deferred entity op failed in region #{}", regionId, t);
+                }
             }
+        }
+        if (deferredErrors > 0) {
+            LOGGER.error("[EntityTickDispatcher] {} deferred entity op error(s) in region #{}",
+                    deferredErrors, regionId);
         }
         return true;
     }

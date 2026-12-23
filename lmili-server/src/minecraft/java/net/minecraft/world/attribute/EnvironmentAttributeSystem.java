@@ -265,7 +265,11 @@ public class EnvironmentAttributeSystem implements EnvironmentAttributeReader {
         private final List<EnvironmentAttributeLayer<Value>> layers;
         private final boolean isAffectedByPosition;
         private @Nullable Value cachedTickValue;
-        private int cacheTickId;
+        // Mili: volatile -- invalidateTickCache bumps this on the tick
+        // thread (incl. mid-tick clock/weather changes) while slice workers
+        // read it to validate their ThreadLocal positional entries below;
+        // without volatile a worker could keep matching stale entries.
+        private volatile int cacheTickId;
 
         // Folia start - region threading
         public ValueSampler<Value> copy() {
@@ -313,7 +317,18 @@ public class EnvironmentAttributeSystem implements EnvironmentAttributeReader {
         // is exact within the tick and race-free across slice workers
         // (samplers themselves are shared per-region). Time/weather layers
         // still invalidate via cacheTickId (invalidateTickCache per tick).
-        private static final int POS_CACHE_SIZE = 1024;
+        // Mid-tick invalidation (clock set / weather change calling
+        // invalidateTickCache during a tick) bumps cacheTickId, so entries
+        // stamped with the old id stop matching on each thread's next query;
+        // other threads' ThreadLocal entries are not proactively cleared
+        // (impossible), they just become unreachable. A query already in
+        // flight when the bump lands may still return the pre-change value
+        // once -- same semantics as the cachedTickValue dimension cache.
+        // Memory bound: per thread per sampler copy, 512 slots of
+        // long+int+ref (~10 KiB); sampler copies exist per attribute per
+        // region (plus one global set), and only attributes actually
+        // queried positionally on a thread allocate theirs.
+        private static final int POS_CACHE_SIZE = 512;
         private final ThreadLocal<long[]> posCacheKeys = ThreadLocal.withInitial(() -> new long[POS_CACHE_SIZE]);
         private final ThreadLocal<Object[]> posCacheValues = ThreadLocal.withInitial(() -> new Object[POS_CACHE_SIZE]);
         private final ThreadLocal<int[]> posCacheTicks = ThreadLocal.withInitial(() -> new int[POS_CACHE_SIZE]);
@@ -326,6 +341,14 @@ public class EnvironmentAttributeSystem implements EnvironmentAttributeReader {
                 return this.computeValuePositional(pos, biomeInterpolator);
             }
             final int bx = Mth.floor(pos.x), by = Mth.floor(pos.y), bz = Mth.floor(pos.z);
+            // Mili: the packed key is 26+26+12 bits; outside these ranges
+            // it would wrap and alias another position's entry, so bypass
+            // the cache instead of caching under a wrapped key.
+            if (bx < -(1 << 25) || bx >= (1 << 25)
+                    || bz < -(1 << 25) || bz >= (1 << 25)
+                    || by < -(1 << 11) || by >= (1 << 11)) {
+                return this.computeValuePositional(pos, null);
+            }
             final long key = ((long) (bx & 0x3FFFFFF) << 38) | ((long) (bz & 0x3FFFFFF) << 12) | (by & 0xFFF);
             final int slot = (int) ((key ^ (key >>> 33)) & (POS_CACHE_SIZE - 1));
             final long[] keys = this.posCacheKeys.get();

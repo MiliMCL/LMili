@@ -271,6 +271,12 @@ public abstract class Entity
     public ImmutableList<Entity> passengers = ImmutableList.of();
     protected int boardingCooldown;
     private @Nullable Entity vehicle;
+    // Mili: vehicle of a startRiding deferred from the parallel entity
+    // phase, not yet applied (vehicle/passengers mutate at drain on the
+    // tick thread). Lets a repeat startRiding(same vehicle) in the same
+    // phase dedupe instead of queueing a second mount that would fail at
+    // drain as "already riding". Cleared by the drain op before it runs.
+    private @Nullable Entity mili$pendingVehicle;
     private Level level;
     public double xo;
     public double yo;
@@ -3470,10 +3476,40 @@ public abstract class Entity
     public boolean startRiding(final Entity entityToRide, final boolean force, final boolean sendEventAndTriggers) {
         // Mili perf(P0-4): mount mutates passenger lists of two entities that
         // may belong to different cell partitions; defer to tick thread.
+        // Return value stays as truthful as possible despite the delay:
+        // run every deterministic pre-check the synchronous path below runs
+        // (same conditions, no events, no mutation) and only report true
+        // when they pass and the mount is queued. True therefore means
+        // "accepted, applies at drain later this tick" -- getVehicle() /
+        // hasPassenger() do not reflect it until then, and a mount event
+        // cancelled at drain (or state changed meanwhile) can still veto
+        // it; that failure is logged at drain, not silently dropped.
         if (fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.isDeferring()) {
-            fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.defer(
-                    () -> this.startRiding(entityToRide, force, sendEventAndTriggers));
-            return false;
+            if (this.mili$pendingVehicle == entityToRide) {
+                return true; // already queued this phase; dedupe
+            }
+            if (!this.mili$canStartRiding(entityToRide, force)) {
+                return false;
+            }
+            this.mili$pendingVehicle = entityToRide;
+            final boolean queued = fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.defer(() -> {
+                if (this.mili$pendingVehicle == entityToRide) {
+                    this.mili$pendingVehicle = null;
+                }
+                if (!this.startRiding(entityToRide, force, sendEventAndTriggers)) {
+                    LOGGER.warn("Deferred startRiding of {} on {} was rejected at drain "
+                            + "(mount event cancelled or state changed during parallel tick)",
+                            this, entityToRide);
+                }
+            });
+            if (!queued) {
+                // Queue vanished between check and defer; do not claim success.
+                if (this.mili$pendingVehicle == entityToRide) {
+                    this.mili$pendingVehicle = null;
+                }
+                return false;
+            }
+            return true;
         }
         if (entityToRide == this.vehicle || entityToRide.level != this.level) { // Paper - Ensure entity passenger world matches ridden entity (bad plugins)
             return false;
@@ -3541,6 +3577,27 @@ public abstract class Entity
         return !this.isShiftKeyDown() && this.boardingCooldown <= 0;
     }
 
+    // Mili: deterministic subset of startRiding's checks, mirrored from the
+    // synchronous path (keep in sync with it): everything except the
+    // VehicleEnter/EntityMount events, which only fire at drain. Read-only.
+    private boolean mili$canStartRiding(final Entity entityToRide, final boolean force) {
+        if (entityToRide == this.vehicle || entityToRide.level != this.level) {
+            return false;
+        }
+        if (!entityToRide.couldAcceptPassenger()) {
+            return false;
+        }
+        if (!force && !this.level().isClientSide() && !entityToRide.type.canSerialize()) {
+            return false;
+        }
+        for (Entity vehicleEntity = entityToRide; vehicleEntity.vehicle != null; vehicleEntity = vehicleEntity.vehicle) {
+            if (vehicleEntity.vehicle == this) {
+                return false;
+            }
+        }
+        return force || this.canRide(entityToRide) && entityToRide.canAddPassenger(this);
+    }
+
     public void ejectPassengers() {
         for (int i = this.passengers.size() - 1; i >= 0; i--) {
             this.passengers.get(i).stopRiding();
@@ -3577,7 +3634,8 @@ public abstract class Entity
     }
 
     public void stopRiding(boolean suppressCancellation) {
-        // Mili perf(P0-4): see startRiding.
+        // Mili perf(P0-4): see startRiding. Queued after any pending mount
+        // from this phase, so mount-then-dismount drains in call order.
         if (fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.isDeferring()) {
             fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.defer(
                     () -> this.stopRiding(suppressCancellation));
@@ -6453,11 +6511,17 @@ public abstract class Entity
             if (this.removalReason == null) {
                 this.removalReason = reason;
                 // Mili perf(P0-4): queue only the first removal; repeats in
-                // the same parallel phase are no-ops (already marked).
-                fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.defer(() -> {
+                // the same parallel phase are no-ops (already marked, so
+                // isRemoved() is already true for the rest of the phase
+                // even though storage removal happens at drain).
+                final boolean queued = fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.defer(
+                        () -> this.mili$drainDeferredRemoval(reason, cause));
+                if (!queued) {
+                    // Queue vanished between check and defer: roll the mark
+                    // back instead of leaving the entity marked-but-present
+                    // with nothing queued to remove it.
                     this.unsetRemoved();
-                    this.setRemoved(reason, cause);
-                });
+                }
             }
             return;
         }
@@ -6491,6 +6555,55 @@ public abstract class Entity
             this.retireScheduler();
         }
         // Paper end - Folia schedulers
+    }
+
+    // Mili: drain side of a removal deferred from the parallel phase.
+    // The entity was marked removed on the worker; here the real removal
+    // runs. Failure must not leave it marked-but-still-in-storage (or
+    // unmarked-but-half-removed): either removal completes, or the mark is
+    // rolled back so the entity is consistently alive and a later tick /
+    // caller can retry, matching the synchronous path where a refused
+    // removal (canRemoveEntity false) returns without marking.
+    private void mili$drainDeferredRemoval(final Entity.RemovalReason reason,
+                                          final org.bukkit.event.entity.EntityRemoveEvent.@Nullable Cause cause) {
+        // Clear the worker-side mark so the real setRemoved below runs
+        // its full path (events, callback, scheduler retire) exactly once.
+        this.unsetRemoved();
+        try {
+            // canRemoveEntity refusal is transient (section status updates
+            // in flight); one immediate retry, then roll back (below) and
+            // let a later tick's removal attempt retry from clean state.
+            for (int attempt = 0; attempt < 2 && !this.isRemoved(); attempt++) {
+                this.setRemoved(reason, cause);
+            }
+            if (!this.isRemoved()) {
+                LOGGER.warn("Deferred removal of {} ({}) was refused at drain; "
+                        + "entity left alive and unmarked for a later retry", this, reason);
+            }
+        } catch (final Throwable t) {
+            LOGGER.error("Deferred removal of {} ({}) failed at drain", this, reason, t);
+            if (this.isRemoved() && !this.hasNullCallback()) {
+                // Marked but storage removal (levelCallback.onRemove) did
+                // not complete: finish that step so the entity does not
+                // stay marked while still present in section storage.
+                try {
+                    this.levelCallback.onRemove(reason);
+                } catch (final Throwable t2) {
+                    LOGGER.error("Completing storage removal of {} after failed deferred removal also failed; "
+                            + "rolling back removal mark", this, t2);
+                    this.unsetRemoved();
+                }
+            } else if (!this.isRemoved()) {
+                // Failed before marking (event/preRemove): entity is still
+                // in storage and unmarked, i.e. consistently alive; the
+                // next removal attempt retries from a clean state.
+                LOGGER.warn("Deferred removal of {} ({}) rolled back; entity left alive for a later retry",
+                        this, reason);
+            }
+            // isRemoved && null callback: storage removal already ran, a
+            // later step (onRemoval/scheduler retire) threw; state is
+            // consistently removed, nothing to roll back.
+        }
     }
 
     public void unsetRemoved() {

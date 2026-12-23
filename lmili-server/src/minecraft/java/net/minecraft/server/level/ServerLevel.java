@@ -726,6 +726,20 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
     }
     public final io.papermc.paper.threadedregions.RegionizedTaskQueue.WorldRegionTaskData taskQueueRegionData = new io.papermc.paper.threadedregions.RegionizedTaskQueue.WorldRegionTaskData(this);
 
+    // Mili: entities whose addEntity was deferred from the parallel entity
+    // phase and not yet drained into storage. Identity set (Entity.equals
+    // is by id) guarded by its own monitor; only populated during that
+    // phase and emptied by each drain op. Backs pending visibility in
+    // getEntity(id/UUID) and cross-worker add dedupe (PENDING_ADDS in
+    // DeferredEntityOps is per-thread, so it cannot dedupe two workers
+    // adding the same entity, nor answer lookups from another thread).
+    private final java.util.Set<Entity> mili$pendingDeferredAdds =
+            java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+    // Mili: lock-free fast path for getEntity misses when nothing is
+    // pending (the overwhelmingly common case); kept in sync under the
+    // pending set's monitor.
+    private volatile int mili$pendingDeferredAddCount;
+
     public static final record PendingTeleport(Entity.EntityTreeNode rootVehicle, Vec3 to) {}
     private final it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet<PendingTeleport> pendingTeleports = new it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet<>();
 
@@ -2172,13 +2186,66 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
 
     // CraftBukkit start
     private boolean addEntity(final Entity entity, final org.bukkit.event.entity.CreatureSpawnEvent.@Nullable SpawnReason spawnReason) {
-        // Mili start - perf: parallel entity tick defers storage addition to tick thread
+        // Mili start - perf: parallel entity tick defers storage addition to tick thread.
+        // Delayed semantics, kept as close to synchronous as possible:
+        //  - deterministic rejections of the sync path below (already
+        //    removed, empty item) are checked now and return false now,
+        //    instead of a false "true" that fails silently at drain;
+        //  - true means "accepted and queued": the entity is immediately
+        //    visible via getEntity(id)/getEntity(UUID) (pending set), but
+        //    NOT yet in section storage, so spatial queries
+        //    (getEntities(AABB) etc.) do not see it until drain later this
+        //    tick, and the spawn event only fires at drain -- if a handler
+        //    cancels there, the entity is dropped from the pending set and
+        //    the rejection is logged;
+        //  - repeat adds of the same entity in the phase dedupe against
+        //    the level-wide pending set (not just this thread's), and also
+        //    return true, consistent with the first call.
         if (!(entity instanceof ServerPlayer)
                 && fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.isDeferring()) {
-            // Mili perf(P0-4): dedupe repeated adds of the same entity.
-            if (fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.PENDING_ADDS.get().add(entity)) {
-                fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.defer(
-                        () -> this.addEntity(entity, spawnReason));
+            if (entity.valid) {
+                return true; // already in a world; sync path also returns true
+            }
+            if (entity.isRemoved()) {
+                return false;
+            }
+            if (entity instanceof net.minecraft.world.entity.item.ItemEntity item && item.getItem().isEmpty()) {
+                return false;
+            }
+            final boolean firstAdd;
+            synchronized (this.mili$pendingDeferredAdds) {
+                firstAdd = this.mili$pendingDeferredAdds.add(entity);
+                if (firstAdd) {
+                    this.mili$pendingDeferredAddCount++;
+                }
+            }
+            if (firstAdd) {
+                fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.PENDING_ADDS.get().add(entity);
+                final boolean queued = fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.defer(() -> {
+                    // Leave the pending set before the real add: during the
+                    // spawn event the sync path also has the entity in
+                    // neither storage nor any lookup, and if this drain
+                    // somehow runs inside another deferring phase the
+                    // re-entrant addEntity must be able to re-queue it
+                    // instead of deduping against a stale pending entry.
+                    synchronized (this.mili$pendingDeferredAdds) {
+                        if (this.mili$pendingDeferredAdds.remove(entity)) {
+                            this.mili$pendingDeferredAddCount--;
+                        }
+                    }
+                    if (!this.addEntity(entity, spawnReason)) {
+                        LOGGER.warn("Deferred add of {} was rejected at drain "
+                                + "(spawn event cancelled or entity removed during parallel tick)", entity);
+                    }
+                });
+                if (!queued) {
+                    synchronized (this.mili$pendingDeferredAdds) {
+                        if (this.mili$pendingDeferredAdds.remove(entity)) {
+                            this.mili$pendingDeferredAddCount--;
+                        }
+                    }
+                    return false;
+                }
             }
             return true;
         }
@@ -2222,6 +2289,15 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
         // CraftBukkit end
         if (entity.getSelfAndPassengers().map(Entity::getUUID).anyMatch(this.moonrise$getEntityLookup()::hasEntity)) { // Paper - rewrite chunk system
             return false;
+        }
+        // Mili: a passenger tree already queued as a pending deferred add
+        // is not in the lookup yet; treat it as present so a second
+        // tryAdd... in the same parallel phase does not double-add.
+        if (this.mili$pendingDeferredAddCount != 0) synchronized (this.mili$pendingDeferredAdds) {
+            if (!this.mili$pendingDeferredAdds.isEmpty()
+                    && entity.getSelfAndPassengers().anyMatch(this.mili$pendingDeferredAdds::contains)) {
+                return false;
+            }
         }
 
         this.addFreshEntityWithPassengers(entity, reason); // CraftBukkit
@@ -3038,7 +3114,40 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
 
     @Override
     public @Nullable Entity getEntity(final int id) {
-        return this.getEntities().get(id);
+        final Entity entity = this.getEntities().get(id);
+        if (entity != null) {
+            return entity;
+        }
+        // Mili: pending deferred adds are visible by id/UUID immediately
+        // (see addEntity); spatial storage queries still wait for drain.
+        if (this.mili$pendingDeferredAddCount == 0) {
+            return null;
+        }
+        synchronized (this.mili$pendingDeferredAdds) {
+            for (final Entity pending : this.mili$pendingDeferredAdds) {
+                if (pending.getId() == id) {
+                    return pending;
+                }
+            }
+        }
+        return null;
+    }
+
+    // Mili: see getEntity(int) -- pending deferred-add visibility by UUID.
+    @Override
+    public @Nullable Entity getEntity(final UUID uuid) {
+        final Entity entity = super.getEntity(uuid);
+        if (entity != null || this.mili$pendingDeferredAddCount == 0) {
+            return entity;
+        }
+        synchronized (this.mili$pendingDeferredAdds) {
+            for (final Entity pending : this.mili$pendingDeferredAdds) {
+                if (pending.getUUID().equals(uuid)) {
+                    return pending;
+                }
+            }
+        }
+        return null;
     }
 
     @Override

@@ -754,21 +754,31 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
         // Mili start - perf(P0-3): parallel filter, order preserved by
         // concatenating per-range results in range order (shuffle after
         // this uses level random; input order identical to serial).
-        if (size >= 2048 && fun.bm.mili.lmili.thread.regiontick.RegionTickDispatcher.getInstance() != null) {
+        // Mili fix(review-6): SERIAL 模式全关并行（旧实现 SERIAL 下仍并行过滤）。
+        if (size >= 2048 && fun.bm.mili.lmili.thread.regiontick.RegionTickDispatcher.getInstance() != null
+                && fun.bm.mili.config.modules.experiment.RegionTickPoolConfig.chunkParallelMode
+                   == fun.bm.mili.lmili.enums.EnumChunkParallelMode.PARALLEL) {
             final int workers = fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher.SLICE_WORKERS + 1;
             final int range = (size + workers - 1) / workers;
             final java.util.List<LevelChunk>[] parts = new java.util.List[workers];
             final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(workers - 1);
             final var region = io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegion();
             final var regionData = this.level.getCurrentWorldData();
+            // Mili fix(review-5): worker 异常收集 + 失败范围串行重做，
+            // 不再静默丢掉该范围的 spawning chunk；latch 不提前放行。
+            final boolean[] failed = new boolean[workers];
+            final java.util.concurrent.atomic.AtomicReference<Throwable> firstError =
+                    new java.util.concurrent.atomic.AtomicReference<>();
+            final Thread submitter = Thread.currentThread();
             for (int w = 0; w < workers; w++) {
                 parts[w] = new ArrayList<>();
                 final int from = w * range, to = Math.min(from + range, size);
                 final int wi = w;
                 if (w == 0) continue;
-                fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher.SLICE_POOL.execute(() -> {
+                final Runnable task = () -> {
                     final Thread cur = Thread.currentThread();
-                    if (cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker && region != null) {
+                    final boolean installContext = cur != submitter;
+                    if (installContext && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker && region != null) {
                         worker.currentTickingRegion = region;
                         worker.currentTickingWorldRegionizedData = regionData;
                         worker.setRegionOwnership(region.id, 1L);
@@ -779,22 +789,47 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
                             final LevelChunk c = raw[i];
                             if (this.isChunkNearPlayer((ChunkMap)(Object)this, c.getPos(), c)) parts[wi].add(c);
                         }
+                    } catch (Throwable t) {
+                        failed[wi] = true;
+                        if (firstError.compareAndSet(null, t)) {
+                            LOGGER.error("[ChunkMap] Parallel collectSpawningChunks range failed", t);
+                        }
                     } finally {
                         fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.clear();
-                        if (cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
+                        if (installContext && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
                             worker.clearRegionOwnership();
                             worker.currentTickingRegion = null;
                             worker.currentTickingWorldRegionizedData = null;
                         }
                         latch.countDown();
                     }
-                });
+                };
+                try {
+                    fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher
+                            .executeSlice(region == null ? -1L : region.id, task);
+                } catch (java.util.concurrent.RejectedExecutionException rejected) {
+                    LOGGER.error("[ChunkMap] collectSpawningChunks slice rejected; running inline",
+                            rejected);
+                    task.run();
+                }
             }
             for (int i = 0; i < Math.min(range, size); i++) {
                 final LevelChunk c = raw[i];
                 if (this.isChunkNearPlayer((ChunkMap)(Object)this, c.getPos(), c)) parts[0].add(c);
             }
-            try { latch.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher.awaitWorkers(
+                    latch, "collect-spawning-chunks", region == null ? -1L : region.id);
+            for (int w = 1; w < workers; w++) {
+                if (!failed[w]) continue;
+                // 失败范围在 tick 线程串行重做（isChunkNearPlayer 只读）
+                LOGGER.warn("[ChunkMap] Redoing failed collectSpawningChunks range #{} serially", w);
+                parts[w].clear();
+                final int from = w * range, to = Math.min(from + range, size);
+                for (int i = from; i < to; i++) {
+                    final LevelChunk c = raw[i];
+                    if (this.isChunkNearPlayer((ChunkMap)(Object)this, c.getPos(), c)) parts[w].add(c);
+                }
+            }
             for (final var part : parts) output.addAll(part);
             return;
         }

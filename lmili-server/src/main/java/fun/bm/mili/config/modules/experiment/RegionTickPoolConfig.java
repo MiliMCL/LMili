@@ -25,6 +25,18 @@ public class RegionTickPoolConfig implements IConfigModule {
                 同时保留共享 worker 池 / 工作窃取 / 虚拟线程的调度收益。""")
     public static EnumChunkParallelMode chunkParallelMode = EnumChunkParallelMode.PARALLEL;
 
+    @ConfigInfo(name = "parallel-spawn", comments = """
+            自然生成检查（spawn/createState/collect）是否在 slice worker 上并行。
+            默认开启；chunk-parallel-mode=serial 时强制关闭（本项不能越过 serial）。
+            关闭后自然生成回到 region tick 线程串行，语义与 Folia 原版一致。""")
+    public static boolean parallelSpawn = true;
+
+    @ConfigInfo(name = "parallel-entity-tick", comments = """
+            region 内实体 tick 是否按空间 cell 切分到 slice worker 并行。
+            默认开启；chunk-parallel-mode=serial 时强制关闭（本项不能越过 serial）。
+            含玩家/可交互实体的 cell 始终串行。关闭后实体 tick 全串行。""")
+    public static boolean parallelEntityTick = true;
+
     @HotReloadUnsupported
     @ConfigInfo(name = "use-unified-runtime", comments = """
             是否装配 P1 统一运行时（UnifiedRuntime）。

@@ -12,8 +12,11 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.LongAdder;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * 指令注册通道 —— 把<b>所有插件</b>的命令注册（{@code plugin.yml} 解析出的
@@ -29,12 +32,15 @@ import java.util.concurrent.atomic.LongAdder;
  * <h3>做法</h3>
  * <ul>
  *   <li>注册动作先进入本队列（任意线程可调用，无锁）。</li>
- *   <li><b>未就绪</b>（{@code PluginSchedulerBridge.isReady() == false}）时只排队，
- *       等调度器就绪信号 {@link #onSchedulerReady()} 统一 flush；</li>
- *   <li><b>已就绪</b>时立即 flush。每次 flush 把队列排空并逐条投到
- *       {@link RegionizedServer#addTask}（全局 tick 线程）执行 —— 这是 LMili/Folia 下
- *       唯一的全局串行点，与 Paper"主线程注册命令"的语义一一对应，也保证与 LMili 自有
- *       命令注册（{@code RootNode}）之间串行、无并发写。</li>
+ *   <li><b>同步完成保证</b>：{@link #enqueue} 返回时注册已执行完毕，调用方紧接着
+ *       {@code getCommand(name)} 不会拿到 null（插件 onEnable 的既有假设）。实现按
+ *       调用线程分流，见 enqueue 注释：primary/global 线程内联执行；普通异步线程
+ *       投递全局 tick 线程后阻塞等待完成；tick 线程（等待全局线程可能与 region
+ *       tick 互等死锁）与调度器未就绪（全局队列可能尚未开始 drain，等待会卡住
+ *       启动）时在调用线程内联执行。所有实际 {@code registerAll} 都经同一把
+ *       执行锁串行化，不同线程内联也不会并发写命令树。</li>
+ *   <li>调度器就绪信号 {@link #onSchedulerReady()} 仍会 flush 任何残留队列项
+ *       （正常路径下 enqueue 已同步完成，残留只来自异常路径）。</li>
  * </ul>
  *
  * <h3>生命周期</h3>
@@ -51,6 +57,12 @@ public final class CommandRegistrationDispatcher {
 
     /** flush 重入保护（避免同一批次被重复投递）。 */
     private static final AtomicBoolean FLUSHING = new AtomicBoolean(false);
+
+    /** 串行化所有实际 registerAll（内联与全局线程执行共用同一把锁）。 */
+    private static final ReentrantLock EXECUTE_LOCK = new ReentrantLock();
+
+    /** 异步线程等待全局 tick 线程执行注册的上限；超时后改为内联执行兜底。 */
+    private static final long WAIT_TIMEOUT_SECONDS = 30L;
 
     /** 已成功派发的注册批次数（诊断）。 */
     private static final LongAdder DISPATCHED = new LongAdder();
@@ -71,18 +83,93 @@ public final class CommandRegistrationDispatcher {
                                final @NotNull List<Command> commands) {
         if (commands == null || commands.isEmpty()) return;
         final String owner = plugin == null ? fallbackPrefix : plugin.getName();
-        PENDING.add(new Pending(owner, commandMap, fallbackPrefix, List.copyOf(commands)));
+        final Pending pending = new Pending(owner, commandMap, fallbackPrefix, List.copyOf(commands));
+        PENDING.add(pending);
         if (LOGGER.isDebugEnabled()) {
             LOGGER.debug("[CommandRegistration] queued {} command(s) for {}", commands.size(), owner);
         }
-        // On the plugin-enable thread, register synchronously even if the
-        // scheduler bridge is not ready yet: registration itself needs no
-        // scheduler, and onEnable (which runs right after enqueue) expects
-        // getCommand() to resolve. Off-thread enqueues wait for readiness.
-        if (org.bukkit.Bukkit.isPrimaryThread()
+        // Synchronous-completion guarantee: onEnable runs right after this
+        // and expects getCommand() to resolve, whichever thread enabled the
+        // plugin. Route by caller thread, avoiding every wait cycle:
+        //  - primary/global thread: inline (Paper's registerAll semantics).
+        //  - tick thread (region/slice worker): inline. Blocking here to
+        //    wait for the global tick thread can deadlock -- global tick
+        //    may in turn wait on this region's tick to finish.
+        //  - scheduler not ready: inline. The global queue may not drain
+        //    yet during startup, and the enabling thread may be the one
+        //    startup is waiting on; registration itself needs no scheduler.
+        //  - any other (async) thread with the scheduler ready: dispatch
+        //    to the global tick thread (the global serial point) and block
+        //    until it has executed. This thread is not one tick waits on,
+        //    so waiting cannot deadlock; a generous timeout plus inline
+        //    fallback covers a stalled/shutting-down global tick.
+        // Inline execution from several threads is still serialized by
+        // EXECUTE_LOCK inside execute().
+        final boolean inlineCaller = org.bukkit.Bukkit.isPrimaryThread()
                 || RegionizedServer.isGlobalTickThread()
-                || fun.bm.mili.lmili.thread.scheduler.PluginSchedulerBridge.isReady()) {
-            flush();
+                || ca.spottedleaf.moonrise.common.util.TickThread.isTickThread()
+                || ca.spottedleaf.moonrise.common.util.TickThread.isShutdownThread()
+                || !fun.bm.mili.lmili.thread.scheduler.PluginSchedulerBridge.isReady();
+        if (inlineCaller) {
+            flushInternal(true);
+            ensureExecuted(pending);
+        } else {
+            flushInternal(false);
+            awaitExecuted(pending);
+        }
+    }
+
+    /**
+     * 等待已投递到全局 tick 线程的注册执行完毕；超时/中断则内联兜底执行，
+     * 保证 enqueue 返回时 getCommand() 可解析。
+     */
+    private static void awaitExecuted(final @NotNull Pending pending) {
+        boolean interrupted = false;
+        try {
+            if (!pending.done().await(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                LOGGER.warn("[CommandRegistration] global tick thread did not register commands for {} within {}s; "
+                        + "registering inline on {}", pending.owner(), WAIT_TIMEOUT_SECONDS,
+                        Thread.currentThread().getName());
+                ensureExecuted(pending);
+            }
+        } catch (final InterruptedException e) {
+            interrupted = true;
+            ensureExecuted(pending);
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    /**
+     * 保证该注册项已执行：若尚未被任何线程认领则在当前线程内联执行；
+     * 若已被认领（正在另一线程执行中）则等其完成 -- 等待对象是正在运行的
+     * registerAll 本身而非队列，不存在等 tick 的死锁环。
+     */
+    private static void ensureExecuted(final @NotNull Pending pending) {
+        if (pending.done().getCount() == 0L) {
+            return;
+        }
+        if (pending.claimed().compareAndSet(false, true)) {
+            executeClaimed(pending);
+            return;
+        }
+        boolean interrupted = false;
+        try {
+            // Claimed by a thread actively executing (or by drop()): bounded
+            // by that registerAll, but keep a timeout so a wedged executor
+            // cannot hang plugin enable forever.
+            if (!pending.done().await(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                LOGGER.warn("[CommandRegistration] registration for {} claimed but not finished within {}s",
+                        pending.owner(), WAIT_TIMEOUT_SECONDS);
+            }
+        } catch (final InterruptedException e) {
+            interrupted = true;
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 
@@ -102,7 +189,18 @@ public final class CommandRegistrationDispatcher {
      * 并发安全：多线程同时调用只会有一方真正 flush。
      */
     public static void flush() {
+        // Public flush keeps the old routing: inline on primary/global,
+        // otherwise dispatch to the global tick thread. enqueue() uses
+        // flushInternal directly when it needs a stronger guarantee.
+        flushInternal(org.bukkit.Bukkit.isPrimaryThread()
+                || RegionizedServer.isGlobalTickThread());
+    }
+
+    private static void flushInternal(final boolean forceInline) {
         if (!FLUSHING.compareAndSet(false, true)) {
+            // Another thread is flushing; enqueue() callers still guarantee
+            // their own item via ensureExecuted/awaitExecuted, so returning
+            // here cannot leave a caller with an unregistered command.
             return;
         }
         try {
@@ -116,17 +214,11 @@ public final class CommandRegistrationDispatcher {
             }
             // Bukkit semantics: plugin.yml commands must be registered BEFORE
             // onEnable runs (plugins call getCommand(name).setExecutor(...)
-            // inside onEnable, e.g. ViaVersion). Dispatching to the global
-            // tick queue breaks that ordering whenever the queue has not
-            // drained yet, so getCommand() returns null and the plugin fails
-            // to enable. When flush runs on the plugin-enable thread (server
-            // main thread during startup, or the global tick thread), execute
-            // inline -- this is exactly Paper's synchronous registerAll in
-            // enablePlugin, still serialized against other batches by the
-            // FLUSHING guard. Only off-thread flushes go through addTask.
-            final boolean inline = org.bukkit.Bukkit.isPrimaryThread()
-                    || RegionizedServer.isGlobalTickThread();
-            if (inline) {
+            // inside onEnable, e.g. ViaVersion), so inline batches execute
+            // here in FIFO order; dispatched batches are awaited by their
+            // enqueue() caller. Either way registerAll runs under
+            // EXECUTE_LOCK, serialized against every other batch.
+            if (forceInline) {
                 for (final Pending item : batch) {
                     execute(item);
                 }
@@ -137,18 +229,26 @@ public final class CommandRegistrationDispatcher {
                 }
             }
             LOGGER.info("[CommandRegistration] {} {} registration batch(es)",
-                    inline ? "registered inline" : "dispatched to the global tick thread",
+                    forceInline ? "registered inline" : "dispatched to the global tick thread",
                     batch.size());
         } finally {
             FLUSHING.set(false);
             // 释放窗口期内新入队的条目：继续排空（通常为空，代价极低）
             if (!PENDING.isEmpty()) {
-                flush();
+                flushInternal(forceInline);
             }
         }
     }
 
+    /** 认领并执行；已被认领（内联兜底/丢弃/全局任务先到）则直接返回。 */
     private static void execute(final @NotNull Pending item) {
+        if (item.claimed().compareAndSet(false, true)) {
+            executeClaimed(item);
+        }
+    }
+
+    private static void executeClaimed(final @NotNull Pending item) {
+        EXECUTE_LOCK.lock();
         try {
             item.commandMap().registerAll(item.fallbackPrefix(), item.commands());
             DISPATCHED.increment();
@@ -157,6 +257,9 @@ public final class CommandRegistrationDispatcher {
         } catch (final Throwable t) {
             LOGGER.warn("[CommandRegistration] registration failed for {}",
                     item.owner(), t);
+        } finally {
+            EXECUTE_LOCK.unlock();
+            item.done().countDown();
         }
     }
 
@@ -172,6 +275,11 @@ public final class CommandRegistrationDispatcher {
             final Pending p = it.next();
             if (bukkitPluginName.equals(p.owner())) {
                 it.remove();
+                // Claim + release any enqueue() waiter: this batch will
+                // never register, and a later flush must not resurrect it.
+                if (p.claimed().compareAndSet(false, true)) {
+                    p.done().countDown();
+                }
                 dropped++;
             }
         }
@@ -195,5 +303,14 @@ public final class CommandRegistrationDispatcher {
     private record Pending(@NotNull String owner,
                            @NotNull CommandMap commandMap,
                            @NotNull String fallbackPrefix,
-                           @NotNull List<Command> commands) {}
+                           @NotNull List<Command> commands,
+                           @NotNull CountDownLatch done,
+                           @NotNull AtomicBoolean claimed) {
+        Pending(final @NotNull String owner,
+                final @NotNull CommandMap commandMap,
+                final @NotNull String fallbackPrefix,
+                final @NotNull List<Command> commands) {
+            this(owner, commandMap, fallbackPrefix, commands, new CountDownLatch(1), new AtomicBoolean(false));
+        }
+    }
 }

@@ -422,6 +422,11 @@ public class PersistentEntitySectionManager<T extends EntityAccess> implements A
         private final T entity;
         private long currentSectionKey;
         private EntitySection<T> currentSection;
+        // Mili: true while a deferred onMove for this entity is already in
+        // the parallel-phase queue. Written by the worker ticking this
+        // entity, cleared by the tick thread at drain (workers joined
+        // first, so the join orders the accesses).
+        private boolean mili$moveQueued;
 
         private Callback(final T entity, final long currentSectionKey, final EntitySection<T> currentSection) {
             this.entity = entity;
@@ -436,8 +441,27 @@ public class PersistentEntitySectionManager<T extends EntityAccess> implements A
             // position update, and queueing no-ops would flood the drain list.
             if (fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.isDeferring()
                     && SectionPos.asLong(this.entity.blockPosition()) != this.currentSectionKey) {
-                fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.defer(this::onMove);
-                return;
+                // Mili: dedupe -- onMove fires per position update, and an
+                // entity crossing sections repeatedly in one parallel phase
+                // would enqueue one op per crossing. One queued op is
+                // enough: at drain it recomputes from the entity's latest
+                // position vs currentSectionKey (no-op if it moved back).
+                if (!this.mili$moveQueued) {
+                    this.mili$moveQueued = true;
+                    final boolean queued = fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.defer(() -> {
+                        this.mili$moveQueued = false;
+                        this.onMove();
+                    });
+                    if (!queued) {
+                        // Queue vanished between check and defer: fall
+                        // through and move synchronously rather than lose it.
+                        this.mili$moveQueued = false;
+                    } else {
+                        return;
+                    }
+                } else {
+                    return;
+                }
             }
             // Mili end
             BlockPos pos = this.entity.blockPosition();
