@@ -442,6 +442,17 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
 
     @Override
     public final void moonrise$executeMidTickTasks() {
+        // Mili start - parallel entity tick must not run chunk-system mid-tick
+        // tasks: guardEntityTick calls this after every entity, so entity
+        // workers would concurrently process chunk status changes with the
+        // region tick thread (double chunk unload / ReferenceList AIOOBE,
+        // region tick failure -> scheduler halt). Chunk tasks stay queued
+        // and are drained serially by the tick thread outside the parallel
+        // entity phase.
+        if (fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.isDeferring()) {
+            return;
+        }
+        // Mili end
         io.papermc.paper.threadedregions.RegionizedWorldData worldData = io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegionizedWorldData(); // Folia - region threading
         final long startTime = System.nanoTime();
         if ((startTime - worldData.lastMidTickExecute) <= CHUNK_TASK_QUEUE_BACKOFF_MIN_TIME || (startTime - worldData.lastMidTickExecuteFailure) <= TASK_EXECUTION_FAILURE_BACKOFF) { // Folia - region threading
