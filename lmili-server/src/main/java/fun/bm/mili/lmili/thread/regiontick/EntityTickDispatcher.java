@@ -498,11 +498,11 @@ public final class EntityTickDispatcher {
         final var region = io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegion();
         final java.util.List<java.util.List<Runnable>> deferredQueues =
                 java.util.Collections.synchronizedList(new ArrayList<>());
-        final java.util.List<java.util.concurrent.CompletableFuture<Void>> futures = new ArrayList<>();
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(workers - 1); // Mili perf(P0-2)
         for (int i = 1; i < workers; i++) {
             final java.util.List<Entity> partition = partitions.get(i);
-            if (partition.isEmpty()) continue;
-            futures.add(java.util.concurrent.CompletableFuture.runAsync(() -> {
+            if (partition.isEmpty()) { latch.countDown(); continue; }
+            ChunkTickDispatcher.SLICE_POOL.execute(() -> {
                 final Thread cur = Thread.currentThread();
                 final java.util.List<Runnable> queue = new ArrayList<>();
                 deferredQueues.add(queue);
@@ -526,8 +526,9 @@ public final class EntityTickDispatcher {
                         worker.currentTickingRegion = null;
                         worker.currentTickingWorldRegionizedData = null;
                     }
+                    latch.countDown();
                 }
-            }, ChunkTickDispatcher.SLICE_POOL));
+            });
         }
         // tick thread: serial entities + partition 0, also deferring storage ops
         final java.util.List<Runnable> tickQueue = new ArrayList<>();
@@ -539,7 +540,7 @@ public final class EntityTickDispatcher {
         } finally {
             DeferredEntityOps.QUEUE.remove();
         }
-        for (final var f : futures) f.join();
+        try { latch.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); } // Mili perf(P0-2)
         // drain deferred storage mutations serially on the tick thread
         for (final java.util.List<Runnable> queue : deferredQueues) {
             for (final Runnable op : queue) {

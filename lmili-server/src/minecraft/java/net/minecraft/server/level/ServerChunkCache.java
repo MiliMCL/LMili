@@ -666,13 +666,14 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
                 final int mili$rangeSize = Math.max(1, (spawningChunks.size() + mili$ranges - 1) / mili$ranges);
                 // tick thread also pays createState/collect/join: half range
                 final int mili$tickRange = Math.max(1, mili$rangeSize / 2);
-                final java.util.List<java.util.concurrent.CompletableFuture<java.util.List<Object[]>>> mili$futures = new java.util.ArrayList<>();
+                final java.util.List<java.util.List<Object[]>> mili$pendingLists = java.util.Collections.synchronizedList(new ArrayList<>());
+                final java.util.concurrent.CountDownLatch mili$latch = new java.util.concurrent.CountDownLatch(mili$ranges); // Mili perf(P0-2)
                 for (int r = 0; r < mili$ranges; r++) {
                     final int from = mili$tickRange + r * mili$rangeSize;
                     final int to = Math.min(from + mili$rangeSize, spawningChunks.size());
-                    if (from >= to) break;
+                    if (from >= to) { mili$latch.countDown(); continue; }
                     final NaturalSpawner.SpawnState workerState = spawnCookie.copyForWorker();
-                    mili$futures.add(java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                    fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher.SLICE_POOL.execute(() -> {
                         final Thread cur = Thread.currentThread();
                         if (cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
                             worker.currentTickingRegion = mili$region;
@@ -694,16 +695,18 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
                                 worker.currentTickingRegion = null;
                                 worker.currentTickingWorldRegionizedData = null;
                             }
+                            mili$pendingLists.add(pending);
+                            mili$latch.countDown();
                         }
-                        return pending;
-                    }, fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher.SLICE_POOL));
+                    });
                 }
                 final int mili$firstTo = Math.min(mili$tickRange, spawningChunks.size());
                 for (int i = 0; i < mili$firstTo; i++) {
                     this.tickSpawningChunk(spawningChunks.get(i), spawningCategories, spawnCookie);
                 }
-                for (final var f : mili$futures) {
-                    for (final Object[] add : f.join()) {
+                try { mili$latch.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                for (final var pendingList : mili$pendingLists) {
+                    for (final Object[] add : pendingList) {
                         this.level.addFreshEntityWithPassengers(
                                 (net.minecraft.world.entity.Mob) add[0],
                                 (org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason) add[1]);

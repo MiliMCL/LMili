@@ -362,8 +362,11 @@ public final class ChunkTickDispatcher {
             return fallbackCompleted;
         }
 
-        // 创建 CompletableFuture 数组追踪所有 slice
-        CompletableFuture<Void>[] sliceFutures = new CompletableFuture[sliceCount];
+        // Mili perf(P0-2): direct execute + done flags; completion is
+        // already tracked by context latch (arriveSlice), CompletableFuture
+        // + allOf only added allocation/wakeup overhead per tick.
+        final java.util.concurrent.atomic.AtomicBooleanArray sliceDone =
+                new java.util.concurrent.atomic.AtomicBooleanArray(sliceCount);
 
         // 在 try 块之前获取 asyncCatcher，确保 finally 中释放
         asyncCatcherManager.acquire();
@@ -390,11 +393,11 @@ public final class ChunkTickDispatcher {
                     // defer: submit parallel slices first, then run slice 0 here
                     firstSlice = slice;
                     firstChunks = chunksInSlice;
-                    sliceFutures[i] = CompletableFuture.completedFuture(null);
+                    sliceDone.set(i, true);
                 } else {
                     final var region = io.papermc.paper.threadedregions.TickRegionScheduler
                             .getCurrentRegion();
-                    sliceFutures[i] = CompletableFuture.runAsync(() -> {
+                    SLICE_POOL.execute(() -> {
                         final Thread cur = Thread.currentThread();
                         if (cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
                             worker.currentTickingRegion = region;
@@ -407,13 +410,14 @@ public final class ChunkTickDispatcher {
                             executeSliceOnCurrentThread(regionData, slice, sliceIndex,
                                     chunksInSlice, regionId, context, generationId);
                         } finally {
+                            sliceDone.set(sliceIndex, true);
                             if (cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
                                 worker.clearRegionOwnership();
                                 worker.currentTickingRegion = null;
                                 worker.currentTickingWorldRegionizedData = null;
                             }
                         }
-                    }, SLICE_POOL);
+                    });
                 }
                 // Mili end
             }
@@ -423,11 +427,7 @@ public final class ChunkTickDispatcher {
                         regionId, context, generationId);
             }
 
-            // 创建组合 future 追踪所有 slice 完成
-            CompletableFuture<Void> allSlices = CompletableFuture.allOf(sliceFutures);
-            pendingChunkFutures.put(regionId, allSlices);
-
-            // 等待所有 slice 完成（带超时）
+            // 等待所有 slice 完成（带超时，context latch 驱动）
             completed = context.awaitTickCompletion();
 
             if (!completed) {
@@ -438,14 +438,8 @@ public final class ChunkTickDispatcher {
                 // 标记超时并进入 DRAINING
                 context.checkTimeout();
 
-                // 尝试取消未完成的 slice（中断正在执行的任务）
-                // 注意：cancel(true) 只能视为 interrupt request，不能视为任务已经停止
-                for (CompletableFuture<Void> future : sliceFutures) {
-                    future.cancel(true);
-                }
-                // Mili start - fix(P1): 有界等待其真正终止；等不到则按与 platform 路径相同的
-                // 口径记录 LATE_GENERATION 冲突（此前 virtual 路径不记，监控无法归因）。
-                fenceStragglerSlices(regionId, generationId, sliceFutures);
+                // Mili perf(P0-2): no future to cancel; fence on done flags.
+                fenceStragglerSlices(regionId, generationId, sliceDone);
                 // Mili end
             }
 
@@ -454,8 +448,6 @@ public final class ChunkTickDispatcher {
             totalErrors.incrementAndGet();
             completed = false;
         } finally {
-            // 清理资源
-            pendingChunkFutures.remove(regionId);
             asyncCatcherManager.release();
             context.endTick();
         }
@@ -467,30 +459,19 @@ public final class ChunkTickDispatcher {
     // 仍不终止则按 LATE_GENERATION 记录冲突，保证监控口径与 platform 路径一致。
     private void fenceStragglerSlices(final long regionId,
                                       final long generationId,
-                                      final CompletableFuture<Void>[] sliceFutures) {
-        if (sliceFutures == null || sliceFutures.length == 0) {
-            return;
-        }
+                                      final java.util.concurrent.atomic.AtomicBooleanArray sliceDone) {
+        if (sliceDone == null || sliceDone.length() == 0) return;
         final long deadline = System.nanoTime() + STRAGGLER_FENCE_NS;
-        for (final CompletableFuture<Void> future : sliceFutures) {
-            if (future == null || future.isDone()) {
-                continue;
+        while (System.nanoTime() < deadline) {
+            boolean allDone = true;
+            for (int i = 0; i < sliceDone.length(); i++) {
+                if (!sliceDone.get(i)) { allDone = false; break; }
             }
-            final long left = deadline - System.nanoTime();
-            if (left <= 0L) {
-                break;
-            }
-            try {
-                future.get(left, TimeUnit.NANOSECONDS);
-            } catch (final Throwable ignored) {
-                // 被取消/异常终止都属预期；这里只关心"是否真的停了"
-            }
+            if (allDone) return;
+            java.util.concurrent.locks.LockSupport.parkNanos(50_000L);
         }
-        for (int i = 0; i < sliceFutures.length; i++) {
-            final CompletableFuture<Void> future = sliceFutures[i];
-            if (future == null || future.isDone()) {
-                continue;
-            }
+        for (int i = 0; i < sliceDone.length(); i++) {
+            if (sliceDone.get(i)) continue;
             fun.bm.mili.lmili.thread.runtime.conflict.ConflictDetectorHolder.get()
                     .recordConflict(
                             fun.bm.mili.lmili.thread.runtime.conflict.ParallelConflictDetector.ConflictType.LATE_GENERATION,
@@ -499,7 +480,7 @@ public final class ChunkTickDispatcher {
             LOGGER.warn("[RegionTickPool] Virtual tick straggler in region #{} gen={} slice#{} "
                     + "did not stop within {}ms fence", regionId, generationId, i,
                     TimeUnit.NANOSECONDS.toMillis(STRAGGLER_FENCE_NS));
-            return; // 每轮 tick 记一条即可，避免刷屏
+            return;
         }
     }
     // Mili end
