@@ -270,53 +270,6 @@ jobs:
           ./gradlew :lmili-server:createPaperclipJar --no-configuration-cache --refresh-dependencies -PbstatsPluginId=${{ secrets.BSTATS_PLUGIN_ID }} 2>&1 | tee build.log
           exit ${PIPESTATUS[0]}
 
-      - name: Publish failure summary as an issue (readable without CI log access)
-        if: failure()
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -eu
-          FOUND=""
-          for f in build.log apply-patches.log ci-diag/report.txt; do
-            if [ -s "$f" ]; then FOUND="$FOUND $f"; fi
-          done
-          if [ -z "$FOUND" ]; then echo "no logs captured"; exit 0; fi
-          {
-            echo "CI failure summary for [${GITHUB_SHA}](https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}) (auto-generated, safe to close)."
-            echo
-            echo "Captured logs:$FOUND"
-            for f in $FOUND; do
-              echo
-              echo "### $f (matched lines)"
-              echo '```'
-              grep -nE "What went wrong|error:|Error:|Could not|FAILURE|Caused by|FAILED|Exception|normalize|Normalized|clash" "$f" | head -120 || true
-              echo '```'
-              echo
-              echo "### $f (tail)"
-              echo '```'
-              tail -60 "$f"
-              echo '```'
-            done
-          } > /tmp/ci-summary.md
-          python3 - "$GITHUB_TOKEN" "$GITHUB_REPOSITORY" "$GITHUB_SHA" <<'PY'
-          import json, sys, urllib.request
-          token, repo, sha = sys.argv[1], sys.argv[2], sys.argv[3]
-          body = open('/tmp/ci-summary.md', encoding='utf-8').read()
-          payload = json.dumps({"title": "[CI diag] build failure %s" % sha[:8], "body": body}).encode()
-          req = urllib.request.Request(
-              "https://api.github.com/repos/%s/issues" % repo,
-              data=payload,
-              headers={"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json",
-                       "Content-Type": "application/json"},
-              method="POST",
-          )
-          try:
-              with urllib.request.urlopen(req) as r:
-                  print("created issue:", r.status)
-          except Exception as e:
-              print("issue creation failed:", e)
-          PY
-
       - name: Publish failure log for offline diagnosis
         if: always()
         env:
