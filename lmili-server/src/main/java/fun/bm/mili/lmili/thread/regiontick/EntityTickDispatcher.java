@@ -554,7 +554,7 @@ public final class EntityTickDispatcher {
      * 不靠加大本半径——加大到 48/64 会让玩家周围 3×3 以上 cell
      * 全串行，玩家密集场景并行基本消失。</p>
      */
-    private static final double PLAYER_SERIAL_RADIUS = 32.0;
+    private static final double PLAYER_SERIAL_RADIUS = 16.0;
     /**
      * cell 边界带宽（格）：AABB 边缘距 cell 边界小于
      * {@code BAND + 本 tick 水平位移} 的实体单独串行。
@@ -630,7 +630,6 @@ public final class EntityTickDispatcher {
         }
         if (e instanceof net.minecraft.world.entity.Mob mob
                 && (mob.getTarget() != null
-                    || mob.isAggressive()
                     || (mob instanceof net.minecraft.world.entity.Leashable leashable
                         && leashable.isLeashed()))) {
             return true;
@@ -745,68 +744,48 @@ public final class EntityTickDispatcher {
                                        final java.util.function.Consumer<Entity> tickAction,
                                        final RegionizedWorldData regionData,
                                        final long regionId) {
-        // ---- 分类：cell 划分 + 串行 cell 判定（review-3） ----
+        // ---- 分类：cell 划分 + 逐实体串行判定 ----
+        // 性能修正：旧实现含可交互实体/邻近玩家的 cell 整 cell 串行。
+        // 刷怪场景中僵尸与玩家同 cell，整 cell 串行使实体并行实际
+        // 归零（50 bot TPS 13.3 -> 6.3 的主因之一）。现逐实体判定：
+        // 可交互实体本身、距玩家 <=16 格的实体、边界带/自伤实体串行；
+        // 其余同 cell 实体仍并行。串行集仍在 worker 提交前由 tick
+        // 线程独占 tick 完，不与 worker 并发；worker 实体与串行实体
+        // 的同 tick 交互为已记录残余（事件线程），不再靠整 cell 掩盖。
         final java.util.List<Entity> players = new ArrayList<>();
-        final java.util.Map<Long, java.util.List<Entity>> cells = new java.util.HashMap<>();
-        final java.util.Set<Long> serialCells = new java.util.HashSet<>();
         for (int i = 0; i < n; i++) {
-            final Entity e = base[i];
-            final long key = cellKey(e.getBlockX(), e.getBlockZ());
-            cells.computeIfAbsent(key, k -> new ArrayList<>()).add(e);
-            if (e instanceof net.minecraft.server.level.ServerPlayer) {
-                players.add(e);
-            }
-            if (isInteractable(e)) {
-                serialCells.add(key);
+            if (base[i] instanceof net.minecraft.server.level.ServerPlayer) {
+                players.add(base[i]);
             }
         }
-        // 邻近玩家 cell：cell 矩形与玩家半径相交即串行
-        if (!players.isEmpty()) {
-            final double r2 = PLAYER_SERIAL_RADIUS * PLAYER_SERIAL_RADIUS;
-            for (final Long key : cells.keySet()) {
-                if (serialCells.contains(key)) {
-                    continue;
-                }
-                final int cellMinX = (int) (key >> 32) << 6;
-                final int cellMinZ = (int) (key & 0xffffffffL) << 6;
+        final double playerR2 = PLAYER_SERIAL_RADIUS * PLAYER_SERIAL_RADIUS;
+        final java.util.Map<Long, java.util.List<Entity>> cells = new java.util.HashMap<>();
+        final java.util.List<Entity> serial = new ArrayList<>();
+        int parallelCount = 0;
+        for (int i = 0; i < n; i++) {
+            final Entity e = base[i];
+            boolean serialEntity = isInteractable(e) || isBoundarySerial(e) || isSelfEventHeavy(e);
+            if (!serialEntity && !players.isEmpty()
+                    && !(e instanceof net.minecraft.server.level.ServerPlayer)) {
                 for (final Entity player : players) {
-                    final double closestX = Math.max(cellMinX,
-                            Math.min(player.getX(), cellMinX + 64.0));
-                    final double closestZ = Math.max(cellMinZ,
-                            Math.min(player.getZ(), cellMinZ + 64.0));
-                    final double dx = player.getX() - closestX;
-                    final double dz = player.getZ() - closestZ;
-                    if (dx * dx + dz * dz <= r2) {
-                        serialCells.add(key);
+                    final double dx = e.getX() - player.getX();
+                    final double dz = e.getZ() - player.getZ();
+                    if (dx * dx + dz * dz <= playerR2) {
+                        serialEntity = true;
                         break;
                     }
                 }
             }
-        }
-        final java.util.List<Entity> serial = new ArrayList<>();
-        final java.util.List<java.util.List<Entity>> parallelCells = new ArrayList<>();
-        int parallelCount = 0;
-        for (final java.util.Map.Entry<Long, java.util.List<Entity>> entry : cells.entrySet()) {
-            if (serialCells.contains(entry.getKey())) {
-                serial.addAll(entry.getValue());
-                continue;
-            }
-            final java.util.List<Entity> cellEntities = new ArrayList<>();
-            for (final Entity e : entry.getValue()) {
-                // 边界带（AABB 边缘距 + 本 tick 水平位移，见
-                // isBoundarySerial）与自伤事件实体（见
-                // isSelfEventHeavy）单独串行，不连累整 cell。
-                if (isBoundarySerial(e) || isSelfEventHeavy(e)) {
-                    serial.add(e);
-                } else {
-                    cellEntities.add(e);
-                }
-            }
-            if (!cellEntities.isEmpty()) {
-                parallelCells.add(cellEntities);
-                parallelCount += cellEntities.size();
+            if (serialEntity) {
+                serial.add(e);
+            } else {
+                cells.computeIfAbsent(cellKey(e.getBlockX(), e.getBlockZ()),
+                        k -> new ArrayList<>()).add(e);
+                parallelCount++;
             }
         }
+        final java.util.List<java.util.List<Entity>> parallelCells =
+                new ArrayList<>(cells.values());
         final int workers = ChunkTickDispatcher.SLICE_WORKERS + 1; // + tick thread
         // 收紧后可并行部分太少则整体回退串行 rollout（预算语义不变）
         if (parallelCells.size() < workers || parallelCount < 256) return false;

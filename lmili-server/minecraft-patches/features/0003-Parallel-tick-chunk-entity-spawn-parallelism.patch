@@ -342,7 +342,7 @@ index b3b39f18..f65e6b5b 100644
          int chunkCount = this.distanceManager.getNaturalSpawnChunkCount();
          // Paper start - Optional per player mob spawns
          NaturalSpawner.SpawnState spawnCookie;
-@@ -654,30 +663,325 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+@@ -654,30 +663,330 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
  
              foliaProfiler.startTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.SPAWN_TICK); try { // Folia - profiler
              foliaProfiler.addCounter(ca.spottedleaf.leafprofiler.LProfilerRegistry.SPAWN_CHUNK_COUNT, (long)spawningChunks.size()); // Folia - profiler
@@ -354,14 +354,13 @@ index b3b39f18..f65e6b5b 100644
 +            // join (entity storage mutation stays single-threaded).
 +            // 自然生成并行检查恒开（无配置开关），仅系统属性
 +            // -Dlmili.natural-spawn.parallel=false 可紧急关闭。
-+            // Per-player mob spawns stay serial: that path has no shared
-+            // LocalMobCapCalculator to reserve against and mutates per-player
-+            // mob counts / backoff maps (updatePlayerMobTypeMap,
-+            // updateFailurePlayerMobTypeMap) that are not safe to update
-+            // concurrently, so parallel checks could jointly overshoot a
-+            // player's cap.
++            // Per-player mob spawns run in parallel too (Paper's default):
++            // the local cap is the shared, synchronized LocalMobCapCalculator
++            // reserved atomically in canSpawn, and the only non-thread-safe
++            // per-player update (updatePlayerMobTypeMap via trackEntity) is
++            // deferred to the tick-thread merger below. Gating this serial
++            // disabled parallel spawn entirely under default Paper config.
 +            if (spawnCookie != null && !spawningCategories.isEmpty() && spawningChunks.size() >= 512
-+                    && !this.level.paperConfig().entities.spawning.perPlayerMobSpawns
 +                    && NaturalSpawner.isParallelSpawnEnabled()
 +                    && fun.bm.mili.lmili.thread.regiontick.RegionTickDispatcher.getInstance() != null) {
 +                final var mili$region = io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegion();
@@ -581,6 +580,12 @@ index b3b39f18..f65e6b5b 100644
 +                        }
 +                        try {
 +                            this.level.addFreshEntityWithPassengers(add.mob, add.reason);
++                            if (!add.mob.isRemoved()
++                                    && this.level.paperConfig().entities.spawning.perPlayerMobSpawns) {
++                                // Deferred trackEntity (per-player mob map
++                                // is not thread-safe; merger is tick thread).
++                                this.level.getChunkSource().chunkMap.updatePlayerMobTypeMap(add.mob);
++                            }
 +                            if (add.mob.isRemoved()) {
 +                                // CreatureSpawnEvent cancelled at merge:
 +                                // return the exact captured reservation.
@@ -1919,7 +1924,7 @@ index 94c1d9c2..c2ea0bea 100644
      private static final Logger LOGGER = LogUtils.getLogger();
      private static final int MIN_SPAWN_DISTANCE = 24;
      public static final int SPAWN_DISTANCE_CHUNK = 8;
-@@ -82,46 +255,237 @@ public final class NaturalSpawner {
+@@ -82,46 +255,254 @@ public final class NaturalSpawner {
      ) {
          // Paper end - Optional per player mob spawns
          Iterable<Entity> entities = level.getCurrentWorldData().getLoadedEntities(); // Folia - region threading
@@ -1938,11 +1943,11 @@ index 94c1d9c2..c2ea0bea 100644
 +        // Mili start - perf(P0-3): parallel reduction of createState.
 +        // Counts are integer-exact; charges merge in partition order (only
 +        // floating-point summation order in getPotentialEnergyChange can
-+        // differ in last ulps). Gated to the non-countMobs path (per-player
-+        // mob type map updates stay serial), large entity sets, and parallel
++        // differ in last ulps). Per-player mob type map updates are
++        // collected per partition and applied serially after the join.
 +        // mode: -Dlmili.natural-spawn.parallel=false (emergency kill
 +        // switch) keeps counting strictly serial.
-+        if (!countMobs && isParallelSpawnEnabled()
++        if (isParallelSpawnEnabled()
 +                && fun.bm.mili.lmili.thread.regiontick.RegionTickDispatcher.getInstance() != null) {
 +            // No snapshot copy on the hot path: getLoadedEntities() is backed
 +            // by a ReferenceList whose raw array workers can read in place.
@@ -1979,6 +1984,8 @@ index 94c1d9c2..c2ea0bea 100644
 +                // Worker failures are collected, never silently dropped: a
 +                // lost partition would undercount mobs and overspawn.
 +                final Throwable[] workerErrors = new Throwable[workers];
++                @SuppressWarnings("unchecked")
++                final java.util.List<Entity>[] trackLists = new java.util.List[workers];
 +                final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(workers - 1);
 +                final var region = io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegion();
 +                final var regionData = level.getCurrentWorldData();
@@ -1995,6 +2002,7 @@ index 94c1d9c2..c2ea0bea 100644
 +                    counts[w] = new Object2IntOpenHashMap<>();
 +                    localCalcs[w] = localMobCapCalculator == null ? null
 +                            : new LocalMobCapCalculator(level.getChunkSource().chunkMap);
++                    trackLists[w] = countMobs ? new java.util.ArrayList<>() : null;
 +                    final int from = w * range, to = Math.min(from + range, entityCount);
 +                    final int wi = w;
 +                    if (w == 0) continue;
@@ -2022,7 +2030,7 @@ index 94c1d9c2..c2ea0bea 100644
 +                                for (int i = from; i < to; i++) {
 +                                    final Entity entity = entityArray[i];
 +                                    if (entity != null) {
-+                                        countEntity(entity, level, chunkGetter, potentials[wi], counts[wi], localCalcs[wi], false);
++                                        countEntity(entity, level, chunkGetter, potentials[wi], counts[wi], localCalcs[wi], trackLists[wi]);
 +                                    }
 +                                }
 +                            } catch (Throwable t) {
@@ -2062,7 +2070,7 @@ index 94c1d9c2..c2ea0bea 100644
 +                    for (int i = 0; i < Math.min(range, entityCount); i++) {
 +                        final Entity entity = entityArray[i];
 +                        if (entity != null) {
-+                            countEntity(entity, level, chunkGetter, potentials[0], counts[0], localCalcs[0], false);
++                            countEntity(entity, level, chunkGetter, potentials[0], counts[0], localCalcs[0], trackLists[0]);
                          }
 -
 -                        if (localMobCapCalculator != null && entity instanceof Mob) { // Paper - Optional per player mob spawns
@@ -2131,6 +2139,14 @@ index 94c1d9c2..c2ea0bea 100644
 -                    });
 +                    }
                  }
++                // Per-player mob type map: serial on tick thread, partition order.
++                for (int w = 0; w < workers; w++) {
++                    if (trackLists[w] != null) {
++                        for (final Entity tracked : trackLists[w]) {
++                            level.getChunkSource().chunkMap.updatePlayerMobTypeMap(tracked);
++                        }
++                    }
++                }
 +                return new NaturalSpawner.SpawnState(spawnableChunkCount, mergedCounts, mergedPotential, localMobCapCalculator);
              }
          }
@@ -2139,12 +2155,15 @@ index 94c1d9c2..c2ea0bea 100644
 +        Object2IntOpenHashMap<MobCategory> mobCounts = new Object2IntOpenHashMap<>();
 +
 +        for (Entity entity : entities) {
-+            countEntity(entity, level, chunkGetter, spawnPotential, mobCounts, localMobCapCalculator, countMobs);
++            countEntity(entity, level, chunkGetter, spawnPotential, mobCounts, localMobCapCalculator, countMobs ? TRACK_DIRECT : null);
 +        }
  
          return new NaturalSpawner.SpawnState(spawnableChunkCount, mobCounts, spawnPotential, localMobCapCalculator);
      }
  
++
++    // Sentinel trackList: update per-player mob map immediately (serial path).
++    private static final java.util.List<Entity> TRACK_DIRECT = java.util.List.of();
 +
 +    // Mili perf(P0-3): extracted from createState for parallel reduction.
 +    // Threading: in the parallel path this runs concurrently on slice
@@ -2155,7 +2174,8 @@ index 94c1d9c2..c2ea0bea 100644
 +    private static void countEntity(final Entity entity, final ServerLevel level,
 +            final NaturalSpawner.ChunkGetter chunkGetter, final PotentialCalculator spawnPotential,
 +            final Object2IntOpenHashMap<MobCategory> mobCounts,
-+            final LocalMobCapCalculator localMobCapCalculator, final boolean countMobs) {
++            final LocalMobCapCalculator localMobCapCalculator,
++            final java.util.List<Entity> trackList) {
 +        if (!(entity instanceof Mob mob && (mob.isPersistenceRequired() || mob.requiresCustomPersistence()))) {
 +            MobCategory category = entity.getType().getCategory();
 +            if (category != MobCategory.MISC) {
@@ -2175,8 +2195,10 @@ index 94c1d9c2..c2ea0bea 100644
 +                        localMobCapCalculator.addMob(chunk.getPos(), category);
 +                    }
 +                    mobCounts.addTo(category, 1);
-+                    if (countMobs) {
++                    if (trackList == TRACK_DIRECT) {
 +                        ((ServerLevel) chunk.getLevel()).getChunkSource().chunkMap.updatePlayerMobTypeMap(entity);
++                    } else if (trackList != null) {
++                        trackList.add(entity);
 +                    }
 +                });
 +            }
@@ -2256,7 +2278,7 @@ index 94c1d9c2..c2ea0bea 100644
                                      return;
                                  }
  
-@@ -327,11 +728,40 @@ public final class NaturalSpawner {
+@@ -327,11 +728,41 @@ public final class NaturalSpawner {
                                      );
                                      // CraftBukkit start
                                      // SPIGOT-7045: Give ocelot babies back their special spawn reason. Note: This is the only modification required as ocelots count as monsters which means they only spawn during normal chunk ticking and do not spawn during chunk generation as starter mobs.
@@ -2296,7 +2318,8 @@ index 94c1d9c2..c2ea0bea 100644
 +                                            mili$pendingEntry.markAfterSpawnRan();
 +                                        }
                                          // Paper start - Optional per player mob spawns
-                                         if (trackEntity != null) {
+                                         if (trackEntity != null && mili$pendingEntry == null) {
++                                            // Pending path: merger tracks on tick thread.
                                              trackEntity.accept(mob);
 @@ -339,6 +769,15 @@ public final class NaturalSpawner {
                                          // Paper end - Optional per player mob spawns

@@ -42,8 +42,10 @@ public class RegionTickPoolConfig implements IConfigModule {
             RegionTickPool 的 worker 线程总数，同时决定 chunk slice
             并行池（SLICE_POOL）尺寸：池在类静态初始化时读本配置，
             改后需重启生效（热重载不支持）。
-            默认 16；0 = 自动 (CPU 核心数 - 1)；有效值 clamp 到 [2, 256]。""")
-    public static int workerCount = 16;
+            默认 0 = 自动 (CPU 核心数 - 1，最小 2)。显式值超过核心数
+            时 clamp 到核心数 - 1：slice 池超订只增加上下文切换与
+            latch 等待（4 核机器配 16 worker 实测 TPS 腰斩）。""")
+    public static int workerCount = 0;
 
     @ConfigInfo(name = "max-workers-per-region", comments = """
             单个 region 最多可分配的 worker 数（旧 platform worker
@@ -130,7 +132,7 @@ public class RegionTickPoolConfig implements IConfigModule {
     public static int getWorkerCount() {
         int cores = Runtime.getRuntime().availableProcessors();
         final int raw = workerCount > 0 ? workerCount : cores - 1;
-        return Math.max(2, Math.min(raw, 256));
+        return Math.max(2, Math.min(raw, Math.max(2, cores - 1)));
     }
 
     public static int getMaxWorkersPerRegion() {
