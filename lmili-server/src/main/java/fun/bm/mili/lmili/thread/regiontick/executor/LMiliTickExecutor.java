@@ -259,6 +259,16 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
                 new it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap();
         final it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap neighbourPresence =
                 new it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap();
+        // perf round5: slice chunk set for the frontier guard. A
+        // neighbour that is itself in this slice is loaded by
+        // construction, so interior chunks (the overwhelming majority)
+        // skip the getChunk lookup chain entirely; only frontier
+        // neighbours outside the slice hit the memoised lookup.
+        final it.unimi.dsi.fastutil.longs.LongOpenHashSet sliceChunks =
+                new it.unimi.dsi.fastutil.longs.LongOpenHashSet(sliceSize);
+        for (int j = 0; j < sliceSize; j++) {
+            sliceChunks.add(slice.getChunkPos(j));
+        }
         int visited = 0;
         int chunkFailures = 0;
         boolean interruptedSlice = false;
@@ -322,7 +332,7 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
                 // Mili start - fix(perf): frontier 守卫 —— 邻居未 FULL 加载时跳过该 chunk 的随机刻，
                 // 避免 SpreadingSnowyBlock 等方块行为经 getBlockState→syncLoad 在区域线程上同步加载区块。
                 if (ChunkTickFrontierGuardConfig.frontierGuardEnabled
-                        && !neighborsLoaded(level, chunkX, chunkZ, neighbourPresence)) {
+                        && !neighborsLoaded(level, chunkX, chunkZ, neighbourPresence, sliceChunks)) {
                     totalFrontierSkips.incrementAndGet();
                     logFrontierSkipThrottled(context, chunkX, chunkZ);
                     continue;
@@ -430,10 +440,14 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
 
     // perf round3: slice-local memoised variant (see executeSliceInner).
     private static boolean neighborsLoaded(final ServerLevel level, final int chunkX, final int chunkZ,
-                                           final it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap presence) {
+                                           final it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap presence,
+                                           final it.unimi.dsi.fastutil.longs.LongOpenHashSet sliceChunks) {
         final boolean checkDiagonal = ChunkTickFrontierGuardConfig.frontierGuardCheckDiagonal;
         return neighborsLoaded((x, z) -> {
-            final long key = ((long) x << 32) | (z & 0xffffffffL);
+            final long key = net.minecraft.world.level.ChunkPos.asLong(x, z);
+            if (sliceChunks.contains(key)) {
+                return true;
+            }
             if (presence.containsKey(key)) {
                 return presence.get(key);
             }

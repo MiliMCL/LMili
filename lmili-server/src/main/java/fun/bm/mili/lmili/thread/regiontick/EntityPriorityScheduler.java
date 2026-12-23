@@ -55,10 +55,13 @@ public final class EntityPriorityScheduler {
     /** sortedTicking 中"超 maxDistanceChunks 的实体数量"（跳过的实体总数，本 tick 不迭代） */
     private int skippedCount = 0;
 
-    /** 玩家位置缓存（用于判断是否需要重算 —— 玩家位置变化超过 1 chunk 就触发） */
-    private double lastRecalcPlayerX;
-    private double lastRecalcPlayerY;
-    private double lastRecalcPlayerZ;
+    /** 玩家位置缓存（用于判断是否需要重算 —— 玩家位置变化超过 1 chunk 就触发）。
+     * perf round5: per-player positions keyed by entity id. The old
+     * single-position cache compared every player against player[0]'s
+     * last position, so with players spread out (the normal case) the
+     * movement check fired every tick and recompute ran constantly. */
+    private final java.util.Map<Integer, double[]> lastRecalcPlayerPos =
+            new java.util.HashMap<>();
     private boolean hasLastRecalcPlayerPos = false;
 
     /** 桶数量（从 config 读取，写入构造以避免反复读 static field） */
@@ -129,11 +132,17 @@ public final class EntityPriorityScheduler {
         if (players.isEmpty()) {
             return false;
         }
-        // 简化策略：任意玩家远离上次重算位置 > 1 chunk (16 方块) 就触发重算
+        if (players.size() != this.lastRecalcPlayerPos.size()) {
+            return true;
+        }
         for (final ServerPlayer p : players) {
-            final double dx = p.getX() - this.lastRecalcPlayerX;
-            final double dy = p.getY() - this.lastRecalcPlayerY;
-            final double dz = p.getZ() - this.lastRecalcPlayerZ;
+            final double[] last = this.lastRecalcPlayerPos.get(p.getId());
+            if (last == null) {
+                return true;
+            }
+            final double dx = p.getX() - last[0];
+            final double dy = p.getY() - last[1];
+            final double dz = p.getZ() - last[2];
             if (dx * dx + dy * dy + dz * dz > 16.0 * 16.0) {
                 return true;
             }
@@ -157,12 +166,10 @@ public final class EntityPriorityScheduler {
 
         final List<ServerPlayer> players = this.regionizedWorldData.getLocalPlayers();
 
-        // 记录玩家位置（用于下次重算判断）
-        if (!players.isEmpty()) {
-            final ServerPlayer p = players.get(0);
-            this.lastRecalcPlayerX = p.getX();
-            this.lastRecalcPlayerY = p.getY();
-            this.lastRecalcPlayerZ = p.getZ();
+        // 记录玩家位置（用于下次重算判断，per-player）
+        this.lastRecalcPlayerPos.clear();
+        for (final ServerPlayer p : players) {
+            this.lastRecalcPlayerPos.put(p.getId(), new double[]{p.getX(), p.getY(), p.getZ()});
         }
 
         if (n == 0) {
@@ -180,12 +187,32 @@ public final class EntityPriorityScheduler {
             }
         } else {
             final double maxDistSq = (double) this.maxDistanceChunks * 16.0 * (double) this.maxDistanceChunks * 16.0;
+            // perf round5: player grid with cell = max distance, so the
+            // 3x3 neighbouring cells contain every player that could be
+            // within range; anyone further out is > maxDist on x or z.
+            // Replaces the O(entities x players) scan.
+            final double cell = Math.max(16.0, this.maxDistanceChunks * 16.0);
+            final java.util.Map<Long, java.util.List<ServerPlayer>> grid = new java.util.HashMap<>();
+            for (final ServerPlayer p : players) {
+                final long key = ((long) (int) Math.floor(p.getX() / cell) << 32)
+                        | ((int) Math.floor(p.getZ() / cell) & 0xffffffffL);
+                grid.computeIfAbsent(key, k -> new java.util.ArrayList<>()).add(p);
+            }
             for (int i = 0; i < n; i++) {
                 final Entity e = allTicking[i];
                 double min = Double.MAX_VALUE;
-                for (final ServerPlayer p : players) {
-                    final double d = e.distanceToSqr(p);
-                    if (d < min) min = d;
+                final int ecx = (int) Math.floor(e.getX() / cell);
+                final int ecz = (int) Math.floor(e.getZ() / cell);
+                for (int gx = ecx - 1; gx <= ecx + 1 && min >= maxDistSq / this.buckets; gx++) {
+                    for (int gz = ecz - 1; gz <= ecz + 1; gz++) {
+                        final java.util.List<ServerPlayer> cellPlayers =
+                                grid.get(((long) gx << 32) | (gz & 0xffffffffL));
+                        if (cellPlayers == null) continue;
+                        for (final ServerPlayer p : cellPlayers) {
+                            final double d = e.distanceToSqr(p);
+                            if (d < min) min = d;
+                        }
+                    }
                 }
                 if (min >= maxDistSq) {
                     bucketsIdx[i] = this.buckets; // 超远 —— 本 tick skip
@@ -227,6 +254,7 @@ public final class EntityPriorityScheduler {
         this.skippedCount = 0;
         this.lastRecalcTickCounter = -1L;
         this.hasLastRecalcPlayerPos = false;
+        this.lastRecalcPlayerPos.clear();
     }
 
     public long getRegionId() {

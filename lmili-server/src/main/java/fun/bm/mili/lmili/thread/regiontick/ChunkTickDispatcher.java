@@ -124,6 +124,42 @@ public final class ChunkTickDispatcher {
         }
 
         void executeForRegion(final long regionId, @NotNull final Runnable task) {
+            // perf round5: direct-dispatch fast path. When a slot is
+            // free and nobody is queued, fairness bookkeeping (queue
+            // alloc + rotation) is pure overhead (spark opt21:
+            // executeForRegion self 1.38 ms/tick). The completion
+            // callback still pumps the queues, so queued regions are
+            // served exactly as before once contention appears.
+            synchronized (lock) {
+                if (!shutdown && running < maxRunning && queues.isEmpty()) {
+                    running++;
+                    try {
+                        pool.execute(() -> {
+                            try {
+                                task.run();
+                            } catch (Throwable t) {
+                                LOGGER.error("[RegionTickPool] Slice worker task failed", t);
+                            } finally {
+                                final java.util.List<Runnable> rejectedInline;
+                                synchronized (lock) {
+                                    running--;
+                                    rejectedInline = pumpLocked();
+                                }
+                                runInline(rejectedInline);
+                            }
+                        });
+                        return;
+                    } catch (java.util.concurrent.RejectedExecutionException rejected) {
+                        running--;
+                        LOGGER.error("[RegionTickPool] Slice pool rejected task for region #{}; "
+                                + "running inline on submitting thread", regionId, rejected);
+                    }
+                }
+            }
+            if (isShutdown()) {
+                throw new java.util.concurrent.RejectedExecutionException(
+                        "SLICE_POOL is shut down");
+            }
             final java.util.List<Runnable> inline;
             synchronized (lock) {
                 if (shutdown) {
