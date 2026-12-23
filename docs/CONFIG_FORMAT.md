@@ -48,10 +48,10 @@ public static int gracePeriodSeconds = 10;
 
 ```java
 @ConfigInfo(
-        name = "chunk-parallel-mode",
-        comments = "region 内 chunk tick 的并行模式...",
-        choices = {"parallel", "serial"})
-public static EnumChunkParallelMode chunkParallelMode = EnumChunkParallelMode.PARALLEL;
+        name = "example-mode",
+        comments = "示例模式...",
+        choices = {"normal", "strict"})
+public static String exampleMode = "normal";
 ```
 
 比较时忽略大小写，因此 `Normal` 也能通过校验；一旦写了 `normall` 这类拼写错误，加载时会得到明确提示并被改回默认值。

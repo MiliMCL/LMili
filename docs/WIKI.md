@@ -60,7 +60,6 @@ MinecraftServer.initPostWorld()
 
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
-| `experiment.region_tick_pool.chunk-parallel-mode` | `parallel` | `serial` 保持 Folia 原版时序 |
 | `experiment.region_tick_pool.worker-count` | `0` = CPU-1（最小 2） | 调小可降内存/上下文切换 |
 | `experiment.region_tick_pool.max-workers-per-region` | `0` = worker-count/2（最小 1） | 单 region 并发上限 |
 | `experiment.region_tick_pool.parallelism-threshold` | `4` | chunk 数低于此值不并行 |
@@ -107,7 +106,7 @@ Server 线程锁死）。
 **把 `/pld status` 的数字当故障。** 空闲时 submitted 也会涨（周期任务自重排计入插件名下）；
 判断问题看 denials 与 failed。
 
-**chunk-parallel-mode=parallel 的时序差异。** 跨 chunk 红石同步等玩法请改 `serial`，这是定位取舍不是 bug。
+**region 内并行恒开的时序差异。** 跨 chunk 红石同步等玩法可能偏差，这是定位取舍不是 bug，采用前请实测。
 
 ## 七、验证与观测
 

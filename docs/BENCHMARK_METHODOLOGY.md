@@ -13,17 +13,18 @@
 | 构建变体 | 说明 | 获取方式 |
 |---------|------|---------|
 | **Folia 基线** | 上游 Folia `foliaRef` 对应 commit 构建 | `foliaRef=57f643f...`（gradle.properties） |
-| **LMili serial** | `chunk-parallel-mode = serial` | 验证"调度经济学"收益，排除 chunk 并行干扰 |
-| **LMili parallel** | `chunk-parallel-mode = parallel`（默认） | 验证完整赌注 |
+| **LMili** | region 内并行恒开（无模式开关），默认配置 | 验证完整赌注 |
 
-三个变体 × 同一世界 × 同一负载谱 = 一次完整实验。**少跑任何一个变体，结论都不成立。**
+两个变体 × 同一世界 × 同一负载谱 = 一次完整实验。**少跑任何一个变体，结论都不成立。**
+注：并行恒开后无法再用同一构建隔离"调度经济学"与"chunk 并行"各自的收益，
+S3 的结果只能作整体判断。
 
 ## 二、控制变量清单（每次实验必须锁定）
 
 | 变量 | 要求 |
 |------|------|
 | 硬件 | 同一台机器；记录 CPU 型号 / 核数 / 内存 / JDK 版本（25+） |
-| JVM 参数 | 与服务器生产 flags 一致（Aikar flags 等），三组完全相同 |
+| JVM 参数 | 与服务器生产 flags 一致（Aikar flags 等），两组完全相同 |
 | 世界 | 同一存档副本（预生成 5km × 5km，`/forceload` 固定活动区块） |
 | 玩家模拟 | 使用 bot（如 `gibtick`/自研 bot）固定坐标与行为脚本，不用真人 |
 | 插件集 | 固定同一组插件及版本；LMili 侧插件走 `Mili.scheduler()` 的需有 Folia 等价写法 |
@@ -37,7 +38,7 @@
 
 | 指标 | 采集方式 | 判定 |
 |------|---------|------|
-| **MSPT P50 / P95 / P99 / max** | `spark ticker` 或 LMili `RuntimeMetrics`（P4 链已接入，`/lmili debug metrics`） | LMili serial/parallel 的 P99 ≤ Folia 基线 P99 才算赢 |
+| **MSPT P50 / P95 / P99 / max** | `spark ticker` 或 LMili `RuntimeMetrics`（P4 链已接入，`/lmili debug metrics`） | LMili 的 P99 ≤ Folia 基线 P99 才算赢 |
 | **稳定 TPS** | 同上 | 20.00 之外的偏离时长占比 |
 | **线程经济学** | `jstack` 采样或 JVM `ThreadMXBean`：tick 相关平台线程数 × 空闲率 | LMili 的核心卖点：空闲 region 不占线程 |
 | **空闲 CPU** | 全部 bot 下线后 10 分钟的进程 CPU% | 验证"大量低负载 region"场景的成本优势 |
@@ -57,7 +58,7 @@
 | 场景 | 时长 | 目的 |
 |------|------|------|
 | S1 空载 | 10 min | 空闲成本基线 |
-| S2 单 region 高密度（100 玩家挤主世界中心） | 15 min | parallel 的收益上限 |
+| S2 单 region 高密度（100 玩家挤主世界中心） | 15 min | region 内并行的收益上限 |
 | S3 均匀散布（100 玩家分布 5km） | 15 min | "大量小 region"——线程经济学主战场 |
 | S4 实体压力（村民/动物各 5000，集中在 3 个 region） | 10 min | 实体调度路径 |
 | S5 区块压力（bot 高速飞行，持续加载新 chunk） | 10 min | IO/生成路径与 flusher 竞争 |
@@ -73,14 +74,14 @@
 
 | 结论 | 判定条件 |
 |------|---------|
-| "调度经济学成立" | LMili serial 在 S3 的空闲 CPU 与线程数低于 Folia，且 MSPT P99 不劣于 Folia 的 +2% |
-| "region 内并行成立" | LMili parallel 在 S2 的 MSPT P99 优于 Folia ≥ 10%，且 S3 不劣于 Folia −2% |
-| "两个身份都成立" | 以上两条同时满足 |
+| "调度经济学成立" | LMili 在 S3 的空闲 CPU 与线程数低于 Folia，且 MSPT P99 不劣于 Folia 的 +2% |
+| "region 内并行成立" | LMili 在 S2 的 MSPT P99 优于 Folia ≥ 10%，且 S3 不劣于 Folia −2% |
+| "整体赌注成立" | 以上两条同时满足 |
 | 赌注失败 | 任一主指标显著劣化（P99 劣化 > 5%）——此时按 FIDELITY_MATRIX.md 重新定位产品 |
 
 ## 六、CI 集成
 
 - `scripts/benchmark.py --quick` 模式（每场景 3 分钟）供 PR 冒烟，防止性能悬崖合入。
 - 完整 30 分钟模式由定期 workflow（每周或 release 前）执行，结果写入 `result/` 并归档。
-- 本机（8GB 内存）**不要**跑完整实验——世界生成 + 三个服务端实例会打满内存；
+- 本机（8GB 内存）**不要**跑完整实验——世界生成 + 两个服务端实例会打满内存；
   完整实验请在 16GB+ 的 CI runner 或专用测试机上执行。

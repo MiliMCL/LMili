@@ -39,15 +39,14 @@ LMili 的应对是四层，层层收敛到同一个目标：**让区域线程模
 
 ---
 
-## 两种可切换的产品身份
+## 产品定位
 
-由 `experiment.region_tick_pool.chunk-parallel-mode` 一个开关切换定位，行为契约见
+region 内 chunk / 实体 / 自然生成并行恒开，没有模式开关。行为契约见
 [保真契约矩阵](docs/FIDELITY_MATRIX.md)，验证方法见[基准测试方法论](docs/BENCHMARK_METHODOLOGY.md)。
 
-| 模式 | 身份 | 适合 |
-| --- | --- | --- |
-| `serial` | 更省线程的 Folia：region 内 tick 语义与原版一致 | 红石 / 技术服 / 重度依赖跨 chunk 时序的插件 |
-| `parallel`（默认） | region 内 chunk 并行 tick 的新服务端 | 高密度主世界的大型生存服 |
+| 身份 | 适合 |
+| --- | --- |
+| region 内 chunk 并行 tick 的服务端 | 高密度主世界的大型生存服 |
 
 ---
 
@@ -187,9 +186,9 @@ sched.scheduleWithFixedDelay(this::tick, 1, 1, TimeUnit.SECONDS);
 
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
-| `experiment.region_tick_pool.chunk-parallel-mode` | `parallel` | `serial` 保持 Folia 原版时序 |
 | `experiment.region_tick_pool.worker-count` | `0` = CPU−1（最小 2） | worker 线程总数 |
 | `experiment.region_tick_pool.use-unified-runtime` | `true` | 关闭退回旧贪心分发路径且指标链断开 |
+| `misc.disable-check.disable-mili-compatibility-check` | `false` | `true` 时跳过 `lmili.json` 准入检查，只警告放行（风险自担） |
 
 详见 [配置格式说明](docs/CONFIG_FORMAT.md)。
 
@@ -245,12 +244,13 @@ LMili/
 
 ## 兼容性边界（请如实告知用户）
 
-- `chunk-parallel-mode = parallel` 时，region 内不同 chunk 的 tick 时序与 Folia 原版**不再严格一致**；
-  依赖跨 chunk 时序的玩法（典型：跨 chunk 红石同步）可能偏差，技术/红石服应改用 `serial`。
+- region 内并行恒开，region 内不同 chunk 的 tick 时序与 Folia 原版**不再严格一致**；
+  依赖跨 chunk 时序的玩法（典型：跨 chunk 红石同步）可能偏差，技术/红石服需先实测再决定是否采用。
 - 公共调度器在 `RegionizedServer.init()`（POSTWORLD 插件启用前）才注册；早于该点的 `Mili.scheduler()`
   拿到 Noop。插件不要使用 `load: STARTUP`。
-- 移除了 Folia 的 `folia-supported` 标记检查，准入门槛改由 `lmili.json` 承担。
-- 两档 `chunk-parallel-mode` 是服务器级取舍，不是 bug 修复开关。
+- 移除了 Folia 的 `folia-supported` 标记检查，准入门槛改由 `lmili.json` 承担；
+  如需放行未适配插件，可开 `misc.disable-check.disable-mili-compatibility-check=true`
+  跳过该准入检查（只警告放行，冲突检测仍生效，风险自担）。
 
 ---
 

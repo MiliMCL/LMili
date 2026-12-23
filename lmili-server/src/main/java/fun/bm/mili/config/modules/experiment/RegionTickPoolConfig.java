@@ -4,32 +4,20 @@ import fun.bm.mili.lmili.config.IConfigModule;
 import fun.bm.mili.lmili.config.flags.ConfigClassInfo;
 import fun.bm.mili.lmili.config.flags.ConfigInfo;
 import fun.bm.mili.lmili.config.flags.HotReloadUnsupported;
-import fun.bm.mili.lmili.enums.EnumChunkParallelMode;
 import fun.bm.mili.lmili.enums.EnumConfigCategory;
 
 /**
  * RegionTickPool 配置 —— Mili 统一调度器的并行 chunk tick 子系统。
  *
- * <p>RegionTickPool 已永久启用，无需配置开关。以下参数仅用于微调性能。
+ * <p>RegionTickPool 已永久启用，chunk / 实体 / 自然生成并行恒开，
+ * 无模式开关。以下参数仅用于微调性能。
+ *
+ * <p>旧版 toml 中残留的 {@code chunk-parallel-mode}、
+ * {@code parallel-spawn}、{@code entity-parallel} 键会被自动忽略：
+ * 配置加载器只反射已声明的字段，未知键不报错、也不生效，可手动删除。
  */
 @ConfigClassInfo(category = EnumConfigCategory.EXPERIMENT, name = "region_tick_pool")
 public class RegionTickPoolConfig implements IConfigModule {
-
-    @ConfigInfo(name = "chunk-parallel-mode", comments = """
-            region 内 chunk tick 的并行模式 —— 两种服务器定位的切换点。
-            parallel（默认）：region 内 chunk 切片并行，吞吐优先。
-                注意：region 内不同 chunk 的 tick 时序与 Folia 原版不再严格一致，
-                依赖跨 chunk 时序的玩法（典型：跨 chunk 红石信号同步）可能出现偏差，
-                红石/技术服请改用 serial。
-            serial：region 内所有 chunk 严格串行，tick 语义与 Folia 原版一致，
-                同时保留共享 worker 池 / 工作窃取 / 虚拟线程的调度收益。""")
-    public static EnumChunkParallelMode chunkParallelMode = EnumChunkParallelMode.PARALLEL;
-
-    @ConfigInfo(name = "parallel-spawn", comments = """
-            自然生成检查（spawn/createState/collect）是否在 slice worker 上并行。
-            默认开启；chunk-parallel-mode=serial 时强制关闭（本项不能越过 serial）。
-            关闭后自然生成回到 region tick 线程串行，语义与 Folia 原版一致。""")
-    public static boolean parallelSpawn = true;
 
     @HotReloadUnsupported
     @ConfigInfo(name = "use-unified-runtime", comments = """
@@ -49,27 +37,13 @@ public class RegionTickPoolConfig implements IConfigModule {
             关闭后回退优先级调度器的原生顺序。""")
     public static boolean entityDependencyOrder = true;
 
-    @ConfigInfo(name = "entity-parallel", comments = """
-            region 内实体并行 tick（空间 cell 分区 + worker 并行，串行集
-            先行独占，结构变更延迟 drain）。
-            与 entity-tick-smooth（滚动预算）已解耦：本开关独立决定实体
-            并行是否启用，不要求 smooth 开启；smooth 只决定串行路径的
-            滚动预算语义。注意预算耦合残余：并行路径整轮 tick 全部实体，
-            不受 smooth 软预算截断（并行本身即削峰手段）；串行集（玩家/
-            可交互/邻近玩家 cell）在 tick 线程独占执行，同样不受 smooth
-            预算约束，串行集过大时单 tick 仍可能超预算（有计数日志）。
-            chunk-parallel-mode=serial 时本开关被强制关闭（serial 服要
-            Folia 原版语义），系统属性 -Dlmili.entity-parallel 可覆盖
-            本开关（同样不能越过 serial）。默认开启。""")
-    public static boolean entityParallel = true;
-
     @HotReloadUnsupported
     @ConfigInfo(name = "worker-count", comments = """
             RegionTickPool 的 worker 线程总数，同时决定 chunk slice
             并行池（SLICE_POOL）尺寸：池在类静态初始化时读本配置，
             改后需重启生效（热重载不支持）。
-            0 = 自动 (CPU 核心数 - 1)；有效值 clamp 到 [2, 256]。""")
-    public static int workerCount = 0;
+            默认 16；0 = 自动 (CPU 核心数 - 1)；有效值 clamp 到 [2, 256]。""")
+    public static int workerCount = 16;
 
     @ConfigInfo(name = "max-workers-per-region", comments = """
             单个 region 最多可分配的 worker 数（旧 platform worker
@@ -101,8 +75,8 @@ public class RegionTickPoolConfig implements IConfigModule {
             每个 region 最少保留的 worker 线程数。
             确保多 region 并发时，每个 region 都能获得足够的并行度，
             不会因为贪心分配导致某些 region 被"饿死"。
-            默认为 2，最小为 1。""")
-    public static int minWorkersPerRegion = 2;
+            默认为 4，最小为 1。""")
+    public static int minWorkersPerRegion = 4;
 
     @ConfigInfo(name = "use-virtual-threads", comments = """
             是否使用 virtual thread 作为 worker (JDK 24+)。

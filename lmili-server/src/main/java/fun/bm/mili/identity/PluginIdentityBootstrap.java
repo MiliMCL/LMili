@@ -1,6 +1,7 @@
 package fun.bm.mili.identity;
 
 import fun.bm.mili.MiliLogger;
+import fun.bm.mili.config.modules.misc.DisableCheckConfig;
 import fun.bm.mili.lmili.api.LMili;
 import fun.bm.mili.lmili.api.identity.LifecycleState;
 import fun.bm.mili.lmili.api.identity.LmiliJsonLoader;
@@ -62,7 +63,9 @@ import java.util.concurrent.ConcurrentMap;
  *       is recorded. The incoming plugin is marked CONFLICT.</li>
  *   <li>On {@link PluginDisableEvent} the context is removed and the registry
  *       entry is unregistered.</li>
- *   <li>Plugin 没有声明 → {@link #enforceLmiliRequired(Plugin)} 立即 disable。</li>
+ *   <li>Plugin 没有声明 → 立即 disable；例外是
+ *       {@code misc.disable-check.disable-mili-compatibility-check=true}
+ *       时跳过准入检查，只警告放行（冲突检测仍生效）。</li>
  * </ul>
  */
 public final class PluginIdentityBootstrap implements Listener {
@@ -144,20 +147,42 @@ public final class PluginIdentityBootstrap implements Listener {
         //
         // 历史上（§18.9）曾放过没有 lmili.json 的 plugin（BUKKIT_ONLY fallback），
         // 但这导致观测失效 / 线程碎片 / quota 失效。本次收紧。
+        //
+        // 例外：misc.disable-check.disable-mili-compatibility-check=true 时
+        // 跳过下面两条准入检查，只警告并放行（继续走正常注册流程）；
+        // conflicts 冲突检测不受影响，仍在下方执行。
+        final boolean compatibilityCheckDisabled =
+                DisableCheckConfig.disableMiliCompatibilityCheck;
         if (!"lmili.json".equals(incoming.source())) {
-            MiliLogger.LOGGER.error("{}plugin {} has NO lmili.json. Per §C LMili Required, "
-                    + "this plugin is being DISABLED. Add lmili.json with schedulerDelegation "
-                    + "field (must equal \"LMILI_REQUIRED\") and reload.",
-                    LOG_PREFIX, name);
-            enforceDisable(bukkitPlugin, "missing lmili.json");
-            return;
+            if (compatibilityCheckDisabled) {
+                MiliLogger.LOGGER.warn("{}plugin {} has NO lmili.json, but the Mili "
+                        + "compatibility check is disabled "
+                        + "(misc.disable-check.disable-mili-compatibility-check=true); "
+                        + "allowing it at the operator's risk.",
+                        LOG_PREFIX, name);
+            } else {
+                MiliLogger.LOGGER.error("{}plugin {} has NO lmili.json. Per §C LMili Required, "
+                        + "this plugin is being DISABLED. Add lmili.json with schedulerDelegation "
+                        + "field (must equal \"LMILI_REQUIRED\") and reload.",
+                        LOG_PREFIX, name);
+                enforceDisable(bukkitPlugin, "missing lmili.json");
+                return;
+            }
         }
         if (incoming.delegation() != fun.bm.mili.lmili.api.identity.SchedulerDelegation.LMILI_REQUIRED) {
-            MiliLogger.LOGGER.error("{}plugin {} declared schedulerDelegation={}; "
-                    + "only LMILI_REQUIRED is accepted in LMili 26.2+.",
-                    LOG_PREFIX, name, incoming.delegation());
-            enforceDisable(bukkitPlugin, "non-LMILI_REQUIRED delegation");
-            return;
+            if (compatibilityCheckDisabled) {
+                MiliLogger.LOGGER.warn("{}plugin {} declared schedulerDelegation={} "
+                        + "(not LMILI_REQUIRED), but the Mili compatibility check is "
+                        + "disabled (misc.disable-check.disable-mili-compatibility-check=true); "
+                        + "allowing it at the operator's risk.",
+                        LOG_PREFIX, name, incoming.delegation());
+            } else {
+                MiliLogger.LOGGER.error("{}plugin {} declared schedulerDelegation={}; "
+                        + "only LMILI_REQUIRED is accepted in LMili 26.2+.",
+                        LOG_PREFIX, name, incoming.delegation());
+                enforceDisable(bukkitPlugin, "non-LMILI_REQUIRED delegation");
+                return;
+            }
         }
 
         MiliLogger.LOGGER.info("{}plugin {} accepted (delegation={}, source={})",

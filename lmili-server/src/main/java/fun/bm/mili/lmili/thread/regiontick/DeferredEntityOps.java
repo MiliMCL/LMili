@@ -23,10 +23,12 @@ import java.util.function.Consumer;
  *       join 后由 region tick 线程串行 drain。join 使用
  *       {@code ChunkTickDispatcher.awaitWorkers}：超时/中断都不放行，
  *       drain 绝不与 worker 并发。</li>
- *   <li><b>串行集先行且独占</b>：玩家、可交互实体（有目标 Mob、投射物、
- *       求偶 Animal、幼年、拴绳、TNT/掉落方块、掉落物/经验球、村民、
- *       Boss、载具/乘客）所在 cell、邻近玩家（32 格）cell、以及 cell
- *       边界带（2 格）内实体，在 worker 提交之前由 tick 线程 tick 完，
+ *   <li><b>串行集先行且独占</b>：玩家、可交互实体（有目标/愤怒 Mob、
+ *       投射物、求偶 Animal、幼年、拴绳、TNT/掉落方块、掉落物/
+ *       经验球、村民、Boss、载具/乘客及 isInteractable 清单其余
+ *       类型）所在 cell、邻近玩家（32 格）cell、cell 边界带
+ *       （AABB 边缘 2 格 + 本 tick 水平位移）内实体与燃烧/岩浆/
+ *       溺水等自伤事件实体，在 worker 提交之前由 tick 线程 tick 完，
  *       且不安装 QUEUE（存储变更走原版直达）。串行集与 worker 不并发
  *       tick；分类见 {@code EntityTickDispatcher.isInteractable}。</li>
  *   <li><b>worker 只写自己 partition 的实体</b>，但跨 cell <i>读</i>
@@ -38,8 +40,8 @@ import java.util.function.Consumer;
  *   <li><b>Bukkit 事件在 worker 线程触发</b>（残余风险）：实体 tick 中途
  *       同步触发的事件无法搬回 tick 线程而不改写 tick 语义。插件须已
  *       Folia region 安全；假设事件在 region 线程/主线程的插件仍可能
- *       踩坑。chunk-parallel-mode=SERIAL 或
- *       {@code -Dlmili.entity-parallel=false} 可完全关闭实体并行。</li>
+ *       踩坑。实体并行恒开、无配置开关，只有内部安全回退
+ *       （实体数 / 空间分布不足等）会走串行路径。</li>
  *   <li><b>队列生命周期</b>：QUEUE/PENDING_ADDS 是 ThreadLocal，worker
  *       在 finally 中 remove/clear；tick 线程 partition 0 同样如此。
  *       drain 在全部 worker 结束后进行，队列内容只被 tick 线程消费。</li>
@@ -51,6 +53,53 @@ import java.util.function.Consumer;
  *       region 内顺序语义与串行 tick 一致。序号是全局的：不同 region
  *       的 op 序号交错不影响各自 drain 集合内的相对顺序。嵌套阶段
  *       （外层队列）单独 drain 时只保证该集合内有序。</li>
+ * </ul>
+ *
+ * <h3>残余风险（PR #19 评论，本文件与 EntityTickDispatcher 内修不掉的）</h3>
+ * <ul>
+ *   <li><b>空间查询看到旧 section、pending add 不可见</b>：section-move
+ *       与 add 都延迟到 drain，并行阶段内 {@code getEntities(AABB)}
+ *       等空间查询按阶段开始时的 section 索引返回，且看不到已排队
+ *       未 drain 的新实体（id/UUID 查询已由 patch 层的 pending 集
+ *       覆盖）。在本文件内无安全缓解：查询入口在 patch 层
+ *       （EntityLookup/Level），这里没有可拦截的钩子；把 pending
+ *       实体并入每次空间查询需 patch 层改查询路径并承担并发读
+ *       pending 集的同步成本，且旧 section 问题仍在（实体位置字段
+ *       已更新、索引未更新，查询结果与位置不一致）。阶段中途加
+ *       barrier 分段 drain 只能缩短窗口、不能消除，且多一次 join
+ *       的长尾与负载不均直接吃并行收益。窗口上限为一个并行阶段
+ *       （同一 tick 内 drain），下一 tick 起完全一致。</li>
+ *   <li><b>startRiding/addEntity 的 true = 已接受</b>：确定性前置检查
+ *       已在排队时同步跑完（patch 层 mili$canStartRiding / add 的
+ *       removed、空物品、UUID/id 冲突检查），重复调用同目标已去重
+ *       并返回一致的 true；但 mount/spawn 事件在 drain 时才触发，
+ *       仍可能被取消，{@code getVehicle()}/{@code hasPassenger()}
+ *       与空间查询在 drain 前也不反映新状态。要让 true 变成
+ *       「已生效」只能同步执行 mount/add，即在 worker 上并发改
+ *       乘客列表/存储——正是延迟机制要避免的竞态；或把事件提前
+ *       到排队时在 worker 上触发，事件线程问题更糟。属语义取舍，
+ *       失败在 drain 时有日志，不是静默丢弃。</li>
+ *   <li><b>mount 折叠不发中间事件</b>：同阶段 mount 后 dismount、或
+ *       mount A 后改 mount B，折叠为最终状态，中间 mount/dismount
+ *       事件不触发（patch 层 pendingVehicle 合并）。逐个回放中间
+ *       状态需在 drain 时依次执行 mount→dismount 并发事件，最终
+ *       状态相同但多一轮事件与乘客列表变更，且中间状态从未在
+ *       任何 tick 中真实存在过（实体未以乘客身份 tick），发事件
+ *       反而让插件观察到不存在的状态。保留折叠；依赖中间事件的
+ *       插件在串行语义下也只会看到同 tick 内的瞬时状态。</li>
+ *   <li><b>leash 时序</b>：被拴实体整 cell 串行（分类侧已覆盖），
+ *       但 worker 上被移除实体的拴绳清理在 onRemoval 中、即 drain
+ *       时才跑，{@code isRemoved()} 标记与 leashData 清理、unleash
+ *       事件之间隔着并行阶段剩余时间，事件顺序相对 remove 事件
+ *       不保证。提前清理需在 worker 上改持有者（玩家/栅栏结）的
+ *       拴绳簿记并可能生成掉落物（add 再延迟），跨实体并发写；
+ *       真正修法在 patch 层把 leash 清理拆成「标记」与「事件/
+ *       掉落」两段，本文件无钩子。</li>
+ *   <li><b>Bukkit 事件 worker 线程、跨 cell 直接交互</b>：见
+ *       EntityTickDispatcher.parallelEntityTick 残余说明。串行集
+ *       收紧只能缩小暴露面：分类是阶段开始的快照，同 tick 内新
+ *       产生的交互（新锁定、瞬移、远程技能）数学上无法靠静态
+ *       分类消除，消除即取消并行。</li>
  * </ul>
  */
 public final class DeferredEntityOps {

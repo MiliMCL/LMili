@@ -2,7 +2,6 @@ package fun.bm.mili.lmili.thread.regiontick;
 
 import com.mojang.logging.LogUtils;
 import fun.bm.mili.config.modules.experiment.RegionTickPoolConfig;
-import fun.bm.mili.lmili.enums.EnumChunkParallelMode;
 import fun.bm.mili.lmili.thread.runtime.AdaptiveSlicer;
 import fun.bm.mili.lmili.thread.runtime.RegionSliceTask;
 import fun.bm.mili.lmili.thread.runtime.RuntimeTask;
@@ -24,15 +23,13 @@ import java.util.concurrent.atomic.AtomicInteger;
 /**
  * Chunk Tick 分派器 —— 管理 region 内部的并行 chunk tick。
  *
- * <p>根据配置与区域 chunk 数量决定执行策略：
+ * <p>region 内 chunk 并行恒开，根据区域 chunk 数量决定执行策略：
  * <ul>
- *   <li>chunk-parallel-mode = serial：无论 chunk 数多少，region 内全部 chunk 严格串行
- *       （与 Folia 原版 tick 语义一致 —— 红石/时序敏感服使用）</li>
- *   <li>chunk-parallel-mode = parallel（默认）且 chunk 数低于 parallelismThreshold：
- *       单线程同步执行（无调度开销）</li>
- *   <li>parallel 且 virtual 模式：多 virtual thread 并行执行 slices</li>
- *   <li>parallel 且 platform 模式：分发给 worker 队列执行</li>
+ *   <li>chunk 数低于 parallelismThreshold：单线程同步执行（无调度开销）</li>
+ *   <li>virtual 模式：多 virtual thread 并行执行 slices</li>
+ *   <li>platform 模式：分发给 worker 队列执行</li>
  * </ul>
+ * 连续零完成的 region 会临时降级为单 slice（内部安全回退，非配置开关）。
  *
  * <h3>Generation 保证</h3>
  * <ul>
@@ -720,21 +717,15 @@ public final class ChunkTickDispatcher {
         // Mili end
 
         long startNanos = System.nanoTime();
-        // 修复：region 内并行模式可切换（experiment.region_tick_pool.chunk-parallel-mode）。
-        // serial 模式给红石/时序敏感服一个与 Folia 原版语义一致的选项，同时保留
-        // 共享 worker 池与虚拟线程的调度收益 —— 这是"两个身份"的支点。
-        // 每次 dispatch 都读配置，热重载即时生效。
-        final boolean serialMode =
-                RegionTickPoolConfig.chunkParallelMode == EnumChunkParallelMode.SERIAL;
-        final String modeLabel = serialMode ? "serial"
-                : poolManager.isVirtualThreadMode() ? "virtual" : "platform";
+        // region 内 chunk 并行恒开，无模式开关；modeLabel 只区分执行后端。
+        final String modeLabel = poolManager.isVirtualThreadMode() ? "virtual" : "platform";
         boolean tickTimedOut = false;
         // Mili start - fix: 零完成降级 —— 连续多轮零完成的 region 不再走并行切片，
         // 改为单 slice 串行，立即减少对全局 carrier 队列的压力。
         final boolean degraded = isDegraded(context.regionId);
         try {
-            if (serialMode || degraded || chunkCount < parallelismThreshold) {
-                if (degraded && !serialMode && chunkCount >= parallelismThreshold) {
+            if (degraded || chunkCount < parallelismThreshold) {
+                if (degraded && chunkCount >= parallelismThreshold) {
                     LOGGER.warn("[RegionTickPool] Region #{} degraded to single-slice "
                                     + "after consecutive zero-completion ticks", context.regionId);
                 }

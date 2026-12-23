@@ -19,7 +19,7 @@ import java.util.Set;
 public class MembarConfig implements IConfigModule {
     @TransformedConfig(name = "enabled", directory = {"misc", "membar"})
     @ConfigInfo(name = "enabled")
-    public static boolean memoryBarEnabled = false;
+    public static boolean memoryBarEnabled = true;
     @TransformedConfig(name = "format", directory = {"misc", "membar"})
     @ConfigInfo(name = "format")
     public static String memBarFormat = "<gray>Memory usage <yellow>:</yellow> <used>MB<yellow>/</yellow><available>MB";

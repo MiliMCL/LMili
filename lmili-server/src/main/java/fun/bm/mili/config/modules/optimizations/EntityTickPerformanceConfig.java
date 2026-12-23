@@ -14,7 +14,7 @@ import java.util.Set;
 /**
  * 实体 Tick 高性能配置 —— 现代化高性能实体 tick 系统的总开关。
  *
- * <p>所有项默认禁用 / 原版行为，启用后获得 Kaiiju 集成之外的额外现代化优化：
+ * <p>开关项默认开启，获得 Kaiiju 集成之外的额外现代化优化：
  * <ul>
  *   <li><b>时间预算 + shard 分片</b> —— 类型无关的全 region tick 兜底（Kaiiju 已做类型级降频分片）</li>
  *   <li><b>实体 tick 优先级排序</b> —— 按"到最近玩家距离"分桶，先 tick 玩家附近实体（近→远），
@@ -140,7 +140,7 @@ public class EntityTickPerformanceConfig implements IConfigModule {
      *
      * <p>false = 禁用（原版行为，无距离优先级）。
      */
-    public static boolean tickPriorityByDistance = false;
+    public static boolean tickPriorityByDistance = true;
 
     /**
      * 距离桶数量（仅在 {@link #tickPriorityByDistance} 启用时生效）。
@@ -172,7 +172,7 @@ public class EntityTickPerformanceConfig implements IConfigModule {
      * <p>Folia 默认也有"load radius"（提前 1-2 chunk 加载），本项可扩大半径或调优先级。
      * false = 禁用（原版行为，使用 Folia 默认 load radius）。
      */
-    public static boolean chunkPreloadEnabled = false;
+    public static boolean chunkPreloadEnabled = true;
 
     /**
      * 玩家周围预加载半径（chunk 数）。仅在 {@link #chunkPreloadEnabled} 启用时生效。
@@ -190,7 +190,7 @@ public class EntityTickPerformanceConfig implements IConfigModule {
      *
      * <p>false = 禁用（原版行为，无预热）。
      */
-    public static boolean entityPreActivateEnabled = false;
+    public static boolean entityPreActivateEnabled = true;
 
     /**
      * 启用跨 region chunk 预加载 —— 在玩家还在 A region 时预测并预加载 B region 的 chunks。
@@ -203,7 +203,7 @@ public class EntityTickPerformanceConfig implements IConfigModule {
      *
      * <p>false = 禁用（原版行为，使用 Folia 默认 region 切换处理）。
      */
-    public static boolean crossRegionChunkPreloadEnabled = false;
+    public static boolean crossRegionChunkPreloadEnabled = true;
 
     /**
      * 跨 region chunk 预加载 —— 预测未来 chunks 数（玩家当前速度方向上的 chunks）。
@@ -264,7 +264,7 @@ public class EntityTickPerformanceConfig implements IConfigModule {
      * <p><b>false = 禁用（原版行为）</b>。启用后玩家靠近（进入 activation range 或 256 方块内）
      * 立即恢复 FULL 路径，无永久跳过。
      */
-    public static boolean entityThrottleEnabled = false;
+    public static boolean entityThrottleEnabled = true;
 
     /**
      * 节流距离阈值（方块，线性距离，非平方）。仅在 {@link #entityThrottleEnabled} 启用时生效。

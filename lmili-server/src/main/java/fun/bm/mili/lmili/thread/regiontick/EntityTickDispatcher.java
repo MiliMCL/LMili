@@ -177,10 +177,10 @@ public final class EntityTickDispatcher {
                    >= EntityTickPerformanceConfig.entityTickSmoothMinEntities;
         // Mili fix(review2-3): 实体并行与 smooth 解耦。旧实现并行入口
         // 只在 rolloutTick 内，smooth 关闭/预算为 0/实体数低于 smooth
-        // 门槛时并行永不触发。现在并行候选独立判定（开关 + 规模 +
+        // 门槛时并行永不触发。现在并行候选独立判定（恒开 + 规模 +
         // 无 Kaiiju/硬预算强制串行），smooth 只管串行滚动预算语义。
-        // 预算耦合残余见 RegionTickPoolConfig.entity-parallel 注释：
-        // 并行整轮不受 smooth 软预算截断，串行集亦然（有计数日志）。
+        // 预算耦合残余：并行整轮不受 smooth 软预算截断，串行集亦然
+        // （有计数日志）；串行集过大时单 tick 仍可能超预算。
         final boolean parallelCandidate = isEntityParallelEnabled()
                 && !kaiijuEnabled
                 && EntityTickPerformanceConfig.entityTickBudgetMs <= 0.0
@@ -505,26 +505,15 @@ public final class EntityTickDispatcher {
 
 
     /**
-     * Mili fix(review-6): 实体并行独立开关。
+     * 实体并行恒开，无配置开关。
      *
-     * <p>正式开关为 RegionTickPoolConfig.entity-parallel，与
-     * entity-tick-smooth 解耦（review2-3）；系统属性
-     * {@code -Dlmili.entity-parallel} 可覆盖。chunk-parallel-mode=
-     * SERIAL 时全关（serial 服要 Folia 原版语义），系统属性也不能
-     * 越过 SERIAL 强开。</p>
+     * <p>与 entity-tick-smooth 解耦（review2-3）：smooth 只决定串行路径的
+     * 滚动预算语义。内部安全回退仍在：实体数不足（候选门槛 512）、
+     * 空间分布不足、Kaiiju / 硬预算强制串行时走串行路径，见调用方与
+     * {@code parallelEntityTick}。</p>
      */
     public static boolean isEntityParallelEnabled() {
-        if (RegionTickPoolConfig.chunkParallelMode
-                == fun.bm.mili.lmili.enums.EnumChunkParallelMode.SERIAL) {
-            return false;
-        }
-        final String prop = System.getProperty("lmili.entity-parallel");
-        if (prop != null) {
-            return Boolean.parseBoolean(prop);
-        }
-        // Mili fix(review2-3): 正式配置开关（entity-parallel），
-        // 与 smooth 解耦；系统属性仍可覆盖（不能越过 SERIAL）。
-        return RegionTickPoolConfig.entityParallel;
+        return true;
     }
 
     /**
@@ -553,9 +542,35 @@ public final class EntityTickDispatcher {
         return parallelEntityTick(base, n, tickAction, regionData, regionId);
     }
 
-    /** 邻近玩家的判定半径（格）：cell 与该半径相交即整 cell 串行。 */
+    /**
+     * 邻近玩家的判定半径（格）：cell 与该半径相交即整 cell 串行。
+     *
+     * <p>宽度评估：近战/拾取/繁殖/交易等真正写对方实体的交互半径
+     * 都远小于 32；32 外 Mob 的传感器锁定玩家只是读玩家位置 + 写
+     * 自身 target（下一 tick 即因有目标整 cell 串行），同 tick 造成
+     * 伤害需先进入近战/射程并完成攻击前摇，射出物又是延迟 add。
+     * 例外是作用半径超过 32 的光环类实体（远古守卫者挖掘疲劳约
+     * 50 格），已按类型整 cell 串行（见 {@link #isInteractable}），
+     * 不靠加大本半径——加大到 48/64 会让玩家周围 3×3 以上 cell
+     * 全串行，玩家密集场景并行基本消失。</p>
+     */
     private static final double PLAYER_SERIAL_RADIUS = 32.0;
-    /** cell 边界带宽（格）：带内实体可能与相邻 cell 实体推挤/攻击，串行。 */
+    /**
+     * cell 边界带宽（格）：AABB 边缘距 cell 边界小于
+     * {@code BAND + 本 tick 水平位移} 的实体单独串行。
+     *
+     * <p>宽度评估：推挤需 AABB 重叠（边缘距 0），小型 Mob 近战
+     * 判定约在 AABB 边缘外 1 格内，拾取判定约膨胀 1 格，故 2.0
+     * 已留一倍余量。两侧实体各自按自身速度加宽：若两侧都不串行，
+     * 则两者 AABB 边缘到边界的距离之和 ≥ 2·BAND + 两者速度之和，
+     * 本 tick 内即使相向全速移动也进不了 2 格交互距——对推挤/
+     * 近战/拾取这一类交互是可证的隔离，不只是经验收紧。证不了的
+     * 是交互距超过 2 格且分类时无目标的大型 Mob（如劫掠兽近战
+     * 边缘距约 2.9 格，同 tick 锁定并攻击）、瞬移（末影人/潜影贝
+     * 受击瞬移、紫颂果）与远程/光环类——前者靠有目标即整 cell
+     * 串行兜底大半，后两者见 {@link #isInteractable} 的类型清单
+     * 与残余风险说明。</p>
+     */
     private static final double CELL_BOUNDARY_BAND = 2.0;
 
     /**
@@ -567,11 +582,28 @@ public final class EntityTickDispatcher {
      * 被拴绳实体、PrimedTnt/FallingBlockEntity（爆炸/落地改方块）、
      * ItemEntity/ExperienceOrb（玩家拾取/吸引）、AreaEffectCloud、
      * 村民（交易/八卦）、Boss（EnderDragon/Wither）。</p>
+     *
+     * <p>残余收紧（PR #19 评论）：愤怒中的 NeutralMob（target 尚未
+     * 设置时已可能追击/攻击）、aggressive 的 Mob、点燃的 Creeper
+     * （无目标被打火石点燃后爆炸跨 cell）、Warden（音爆/黑暗光环
+     * 远程写玩家）、ElderGuardian（挖掘疲劳光环约 50 格，超过玩家
+     * 串行半径）、Raider（袭击寻村/庆祝跨 cell 移动并攻击村民）、
+     * EvokerFangs（非 Projectile 子类，范围伤害）、EnderDragonPart
+     * （本体已串行，部件单独成实体）、Allay（跟随玩家/音符盒、拾取
+     * 物品跨 cell）、Goat（冲撞目标存于 goal 而非 Mob.target）、
+     * 抱方块的 EnderMan（放下方块是跨 cell 方块写；未抱方块者不
+     * 串行——末影人农场是实体并行的主要收益场景，其随机瞬移后
+     * 本 tick 剩余逻辑的跨 cell 写为已知残余）、未坐下的已驯服
+     * TamableAnimal（跟随主人跨 cell、协助攻击）。拴绳持有者一侧
+     * 无廉价反向索引可查：常见持有者（玩家/流浪商人/载具）本身
+     * 已整 cell 串行，被拴者亦然，持有者为其他实体的情形靠这两
+     * 侧覆盖大半，余下为残余。</p>
      */
     private static boolean isInteractable(final Entity e) {
         if (e instanceof net.minecraft.server.level.ServerPlayer
                 || e.getVehicle() != null || !e.getPassengers().isEmpty()
                 || e instanceof net.minecraft.world.entity.projectile.Projectile
+                || e instanceof net.minecraft.world.entity.projectile.EvokerFangs
                 || e instanceof net.minecraft.world.entity.item.PrimedTnt
                 || e instanceof net.minecraft.world.entity.item.FallingBlockEntity
                 || e instanceof net.minecraft.world.entity.item.ItemEntity
@@ -586,19 +618,77 @@ public final class EntityTickDispatcher {
                 || e instanceof net.minecraft.world.entity.LightningBolt
                 || e instanceof net.minecraft.world.entity.boss.enderdragon.EndCrystal
                 || e instanceof net.minecraft.world.entity.boss.enderdragon.EnderDragon
-                || e instanceof net.minecraft.world.entity.boss.wither.WitherBoss) {
+                || e instanceof net.minecraft.world.entity.boss.enderdragon.EnderDragonPart
+                || e instanceof net.minecraft.world.entity.boss.wither.WitherBoss
+                // 残余收紧：远程/光环/跨 cell 寻路类，见上方 javadoc。
+                || e instanceof net.minecraft.world.entity.monster.warden.Warden
+                || e instanceof net.minecraft.world.entity.monster.ElderGuardian
+                || e instanceof net.minecraft.world.entity.raid.Raider
+                || e instanceof net.minecraft.world.entity.animal.allay.Allay
+                || e instanceof net.minecraft.world.entity.animal.goat.Goat) {
             return true;
         }
         if (e instanceof net.minecraft.world.entity.Mob mob
                 && (mob.getTarget() != null
+                    || mob.isAggressive()
                     || (mob instanceof net.minecraft.world.entity.Leashable leashable
                         && leashable.isLeashed()))) {
+            return true;
+        }
+        if (e instanceof net.minecraft.world.entity.NeutralMob neutral
+                && (neutral.getPersistentAngerTarget() != null || neutral.isAngry())) {
+            return true;
+        }
+        if (e instanceof net.minecraft.world.entity.monster.Creeper creeper
+                && creeper.isIgnited()) {
+            return true;
+        }
+        if (e instanceof net.minecraft.world.entity.monster.EnderMan enderMan
+                && enderMan.getCarriedBlock() != null) {
+            return true;
+        }
+        if (e instanceof net.minecraft.world.entity.TamableAnimal tamable
+                && tamable.isTame() && !tamable.isOrderedToSit()) {
             return true;
         }
         if (e instanceof net.minecraft.world.entity.animal.Animal animal && animal.isInLove()) {
             return true;
         }
         return e instanceof net.minecraft.world.entity.AgeableMob ageable && ageable.isBaby();
+    }
+
+    /**
+     * 自身 tick 必然/大概率同步触发 Bukkit 伤害事件的状态：燃烧、
+     * 岩浆、溺水。此类实体单独串行（不连累整 cell），使其伤害事件
+     * 在 tick 线程触发；代价是熔岩刀刷怪塔等场景中燃烧实体逐个
+     * 串行 tick。只能覆盖自伤事件——被其他实体在 worker 上攻击
+     * 触发的事件仍在 worker 线程，见残余风险说明。
+     */
+    private static boolean isSelfEventHeavy(final Entity e) {
+        if (e.getRemainingFireTicks() > 0 || e.isInLava()) {
+            return true;
+        }
+        return e instanceof net.minecraft.world.entity.LivingEntity living
+                && living.getAirSupply() <= 0 && living.isInWater();
+    }
+
+    /**
+     * 边界带判定（残余收紧）：以 AABB 边缘而非实体中心计距——大
+     * 实体中心远离边界但身体已跨入相邻 cell 的旧判定会漏；再按
+     * 本 tick 水平速度加宽，高速实体（击退、冲刺）同 tick 跨带
+     * 与邻 cell 实体交互的情形一并串行。隔离性论证见
+     * {@link #CELL_BOUNDARY_BAND}。
+     */
+    private static boolean isBoundarySerial(final Entity e) {
+        final net.minecraft.world.phys.AABB bb = e.getBoundingBox();
+        final double cellMinX = Math.floor(e.getX() / 64.0) * 64.0;
+        final double cellMinZ = Math.floor(e.getZ() / 64.0) * 64.0;
+        final double distX = Math.min(bb.minX - cellMinX, cellMinX + 64.0 - bb.maxX);
+        final double distZ = Math.min(bb.minZ - cellMinZ, cellMinZ + 64.0 - bb.maxZ);
+        final net.minecraft.world.phys.Vec3 velocity = e.getDeltaMovement();
+        final double horizontalSpeed = Math.sqrt(
+                velocity.x * velocity.x + velocity.z * velocity.z);
+        return Math.min(distX, distZ) < CELL_BOUNDARY_BAND + horizontalSpeed;
     }
 
     private static long cellKey(final int blockX, final int blockZ) {
@@ -615,8 +705,10 @@ public final class EntityTickDispatcher {
      * <ul>
      *   <li>含玩家/可交互实体（见 {@link #isInteractable}）、或与玩家
      *       {@value #PLAYER_SERIAL_RADIUS} 格半径相交的 cell，整 cell 串行；</li>
-     *   <li>非串行 cell 中距 cell 边界 {@value #CELL_BOUNDARY_BAND} 格内的
-     *       实体单独串行（边界推挤/攻击带）；</li>
+     *   <li>非串行 cell 中 AABB 边缘距 cell 边界小于
+     *       {@value #CELL_BOUNDARY_BAND} 格 + 本 tick 水平位移的实体，
+     *       以及燃烧/岩浆/溺水等自伤事件实体，单独串行
+     *       （见 {@link #isBoundarySerial} / {@link #isSelfEventHeavy}）；</li>
      *   <li>串行集在 worker 提交<b>之前</b>由 tick 线程独占 tick 完
      *       （不安装 DeferredEntityOps，存储变更走原版直达路径），
      *       之后 worker 才 tick 其余 cell —— 串行集与 worker 不并发；</li>
@@ -628,11 +720,25 @@ public final class EntityTickDispatcher {
      * <p><b>残余风险（Bukkit 事件线程）</b>：worker 上 tick 的实体触发的
      * Bukkit 事件（EntityDamage、EntityTarget、繁殖/生成等）无法回 tick
      * 线程 —— 事件在 tick 逻辑中途同步触发，搬运事件等于改写实体 tick
-     * 语义。插件须已是 Folia region 安全的；但 Folia 只保证「事件在所属
-     * region 线程」，LMili worker 不是 region 线程，假设
-     * {@code Bukkit.isPrimaryThread()} / region 线程身份的插件仍可能踩坑。
-     * 这是实体并行的已知代价，serial 模式（或
-     * {@code -Dlmili.entity-parallel=false}）可完全关闭。</p>
+     * 语义。串行集收紧（可交互类型/状态、边界带、自伤事件实体）只能
+     * 缩小暴露面：分类是 tick 开始时的快照，worker 实体同 tick 内新
+     * 锁定目标、新进入交互、被邻 cell 实体攻击等仍会在 worker 上触发
+     * 事件；把全部实体都串行等于取消实体并行。插件须已是 Folia
+     * region 安全的；但 Folia 只保证「事件在所属 region 线程」，LMili
+     * worker 不是 region 线程，假设 {@code Bukkit.isPrimaryThread()} /
+     * region 线程身份的插件仍可能踩坑。这是实体并行的已知代价；无
+     * 配置开关可关闭，只有内部安全回退（实体数 / 空间分布不足等）
+     * 会走串行路径。</p>
+     *
+     * <p><b>其余残余</b>（延迟 op 语义，详见 {@link DeferredEntityOps}
+     * 类注释）：空间查询在并行阶段看到实体旧 section、看不到 pending
+     * add；{@code startRiding}/{@code addEntity} 返回 true 只表示已
+     * 接受排队、drain 时仍可能被事件取消；mount 后同阶段 dismount/
+     * 改骑折叠为最终状态、不发中间 mount/dismount 事件；被移除实体
+     * 的拴绳清理（onRemoval）滞后到 drain。这四项的根源都在 patch
+     * 层（Entity/ServerLevel/EntityLookup 的延迟实现）或语义取舍，
+     * 本文件与 DeferredEntityOps 内无安全修法，理由逐项写在
+     * DeferredEntityOps 类注释。</p>
      */
     private boolean parallelEntityTick(final Entity[] base, final int n,
                                        final java.util.function.Consumer<Entity> tickAction,
@@ -686,11 +792,10 @@ public final class EntityTickDispatcher {
             }
             final java.util.List<Entity> cellEntities = new ArrayList<>();
             for (final Entity e : entry.getValue()) {
-                // 边界带：距 cell 任一边界 < BAND 的实体串行，避免跨 cell 推挤/攻击并发
-                final double localX = e.getX() - Math.floor(e.getX() / 64.0) * 64.0;
-                final double localZ = e.getZ() - Math.floor(e.getZ() / 64.0) * 64.0;
-                if (localX < CELL_BOUNDARY_BAND || localX > 64.0 - CELL_BOUNDARY_BAND
-                        || localZ < CELL_BOUNDARY_BAND || localZ > 64.0 - CELL_BOUNDARY_BAND) {
+                // 边界带（AABB 边缘距 + 本 tick 水平位移，见
+                // isBoundarySerial）与自伤事件实体（见
+                // isSelfEventHeavy）单独串行，不连累整 cell。
+                if (isBoundarySerial(e) || isSelfEventHeavy(e)) {
                     serial.add(e);
                 } else {
                     cellEntities.add(e);

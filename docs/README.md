@@ -28,7 +28,7 @@
 | [PATCH_MAINTENANCE_GUIDE.md](PATCH_MAINTENANCE_GUIDE.md) | 补丁目录与导出流程、上游升级步骤、标记规范 |
 | [CENTRAL_COORDINATOR.md](CENTRAL_COORDINATOR.md) | 中央协调器与统一运行时的内部设计 |
 | [API_GUIDELINES.md](API_GUIDELINES.md) | API 设计与兼容性约定 |
-| [FIDELITY_MATRIX.md](FIDELITY_MATRIX.md) | `chunk-parallel-mode` 等开关的行为契约矩阵 |
+| [FIDELITY_MATRIX.md](FIDELITY_MATRIX.md) | region 内并行恒开的行为契约矩阵 |
 | [BENCHMARK_METHODOLOGY.md](BENCHMARK_METHODOLOGY.md) | 基准测试方法学与采样口径 |
 | [REFACTOR_PLAN_*.md](REFACTOR_PLAN_Chunk_Pipeline.md) | 既有重构计划存档 |
 | [nexus/](nexus/README.md) | Nexus 服务端—客户端通道协议与用法 |

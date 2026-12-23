@@ -12,7 +12,7 @@ import fun.bm.mili.lmili.enums.EnumTripwireBehavior;
 public class TripwireBehaviorConfig implements IConfigModule {
     @TransformedConfig(name = "enabled", directory = {"misc", "tripwire_dupe"})
     @ConfigInfo(name = "enabled")
-    public static boolean enabled = false;
+    public static boolean enabled = true;
     @TransformedConfig(name = "behavior_mode", directory = {"misc", "tripwire_dupe"})
     @TransformedConfig(name = "behavior-mode", directory = {"misc", "tripwire_dupe"})
     @CommandSuggestions(suggest = {"VANILLA20", "VANILLA21", "MIXED"})
@@ -22,5 +22,5 @@ public class TripwireBehaviorConfig implements IConfigModule {
                     VANILLA20
                     VANILLA21
                     MIXED""")
-    public static EnumTripwireBehavior behaviorMode = EnumTripwireBehavior.VANILLA21;
+    public static EnumTripwireBehavior behaviorMode = EnumTripwireBehavior.MIXED;
 }

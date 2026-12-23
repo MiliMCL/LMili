@@ -164,9 +164,9 @@ index f5601ee6..0414dc43 100644
 +        // Mili start - perf(P0-3): parallel filter, order preserved by
 +        // concatenating per-range results in range order (shuffle after
 +        // this uses level random; input order identical to serial).
-+        // Mili fix(review-6): SERIAL 模式全关并行（旧实现 SERIAL 下仍并行过滤）。
-+        // Gate on the same switch as the spawn checks themselves
-+        // (parallel-spawn config + SERIAL + system property), so turning
++        // Parallel spawn is always on (no config switch); the only
++        // gate is the same isParallelSpawnEnabled() check as the spawn
++        // checks themselves (system-property kill switch), so turning
 +        // parallel spawn off also turns this filter serial.
 +        if (size >= 2048 && fun.bm.mili.lmili.thread.regiontick.RegionTickDispatcher.getInstance() != null
 +                && NaturalSpawner.isParallelSpawnEnabled()) {
@@ -352,8 +352,8 @@ index b3b39f18..f65e6b5b 100644
 +            // partitioned across slice workers with region context installed;
 +            // entity additions are queued and applied on the tick thread after
 +            // join (entity storage mutation stays single-threaded).
-+            // Mili fix(review-6): 自然生成并行检查跟随实体并行开关，
-+            // chunk-parallel-mode=SERIAL 时全关（旧实现 SERIAL 下仍并行）。
++            // 自然生成并行检查恒开（无配置开关），仅系统属性
++            // -Dlmili.natural-spawn.parallel=false 可紧急关闭。
 +            // Per-player mob spawns stay serial: that path has no shared
 +            // LocalMobCapCalculator to reserve against and mutates per-player
 +            // mob counts / backoff maps (updatePlayerMobTypeMap,
@@ -1842,17 +1842,17 @@ index 94c1d9c2..c2ea0bea 100644
 +    /**
 +     * Whether natural-spawn work may run on slice workers at all.
 +     *
-+     * <p>Honours {@code chunk-parallel-mode=SERIAL}
-+     * ({@code experiment.region_tick_pool.chunk-parallel-mode}, read the same
-+     * way ChunkTickDispatcher reads it, so hot reload applies): serial mode
-+     * promises Folia-identical intra-region ordering, and parallel spawn
-+     * checks / createState counting would break that promise just like
-+     * parallel chunk ticking would.
++     * <p>Parallel spawn is always on: there is no config switch for
++     * it, matching the always-on parallel chunk / entity ticking.
++     * Intra-region ordering is therefore not Folia-identical, and
++     * parallel spawn checks / createState counting are part of that
++     * contract rather than an opt-in. Callers still apply their own
++     * size / per-player safety fallbacks before dispatching.
 +     *
-+     * <p>Also an independent kill switch for spawn parallelism alone:
-+     * {@code -Dlmili.natural-spawn.parallel=false}. There is no dedicated
-+     * config key for this yet (adding one means editing the config module),
-+     * so a system property is the fallback until one exists.
++     * <p>The only kill switch is the emergency system property
++     * {@code -Dlmili.natural-spawn.parallel=false}, kept for
++     * diagnosing spawn-path problems; it is not a supported
++     * operating mode and needs a restart to change.
 +     *
 +     * <p>Callers that dispatch parallel spawn work outside this class
 +     * (ServerChunkCache spawn partitioning / pending-add merge) must gate on
@@ -1863,9 +1863,9 @@ index 94c1d9c2..c2ea0bea 100644
 +     * {@code PreCreatureSpawnEvent} fires concurrently from those threads,
 +     * in no deterministic order. Listeners must be thread-safe and
 +     * Folia-region-safe; a listener that assumes the region/main thread
-+     * must disable parallel spawn ({@code parallel-spawn=false} in the
-+     * region-tick-pool config, {@code chunk-parallel-mode=SERIAL}, or
-+     * {@code -Dlmili.natural-spawn.parallel=false}), which restores fully
++     * must disable parallel spawn with the emergency kill switch
++     * {@code -Dlmili.natural-spawn.parallel=false} (restart required;
++     * there is no config switch), which restores fully
 +     * serial, vanilla-ordered spawning. The deferred entity additions
 +     * themselves (and therefore {@code CreatureSpawnEvent} for the spawned
 +     * mob and for anything {@code finalizeSpawn} adds) are merged back on
@@ -1875,10 +1875,10 @@ index 94c1d9c2..c2ea0bea 100644
 +        if ("false".equalsIgnoreCase(System.getProperty("lmili.natural-spawn.parallel"))) {
 +            return false;
 +        }
-+        // Mili fix(review-6): 独立开关 parallel-spawn，SERIAL 强制关。
-+        return fun.bm.mili.config.modules.experiment.RegionTickPoolConfig.parallelSpawn
-+                && fun.bm.mili.config.modules.experiment.RegionTickPoolConfig.chunkParallelMode
-+                != fun.bm.mili.lmili.enums.EnumChunkParallelMode.SERIAL;
++        // Parallel spawn is always on; only the emergency system
++        // property checked above can turn it off. Callers still apply
++        // their own size / per-player safety fallbacks.
++        return true;
 +    }
 +
 +    /**
@@ -1940,8 +1940,8 @@ index 94c1d9c2..c2ea0bea 100644
 +        // floating-point summation order in getPotentialEnergyChange can
 +        // differ in last ulps). Gated to the non-countMobs path (per-player
 +        // mob type map updates stay serial), large entity sets, and parallel
-+        // mode: chunk-parallel-mode=SERIAL (or -Dlmili.natural-spawn.parallel=false)
-+        // keeps counting strictly serial like the rest of the region tick.
++        // mode: -Dlmili.natural-spawn.parallel=false (emergency kill
++        // switch) keeps counting strictly serial.
 +        if (!countMobs && isParallelSpawnEnabled()
 +                && fun.bm.mili.lmili.thread.regiontick.RegionTickDispatcher.getInstance() != null) {
 +            // No snapshot copy on the hot path: getLoadedEntities() is backed
@@ -2410,7 +2410,7 @@ index 94c1d9c2..c2ea0bea 100644
 +        // recounted next tick); the count can never exceed a recorded
 +        // limit.
 +        //
-+        // Serial spawning (parallel-spawn off, SERIAL mode, per-player mob
++        // Serial spawning (kill switch off, per-player mob
 +        // spawns, or too few chunks to dispatch) never enables enforcement
 +        // and keeps vanilla semantics exactly: canSpawn only checks the
 +        // potential energy, and afterSpawn is where counts and charge are
