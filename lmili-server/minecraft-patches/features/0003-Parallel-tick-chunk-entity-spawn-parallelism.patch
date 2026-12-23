@@ -3082,7 +3082,7 @@ index d02ea8f2..681e7644 100644
  
          private Callback(final T entity, final long currentSectionKey, final EntitySection<T> currentSection) {
              this.entity = entity;
-@@ -431,7 +442,37 @@ public class PersistentEntitySectionManager<T extends EntityAccess> implements A
+@@ -431,6 +442,36 @@ public class PersistentEntitySectionManager<T extends EntityAccess> implements A
  
          @Override
          public void onMove() {
