@@ -305,9 +305,44 @@ public class EnvironmentAttributeSystem implements EnvironmentAttributeReader {
             return result;
         }
 
+        // Mili start - perf(P0): tick-scoped positional memoization.
+        // Spawn checks query the same block position repeatedly within one
+        // tick (per category / per attempt); positional layers are pure
+        // functions of (pos, tick) when no interpolator is involved, so a
+        // ThreadLocal direct-mapped cache keyed by block pos + cacheTickId
+        // is exact within the tick and race-free across slice workers
+        // (samplers themselves are shared per-region). Time/weather layers
+        // still invalidate via cacheTickId (invalidateTickCache per tick).
+        private static final int POS_CACHE_SIZE = 1024;
+        private final ThreadLocal<long[]> posCacheKeys = ThreadLocal.withInitial(() -> new long[POS_CACHE_SIZE]);
+        private final ThreadLocal<Object[]> posCacheValues = ThreadLocal.withInitial(() -> new Object[POS_CACHE_SIZE]);
+        private final ThreadLocal<int[]> posCacheTicks = ThreadLocal.withInitial(() -> new int[POS_CACHE_SIZE]);
+
         public Value getValue(final Vec3 pos, final @Nullable SpatialAttributeInterpolator biomeInterpolator) {
-            return !this.isAffectedByPosition ? this.getDimensionValue() : this.computeValuePositional(pos, biomeInterpolator);
+            if (!this.isAffectedByPosition) {
+                return this.getDimensionValue();
+            }
+            if (biomeInterpolator != null || this.attribute.isSpatiallyInterpolated()) {
+                return this.computeValuePositional(pos, biomeInterpolator);
+            }
+            final int bx = Mth.floor(pos.x), by = Mth.floor(pos.y), bz = Mth.floor(pos.z);
+            final long key = ((long) (bx & 0x3FFFFFF) << 38) | ((long) (bz & 0x3FFFFFF) << 12) | (by & 0xFFF);
+            final int slot = (int) ((key ^ (key >>> 33)) & (POS_CACHE_SIZE - 1));
+            final long[] keys = this.posCacheKeys.get();
+            final int[] ticks = this.posCacheTicks.get();
+            if (ticks[slot] == this.cacheTickId && keys[slot] == key) {
+                @SuppressWarnings("unchecked") final Value cached = (Value) this.posCacheValues.get()[slot];
+                if (cached != null) {
+                    return cached;
+                }
+            }
+            final Value result = this.computeValuePositional(pos, null);
+            keys[slot] = key;
+            ticks[slot] = this.cacheTickId;
+            this.posCacheValues.get()[slot] = result;
+            return result;
         }
+        // Mili end
 
         private Value computeValuePositional(final Vec3 pos, final @Nullable SpatialAttributeInterpolator biomeInterpolator) {
             Value result = this.baseValue;

@@ -29,12 +29,54 @@ public class BiomeManager {
         return new BiomeManager(biomeSource, this.biomeZoomSeed);
     }
 
+    // Mili start - perf(P0): ThreadLocal biome memoization. Chunk biome
+    // (quart) data is immutable after generation except /fillbiome, and the
+    // zoomed getBiome is a pure function of block pos + seed; spawn checks
+    // re-query the same positions many times per tick. Direct-mapped cache
+    // per thread (race-free across slice workers), wholesale expiry after
+    // 1s wall time bounds /fillbiome staleness. Key includes manager
+    // identity via per-instance ThreadLocal storage.
+    private static final int BIOME_CACHE_SIZE = 4096;
+    private final ThreadLocal<long[]> biomeCacheKeys = ThreadLocal.withInitial(() -> new long[BIOME_CACHE_SIZE]);
+    @SuppressWarnings("unchecked")
+    private final ThreadLocal<Holder<Biome>[]> biomeCacheValues =
+            ThreadLocal.withInitial(() -> new Holder[BIOME_CACHE_SIZE]);
+    private final ThreadLocal<long[]> biomeCacheStamp = ThreadLocal.withInitial(() -> new long[1]);
+
+    private static long packPos(final int x, final int y, final int z) {
+        return ((long) (x & 0x3FFFFFF) << 38) | ((long) (z & 0x3FFFFFF) << 12) | (y & 0xFFF);
+    }
+
     public Holder<Biome> getBiome(final BlockPos pos) {
         return this.getBiome(pos.getX(), pos.getY(), pos.getZ());
     }
+    // Mili end
+
+    // Mili start - perf(P0): cached entry, see biomeCacheKeys.
+    public Holder<Biome> getBiome(final int blockX, final int blockY, final int blockZ) {
+        final long key = packPos(blockX, blockY, blockZ);
+        final int slot = (int) ((key ^ (key >>> 33)) & (BIOME_CACHE_SIZE - 1));
+        final long[] stamp = this.biomeCacheStamp.get();
+        final long now = System.nanoTime();
+        if (now - stamp[0] > 1_000_000_000L) {
+            java.util.Arrays.fill(this.biomeCacheValues.get(), null);
+            stamp[0] = now;
+        }
+        if (this.biomeCacheKeys.get()[slot] == key) {
+            final Holder<Biome> cached = this.biomeCacheValues.get()[slot];
+            if (cached != null) {
+                return cached;
+            }
+        }
+        final Holder<Biome> result = this.getBiomeUncached(blockX, blockY, blockZ);
+        this.biomeCacheKeys.get()[slot] = key;
+        this.biomeCacheValues.get()[slot] = result;
+        return result;
+    }
+    // Mili end
 
     // Leaf start - Carpet-Fixes - Optimized getBiome method
-    public Holder<Biome> getBiome(final int blockX, final int blockY, final int blockZ) {
+    private Holder<Biome> getBiomeUncached(final int blockX, final int blockY, final int blockZ) {
         int xMinus2 = blockX - 2;
         int yMinus2 = blockY - 2;
         int zMinus2 = blockZ - 2;
