@@ -2318,7 +2318,8 @@ index 94c1d9c2..c2ea0bea 100644
 +                                            mili$pendingEntry.markAfterSpawnRan();
 +                                        }
                                          // Paper start - Optional per player mob spawns
-                                         if (trackEntity != null && mili$pendingEntry == null) {
+-                                        if (trackEntity != null) {
++                                        if (trackEntity != null && mili$pendingEntry == null) {
 +                                            // Pending path: merger tracks on tick thread.
                                              trackEntity.accept(mob);
 @@ -339,6 +769,15 @@ public final class NaturalSpawner {
