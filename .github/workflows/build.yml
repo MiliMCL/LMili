@@ -39,14 +39,14 @@ jobs:
       # paperweight 在应用补丁后会执行 git commit/tag，需要提交身份；
       # job 级 env 由 runner 进程注入，对随后启动的 Gradle daemon 同样生效。
       GIT_AUTHOR_NAME: Mili CI
-      GIT_AUTHOR_EMAIL: 282142033+xucy10@users.noreply.github.com
+      GIT_AUTHOR_EMAIL: xucy0609@gmail.com
       GIT_COMMITTER_NAME: Mili CI
-      GIT_COMMITTER_EMAIL: 282142033+xucy10@users.noreply.github.com
+      GIT_COMMITTER_EMAIL: xucy0609@gmail.com
       GIT_CONFIG_COUNT: 4
       GIT_CONFIG_KEY_0: user.name
       GIT_CONFIG_VALUE_0: Mili CI
       GIT_CONFIG_KEY_1: user.email
-      GIT_CONFIG_VALUE_1: 282142033+xucy10@users.noreply.github.com
+      GIT_CONFIG_VALUE_1: xucy0609@gmail.com
       GIT_CONFIG_KEY_2: advice.mergeConflict
       GIT_CONFIG_VALUE_2: false
       GIT_CONFIG_KEY_3: init.defaultBranch
@@ -60,15 +60,14 @@ jobs:
       - name: Configure Git identity (needed by paperweight's patch commits)
         run: |
           set -eux
-          git config --global user.email "282142033+xucy10@users.noreply.github.com"
+          git config --global user.email "xucy0609@gmail.com"
           git config --global user.name "Mili CI"
           git config --global advice.mergeConflict false
           git config --global init.defaultBranch main
           echo "GIT_AUTHOR_NAME=Mili CI" >> "$GITHUB_ENV"
-          echo "GIT_AUTHOR_EMAIL=282142033+xucy10@users.noreply.github.com" >> "$GITHUB_ENV"
+          echo "GIT_AUTHOR_EMAIL=xucy0609@gmail.com" >> "$GITHUB_ENV"
           echo "GIT_COMMITTER_NAME=Mili CI" >> "$GITHUB_ENV"
-          echo "GIT_COMMITTER_EMAIL=282142033+xucy10@users.noreply.github.com" >> "$GITHUB_ENV"
-          # 诊断：确认身份链路可见（若这里空，commit 必然报 empty ident name）
+          echo "GIT_COMMITTER_EMAIL=xucy0609@gmail.com" >> "$GITHUB_ENV"
           echo "== git var =="; git var GIT_AUTHOR_IDENT || true
           echo "== useConfigOnly =="; git config --get user.useConfigOnly || echo '(unset)'
           echo "== HOME =="; echo "$HOME"; ls -l "$HOME/.gitconfig" || true
@@ -196,18 +195,9 @@ jobs:
             grep -nE 'normalize|Normalized|clash' apply-patches.log 2>/dev/null | head -40 || true
           } > "$D/report.txt" 2>&1 || true
           cat "$D/report.txt" || true
-          # 同时写入 job summary，方便在 run 页面顶部直接看到
           if [ -n "$GITHUB_STEP_SUMMARY" ]; then
             cat "$D/report.txt" >> "$GITHUB_STEP_SUMMARY"
           fi
-
-      - name: Upload CI diagnostics
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ci-diagnostics
-          path: ci-diag/
-          if-no-files-found: warn
 
       - name: Restore Committed lmili-api/build.gradle.kts
         run: |
