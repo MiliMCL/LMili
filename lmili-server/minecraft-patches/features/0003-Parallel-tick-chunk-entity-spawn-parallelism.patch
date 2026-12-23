@@ -365,10 +365,10 @@ index b3b39f18..f65e6b5b 100644
 +                    && fun.bm.mili.lmili.thread.regiontick.RegionTickDispatcher.getInstance() != null) {
 +                final var mili$region = io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegion();
 +                final int mili$workers = fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher.SLICE_WORKERS;
-+                final int mili$ranges = mili$workers * 2;
++                final int mili$ranges = mili$workers * 4;
 +                final int mili$rangeSize = Math.max(1, (spawningChunks.size() + mili$ranges - 1) / mili$ranges);
-+                // tick thread also pays createState/collect/join: half range
-+                final int mili$tickRange = Math.max(1, mili$rangeSize / 2);
++                // tick thread also pays createState/collect/merge: quarter range
++                final int mili$tickRange = Math.max(1, mili$rangeSize / 4);
 +                // Pending adds and deferred entity ops are preallocated per
 +                // range and merged in range order (deterministic event
 +                // order), not worker completion order. Index 0 is the tick

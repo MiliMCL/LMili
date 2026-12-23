@@ -897,13 +897,13 @@ public final class ChunkTickDispatcher {
 
         // P1: 使用 Adaptive Slicer 动态计算 slice 大小
         int dynamicSliceSize = calculateDynamicSliceSize(regionId, total);
-        // Mili start - perf: parallel slices sized to ~2 per worker (contiguous
+        // Mili start - perf: parallel slices sized to ~4 per worker (finer slices balance better; tick thread runs one small slice) (contiguous
         // ranges keep spatial locality; boundary cross-writes are the same class
         // Folia accepts between regions). Serial sizing (16) would drown in
         // submission overhead.
         int actualSliceSize = Math.max(1, Math.min(sliceSize, dynamicSliceSize));
         actualSliceSize = Math.max(actualSliceSize,
-                (total + SLICE_WORKERS * 2 - 1) / (SLICE_WORKERS * 2));
+                (total + SLICE_WORKERS * 4 - 1) / (SLICE_WORKERS * 4));
         int sliceCount = Math.max(1, (total + actualSliceSize - 1) / actualSliceSize);
         // Mili end
 

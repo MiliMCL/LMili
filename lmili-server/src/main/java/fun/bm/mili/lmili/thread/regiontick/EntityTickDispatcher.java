@@ -554,7 +554,7 @@ public final class EntityTickDispatcher {
      * 不靠加大本半径——加大到 48/64 会让玩家周围 3×3 以上 cell
      * 全串行，玩家密集场景并行基本消失。</p>
      */
-    private static final double PLAYER_SERIAL_RADIUS = 16.0;
+    private static final double PLAYER_SERIAL_RADIUS = 4.0;
     /**
      * cell 边界带宽（格）：AABB 边缘距 cell 边界小于
      * {@code BAND + 本 tick 水平位移} 的实体单独串行。
@@ -628,11 +628,20 @@ public final class EntityTickDispatcher {
                 || e instanceof net.minecraft.world.entity.animal.goat.Goat) {
             return true;
         }
-        if (e instanceof net.minecraft.world.entity.Mob mob
-                && (mob.getTarget() != null
-                    || (mob instanceof net.minecraft.world.entity.Leashable leashable
-                        && leashable.isLeashed()))) {
-            return true;
+        if (e instanceof net.minecraft.world.entity.Mob mob) {
+            // perf round2: a mob merely chasing a far target writes only
+            // itself this tick (pathing/movement); it cannot land a hit
+            // from >32 blocks, and a ranged shot's projectile is a
+            // deferred add. Serial only when the target is close enough
+            // to interact this tick. Leashed mobs stay serial.
+            final net.minecraft.world.entity.LivingEntity target = mob.getTarget();
+            if (target != null && mob.distanceToSqr(target) <= 32.0 * 32.0) {
+                return true;
+            }
+            if (mob instanceof net.minecraft.world.entity.Leashable leashable
+                    && leashable.isLeashed()) {
+                return true;
+            }
         }
         if (e instanceof net.minecraft.world.entity.NeutralMob neutral
                 && (neutral.getPersistentAngerTarget() != null || neutral.isAngry())) {
@@ -665,7 +674,13 @@ public final class EntityTickDispatcher {
      * 触发的事件仍在 worker 线程，见残余风险说明。
      */
     private static boolean isSelfEventHeavy(final Entity e) {
-        if (e.getRemainingFireTicks() > 0 || e.isInLava()) {
+        // perf round2: mere fire ticks no longer force serial. Daylight
+        // burning undead are the common case and serialised the whole
+        // entity set (50-bot TPS 13.3 -> 6.2); the fire damage event on
+        // a worker is the same already-documented event-thread residual
+        // as worker combat events. Lava/drowning stay serial: rarer,
+        // and they interact with blocks/fluids around the entity.
+        if (e.isInLava()) {
             return true;
         }
         return e instanceof net.minecraft.world.entity.LivingEntity living
@@ -748,7 +763,7 @@ public final class EntityTickDispatcher {
         // 性能修正：旧实现含可交互实体/邻近玩家的 cell 整 cell 串行。
         // 刷怪场景中僵尸与玩家同 cell，整 cell 串行使实体并行实际
         // 归零（50 bot TPS 13.3 -> 6.3 的主因之一）。现逐实体判定：
-        // 可交互实体本身、距玩家 <=16 格的实体、边界带/自伤实体串行；
+        // 可交互实体本身、距玩家 <=4 格的实体、边界带/自伤实体串行；
         // 其余同 cell 实体仍并行。串行集仍在 worker 提交前由 tick
         // 线程独占 tick 完，不与 worker 并发；worker 实体与串行实体
         // 的同 tick 交互为已记录残余（事件线程），不再靠整 cell 掩盖。
@@ -759,20 +774,38 @@ public final class EntityTickDispatcher {
             }
         }
         final double playerR2 = PLAYER_SERIAL_RADIUS * PLAYER_SERIAL_RADIUS;
+        // perf round2: bucket players by 64-block cell; radius 4 << 64,
+        // so checking the entity's cell + neighbours is exact and avoids
+        // an O(entities x players) scan every tick.
+        final java.util.Map<Long, java.util.List<Entity>> playerCells = new java.util.HashMap<>();
+        for (final Entity player : players) {
+            playerCells.computeIfAbsent(cellKey(player.getBlockX(), player.getBlockZ()),
+                    k -> new ArrayList<>()).add(player);
+        }
         final java.util.Map<Long, java.util.List<Entity>> cells = new java.util.HashMap<>();
         final java.util.List<Entity> serial = new ArrayList<>();
         int parallelCount = 0;
         for (int i = 0; i < n; i++) {
             final Entity e = base[i];
             boolean serialEntity = isInteractable(e) || isBoundarySerial(e) || isSelfEventHeavy(e);
-            if (!serialEntity && !players.isEmpty()
+            if (!serialEntity && !playerCells.isEmpty()
                     && !(e instanceof net.minecraft.server.level.ServerPlayer)) {
-                for (final Entity player : players) {
-                    final double dx = e.getX() - player.getX();
-                    final double dz = e.getZ() - player.getZ();
-                    if (dx * dx + dz * dz <= playerR2) {
-                        serialEntity = true;
-                        break;
+                final int cellX = e.getBlockX() >> 6;
+                final int cellZ = e.getBlockZ() >> 6;
+                outer:
+                for (int ox = -1; ox <= 1; ox++) {
+                    for (int oz = -1; oz <= 1; oz++) {
+                        final java.util.List<Entity> near = playerCells.get(
+                                ((long) (cellX + ox) << 32) | ((cellZ + oz) & 0xffffffffL));
+                        if (near == null) continue;
+                        for (final Entity player : near) {
+                            final double dx = e.getX() - player.getX();
+                            final double dz = e.getZ() - player.getZ();
+                            if (dx * dx + dz * dz <= playerR2) {
+                                serialEntity = true;
+                                break outer;
+                            }
+                        }
                     }
                 }
             }
@@ -792,12 +825,18 @@ public final class EntityTickDispatcher {
         final java.util.List<java.util.List<Entity>> partitions = new ArrayList<>();
         for (int i = 0; i < workers; i++) partitions.add(new ArrayList<>());
         parallelCells.sort((a, b) -> Integer.compare(b.size(), a.size()));
+        // perf round2: the tick thread (partition 0) also pays the serial
+        // set, classification and deferred drain, so it takes a half
+        // share; workers absorb the rest instead of the tick thread
+        // becoming the straggler everyone waits on.
+        final double[] loads = new double[workers];
         for (final java.util.List<Entity> cell : parallelCells) {
             int smallest = 0;
             for (int i = 1; i < workers; i++) {
-                if (partitions.get(i).size() < partitions.get(smallest).size()) smallest = i;
+                if (loads[i] < loads[smallest]) smallest = i;
             }
             partitions.get(smallest).addAll(cell);
+            loads[smallest] += cell.size() * (smallest == 0 ? 2.0 : 1.0);
         }
 
         // ---- Phase 1：串行集在 tick 线程独占 tick（worker 尚未提交） ----
