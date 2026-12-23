@@ -58,7 +58,7 @@ LMili/
 ├── lmili-api/        # 插件编译期 API（含 paper-api/folia-api 生成的源码面），发布到 Central
 ├── lmili-server/     # 服务端核心
 │   ├── src/main/java/fun/bm/mili/          # 核心实现
-│   ├── src/minecraft/java/                 # NMS 覆盖层（已提交的编译输入）
+│   ├── src/minecraft/java/                 # NMS 覆盖层（paperweight 生成、不入库，由 minecraft-patches/ 重建）
 │   └── minecraft-patches|paper-patches|folia-patches/
 ├── lmili-api-dev/    # API 开发示例（example/LMiliTestPlugin 为独立 Gradle 子项目）
 ├── nexus-client/     # Fabric 26.2 客户端 Mod（刻意不并入根 settings）

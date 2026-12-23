@@ -87,7 +87,7 @@ jobs:
       - name: Clean build output only
         run: |
           set -eux
-          # Clean build outputs — keep committed lmili-server/src/minecraft/ intact
+          # Clean build outputs (generated Minecraft sources are rebuilt by applyAllPatches)
           rm -rf lmili-server/build lmili-api/build
           rm -rf .gradle/configuration-cache
 
@@ -108,14 +108,13 @@ jobs:
           # This regenerates everything including lmili-server/src/minecraft/.
           ./gradlew applyAllPatches --no-configuration-cache --stacktrace
 
-      - name: Restore Committed Sources
+      - name: Restore Committed lmili-api/build.gradle.kts
         run: |
           set -eux
-          # applyAllPatches may regenerate source files with CI environment mappings
-          # which may be incompatible with our patches. Restore committed versions.
-          git checkout HEAD -- lmili-server/src/minecraft/
+          # applyAllPatches may rewrite this checked-in generated file; restore it.
+          # NOTE: lmili-server/src/minecraft/ is intentionally no longer tracked —
+          # it is rebuilt from lmili-server/minecraft-patches/ on every run.
           git checkout HEAD -- lmili-api/build.gradle.kts
-          echo "Restored lmili-server/src/minecraft/ ($(find lmili-server/src/minecraft -name '*.java' | wc -l) java files)"
           echo "Restored lmili-api/build.gradle.kts"
 
       - name: Verify Generated Source
@@ -128,7 +127,7 @@ jobs:
               echo "MISSING: $d/"
             fi
           done
-          # Verify committed mili-server/src/minecraft is still present
+          # Verify paperweight-generated mili-server/src/minecraft is present
           if [ -d "lmili-server/src/minecraft" ] && [ "$(ls -A lmili-server/src/minecraft 2>/dev/null)" ]; then
             echo "OK: lmili-server/src/minecraft/ preserved ($(find lmili-server/src/minecraft -name '*.java' | wc -l) java files)"
           else
@@ -151,14 +150,19 @@ jobs:
             echo "WARN: No paperclip JAR found at $JAR_PATH"
           fi
 
-      - name: Check for Pending Patch Rebuild
+      - name: Check minecraft patch set is present
         run: |
-          if git diff --name-only | grep -q "^lmili-server/src/minecraft/"; then
-            echo "WARN: Patched source has uncommitted changes — run 'rebuildPatches' to generate patch files"
-            git diff --stat -- "lmili-server/src/minecraft/"
-          else
-            echo "OK: No pending patch rebuild needed"
+          # lmili-server/src/minecraft/ is generated and not tracked, so the old
+          # "uncommitted changes" diff check no longer applies. Instead verify the
+          # patches that rebuild it are actually in the repo.
+          n=$(find lmili-server/minecraft-patches/features -maxdepth 1 -name '*.patch' | wc -l)
+          s=$(find lmili-server/minecraft-patches/sources -name '*.patch' | wc -l)
+          echo "minecraft feature patches: $n, source file patches: $s"
+          if [ "$n" -eq 0 ]; then
+            echo "ERROR: minecraft-patches/features/ is empty — sources cannot be regenerated"
+            exit 1
           fi
+          echo "OK: minecraft sources will be rebuilt by applyAllPatches from these patches"
 
       - name: Upload a Build Artifact
         uses: actions/upload-artifact@v7

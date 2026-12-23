@@ -1,9 +1,9 @@
 # LMili 补丁维护指南
 
 本文描述当前仓库的补丁体系与真实维护流程。**本仓库的改动不能只靠主仓库提交生效**——
-`paper-server/`、`folia-server/`、`paper-api/` 都是 paperweight 生成的独立 git 仓库，且被 `.gitignore`
-忽略（`/paper-server`、`/folia-server`、`/paper-api`、`/lmili-server/build.gradle.kts`），
-必须导出成补丁文件才会进入版本控制。
+`paper-server/`、`folia-server/`、`paper-api/`、`lmili-server/src/minecraft/` 都是 paperweight 生成的
+独立 git 仓库/源码树，且被 `.gitignore` 忽略（`/paper-server`、`/folia-server`、`/paper-api`、
+`/lmili-server/src/minecraft`），必须导出成补丁文件才会进入版本控制。
 
 ## 1. 上游基线
 
@@ -36,8 +36,9 @@ paperclip 侧是 `hyacinthusclip`（版本见 `clipVersion`）。
 - **没有** `paper-patches/features/` 这种原始目录，也没有 `lophine-patches/`；特征补丁都在 `merged-v3/features/`。
 - `scripts/merge_patches_v3.py` 是当前口径（跨补丁行号依赖 + 每个文件只出现在一个补丁）；
   `merge_patches.py` / `merge_patches_v2.py` 是历史版本。
-- `lmili-server/src/minecraft/java/` 是**已提交的编译输入**（13,882 个受管文件），不是生成物；
-  CI 会 `git checkout HEAD -- lmili-server/src/minecraft/` 还原它。
+- `lmili-server/src/minecraft/java/` 是 **paperweight 生成的源码树**（本地保留、不入库，`.gitignore` 已排除）；
+  每次构建/CI 由 `applyAllPatches` 从 `minecraft-patches/{features,sources,resources}` 重建。
+  本地仍需保留它：NMS 侧改动的 commit→rebuild→tag `file` 前移闭环依赖其中的 git 历史。
 
 ## 3. 导出流程
 
