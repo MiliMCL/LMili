@@ -3468,6 +3468,13 @@ public abstract class Entity
     }
 
     public boolean startRiding(final Entity entityToRide, final boolean force, final boolean sendEventAndTriggers) {
+        // Mili perf(P0-4): mount mutates passenger lists of two entities that
+        // may belong to different cell partitions; defer to tick thread.
+        if (fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.isDeferring()) {
+            fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.defer(
+                    () -> this.startRiding(entityToRide, force, sendEventAndTriggers));
+            return false;
+        }
         if (entityToRide == this.vehicle || entityToRide.level != this.level) { // Paper - Ensure entity passenger world matches ridden entity (bad plugins)
             return false;
         }
@@ -3570,6 +3577,12 @@ public abstract class Entity
     }
 
     public void stopRiding(boolean suppressCancellation) {
+        // Mili perf(P0-4): see startRiding.
+        if (fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.isDeferring()) {
+            fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.defer(
+                    () -> this.stopRiding(suppressCancellation));
+            return;
+        }
         this.removeVehicle(suppressCancellation);
         // Paper end - Force entity dismount during teleportation
     }
@@ -6439,11 +6452,13 @@ public abstract class Entity
                 && fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.isDeferring()) {
             if (this.removalReason == null) {
                 this.removalReason = reason;
+                // Mili perf(P0-4): queue only the first removal; repeats in
+                // the same parallel phase are no-ops (already marked).
+                fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.defer(() -> {
+                    this.unsetRemoved();
+                    this.setRemoved(reason, cause);
+                });
             }
-            fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.defer(() -> {
-                this.unsetRemoved();
-                this.setRemoved(reason, cause);
-            });
             return;
         }
         // Mili end

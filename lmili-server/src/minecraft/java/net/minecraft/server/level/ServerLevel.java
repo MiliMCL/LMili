@@ -2174,8 +2174,12 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
     private boolean addEntity(final Entity entity, final org.bukkit.event.entity.CreatureSpawnEvent.@Nullable SpawnReason spawnReason) {
         // Mili start - perf: parallel entity tick defers storage addition to tick thread
         if (!(entity instanceof ServerPlayer)
-                && fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.defer(
-                        () -> this.addEntity(entity, spawnReason))) {
+                && fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.isDeferring()) {
+            // Mili perf(P0-4): dedupe repeated adds of the same entity.
+            if (fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.PENDING_ADDS.get().add(entity)) {
+                fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.defer(
+                        () -> this.addEntity(entity, spawnReason));
+            }
             return true;
         }
         // Mili end

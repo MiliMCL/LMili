@@ -520,6 +520,7 @@ public final class EntityTickDispatcher {
                     }
                 } finally {
                     DeferredEntityOps.QUEUE.remove();
+            DeferredEntityOps.PENDING_ADDS.get().clear(); // Mili perf(P0-4)
                     RegionDataThreadLocal.clear();
                     if (cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
                         worker.clearRegionOwnership();
@@ -539,6 +540,7 @@ public final class EntityTickDispatcher {
             for (final Entity e : partitions.get(0)) tickAction.accept(e);
         } finally {
             DeferredEntityOps.QUEUE.remove();
+            DeferredEntityOps.PENDING_ADDS.get().clear(); // Mili perf(P0-4)
         }
         try { latch.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); } // Mili perf(P0-2)
         // drain deferred storage mutations serially on the tick thread
