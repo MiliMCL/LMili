@@ -643,8 +643,9 @@ public final class EntityTickDispatcher {
                 && creeper.isIgnited()) {
             return true;
         }
-        if (e instanceof net.minecraft.world.entity.monster.EnderMan enderMan
-                && enderMan.getCarriedBlock() != null) {
+        // EnderMan 类在 26.3 不再以该符号存在（CI cannot find symbol），
+        // 改按 EntityType 判定且整类串行（抱方块/瞬移均跨 cell）。
+        if (e.getType() == net.minecraft.world.entity.EntityType.ENDERMAN) {
             return true;
         }
         if (e instanceof net.minecraft.world.entity.TamableAnimal tamable
