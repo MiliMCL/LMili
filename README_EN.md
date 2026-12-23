@@ -342,7 +342,7 @@ LMili/
 ├── lmili-api/            # compile-time plugin API (includes generated paper-api/folia-api source sets), published to Central
 ├── lmili-server/         # server core
 │   ├── src/main/java/fun/bm/mili/          # core implementation (scheduling, identity, config, commands, nexus…)
-│   ├── src/minecraft/java/                 # NMS overlay (committed compile input, not generated)
+│   ├── src/minecraft/java/                 # NMS overlay (paperweight-generated, not tracked; rebuilt from minecraft-patches/)
 │   └── minecraft-patches|paper-patches|folia-patches/
 ├── lmili-api-dev/        # API examples (example/LMiliTestPlugin is a standalone Gradle subproject)
 ├── nexus-client/         # Fabric 26.2 client mod (deliberately kept out of the root settings)

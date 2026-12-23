@@ -14,6 +14,14 @@ build
 /paper-api
 /paper-api-generator
 
+# Paperweight-generated Minecraft sources (rebuilt by applyAllPatches from
+# lmili-server/minecraft-patches/); never commit them, they only bloat clones.
+/lmili-server/src/minecraft
+
+# Local caches / patch-reject leftovers
+/cache/
+*.rej
+
 .idea/
 .vscode/
 libs/
