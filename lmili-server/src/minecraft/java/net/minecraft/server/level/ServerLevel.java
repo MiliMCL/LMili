@@ -2172,6 +2172,13 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
 
     // CraftBukkit start
     private boolean addEntity(final Entity entity, final org.bukkit.event.entity.CreatureSpawnEvent.@Nullable SpawnReason spawnReason) {
+        // Mili start - perf: parallel entity tick defers storage addition to tick thread
+        if (!(entity instanceof ServerPlayer)
+                && fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.defer(
+                        () -> this.addEntity(entity, spawnReason))) {
+            return true;
+        }
+        // Mili end
         org.spigotmc.AsyncCatcher.catchOp("entity add"); // Spigot
         entity.generation = false; // Paper - Don't fire sync event during generation; Reset flag if it was added during a ServerLevel generation process
         // Paper start - extra debug info

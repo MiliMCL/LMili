@@ -426,8 +426,24 @@ public final class EntityTickDispatcher {
             return 0;
         }
         final int start = window.isActive() ? window.locateStart(ids, n) : 0;
-        // NOTE: parallel entity tick attempted and reverted: entity storage
-        // section arrays mutate during tick (despawn/remove) -> AIOOBE.
+        // Mili start - perf: parallel entity tick (stable variant).
+        // Previous attempt (opt8/opt9) partitioned the snapshot naively and
+        // crashed: despawn/remove/add/section-move mutated entity storage
+        // concurrently (AIOOBE in section arrays). This variant:
+        //  - partitions by 64-block spatial cells, whole cells per worker,
+        //    so interacting entities stay on one thread;
+        //  - players and vehicle/passenger entities stay on the tick thread;
+        //  - remove/add/section-move are deferred via DeferredEntityOps and
+        //    applied serially on the tick thread after joining workers;
+        //  - workers install region context + DAG ownership like chunk slices.
+        if (!forceSerial && start == 0 && n >= 512
+                && RegionTickPoolConfig.chunkParallelMode
+                   == fun.bm.mili.lmili.enums.EnumChunkParallelMode.PARALLEL
+                && parallelEntityTick(base, n, tickAction, regionData, regionId)) {
+            window.complete();
+            return 0;
+        }
+        // Mili end
         final long startNanos = System.nanoTime();
         int i = start;
         do {
@@ -443,6 +459,95 @@ public final class EntityTickDispatcher {
         // 锚点记录「最后一个已成功 tick 的实体」，下一 tick 从其之后继续
         window.pause(ids[i - 1]);
         return n - i;
+    }
+
+
+    /**
+     * Parallel entity tick over spatial cells. Returns false to fall back to
+     * the serial rollout when there is not enough spatial spread.
+     */
+    private boolean parallelEntityTick(final Entity[] base, final int n,
+                                       final java.util.function.Consumer<Entity> tickAction,
+                                       final RegionizedWorldData regionData,
+                                       final long regionId) {
+        final java.util.List<Entity> serial = new ArrayList<>();
+        final java.util.Map<Long, java.util.List<Entity>> cells = new java.util.HashMap<>();
+        for (int i = 0; i < n; i++) {
+            final Entity e = base[i];
+            if (e instanceof net.minecraft.server.level.ServerPlayer
+                    || e.getVehicle() != null || !e.getPassengers().isEmpty()) {
+                serial.add(e);
+                continue;
+            }
+            final long key = ((long) (e.getBlockX() >> 6) << 32) | (e.getBlockZ() >> 6 & 0xffffffffL);
+            cells.computeIfAbsent(key, k -> new ArrayList<>()).add(e);
+        }
+        final int workers = ChunkTickDispatcher.SLICE_WORKERS + 1; // + tick thread
+        if (cells.size() < workers) return false;
+        final java.util.List<java.util.List<Entity>> partitions = new ArrayList<>();
+        for (int i = 0; i < workers; i++) partitions.add(new ArrayList<>());
+        final java.util.List<java.util.List<Entity>> sortedCells = new ArrayList<>(cells.values());
+        sortedCells.sort((a, b) -> Integer.compare(b.size(), a.size()));
+        for (final java.util.List<Entity> cell : sortedCells) {
+            int smallest = 0;
+            for (int i = 1; i < workers; i++) {
+                if (partitions.get(i).size() < partitions.get(smallest).size()) smallest = i;
+            }
+            partitions.get(smallest).addAll(cell);
+        }
+        final var region = io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegion();
+        final java.util.List<java.util.List<Runnable>> deferredQueues =
+                java.util.Collections.synchronizedList(new ArrayList<>());
+        final java.util.List<java.util.concurrent.CompletableFuture<Void>> futures = new ArrayList<>();
+        for (int i = 1; i < workers; i++) {
+            final java.util.List<Entity> partition = partitions.get(i);
+            if (partition.isEmpty()) continue;
+            futures.add(java.util.concurrent.CompletableFuture.runAsync(() -> {
+                final Thread cur = Thread.currentThread();
+                final java.util.List<Runnable> queue = new ArrayList<>();
+                deferredQueues.add(queue);
+                if (cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
+                    worker.currentTickingRegion = region;
+                    worker.currentTickingWorldRegionizedData = regionData;
+                    worker.setRegionOwnership(regionId, 1L);
+                }
+                RegionDataThreadLocal.setCurrent(regionData);
+                DeferredEntityOps.QUEUE.set(queue);
+                try {
+                    for (final Entity e : partition) {
+                        try { tickAction.accept(e); }
+                        catch (Throwable t) { LOGGER.error("[EntityTickDispatcher] parallel entity tick failed for {} in region #{}", e, regionId, t); }
+                    }
+                } finally {
+                    DeferredEntityOps.QUEUE.remove();
+                    RegionDataThreadLocal.clear();
+                    if (cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
+                        worker.clearRegionOwnership();
+                        worker.currentTickingRegion = null;
+                        worker.currentTickingWorldRegionizedData = null;
+                    }
+                }
+            }, ChunkTickDispatcher.SLICE_POOL));
+        }
+        // tick thread: serial entities + partition 0, also deferring storage ops
+        final java.util.List<Runnable> tickQueue = new ArrayList<>();
+        deferredQueues.add(tickQueue);
+        DeferredEntityOps.QUEUE.set(tickQueue);
+        try {
+            for (final Entity e : serial) tickAction.accept(e);
+            for (final Entity e : partitions.get(0)) tickAction.accept(e);
+        } finally {
+            DeferredEntityOps.QUEUE.remove();
+        }
+        for (final var f : futures) f.join();
+        // drain deferred storage mutations serially on the tick thread
+        for (final java.util.List<Runnable> queue : deferredQueues) {
+            for (final Runnable op : queue) {
+                try { op.run(); }
+                catch (Throwable t) { LOGGER.error("[EntityTickDispatcher] deferred entity op failed in region #{}", regionId, t); }
+            }
+        }
+        return true;
     }
 
     /**

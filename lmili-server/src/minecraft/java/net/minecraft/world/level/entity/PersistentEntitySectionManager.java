@@ -431,6 +431,15 @@ public class PersistentEntitySectionManager<T extends EntityAccess> implements A
 
         @Override
         public void onMove() {
+            // Mili start - perf: parallel entity tick defers section move to tick thread.
+            // Only defer when the section actually changes; onMove fires on any
+            // position update, and queueing no-ops would flood the drain list.
+            if (fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.isDeferring()
+                    && SectionPos.asLong(this.entity.blockPosition()) != this.currentSectionKey) {
+                fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.defer(this::onMove);
+                return;
+            }
+            // Mili end
             BlockPos pos = this.entity.blockPosition();
             long newSectionPos = SectionPos.asLong(pos);
             if (newSectionPos != this.currentSectionKey) {

@@ -6434,6 +6434,19 @@ public abstract class Entity
 
     @Override
     public final void setRemoved(final Entity.RemovalReason reason, org.bukkit.event.entity.EntityRemoveEvent.@Nullable Cause cause) { // CraftBukkit - add Bukkit remove cause
+        // Mili start - perf: parallel entity tick defers storage removal to tick thread
+        if (!(this instanceof net.minecraft.server.level.ServerPlayer)
+                && fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.isDeferring()) {
+            if (this.removalReason == null) {
+                this.removalReason = reason;
+            }
+            fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.defer(() -> {
+                this.unsetRemoved();
+                this.setRemoved(reason, cause);
+            });
+            return;
+        }
+        // Mili end
         // Paper start - rewrite chunk system
         if (!((ca.spottedleaf.moonrise.patches.chunk_system.level.ChunkSystemLevel)this.level).moonrise$getEntityLookup().canRemoveEntity((Entity)(Object)this)) {
             LOGGER.warn("Entity " + this + " is currently prevented from being removed from the world since it is processing section status updates", new Throwable());
