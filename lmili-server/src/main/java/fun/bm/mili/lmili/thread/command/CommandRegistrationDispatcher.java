@@ -75,8 +75,13 @@ public final class CommandRegistrationDispatcher {
         if (LOGGER.isDebugEnabled()) {
             LOGGER.debug("[CommandRegistration] queued {} command(s) for {}", commands.size(), owner);
         }
-        // 调度器已就绪 → 立即派发；未就绪则等 onSchedulerReady()（幂等 flush）
-        if (fun.bm.mili.lmili.thread.scheduler.PluginSchedulerBridge.isReady()) {
+        // On the plugin-enable thread, register synchronously even if the
+        // scheduler bridge is not ready yet: registration itself needs no
+        // scheduler, and onEnable (which runs right after enqueue) expects
+        // getCommand() to resolve. Off-thread enqueues wait for readiness.
+        if (org.bukkit.Bukkit.isPrimaryThread()
+                || RegionizedServer.isGlobalTickThread()
+                || fun.bm.mili.lmili.thread.scheduler.PluginSchedulerBridge.isReady()) {
             flush();
         }
     }
@@ -109,11 +114,30 @@ public final class CommandRegistrationDispatcher {
             if (batch.isEmpty()) {
                 return;
             }
-            final RegionizedServer server = RegionizedServer.getInstance();
-            for (final Pending item : batch) {
-                server.addTask(() -> execute(item));
+            // Bukkit semantics: plugin.yml commands must be registered BEFORE
+            // onEnable runs (plugins call getCommand(name).setExecutor(...)
+            // inside onEnable, e.g. ViaVersion). Dispatching to the global
+            // tick queue breaks that ordering whenever the queue has not
+            // drained yet, so getCommand() returns null and the plugin fails
+            // to enable. When flush runs on the plugin-enable thread (server
+            // main thread during startup, or the global tick thread), execute
+            // inline -- this is exactly Paper's synchronous registerAll in
+            // enablePlugin, still serialized against other batches by the
+            // FLUSHING guard. Only off-thread flushes go through addTask.
+            final boolean inline = org.bukkit.Bukkit.isPrimaryThread()
+                    || RegionizedServer.isGlobalTickThread();
+            if (inline) {
+                for (final Pending item : batch) {
+                    execute(item);
+                }
+            } else {
+                final RegionizedServer server = RegionizedServer.getInstance();
+                for (final Pending item : batch) {
+                    server.addTask(() -> execute(item));
+                }
             }
-            LOGGER.info("[CommandRegistration] dispatched {} registration batch(es) to the global tick thread",
+            LOGGER.info("[CommandRegistration] {} {} registration batch(es)",
+                    inline ? "registered inline" : "dispatched to the global tick thread",
                     batch.size());
         } finally {
             FLUSHING.set(false);
