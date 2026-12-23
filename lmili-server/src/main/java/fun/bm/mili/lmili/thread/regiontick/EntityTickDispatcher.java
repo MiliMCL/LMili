@@ -645,7 +645,7 @@ public final class EntityTickDispatcher {
         }
         // EnderMan 类在 26.3 不再以该符号存在（CI cannot find symbol），
         // 改按 EntityType 判定且整类串行（抱方块/瞬移均跨 cell）。
-        if (e.getType() == net.minecraft.world.entity.EntityType.ENDERMAN) {
+        if ("entity.minecraft.enderman".equals(e.getType().getDescriptionId())) {
             return true;
         }
         if (e instanceof net.minecraft.world.entity.TamableAnimal tamable
