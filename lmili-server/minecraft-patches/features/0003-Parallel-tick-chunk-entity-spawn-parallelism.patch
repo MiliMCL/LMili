@@ -1158,7 +1158,7 @@ index 8a02c4e4..78a4872a 100644
                      case EnvironmentAttributeLayer.Positional<Value> positionalLayer -> positionalLayer.applyPositional(
                          result, Objects.requireNonNull(pos), biomeInterpolator
                      );
-@@ -326,13 +413,13 @@ public class EnvironmentAttributeSystem implements EnvironmentAttributeReader {
+@@ -326,13 +419,13 @@ public class EnvironmentAttributeSystem implements EnvironmentAttributeReader {
              return this.attribute.sanitizeValue(result);
          }
  
@@ -1642,7 +1642,7 @@ index 5b3808e6..f1ae6194 100644
 +            new java.util.concurrent.locks.ReentrantReadWriteLock();
      private final Long2ObjectMap<List<ServerPlayer>> playersNearChunk = new Long2ObjectOpenHashMap<>();
      private final Map<ServerPlayer, LocalMobCapCalculator.MobCounts> playerMobCounts = Maps.newHashMap();
-@@ -20,17 +27,104 @@ public class LocalMobCapCalculator {
+@@ -20,17 +31,104 @@ public class LocalMobCapCalculator {
          this.chunkMap = chunkMap;
      }
  
@@ -1749,7 +1749,7 @@ index 5b3808e6..f1ae6194 100644
          for (ServerPlayer serverPlayer : this.getPlayersNear(pos)) {
              LocalMobCapCalculator.MobCounts mobCounts = this.playerMobCounts.get(serverPlayer);
              if (mobCounts == null || mobCounts.canSpawn(mobCategory)) {
-@@ -41,6 +111,26 @@ public class LocalMobCapCalculator {
+@@ -41,6 +139,26 @@ public class LocalMobCapCalculator {
          return false;
      }
  
@@ -1776,7 +1776,7 @@ index 5b3808e6..f1ae6194 100644
      private static class MobCounts {
          private final Object2IntMap<MobCategory> counts = new Object2IntOpenHashMap<>(MobCategory.values().length);
  
-@@ -48,8 +122,13 @@ public class LocalMobCapCalculator {
+@@ -48,8 +166,13 @@ public class LocalMobCapCalculator {
              this.counts.computeInt(category, (k, count) -> count == null ? 1 : count + 1);
          }
  
@@ -2258,7 +2258,7 @@ index 94c1d9c2..c2ea0bea 100644
      public static Biome getRoughBiome(final BlockPos pos, final ChunkAccess chunk) { // Mili - private -> public
          return chunk.getNoiseBiome(QuartPos.fromBlock(pos.getX()), QuartPos.fromBlock(pos.getY()), QuartPos.fromBlock(pos.getZ())).value();
      }
-@@ -161,7 +525,7 @@ public final class NaturalSpawner {
+@@ -161,7 +542,7 @@ public final class NaturalSpawner {
      ) {
          ProfilerFiller profiler = Profiler.get();
          profiler.push("spawner");
@@ -2267,7 +2267,7 @@ index 94c1d9c2..c2ea0bea 100644
          for (MobCategory mobCategory : spawningCategories) {
              // Paper start - Optional per player mob spawns
              final boolean canSpawn;
-@@ -191,13 +555,49 @@ public final class NaturalSpawner {
+@@ -191,13 +572,49 @@ public final class NaturalSpawner {
                  canSpawn = state.canSpawnForCategoryLocal(mobCategory, chunk.getPos());
              }
              if (canSpawn) {
@@ -2320,7 +2320,7 @@ index 94c1d9c2..c2ea0bea 100644
      }
  
      // Paper start - Add mobcaps commands
-@@ -317,6 +717,7 @@ public final class NaturalSpawner {
+@@ -317,6 +734,7 @@ public final class NaturalSpawner {
                                  && extraTest.test(currentSpawnData.type(), level, pos, chunk)) {
                                  Mob mob = getMobForSpawn(level, currentSpawnData.type());
                                  if (mob == null) {
@@ -2328,7 +2328,7 @@ index 94c1d9c2..c2ea0bea 100644
                                      return;
                                  }
  
-@@ -327,11 +728,41 @@ public final class NaturalSpawner {
+@@ -327,11 +745,41 @@ public final class NaturalSpawner {
                                      );
                                      // CraftBukkit start
                                      // SPIGOT-7045: Give ocelot babies back their special spawn reason. Note: This is the only modification required as ocelots count as monsters which means they only spawn during normal chunk ticking and do not spawn during chunk generation as starter mobs.
@@ -2372,7 +2372,7 @@ index 94c1d9c2..c2ea0bea 100644
 +                                        if (trackEntity != null && mili$pendingEntry == null) {
 +                                            // Pending path: merger tracks on tick thread.
                                              trackEntity.accept(mob);
-@@ -339,6 +769,15 @@ public final class NaturalSpawner {
+@@ -339,6 +787,15 @@ public final class NaturalSpawner {
                                          // Paper end - Optional per player mob spawns
                                      }
                                      // CraftBukkit end
@@ -2388,7 +2388,7 @@ index 94c1d9c2..c2ea0bea 100644
                                      if (clusterSize >= maxSpawns || clusterSize >= mob.getMaxSpawnClusterSize()) { // Paper - Optional per player mob spawns
                                          return;
                                      }
-@@ -346,6 +785,10 @@ public final class NaturalSpawner {
+@@ -346,6 +803,10 @@ public final class NaturalSpawner {
                                      if (mob.isMaxGroupSizeReached(groupSize)) {
                                          break;
                                      }
@@ -2399,7 +2399,7 @@ index 94c1d9c2..c2ea0bea 100644
                                  }
                              }
                          }
-@@ -391,6 +834,11 @@ public final class NaturalSpawner {
+@@ -391,6 +852,11 @@ public final class NaturalSpawner {
      ) {
          // Paper start - PreCreatureSpawnEvent
          EntityType<?> type = currentSpawnData.type();
@@ -2411,7 +2411,7 @@ index 94c1d9c2..c2ea0bea 100644
          // Lmili start - Do not fire pre creature spawn event unless some plugin is listening it
          if (com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent.getHandlerList().getRegisteredListeners().length != 0) {
              com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent event = new com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent(
-@@ -606,96 +1054,388 @@ public final class NaturalSpawner {
+@@ -606,96 +1072,388 @@ public final class NaturalSpawner {
      @FunctionalInterface
      public interface AfterSpawnCallback {
          void run(final Mob mob, final ChunkAccess levelChunk);
