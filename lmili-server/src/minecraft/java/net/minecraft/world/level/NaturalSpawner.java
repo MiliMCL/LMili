@@ -86,44 +86,115 @@ public final class NaturalSpawner {
     ) {
         // Paper end - Optional per player mob spawns
         Iterable<Entity> entities = level.getCurrentWorldData().getLoadedEntities(); // Folia - region threading
+        // Mili start - perf(P0-3): parallel reduction of createState.
+        // Counts are integer-exact; charges merge in partition order (only
+        // floating-point summation order in getPotentialEnergyChange can
+        // differ in last ulps). Gated to the non-countMobs path (per-player
+        // mob type map updates stay serial) and large entity sets.
+        if (!countMobs && fun.bm.mili.lmili.thread.regiontick.RegionTickDispatcher.getInstance() != null) {
+            final java.util.List<Entity> snapshot = new java.util.ArrayList<>();
+            for (Entity e : entities) snapshot.add(e);
+            if (snapshot.size() >= 2048) {
+                final int workers = fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher.SLICE_WORKERS + 1;
+                final int range = (snapshot.size() + workers - 1) / workers;
+                final PotentialCalculator[] potentials = new PotentialCalculator[workers];
+                final Object2IntOpenHashMap<MobCategory>[] counts = new Object2IntOpenHashMap[workers];
+                final LocalMobCapCalculator[] localCalcs = new LocalMobCapCalculator[workers];
+                final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(workers - 1);
+                final var region = io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegion();
+                final var regionData = level.getCurrentWorldData();
+                for (int w = 0; w < workers; w++) {
+                    potentials[w] = new PotentialCalculator();
+                    counts[w] = new Object2IntOpenHashMap<>();
+                    localCalcs[w] = localMobCapCalculator == null ? null
+                            : new LocalMobCapCalculator(level.getChunkSource().chunkMap);
+                    final int from = w * range, to = Math.min(from + range, snapshot.size());
+                    final int wi = w;
+                    if (w == 0) continue;
+                    fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher.SLICE_POOL.execute(() -> {
+                        final Thread cur = Thread.currentThread();
+                        if (cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker && region != null) {
+                            worker.currentTickingRegion = region;
+                            worker.currentTickingWorldRegionizedData = regionData;
+                            worker.setRegionOwnership(region.id, 1L);
+                        }
+                        fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.setCurrent(regionData);
+                        try {
+                            for (int i = from; i < to; i++) {
+                                countEntity(snapshot.get(i), level, chunkGetter, potentials[wi], counts[wi], localCalcs[wi], false);
+                            }
+                        } finally {
+                            fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.clear();
+                            if (cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
+                                worker.clearRegionOwnership();
+                                worker.currentTickingRegion = null;
+                                worker.currentTickingWorldRegionizedData = null;
+                            }
+                            latch.countDown();
+                        }
+                    });
+                }
+                for (int i = 0; i < Math.min(range, snapshot.size()); i++) {
+                    countEntity(snapshot.get(i), level, chunkGetter, potentials[0], counts[0], localCalcs[0], false);
+                }
+                try { latch.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                final PotentialCalculator mergedPotential = potentials[0];
+                final Object2IntOpenHashMap<MobCategory> mergedCounts = counts[0];
+                for (int w = 1; w < workers; w++) {
+                    mergedPotential.mergeFrom(potentials[w]);
+                    counts[w].forEach((cat, c) -> mergedCounts.addTo(cat, c));
+                    if (localMobCapCalculator != null && localCalcs[w] != null) {
+                        localMobCapCalculator.mergeFrom(localCalcs[w]);
+                    }
+                }
+                if (localMobCapCalculator != null && localCalcs[0] != null) {
+                    localMobCapCalculator.mergeFrom(localCalcs[0]);
+                }
+                return new NaturalSpawner.SpawnState(spawnableChunkCount, mergedCounts, mergedPotential, localMobCapCalculator);
+            }
+        }
+        // Mili end
         PotentialCalculator spawnPotential = new PotentialCalculator();
         Object2IntOpenHashMap<MobCategory> mobCounts = new Object2IntOpenHashMap<>();
 
         for (Entity entity : entities) {
-            if (!(entity instanceof Mob mob && (mob.isPersistenceRequired() || mob.requiresCustomPersistence()))) {
-                MobCategory category = entity.getType().getCategory();
-                if (category != MobCategory.MISC) {
-                    // Paper start - Only count natural spawns
-                    if (!fun.bm.mili.config.modules.function.TechnicalSurvivalModeConfig.enabled && !entity.level().paperConfig().entities.spawning.countAllMobsForSpawning && // Mili - mc technical survival mode
-                        !(entity.spawnReason == org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.NATURAL ||
-                            entity.spawnReason == org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.CHUNK_GEN)) {
-                        continue;
-                    }
-                    // Paper end - Only count natural spawns
-                    BlockPos pos = entity.blockPosition();
-                    chunkGetter.query(ChunkPos.pack(pos), chunk -> {
-                        MobSpawnSettings naturalMobSpawns = level.environmentAttributes().getValue(EnvironmentAttributes.NATURAL_MOB_SPAWNS, pos);
-                        MobSpawnSettings.MobSpawnCost mobSpawnCost = naturalMobSpawns.getMobSpawnCost(entity.getType());
-                        if (mobSpawnCost != null) {
-                            spawnPotential.addCharge(entity.blockPosition(), mobSpawnCost.charge());
-                        }
-
-                        if (localMobCapCalculator != null && entity instanceof Mob) { // Paper - Optional per player mob spawns
-                            localMobCapCalculator.addMob(chunk.getPos(), category);
-                        }
-
-                        mobCounts.addTo(category, 1);
-                        // Paper start - Optional per player mob spawns
-                        if (countMobs) {
-                            ((ServerLevel) chunk.getLevel()).getChunkSource().chunkMap.updatePlayerMobTypeMap(entity);
-                        }
-                        // Paper end - Optional per player mob spawns
-                    });
-                }
-            }
+            countEntity(entity, level, chunkGetter, spawnPotential, mobCounts, localMobCapCalculator, countMobs);
         }
 
         return new NaturalSpawner.SpawnState(spawnableChunkCount, mobCounts, spawnPotential, localMobCapCalculator);
+    }
+
+
+    // Mili perf(P0-3): extracted from createState for parallel reduction.
+    private static void countEntity(final Entity entity, final ServerLevel level,
+            final NaturalSpawner.ChunkGetter chunkGetter, final PotentialCalculator spawnPotential,
+            final Object2IntOpenHashMap<MobCategory> mobCounts,
+            final LocalMobCapCalculator localMobCapCalculator, final boolean countMobs) {
+        if (!(entity instanceof Mob mob && (mob.isPersistenceRequired() || mob.requiresCustomPersistence()))) {
+            MobCategory category = entity.getType().getCategory();
+            if (category != MobCategory.MISC) {
+                if (!fun.bm.mili.config.modules.function.TechnicalSurvivalModeConfig.enabled && !entity.level().paperConfig().entities.spawning.countAllMobsForSpawning &&
+                    !(entity.spawnReason == org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.NATURAL ||
+                        entity.spawnReason == org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.CHUNK_GEN)) {
+                    return;
+                }
+                BlockPos pos = entity.blockPosition();
+                chunkGetter.query(ChunkPos.pack(pos), chunk -> {
+                    MobSpawnSettings naturalMobSpawns = level.environmentAttributes().getValue(EnvironmentAttributes.NATURAL_MOB_SPAWNS, pos);
+                    MobSpawnSettings.MobSpawnCost mobSpawnCost = naturalMobSpawns.getMobSpawnCost(entity.getType());
+                    if (mobSpawnCost != null) {
+                        spawnPotential.addCharge(entity.blockPosition(), mobSpawnCost.charge());
+                    }
+                    if (localMobCapCalculator != null && entity instanceof Mob) {
+                        localMobCapCalculator.addMob(chunk.getPos(), category);
+                    }
+                    mobCounts.addTo(category, 1);
+                    if (countMobs) {
+                        ((ServerLevel) chunk.getLevel()).getChunkSource().chunkMap.updatePlayerMobTypeMap(entity);
+                    }
+                });
+            }
+        }
     }
 
     public static Biome getRoughBiome(final BlockPos pos, final ChunkAccess chunk) { // Mili - private -> public

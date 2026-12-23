@@ -751,6 +751,54 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
         final int size = tickingChunks.size();
 
         Objects.checkFromToIndex(0, size, raw.length);
+        // Mili start - perf(P0-3): parallel filter, order preserved by
+        // concatenating per-range results in range order (shuffle after
+        // this uses level random; input order identical to serial).
+        if (size >= 2048 && fun.bm.mili.lmili.thread.regiontick.RegionTickDispatcher.getInstance() != null) {
+            final int workers = fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher.SLICE_WORKERS + 1;
+            final int range = (size + workers - 1) / workers;
+            final java.util.List<LevelChunk>[] parts = new java.util.List[workers];
+            final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(workers - 1);
+            final var region = io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegion();
+            final var regionData = this.level.getCurrentWorldData();
+            for (int w = 0; w < workers; w++) {
+                parts[w] = new ArrayList<>();
+                final int from = w * range, to = Math.min(from + range, size);
+                final int wi = w;
+                if (w == 0) continue;
+                fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher.SLICE_POOL.execute(() -> {
+                    final Thread cur = Thread.currentThread();
+                    if (cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker && region != null) {
+                        worker.currentTickingRegion = region;
+                        worker.currentTickingWorldRegionizedData = regionData;
+                        worker.setRegionOwnership(region.id, 1L);
+                    }
+                    fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.setCurrent(regionData);
+                    try {
+                        for (int i = from; i < to; i++) {
+                            final LevelChunk c = raw[i];
+                            if (this.isChunkNearPlayer((ChunkMap)(Object)this, c.getPos(), c)) parts[wi].add(c);
+                        }
+                    } finally {
+                        fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.clear();
+                        if (cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
+                            worker.clearRegionOwnership();
+                            worker.currentTickingRegion = null;
+                            worker.currentTickingWorldRegionizedData = null;
+                        }
+                        latch.countDown();
+                    }
+                });
+            }
+            for (int i = 0; i < Math.min(range, size); i++) {
+                final LevelChunk c = raw[i];
+                if (this.isChunkNearPlayer((ChunkMap)(Object)this, c.getPos(), c)) parts[0].add(c);
+            }
+            try { latch.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            for (final var part : parts) output.addAll(part);
+            return;
+        }
+        // Mili end
         for (int i = 0; i < size; ++i) {
             final LevelChunk levelChunk = raw[i];
 

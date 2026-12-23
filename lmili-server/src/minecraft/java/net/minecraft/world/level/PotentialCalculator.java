@@ -13,6 +13,11 @@ public class PotentialCalculator {
         }
     }
 
+    // Mili perf(P0-3): merge worker-local charges (partition order preserved).
+    public void mergeFrom(final PotentialCalculator other) {
+        this.charges.addAll(other.charges);
+    }
+
     public double getPotentialEnergyChange(final BlockPos pos, final double charge) {
         if (charge == 0.0) {
             return 0.0;
