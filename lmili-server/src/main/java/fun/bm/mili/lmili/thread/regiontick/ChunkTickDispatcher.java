@@ -58,8 +58,15 @@ public final class ChunkTickDispatcher {
     // so TickThread ownership checks pass on workers). Workers are part of LMili's
     // unified scheduling: slices are DAG chunk_tick nodes admitted by
     // RegionTickDispatcher, executed here, joined before the tick proceeds.
-    public static final int SLICE_WORKERS =
-            Math.max(2, Runtime.getRuntime().availableProcessors() - 1);
+    // Mili fix(review2-5): 池尺寸读 worker-count 配置（静态初始化时读取；
+    // workerCount<=0 时 getWorkerCount 回退 cores-1，最小 2，上限见配置 clamp）。
+    // 注意：若本类在配置加载完成前被初始化，读到的是默认值，之后改
+    // worker-count 需重启生效（配置已标 HotReloadUnsupported）。
+    // per-region 上限：max-workers-per-region 不作用于本池 —— 单 region
+    // 可提交的 slice 数不受其限制，多 region 公平性由 FairSliceExecutor
+    // 轮转保证（在飞总数 <= SLICE_WORKERS）；该配置仅约束旧 platform
+    // worker 分配路径，语义见 RegionTickPoolConfig 注释。
+    public static final int SLICE_WORKERS = RegionTickPoolConfig.getWorkerCount();
     public static final java.util.concurrent.ExecutorService SLICE_POOL =
             new FairSliceExecutor(
                     java.util.concurrent.Executors.newFixedThreadPool(SLICE_WORKERS, new java.util.concurrent.ThreadFactory() {
@@ -120,6 +127,7 @@ public final class ChunkTickDispatcher {
         }
 
         void executeForRegion(final long regionId, @NotNull final Runnable task) {
+            final java.util.List<Runnable> inline;
             synchronized (lock) {
                 if (shutdown) {
                     throw new java.util.concurrent.RejectedExecutionException(
@@ -132,12 +140,34 @@ public final class ChunkTickDispatcher {
                     rotation.addLast(regionId);
                 }
                 queue.addLast(task);
-                pumpLocked();
+                inline = pumpLocked();
+            }
+            // Mili fix(review2-8): 被拒任务的内联执行移出 lock —— 任务可能
+            // 反过来提交并等待本执行器，持锁内联会把其它 region 的提交/
+            // 完成回调全部堵在锁外（甚至自锁）。
+            runInline(inline);
+        }
+
+        private void runInline(final java.util.List<Runnable> inline) {
+            if (inline == null) {
+                return;
+            }
+            for (final Runnable task : inline) {
+                try {
+                    task.run();
+                } catch (Throwable t) {
+                    LOGGER.error("[RegionTickPool] Inline slice task failed", t);
+                }
             }
         }
 
-        /** 调用方须持有 lock。轮转派发：每派一个 slice，该 region 排到队尾。 */
-        private void pumpLocked() {
+        /**
+         * 调用方须持有 lock。轮转派发：每派一个 slice，该 region 排到队尾。
+         *
+         * @return 底层池拒绝、需调用方在锁外内联执行的任务（review2-8）
+         */
+        private java.util.List<Runnable> pumpLocked() {
+            java.util.List<Runnable> inline = null;
             while (running < maxRunning && !rotation.isEmpty()) {
                 final long regionId = rotation.pollFirst();
                 final java.util.ArrayDeque<Runnable> queue = queues.get(regionId);
@@ -161,22 +191,27 @@ public final class ChunkTickDispatcher {
                             // FutureTask 自行捕获异常，这里只兜裸 Runnable。
                             LOGGER.error("[RegionTickPool] Slice worker task failed", t);
                         } finally {
+                            final java.util.List<Runnable> rejectedInline;
                             synchronized (lock) {
                                 running--;
-                                pumpLocked();
+                                rejectedInline = pumpLocked();
                             }
+                            runInline(rejectedInline);
                         }
                     });
                 } catch (java.util.concurrent.RejectedExecutionException rejected) {
                     running--;
                     LOGGER.error("[RegionTickPool] Slice pool rejected task for region #{}; "
                             + "running inline on submitting thread", regionId, rejected);
-                    // 拒绝时内联执行，避免调用方 latch 永久等待（review-5）。
-                    // 仍在 lock 内：任务本身不再向本执行器提交并等待时无死锁风险；
-                    // 若任务反过来 executeForRegion，synchronized 可重入。
-                    task.run();
+                    // 拒绝时内联执行，避免调用方 latch 永久等待（review-5）；
+                    // 内联移到锁外（review2-8），由调用方 runInline 执行。
+                    if (inline == null) {
+                        inline = new java.util.ArrayList<>();
+                    }
+                    inline.add(task);
                 }
             }
+            return inline;
         }
 
         int pendingCount() {
@@ -191,8 +226,36 @@ public final class ChunkTickDispatcher {
 
         @Override
         public void shutdown() {
+            // Mili fix(review2-8): shutdown 必须结算排队任务。旧实现只
+            // pool.shutdown()，留在本执行器队列里的 slice 永不执行，
+            // 调用方 latch 永久等待。现在把排队任务全部派给底层池
+            // （池拒绝则锁外内联），再 shutdown 底层池等其跑完。
+            final java.util.List<Runnable> queued = new java.util.ArrayList<>();
             synchronized (lock) {
                 shutdown = true;
+                for (final java.util.ArrayDeque<Runnable> queue : queues.values()) {
+                    queued.addAll(queue);
+                }
+                queues.clear();
+                rotation.clear();
+            }
+            if (!queued.isEmpty()) {
+                LOGGER.warn("[RegionTickPool] SLICE_POOL shutdown with {} queued slice(s); "
+                        + "dispatching them for settlement", queued.size());
+            }
+            for (final Runnable task : queued) {
+                try {
+                    pool.execute(() -> {
+                        try {
+                            task.run();
+                        } catch (Throwable t) {
+                            LOGGER.error("[RegionTickPool] Slice worker task failed "
+                                    + "during shutdown settlement", t);
+                        }
+                    });
+                } catch (java.util.concurrent.RejectedExecutionException rejected) {
+                    runInline(java.util.List.of(task));
+                }
             }
             pool.shutdown();
         }
@@ -295,6 +358,10 @@ public final class ChunkTickDispatcher {
         final long regionId;
         final long generationId;
         final AtomicInteger remaining;
+        /** Mili fix(review2-2): 失败结算的 slice 数（partial 判定）。 */
+        final AtomicInteger failed = new AtomicInteger();
+        /** Mili fix(review2-4): 全部 slice 结算时放行，供异常路径等待。 */
+        private final java.util.concurrent.CountDownLatch settledLatch;
         private final java.util.concurrent.atomic.AtomicIntegerArray doneFlags;
         final long createdNanos = System.nanoTime();
         volatile long lastLogNanos;
@@ -303,6 +370,7 @@ public final class ChunkTickDispatcher {
             this.regionId = regionId;
             this.generationId = generationId;
             this.remaining = new AtomicInteger(Math.max(0, sliceCount));
+            this.settledLatch = new java.util.concurrent.CountDownLatch(Math.max(0, sliceCount));
             this.doneFlags = new java.util.concurrent.atomic.AtomicIntegerArray(
                     Math.max(0, sliceCount));
         }
@@ -316,9 +384,64 @@ public final class ChunkTickDispatcher {
             if (sliceIndex < 0 || sliceIndex >= doneFlags.length()) {
                 return;
             }
-            if (doneFlags.compareAndSet(sliceIndex, 0, 1)
-                    && remaining.decrementAndGet() == 0) {
-                STRAGGLER_FENCES.remove(regionId, this);
+            if (doneFlags.compareAndSet(sliceIndex, 0, 1)) {
+                settledLatch.countDown();
+                if (remaining.decrementAndGet() == 0) {
+                    STRAGGLER_FENCES.remove(regionId, this);
+                }
+            }
+        }
+
+        /** slice 以失败结算（review2-2：partial，不结清随机刻 claim）。 */
+        void sliceFailed(final int sliceIndex) {
+            if (sliceIndex >= 0 && sliceIndex < doneFlags.length()
+                    && doneFlags.get(sliceIndex) == 0) {
+                failed.incrementAndGet();
+            }
+            sliceDone(sliceIndex);
+        }
+
+        /** 未提交 slice 的结算（提交循环异常时，review2-4）。 */
+        void settleUnsubmitted(final boolean[] submitted) {
+            for (int i = 0; i < submitted.length; i++) {
+                if (!submitted[i]) {
+                    sliceFailed(i);
+                }
+            }
+        }
+
+        /**
+         * 等待全部 slice 真正结束（review2-4）：异常路径下后续阶段不得
+         * 与 straggler 并发。超时只打日志继续等（同 awaitWorkers 口径）；
+         * worker 真正卡死属 watchdog 领域，提前放行换并发写损坏更糟。
+         */
+        void awaitSettled(final String label) {
+            boolean interrupted = false;
+            final long startNanos = System.nanoTime();
+            long lastLogNanos = startNanos;
+            while (true) {
+                try {
+                    if (settledLatch.await(1L, TimeUnit.SECONDS)) {
+                        break;
+                    }
+                    final long now = System.nanoTime();
+                    if (now - lastLogNanos >= TimeUnit.SECONDS.toNanos(5L)) {
+                        lastLogNanos = now;
+                        LOGGER.warn("[RegionTickPool] Still waiting for {} straggler slice(s) "
+                                        + "in region #{} gen={} ({} remaining, {}ms elapsed); "
+                                        + "not proceeding to later tick stages",
+                                label, regionId, generationId, remaining.get(),
+                                TimeUnit.NANOSECONDS.toMillis(now - startNanos));
+                    }
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                    LOGGER.warn("[RegionTickPool] Interrupted while waiting for {} "
+                            + "straggler slices in region #{}; continuing to wait",
+                            label, regionId);
+                }
+            }
+            if (interrupted) {
+                Thread.currentThread().interrupt();
             }
         }
 
@@ -381,6 +504,39 @@ public final class ChunkTickDispatcher {
             new ConcurrentHashMap<>();
     private static final java.util.concurrent.atomic.AtomicLong LAST_UNCOVERED_LOG_NS =
             new java.util.concurrent.atomic.AtomicLong(0L);
+    /** Mili fix(review2-2): 未结清（timeout/partial/not-run）累计计数。 */
+    private static final java.util.concurrent.atomic.AtomicLong UNCOVERED_CLAIMS =
+            new java.util.concurrent.atomic.AtomicLong();
+    /**
+     * Mili fix(review2-2): executor 内部 partial（预算截断/单 chunk 异常/
+     * OOM 中断/SyncTask 未运行）按 region 记录最近一代 generation；
+     * dispatch 结清 claim 前核对，命中则不结清，下一 tick 原版遍补跑。
+     */
+    private static final ConcurrentHashMap<Long, Long> PARTIAL_GENERATIONS =
+            new ConcurrentHashMap<>();
+
+    /** executor 报告本代 slice 只完成了部分随机刻（review2-2）。 */
+    public static void markRandomTickPartial(final long regionId, final long generationId,
+                                             final String reason, final int affectedChunks) {
+        PARTIAL_GENERATIONS.put(regionId, generationId);
+        LOGGER.warn("[RegionTickPool] Region #{} gen={} random ticks partial ({}: {} chunk(s)); "
+                        + "claim left unsettled for vanilla fallback next tick",
+                regionId, generationId, reason, affectedChunks);
+    }
+
+    static boolean consumePartialMark(final long regionId, final long generationId) {
+        final Long marked = PARTIAL_GENERATIONS.get(regionId);
+        if (marked != null && marked == generationId) {
+            PARTIAL_GENERATIONS.remove(regionId, marked);
+            return true;
+        }
+        return false;
+    }
+
+    /** 未结清 claim 累计数（诊断）。 */
+    public static long uncoveredClaimCount() {
+        return UNCOVERED_CLAIMS.get();
+    }
 
     /**
      * 原版随机刻遍的门控判定（每 region 每 tick 调用一次，DAG dispatch 之前）。
@@ -404,17 +560,35 @@ public final class ChunkTickDispatcher {
             if (now - last >= TimeUnit.SECONDS.toNanos(5L)
                     && LAST_UNCOVERED_LOG_NS.compareAndSet(last, now)) {
                 LOGGER.warn("[RegionTickPool] Region #{} random ticks were not covered by "
-                        + "DAG chunk_tick last tick; running vanilla pass as fallback",
-                        regionId);
+                                + "DAG chunk_tick last tick (uncovered total={}); "
+                                + "running vanilla pass as fallback",
+                        regionId, UNCOVERED_CLAIMS.get());
             }
             return true;
         }
         return false;
     }
 
-    /** DAG dispatch 真正执行（或栅栏跳过）后结清本 tick 的 claim。 */
+    /**
+     * DAG dispatch 真正完整执行后结清本 tick 的 claim（review2-2）。
+     * timeout/partial/not-run 不得调用本方法 —— claim 留 PENDING，
+     * 下一 tick {@link #claimRandomTickPass} 触发原版遍补跑。
+     */
     static void markRandomTickCovered(final long regionId) {
         RANDOM_TICK_CLAIMS.put(regionId, CLAIM_COVERED);
+    }
+
+    /** 本 tick 未完整覆盖：计数 + 节流日志，claim 不结清（review2-2）。 */
+    static void markRandomTickUncovered(final long regionId, final String reason) {
+        final long total = UNCOVERED_CLAIMS.incrementAndGet();
+        final long now = System.nanoTime();
+        final long last = LAST_UNCOVERED_LOG_NS.get();
+        if (now - last >= TimeUnit.SECONDS.toNanos(5L)
+                && LAST_UNCOVERED_LOG_NS.compareAndSet(last, now)) {
+            LOGGER.warn("[RegionTickPool] Region #{} random ticks not fully covered ({}); "
+                            + "claim left for vanilla fallback (uncovered total={})",
+                    regionId, reason, total);
+        }
     }
     // Mili end
     // Mili end
@@ -462,8 +636,9 @@ public final class ChunkTickDispatcher {
                                 AsyncCatcherManager asyncCatcherManager,
                                 RegionDiagnostics diagnostics) {
         this.poolManager = poolManager;
-        this.parallelismThreshold = parallelismThreshold;
-        this.sliceSize = sliceSize;
+        // Mili fix(review2-17): 配置值 clamp，防 0/负数/极端值导致除零或切片爆炸。
+        this.parallelismThreshold = Math.max(1, Math.min(parallelismThreshold, 100_000));
+        this.sliceSize = Math.max(1, Math.min(sliceSize, 100_000));
         this.asyncCatcherManager = asyncCatcherManager;
         this.diagnostics = diagnostics;
         this.adaptiveSlicer = new AdaptiveSlicer();
@@ -482,7 +657,10 @@ public final class ChunkTickDispatcher {
         // 原版随机刻补跑重入（review-8）。
         final StragglerFence activeFence = STRAGGLER_FENCES.get(context.regionId);
         if (activeFence != null && activeFence.active()) {
-            markRandomTickCovered(context.regionId);
+            // Mili fix(review2-2): 栅栏跳过是 not-run，不结清 claim；
+            // 下一 tick claimRandomTickPass 若栅栏仍在会结清防重入，
+            // 若已清除则原版遍补跑这一遍。
+            markRandomTickUncovered(context.regionId, "straggler fence");
             final long now = System.nanoTime();
             if (now - activeFence.lastLogNanos >= TimeUnit.SECONDS.toNanos(5L)) {
                 activeFence.lastLogNanos = now;
@@ -500,18 +678,38 @@ public final class ChunkTickDispatcher {
         // 边界非 ticking chunk）做第二遍。DAG chunk_tick 成为随机刻唯一执行者，
         // 原版遍由 ServerChunkCache 门控跳过。ownedChunks 仅作所有权/边界判定与回退。
         long[] chunkArray = null;
-        final RegionizedWorldData regionData0 = captureRegionData(context);
-        if (regionData0 != null) {
-            final var ticking = regionData0.getEntityTickingChunks();
-            final net.minecraft.world.level.chunk.LevelChunk[] raw = ticking.getRawDataUnchecked();
-            final int size = ticking.size();
-            chunkArray = new long[size];
-            for (int i = 0; i < size; i++) {
-                chunkArray[i] = raw[i].getPos().pack();
+        // Mili fix(review2-13): 快照移入 try 降级。旧实现快照异常直接
+        // 穿透 dispatch（调用方 tick 阶段被打断且无降级）；现在快照
+        // 失败回退 ownedChunks，再失败则本轮不跑且不结清 claim，
+        // 下一 tick 原版遍补跑。
+        try {
+            final RegionizedWorldData regionData0 = captureRegionData(context);
+            if (regionData0 != null) {
+                final var ticking = regionData0.getEntityTickingChunks();
+                final net.minecraft.world.level.chunk.LevelChunk[] raw = ticking.getRawDataUnchecked();
+                final int size = ticking.size();
+                chunkArray = new long[size];
+                for (int i = 0; i < size; i++) {
+                    chunkArray[i] = raw[i].getPos().pack();
+                }
             }
+        } catch (Throwable snapshotError) {
+            LOGGER.error("[RegionTickPool] Chunk snapshot failed for region #{}; "
+                    + "falling back to owned chunks", context.regionId, snapshotError);
+            totalErrors.incrementAndGet();
+            chunkArray = null;
         }
         if (chunkArray == null) {
-            chunkArray = context.getOwnedChunks().toLongArray();
+            try {
+                chunkArray = context.getOwnedChunks().toLongArray();
+            } catch (Throwable ownedError) {
+                LOGGER.error("[RegionTickPool] Owned-chunk fallback failed for region #{}; "
+                        + "skipping chunk tick, claim left for vanilla fallback",
+                        context.regionId, ownedError);
+                totalErrors.incrementAndGet();
+                markRandomTickUncovered(context.regionId, "snapshot failed");
+                return;
+            }
         }
         final long[] dispatchChunks = chunkArray;
         int chunkCount = dispatchChunks.length;
@@ -546,9 +744,15 @@ public final class ChunkTickDispatcher {
             } else {
                 tickTimedOut = !dispatchParallelPlatform(context, dispatchChunks);
             }
-            // Mili fix(review-8): DAG 已真正执行本轮 chunk_tick，结清 claim。
-            // 抛异常时不结清，下一 tick 原版遍补跑。
-            markRandomTickCovered(context.regionId);
+            // Mili fix(review2-2): 只有真正 completed 才结清 claim。
+            // timeout/partial（slice 失败、executor 内部截断）/not-run
+            // （tryBeginTick 失败）都不结清，下一 tick 原版遍补跑。
+            // dispatch* 返回值语义即「完整完成」。
+            if (!tickTimedOut) {
+                markRandomTickCovered(context.regionId);
+            } else {
+                markRandomTickUncovered(context.regionId, "timeout/partial/not-run");
+            }
         } catch (Throwable throwable) {
             diagnostics.recordError();
             totalErrors.incrementAndGet();
@@ -591,7 +795,7 @@ public final class ChunkTickDispatcher {
             // Mili end
 
             // 诊断日志（按配置间隔输出，0 为禁用）
-            final int statsInterval = fun.bm.mili.config.modules.experiment.RegionTickPoolConfig.statsLogInterval;
+            final int statsInterval = RegionTickPoolConfig.getStatsLogInterval();
             if (statsInterval > 0) {
                 long total = diagnostics.getTotalTicksDispatched();
                 if (total % statsInterval == 0L) {
@@ -617,18 +821,21 @@ public final class ChunkTickDispatcher {
         if (gen == null) {
             LOGGER.debug("[RegionTickPool] Region #{} single-slice tick skipped — already ticking",
                     context.regionId);
-            return true;
+            // Mili fix(review2-2): not-run 不算 completed，claim 不结清。
+            return false;
         }
 
         long generationId = gen.generationId();
         final StragglerFence fence = new StragglerFence(context.regionId, generationId, 1);
         boolean completed = true;
+        boolean stageWired = false;
         try {
             RegionTickExecutor executor = RegionTickExecutor.getRegisteredExecutor();
             if (executor != null) {
                 RegionTickSlice slice = new RegionTickSlice(context, chunkArray, 0, generationId);
                 // P0-2：非阻塞提交；返回 CompletionStage 表示 DAG 完成（成功/失败/取消）。
                 CompletionStage<Void> stage = executor.executeSliceStage(null, slice, context);
+                stageWired = true;
                 // 连接完成阶段到 slice barrier —— arriveSlice/failSlice 由 DAG 完成回调驱动，
                 // 而不是 region tick 线程同步调用。endTick 由调用方（外层 finally）执行。
                 wireSliceCompletion(context, generationId, stage, fence, 0);
@@ -637,9 +844,12 @@ public final class ChunkTickDispatcher {
                 // 随机刻整遍丢失。现在在 tick 线程串行兜底执行随机刻。
                 LOGGER.warn("[RegionTickPool] No RegionTickExecutor registered for region #{}; "
                         + "running serial random-tick fallback", context.regionId);
-                serialRandomTickFallback(context, chunkArray);
+                if (serialRandomTickFallback(context, chunkArray) > 0) {
+                    fence.sliceFailed(0);
+                } else {
+                    fence.sliceDone(0);
+                }
                 context.arriveSlice(generationId);
-                fence.sliceDone(0);
             }
             // P0-2：在统一的 slice barrier 上等待 DAG 完成（替代旧的内部 join()）。
             // tick 线程被 CountDownLatch.await 阻塞，但不再因 executor 实现细节而被卡死。
@@ -653,10 +863,20 @@ public final class ChunkTickDispatcher {
                 // Mili fix(review-4): DAG stage 未结束则登记栅栏，下一 tick 不重入。
                 registerStragglerFence(fence);
             }
+            // Mili fix(review2-2): slice 失败/executor partial 不算 completed。
+            if (completed && (fence.failed.get() > 0
+                    || consumePartialMark(context.regionId, generationId))) {
+                completed = false;
+            }
         } catch (Throwable throwable) {
             LOGGER.error("[RegionTickPool] Single-slice tick failed for region #{}", context.regionId, throwable);
             context.failSlice(generationId, throwable);
-            fence.sliceDone(0);
+            if (!stageWired) {
+                fence.sliceFailed(0);
+            }
+            // Mili fix(review2-4): stage 可能仍在跑，等其结束再放行后续阶段
+            // （已接线时由 wireSliceCompletion 结算栅栏，不提前结算）。
+            fence.awaitSettled("single-slice");
             completed = false;
         } finally {
             context.endTick();
@@ -700,7 +920,8 @@ public final class ChunkTickDispatcher {
         TickGeneration gen = context.tryBeginTick(sliceCount, deadline);
         if (gen == null) {
             LOGGER.debug("[RegionTickPool] Region #{} virtual tick skipped — already ticking", regionId);
-            return true;
+            return false; // review2-2: not-run
+
         }
 
         final long generationId = gen.generationId();
@@ -710,7 +931,7 @@ public final class ChunkTickDispatcher {
         if (regionData == null) {
             LOGGER.warn("[RegionTickPool] No region data for virtual dispatch in region #{} — falling back to single-slice",
                     regionId);
-            boolean fallbackCompleted = fallbackSingleSlice(context, chunkArray, generationId);
+            boolean fallbackCompleted = fallbackSingleSlice(context, chunkArray, generationId, sliceCount);
             return fallbackCompleted;
         }
 
@@ -724,6 +945,7 @@ public final class ChunkTickDispatcher {
         // 在 try 块之前获取 asyncCatcher，确保 finally 中释放
         asyncCatcherManager.acquire();
         boolean completed = true;
+        final boolean[] submitted = new boolean[sliceCount];
         try {
             // 提交所有 slice 任务
             RegionTickSlice firstSlice = null;
@@ -755,6 +977,14 @@ public final class ChunkTickDispatcher {
                         // 内联兜底（提交被拒）在 tick 线程执行时不得覆盖/清除
                         // tick 线程自身的 region 上下文。
                         final boolean installContext = cur != submitter;
+                        // Mili fix(review2-7): save/restore 而非无条件 clear，
+                        // 嵌套 slice 时不抹掉外层上下文。
+                        final var prevRegion = installContext
+                                && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread w0
+                                ? w0.currentTickingRegion : null;
+                        final var prevData = installContext
+                                && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread w1
+                                ? w1.currentTickingWorldRegionizedData : null;
                         if (installContext
                                 && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
                             worker.currentTickingRegion = region;
@@ -775,17 +1005,18 @@ public final class ChunkTickDispatcher {
                             // 正常返回时不结算 —— executeSliceOnCurrentThread 只是
                             // 提交 DAG stage，stage 真正结束由 wireSliceCompletion 结算。
                             if (!fence.isSettled(sliceIndex)) {
-                                fence.sliceDone(sliceIndex);
+                                fence.sliceFailed(sliceIndex);
                             }
                         } finally {
                             if (installContext
                                     && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
                                 worker.clearRegionOwnership();
-                                worker.currentTickingRegion = null;
-                                worker.currentTickingWorldRegionizedData = null;
+                                worker.currentTickingRegion = prevRegion;
+                                worker.currentTickingWorldRegionizedData = prevData;
                             }
                         }
                     };
+                    submitted[sliceIndex] = true;
                     try {
                         executeSlice(regionId, sliceTask);
                     } catch (java.util.concurrent.RejectedExecutionException rejected) {
@@ -800,6 +1031,7 @@ public final class ChunkTickDispatcher {
             }
 
             if (firstSlice != null) {
+                submitted[0] = true;
                 try {
                     executeSliceOnCurrentThread(regionData, firstSlice, 0, firstChunks,
                             regionId, context, generationId, fence);
@@ -807,7 +1039,7 @@ public final class ChunkTickDispatcher {
                     LOGGER.error("[RegionTickPool] Slice #0 failed for region #{}", regionId, t);
                     totalErrors.incrementAndGet();
                     if (!fence.isSettled(0)) {
-                        fence.sliceDone(0);
+                        fence.sliceFailed(0);
                     }
                 }
             }
@@ -830,11 +1062,19 @@ public final class ChunkTickDispatcher {
                 registerStragglerFence(fence);
                 // Mili end
             }
-
+            if (completed && (fence.failed.get() > 0
+                    || consumePartialMark(regionId, generationId))) {
+                completed = false; // review2-2: partial 不结清 claim
+            }
         } catch (Throwable throwable) {
             LOGGER.error("[RegionTickPool] Virtual dispatch failed for region #{}", regionId, throwable);
             totalErrors.incrementAndGet();
+            // Mili fix(review2-4): catch 后不得让后续 tick 阶段与
+            // straggler 并发。未提交 slice 先结算（防等不到），已提交
+            // 的等其真正结束才返回；栅栏同时登记挡住下一 tick 重入。
+            fence.settleUnsubmitted(submitted);
             registerStragglerFence(fence);
+            fence.awaitSettled("virtual");
             completed = false;
         } finally {
             asyncCatcherManager.release();
@@ -891,9 +1131,9 @@ public final class ChunkTickDispatcher {
             long deadline = System.nanoTime() + TICK_INTERVAL_NANOS;
             TickGeneration gen = context.tryBeginTick(1, deadline);
             if (gen != null) {
-                return fallbackSingleSlice(context, chunkArray, gen.generationId());
+                return fallbackSingleSlice(context, chunkArray, gen.generationId(), 1);
             }
-            return true;
+            return false; // review2-2: not-run
         }
 
         final long regionId = context.regionId;
@@ -911,7 +1151,7 @@ public final class ChunkTickDispatcher {
         if (gen == null) {
             LOGGER.debug("[RegionTickPool] Region #{} platform tick skipped — already ticking",
                     context.regionId);
-            return true;
+            return false; // review2-2: not-run
         }
 
         final long generationId = gen.generationId();
@@ -938,7 +1178,7 @@ public final class ChunkTickDispatcher {
             if (regionData == null) {
                 LOGGER.warn("[RegionTickPool] No region data for unified platform dispatch in region #{} — falling back to single-slice",
                         regionId);
-                return fallbackSingleSlice(context, chunkArray, generationId);
+                return fallbackSingleSlice(context, chunkArray, generationId, sliceCount);
             }
         } else {
             regionData = null;
@@ -946,6 +1186,7 @@ public final class ChunkTickDispatcher {
         RegionSliceTask[] unifiedTasks = unified != null ? new RegionSliceTask[slices.length] : null;
         // Mili fix(review-4): platform 路径同样登记 straggler 栅栏。
         final StragglerFence fence = new StragglerFence(regionId, generationId, sliceCount);
+        final boolean[] submitted = new boolean[sliceCount];
 
         boolean completed = true;
         try {
@@ -956,12 +1197,14 @@ public final class ChunkTickDispatcher {
             if (inlineSlices) {
                 for (int i = 0; i < slices.length; i++) {
                     RegionTickSlice slice = slices[i];
+                    submitted[slice.sliceIndex] = true;
                     executeSliceOnCurrentThread(regionData, slice, slice.sliceIndex, slice.size(),
                             regionId, context, generationId, fence);
                 }
             } else if (unified != null) {
                 for (int i = 0; i < slices.length; i++) {
                     final RegionTickSlice slice = slices[i];
+                    submitted[slice.sliceIndex] = true;
                     RegionSliceTask task = new RegionSliceTask(
                             regionId, generationId, deadline,
                             RuntimeTask.TaskPriority.NORMAL,
@@ -1019,10 +1262,18 @@ public final class ChunkTickDispatcher {
                 }
             }
 
+            if (completed && (fence.failed.get() > 0
+                    || consumePartialMark(regionId, generationId))) {
+                completed = false; // review2-2: partial 不结清 claim
+            }
         } catch (Throwable throwable) {
             LOGGER.error("[RegionTickPool] Platform dispatch failed for region #{}", regionId, throwable);
             totalErrors.incrementAndGet();
+            // Mili fix(review2-4): 同 virtual catch —— 结算未提交、
+            // 等待已提交 straggler 结束，后续阶段不与之并发。
+            fence.settleUnsubmitted(submitted);
             registerStragglerFence(fence);
+            fence.awaitSettled("platform");
             completed = false;
         } finally {
             context.endTick();
@@ -1041,17 +1292,47 @@ public final class ChunkTickDispatcher {
     private static void wireSliceCompletion(RegionTickContext context, long generationId,
                                             java.util.concurrent.CompletionStage<Void> stage,
                                             StragglerFence fence, int sliceIndex) {
+        wireSliceCompletion(context, generationId, stage, fence, sliceIndex, 1);
+    }
+
+    /**
+     * @param arrivals 本 stage 完成时要补齐的 arrive 次数（review2-1）：
+     *                 fallbackSingleSlice 以 1 个 slice 顶替 tryBeginTick
+     *                 登记的 N 个 slice 时，stage 真正结束才补齐 N 次，
+     *                 既不空等超时、也不提前放行。
+     */
+    private static void wireSliceCompletion(RegionTickContext context, long generationId,
+                                            java.util.concurrent.CompletionStage<Void> stage,
+                                            StragglerFence fence, int sliceIndex,
+                                            int arrivals) {
         stage.whenComplete((result, error) -> {
             try {
                 if (error != null) {
                     context.failSlice(generationId, error);
+                    for (int i = 1; i < arrivals; i++) {
+                        context.arriveSlice(generationId);
+                    }
                 } else {
-                    context.arriveSlice(generationId);
+                    for (int i = 0; i < arrivals; i++) {
+                        context.arriveSlice(generationId);
+                    }
                 }
             } finally {
                 // Mili fix(review-4): DAG stage 真正结束才结算栅栏计数。
                 if (fence != null) {
-                    fence.sliceDone(sliceIndex);
+                    if (error != null) {
+                        fence.sliceFailed(sliceIndex);
+                    } else {
+                        fence.sliceDone(sliceIndex);
+                    }
+                    // fallback 顶替的其余 slice 随本 stage 一并结算。
+                    for (int i = 1; i < arrivals; i++) {
+                        if (error != null) {
+                            fence.sliceFailed(i);
+                        } else {
+                            fence.sliceDone(i);
+                        }
+                    }
                 }
             }
         });
@@ -1062,9 +1343,14 @@ public final class ChunkTickDispatcher {
      */
     private RegionizedWorldData captureRegionData(@NotNull final RegionTickContext context) {
         try {
-            net.minecraft.world.level.Level world = context.region.getData().world;
-            if (world instanceof ServerLevel) {
-                return world.getCurrentWorldData();
+            // Mili fix(review2-13): 从 context.region 本身取其
+            // RegionizedWorldData。旧实现 world.getCurrentWorldData()
+            // 取的是调用线程当前 region 的数据 —— 调用线程不在本
+            // region（嵌套/跨 region 调用）时会拿到别的 region 的数据。
+            final ServerLevel world = context.region.getData().world;
+            if (world != null) {
+                return context.region.getData()
+                        .getOrCreateRegionizedDataPublic(world.worldRegionData);
             }
         } catch (Throwable throwable) {
             LOGGER.warn("[RegionTickPool] Failed to capture region data for region #{}", context.regionId, throwable);
@@ -1077,23 +1363,39 @@ public final class ChunkTickDispatcher {
      *
      * <p>P0-2 重构：与 {@link #dispatchSingleSlice} 一致，使用非阻塞提交 + barrier 等待。</p>
      */
-    private boolean fallbackSingleSlice(@NotNull final RegionTickContext context, final long[] chunkArray, final long generationId) {
-        final StragglerFence fence = new StragglerFence(context.regionId, generationId, 1);
+    private boolean fallbackSingleSlice(@NotNull final RegionTickContext context,
+                                        final long[] chunkArray, final long generationId,
+                                        final int expectedSlices) {
+        // Mili fix(review2-1): 调用方已以 tryBeginTick(sliceCount) 登记
+        // N 个 slice，旧 fallback 只 arrive 1 次，awaitTickCompletion
+        // 空等满 4s 超时。现在以 expectedSlices 补齐 arrive（stage
+        // 真正结束时由 wireSliceCompletion 一并结算），不空等、
+        // 不提前放行。
+        final int expected = Math.max(1, expectedSlices);
+        final StragglerFence fence = new StragglerFence(context.regionId, generationId, expected);
         boolean completed = true;
+        boolean stageWired = false;
         try {
             RegionTickExecutor executor = RegionTickExecutor.getRegisteredExecutor();
             if (executor != null) {
                 RegionTickSlice slice = new RegionTickSlice(context, chunkArray, 0, generationId);
                 CompletionStage<Void> stage = executor.executeSliceStage(null, slice, context);
-                wireSliceCompletion(context, generationId, stage, fence, 0);
+                stageWired = true;
+                wireSliceCompletion(context, generationId, stage, fence, 0, expected);
             } else {
                 // Mili fix(review-5/8): 无 executor 时旧实现不 arrive，
                 // awaitTickCompletion 空等满超时且随机刻丢失；改为串行兜底。
                 LOGGER.warn("[RegionTickPool] No RegionTickExecutor registered for region #{}; "
                         + "running serial random-tick fallback", context.regionId);
-                serialRandomTickFallback(context, chunkArray);
-                context.arriveSlice(generationId);
-                fence.sliceDone(0);
+                final boolean partial = serialRandomTickFallback(context, chunkArray) > 0;
+                for (int i = 0; i < expected; i++) {
+                    context.arriveSlice(generationId);
+                    if (partial) {
+                        fence.sliceFailed(i);
+                    } else {
+                        fence.sliceDone(i);
+                    }
+                }
             }
             completed = context.awaitTickCompletion();
             if (!completed) {
@@ -1101,10 +1403,22 @@ public final class ChunkTickDispatcher {
                 context.checkTimeout();
                 registerStragglerFence(fence);
             }
+            if (completed && (fence.failed.get() > 0
+                    || consumePartialMark(context.regionId, generationId))) {
+                completed = false; // review2-2: partial 不结清 claim
+            }
         } catch (Throwable throwable) {
             LOGGER.error("[RegionTickPool] Fallback single-slice tick failed for region #{}", context.regionId, throwable);
             context.failSlice(generationId, throwable);
-            fence.sliceDone(0);
+            for (int i = 1; i < expected; i++) {
+                context.arriveSlice(generationId);
+            }
+            if (!stageWired) {
+                for (int i = 0; i < expected; i++) {
+                    fence.sliceFailed(i);
+                }
+            }
+            fence.awaitSettled("fallback"); // review2-4
             completed = false;
         } finally {
             context.endTick();
@@ -1120,7 +1434,8 @@ public final class ChunkTickDispatcher {
      * randomTickSpeed 与原版一致；非本 region 所有的 chunk 跳过（review-7
      * 同口径）。单 chunk 异常记录后继续，不拖垮整批。</p>
      */
-    private void serialRandomTickFallback(@NotNull final RegionTickContext context,
+    /** @return 失败/未执行的 chunk 数（&gt;0 即 partial，review2-2） */
+    private int serialRandomTickFallback(@NotNull final RegionTickContext context,
                                           final long[] chunkArray) {
         final ServerLevel level;
         try {
@@ -1128,11 +1443,12 @@ public final class ChunkTickDispatcher {
         } catch (Throwable t) {
             LOGGER.error("[RegionTickPool] Serial random-tick fallback has no level for region #{}",
                     context.regionId, t);
-            return;
+            return chunkArray.length;
         }
         if (level == null) {
-            return;
+            return chunkArray.length;
         }
+        int failures = 0;
         final int randomTickSpeed = Math.max(0,
                 level.getGameRules().get(net.minecraft.world.level.gamerules.GameRules.RANDOM_TICK_SPEED));
         for (final long chunkPosLong : chunkArray) {
@@ -1149,12 +1465,22 @@ public final class ChunkTickDispatcher {
             }
             try {
                 level.tickChunk(chunk, randomTickSpeed);
+            } catch (OutOfMemoryError oom) {
+                // Mili fix(review2-18): OOM 中断整批，不再逐 chunk 继续
+                // 分配放大内存压力；剩余 chunk 记 partial 下 tick 补跑。
+                LOGGER.error("[RegionTickPool] OOM in serial fallback at [{}, {}] "
+                        + "in region #{}; interrupting fallback", chunkX, chunkZ,
+                        context.regionId, oom);
+                totalErrors.incrementAndGet();
+                return failures + 1;
             } catch (Throwable t) {
                 LOGGER.error("[RegionTickPool] Serial fallback tickChunk failed at [{}, {}] "
                         + "in region #{}", chunkX, chunkZ, context.regionId, t);
                 totalErrors.incrementAndGet();
+                failures++;
             }
         }
+        return failures;
     }
 
     /**
@@ -1173,6 +1499,8 @@ public final class ChunkTickDispatcher {
                                              final long generationId,
                                              final StragglerFence fence) {
         // 在 worker/虚拟线程中设置 region data 回退
+        // Mili fix(review2-7): save/restore，不无条件 clear 外层上下文。
+        final RegionizedWorldData prevRegionData = RegionDataThreadLocal.getCurrent();
         RegionDataThreadLocal.setCurrent(regionData);
         long sliceStartNanos = System.nanoTime();
         CompletionStage<Void> sliceStage = null;
@@ -1192,7 +1520,7 @@ public final class ChunkTickDispatcher {
             context.failSlice(generationId, throwable);
             arrived = true;
         } finally {
-            RegionDataThreadLocal.clear();
+            RegionDataThreadLocal.setCurrent(prevRegionData);
             // P1: 记录 slice 执行时间用于 Adaptive Slicing
             long sliceElapsedNanos = System.nanoTime() - sliceStartNanos;
             recordSliceExecution(regionId, chunksInSlice, sliceElapsedNanos);
@@ -1201,7 +1529,7 @@ public final class ChunkTickDispatcher {
             if (arrived) {
                 // 已在 catch 中通过 failSlice 结算，禁止重复登记
                 if (fence != null) {
-                    fence.sliceDone(sliceIndex);
+                    fence.sliceFailed(sliceIndex);
                 }
             } else if (sliceStage != null) {
                 wireSliceCompletion(context, generationId, sliceStage, fence, sliceIndex);
@@ -1210,10 +1538,14 @@ public final class ChunkTickDispatcher {
                 // 不再整 slice 静默丢失。
                 LOGGER.warn("[RegionTickPool] No RegionTickExecutor registered for region #{} "
                         + "slice #{}; running serial random-tick fallback", regionId, sliceIndex);
-                serialRandomTickFallback(context, slice.chunkPositions);
+                final boolean partial = serialRandomTickFallback(context, slice.chunkPositions) > 0;
                 context.arriveSlice(generationId);
                 if (fence != null) {
-                    fence.sliceDone(sliceIndex);
+                    if (partial) {
+                        fence.sliceFailed(sliceIndex);
+                    } else {
+                        fence.sliceDone(sliceIndex);
+                    }
                 }
             }
         }
@@ -1228,6 +1560,7 @@ public final class ChunkTickDispatcher {
         // 是死字段，已删除；pending 数改报公平队列在飞/排队 slice 数）。
         STRAGGLER_FENCES.remove(regionId);
         RANDOM_TICK_CLAIMS.remove(regionId);
+        PARTIAL_GENERATIONS.remove(regionId);
         // R4-修复: 清理 Adaptive Slicer 统计（region 已销毁，无需保留其 slice 历史）
         regionSlicers.remove(regionId);
         // Mili start - fix: 清理零完成熔断器状态

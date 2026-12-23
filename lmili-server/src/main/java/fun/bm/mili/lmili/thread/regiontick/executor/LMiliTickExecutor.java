@@ -127,6 +127,16 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
             new java.util.concurrent.atomic.AtomicLong();
     private final java.util.concurrent.atomic.AtomicLong lastOwnershipSkipLogNs =
             new java.util.concurrent.atomic.AtomicLong(0L);
+    /** Mili fix(review2-12): SyncTask 准入失败降级直调计数。 */
+    private final java.util.concurrent.atomic.AtomicLong totalSyncTaskFallbacks =
+            new java.util.concurrent.atomic.AtomicLong();
+    /**
+     * Mili fix(review2-11): slice 预算截断轮转偏移（region -> 下次起始
+     * 下标）。旧实现每 tick 从 slice 头开始、预算截断永远砍尾部，
+     * 尾部 chunk 随机刻长期饿死；现在截断点成为下次起点，环形推进。
+     */
+    private final java.util.concurrent.ConcurrentHashMap<Long, java.util.concurrent.atomic.AtomicInteger>
+            sliceStartOffsets = new java.util.concurrent.ConcurrentHashMap<>();
     private static final long OWNERSHIP_SKIP_LOG_INTERVAL_NS = 30_000_000_000L;
     // Mili end
 
@@ -160,19 +170,39 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
         // ActiveSyncTask + 全局 CHM put/remove + 3 个 ThreadLocal + 结果对象），
         // 8,820 chunk/tick 时约 50k 对象/tick 的纯记账开销。包装降为 per-slice：
         // 统一调度准入/审计/嵌套检测语义不变，单 chunk 慢检测由 slice 内计时保留。
+        final java.util.concurrent.atomic.AtomicBoolean ran =
+                new java.util.concurrent.atomic.AtomicBoolean();
         fun.bm.mili.api.SyncTaskResult<Void> result = fun.bm.mili.api.SyncTaskExecutor.getInstance().execute(
                 SYSTEM_OWNER,
                 () -> {
+                    ran.set(true);
                     executeSliceInner(worker, slice, context);
                     return null;
                 },
                 SLICE_TICK_CONSTRAINTS
         );
         if (result.isFailure()) {
-            // Mili fix(review-5): slice 失败/超时不得只打 debug 静默丢弃。
-            LOGGER.warn("[LMiliTickExecutor] Slice tick {} in region #{}: {}",
-                    result.isTimeout() ? "timed out" : "failed",
-                    context.regionId, result.failureReason());
+            if (!ran.get()) {
+                // Mili fix(review2-12): SyncTask 准入失败（嵌套/过载
+                // 拒绝，任务体根本没跑）降级直调 —— 旧实现只打 warn，
+                // 整 slice 随机刻静默丢失且 claim 已结清。直调仍在
+                // 当前 region tick 线程/已安装上下文的 worker 上，
+                // 所有权语义不变；已运行后失败/超时不重跑（防双 tick）。
+                totalSyncTaskFallbacks.incrementAndGet();
+                LOGGER.warn("[LMiliTickExecutor] SyncTask admission failed in region #{} "
+                                + "({}); running slice directly",
+                        context.regionId, result.failureReason());
+                executeSliceInner(worker, slice, context);
+            } else {
+                // Mili fix(review-5): slice 失败/超时不得只打 debug 静默丢弃。
+                LOGGER.warn("[LMiliTickExecutor] Slice tick {} in region #{}: {}",
+                        result.isTimeout() ? "timed out" : "failed",
+                        context.regionId, result.failureReason());
+                fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher
+                        .markRandomTickPartial(context.regionId, slice.getGenerationId(),
+                                result.isTimeout() ? "sync-task timeout" : "sync-task failure",
+                                slice.size());
+            }
         }
         // Mili end
     }
@@ -186,6 +216,10 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
         ServerLevel level = getServerLevel(context);
         if (level == null) {
             LOGGER.warn("[LMiliTickExecutor] Region #{} has no ServerLevel", context.regionId);
+            // Mili fix(review2-2): not-run 不结清 claim，下一 tick 补跑。
+            fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher
+                    .markRandomTickPartial(context.regionId, slice.getGenerationId(),
+                            "no ServerLevel", sliceSize);
             return;
         }
 
@@ -209,77 +243,118 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
         // 其余 chunk 同属本 region，region 边界迁移/列表陈旧时会对非
         // owner chunk 整段放行 tick。非 owner chunk 跳过本轮（不整段
         // 放行、也不整段放弃），其随机刻由真正 owner 的 region 执行。
-        for (int i = 0; i < sliceSize; i++) {
+        // Mili fix(review2-11): 起始偏移轮转。预算截断点记录为下次
+        // 起点并环形推进，尾部 chunk 不再每 tick 被截断饿死。
+        final java.util.concurrent.atomic.AtomicInteger offsetRef = sliceStartOffsets
+                .computeIfAbsent(context.regionId,
+                        k -> new java.util.concurrent.atomic.AtomicInteger());
+        final int startOffset = Math.floorMod(offsetRef.get(), sliceSize);
+        int visited = 0;
+        int chunkFailures = 0;
+        boolean interruptedSlice = false;
+        for (int step = 0; step < sliceSize; step++) {
+            final int i = (startOffset + step) % sliceSize;
             // Mili start - fix(perf): slice 预算真的「中断」而不只是告警。
             // 原来超预算只打日志，慢 slice（常见于卡在区块加载）会把整个 region tick 拖长；
             // 现在超出即跳出，剩余 chunk 留到下一 tick（随机刻延迟 ≤1 tick）。
             // 至少执行 1 个 chunk，避免低预算配置下完全饿死。
-            if (i > 0 && ChunkTickFrontierGuardConfig.sliceBudgetStopEnabled) {
+            if (step > 0 && ChunkTickFrontierGuardConfig.sliceBudgetStopEnabled) {
                 long elapsedMs = (System.nanoTime() - sliceStart) / 1_000_000;
                 if (elapsedMs >= sliceTimeBudgetMs) {
-                    totalBudgetStops.addAndGet(sliceSize - i);
+                    totalBudgetStops.addAndGet(sliceSize - step);
+                    // review2-11: 下次从截断点继续（环形），尾部不饿死。
+                    offsetRef.set(i);
+                    // review2-2: 预算截断是 partial，claim 不结清。
+                    fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher
+                            .markRandomTickPartial(context.regionId, slice.getGenerationId(),
+                                    "slice budget stop", sliceSize - step);
                     if (LOGGER.isDebugEnabled()) {
                         LOGGER.debug("[LMiliTickExecutor] Region #{} slice budget {}ms reached after {}ms, deferring {}/{} chunks",
-                                context.regionId, sliceTimeBudgetMs, elapsedMs, sliceSize - i, sliceSize);
+                                context.regionId, sliceTimeBudgetMs, elapsedMs, sliceSize - step, sliceSize);
                     }
+                    interruptedSlice = true;
                     break;
                 }
             }
             // Mili end
-
-            long chunkPosLong = slice.getChunkPos(i);
-            int chunkX = net.minecraft.world.level.ChunkPos.getX(chunkPosLong);
-            int chunkZ = net.minecraft.world.level.ChunkPos.getZ(chunkPosLong);
-            final boolean ownershipVerified = ca.spottedleaf.moonrise.common.util.TickThread
-                    .isTickThreadFor(level, chunkX, chunkZ);
-            if (!ownershipVerified) {
-                totalOwnershipSkips.incrementAndGet();
-                logOwnershipSkipThrottled(context, chunkX, chunkZ);
-                continue;
-            }
-            LevelChunk chunk = level.getChunkSource().getChunk(chunkX, chunkZ, false);
-            if (chunk == null) continue;
-
-            // Mili start - fix(perf): frontier 守卫 —— 邻居未 FULL 加载时跳过该 chunk 的随机刻，
-            // 避免 SpreadingSnowyBlock 等方块行为经 getBlockState→syncLoad 在区域线程上同步加载区块。
-            if (ChunkTickFrontierGuardConfig.frontierGuardEnabled
-                    && !neighborsLoaded(level, chunkX, chunkZ)) {
-                totalFrontierSkips.incrementAndGet();
-                logFrontierSkipThrottled(context, chunkX, chunkZ);
-                continue;
-            }
-            // Mili end
+            visited++;
 
             long chunkStart = System.nanoTime();
+            int chunkX = 0;
+            int chunkZ = 0;
             try {
+                // Mili fix(review2-12): per-chunk 守卫（所有权/frontier/
+                // 取 chunk）移入 try —— 旧实现守卫异常穿透整 slice，
+                // 后续 chunk 全部丢失且无 partial 记录。
+                long chunkPosLong = slice.getChunkPos(i);
+                chunkX = net.minecraft.world.level.ChunkPos.getX(chunkPosLong);
+                chunkZ = net.minecraft.world.level.ChunkPos.getZ(chunkPosLong);
+                final boolean ownershipVerified = ca.spottedleaf.moonrise.common.util.TickThread
+                        .isTickThreadFor(level, chunkX, chunkZ);
+                if (!ownershipVerified) {
+                    totalOwnershipSkips.incrementAndGet();
+                    logOwnershipSkipThrottled(context, chunkX, chunkZ);
+                    continue;
+                }
+                LevelChunk chunk = level.getChunkSource().getChunk(chunkX, chunkZ, false);
+                if (chunk == null) continue;
+
+                // Mili start - fix(perf): frontier 守卫 —— 邻居未 FULL 加载时跳过该 chunk 的随机刻，
+                // 避免 SpreadingSnowyBlock 等方块行为经 getBlockState→syncLoad 在区域线程上同步加载区块。
+                if (ChunkTickFrontierGuardConfig.frontierGuardEnabled
+                        && !neighborsLoaded(level, chunkX, chunkZ)) {
+                    totalFrontierSkips.incrementAndGet();
+                    logFrontierSkipThrottled(context, chunkX, chunkZ);
+                    continue;
+                }
+                // Mili end
+
                 // 执行 chunk tick
                 tickChunk(worker, chunk, level, context, randomTickSpeed, ownershipVerified);
                 chunksExecuted++;
             } catch (OutOfMemoryError oom) {
-                // OOM 是严重问题，需要立即记录
-                LOGGER.error("[LMiliTickExecutor] OOM ticking chunk [{}, {}] in region #{}",
-                        chunk.getPos().x(), chunk.getPos().z(), context.regionId, oom);
-                // 尝试释放一些内存
-                System.gc();
+                // Mili fix(review2-18): OOM 中断 slice。旧实现逐 chunk
+                // 继续 + System.gc()，在内存压力下继续分配放大问题；
+                // 现在立即停 slice，剩余 chunk 记 partial 下 tick 补跑，
+                // 起始偏移推进到下一 chunk 防同一位置反复 OOM 饿死尾部。
+                LOGGER.error("[LMiliTickExecutor] OOM ticking chunk [{}, {}] in region #{}; "
+                                + "interrupting slice ({}/{} visited)",
+                        chunkX, chunkZ, context.regionId, visited, sliceSize, oom);
+                chunkFailures++;
+                offsetRef.set((i + 1) % sliceSize);
+                fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher
+                        .markRandomTickPartial(context.regionId, slice.getGenerationId(),
+                                "OOM", sliceSize - visited + 1);
+                interruptedSlice = true;
+                break;
             } catch (Throwable t) {
                 LOGGER.error("[LMiliTickExecutor] Error ticking chunk [{}, {}] in region #{}",
-                        chunk.getPos().x(), chunk.getPos().z(), context.regionId, t);
+                        chunkX, chunkZ, context.regionId, t);
+                chunkFailures++;
             } finally {
                 long chunkElapsedMs = (System.nanoTime() - chunkStart) / 1_000_000;
                 if (chunkElapsedMs > slowChunkTickMs) {
                     totalSlowChunks.incrementAndGet();
                     if (chunkElapsedMs > SEVERE_SLOW_CHUNK_TICK_MS) {
                         LOGGER.warn("[LMiliTickExecutor] SEVERE slow chunk tick [{}, {}] in region #{} took {}ms",
-                                chunk.getPos().x(), chunk.getPos().z(), context.regionId, chunkElapsedMs);
+                                chunkX, chunkZ, context.regionId, chunkElapsedMs);
                     } else if (LOGGER.isDebugEnabled()) {
                         LOGGER.debug("[LMiliTickExecutor] Slow chunk tick [{}, {}] in region #{} took {}ms",
-                                chunk.getPos().x(), chunk.getPos().z(), context.regionId, chunkElapsedMs);
+                                chunkX, chunkZ, context.regionId, chunkElapsedMs);
                     }
                 }
             }
         }
-
-        // Mili end
+        if (!interruptedSlice) {
+            // 完整走完一圈：偏移归零，下一 tick 回到自然顺序。
+            offsetRef.set(0);
+        }
+        if (chunkFailures > 0 && !interruptedSlice) {
+            // review2-2: 单 chunk 异常是 partial，claim 不结清。
+            fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher
+                    .markRandomTickPartial(context.regionId, slice.getGenerationId(),
+                            "chunk errors", chunkFailures);
+        }
 
         // slice 级统计
         long sliceElapsedMs = (System.nanoTime() - sliceStart) / 1_000_000;
@@ -433,6 +508,9 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
 
     /** 非 owner 跳过累计 chunk 数（review-7）。 */
     public long getTotalOwnershipSkips() { return totalOwnershipSkips.get(); }
+
+    /** SyncTask 准入失败降级直调累计次数（review2-12）。 */
+    public long getTotalSyncTaskFallbacks() { return totalSyncTaskFallbacks.get(); }
 
     /**
      * 获取统计信息。

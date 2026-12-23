@@ -726,20 +726,6 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
     }
     public final io.papermc.paper.threadedregions.RegionizedTaskQueue.WorldRegionTaskData taskQueueRegionData = new io.papermc.paper.threadedregions.RegionizedTaskQueue.WorldRegionTaskData(this);
 
-    // Mili: entities whose addEntity was deferred from the parallel entity
-    // phase and not yet drained into storage. Identity set (Entity.equals
-    // is by id) guarded by its own monitor; only populated during that
-    // phase and emptied by each drain op. Backs pending visibility in
-    // getEntity(id/UUID) and cross-worker add dedupe (PENDING_ADDS in
-    // DeferredEntityOps is per-thread, so it cannot dedupe two workers
-    // adding the same entity, nor answer lookups from another thread).
-    private final java.util.Set<Entity> mili$pendingDeferredAdds =
-            java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
-    // Mili: lock-free fast path for getEntity misses when nothing is
-    // pending (the overwhelmingly common case); kept in sync under the
-    // pending set's monitor.
-    private volatile int mili$pendingDeferredAddCount;
-
     public static final record PendingTeleport(Entity.EntityTreeNode rootVehicle, Vec3 to) {}
     private final it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet<PendingTeleport> pendingTeleports = new it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet<>();
 
@@ -1268,8 +1254,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
             if (holder != null) {
                 final net.minecraft.world.level.chunk.LevelChunk chunk = holder.moonrise$getFullChunk();
                 if (chunk != null && chunk.moonrise$isPostProcessingDone()) {
-                    // Mili fix(perf): 随机刻速度取 gamerule（默认 3），原误传 tickrate（默认 20）
-                    this.tickChunk(chunk, this.getGameRules().get(net.minecraft.world.level.gamerules.GameRules.RANDOM_TICK_SPEED));
+                    this.tickChunk(chunk, (int) tickRateManager.tickrate());
                 }
             }
         }
@@ -1361,23 +1346,12 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
     // Mili end
 
     private void optimiseRandomTick(final LevelChunk chunk, final int tickSpeed) {
-        optimiseRandomTick(chunk, tickSpeed, false);
-    }
-
-    // Mili start - perf: ownershipVerified overload, see below
-    public void optimiseRandomTick(final LevelChunk chunk, final int tickSpeed,
-                                   final boolean ownershipVerified) {
         // Mili start - 非拥有者线程（如虚拟线程）跳过 randomTick，避免线程所有权检查异常
         // 串行路径（mili$tickChunksSerial）在拥有者线程上执行，randomTick 正常处理
         final ChunkPos cpos = chunk.getPos();
-        // Mili start - perf: LMili slice executor verifies ownership once per slice
-        // (it runs on the owning tick thread) and sets this flag; skip the per-chunk
-        // moonrise lookup (~4% of tick at 5.8k chunks).
-        if (!ownershipVerified
-                && !ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor((ServerLevel)(Object)this, cpos.x(), cpos.z())) {
+        if (!ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor((ServerLevel)(Object)this, cpos.x(), cpos.z())) {
             return;
         }
-        // Mili end
         // Mili end
 
         final LevelChunkSection[] sections = chunk.getSections();
@@ -1393,10 +1367,8 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
         // Mili end
 
         for (int sectionIndex = 0, sectionsLen = sections.length; sectionIndex < sectionsLen; sectionIndex++) {
-            // Mili start - perf: budget check every 8 sections (per-section nanoTime
-            // cost ~4% of tick at 5.8k chunks; budget granularity unaffected in practice)
-            if (tickSpeed > 0 && (sectionIndex & 7) == 0 && sectionIndex != 0
-                    && (System.nanoTime() - chunkStartNanos) >= CHUNK_RANDOM_TICK_BUDGET_NANOS) {
+            // Mili start - check time budget before each section
+            if (tickSpeed > 0 && (System.nanoTime() - chunkStartNanos) >= CHUNK_RANDOM_TICK_BUDGET_NANOS) {
                 break;
             }
             // Mili end
@@ -1452,12 +1424,6 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
     // Paper end - optimise random ticking
 
     public void tickChunk(final LevelChunk chunk, final int tickSpeed) {
-        tickChunk(chunk, tickSpeed, false);
-    }
-
-    // Mili start - perf: ownershipVerified overload for LMili slice executor
-    public void tickChunk(final LevelChunk chunk, final int tickSpeed,
-                          final boolean ownershipVerified) {
         final io.papermc.paper.threadedregions.util.SimpleThreadLocalRandomSource simpleRandom = this.simpleRandom; // Paper - optimise random ticking // Folia - region threading
         ChunkPos chunkPos = chunk.getPos();
         int minX = chunkPos.getMinBlockX();
@@ -1475,7 +1441,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
 
         profiler.popPush("tickBlocks");
         if (tickSpeed > 0) {
-            this.optimiseRandomTick(chunk, tickSpeed, ownershipVerified); // Paper - optimise random ticking
+            this.optimiseRandomTick(chunk, tickSpeed); // Paper - optimise random ticking
         }
 
         profiler.pop();
@@ -2186,70 +2152,6 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
 
     // CraftBukkit start
     private boolean addEntity(final Entity entity, final org.bukkit.event.entity.CreatureSpawnEvent.@Nullable SpawnReason spawnReason) {
-        // Mili start - perf: parallel entity tick defers storage addition to tick thread.
-        // Delayed semantics, kept as close to synchronous as possible:
-        //  - deterministic rejections of the sync path below (already
-        //    removed, empty item) are checked now and return false now,
-        //    instead of a false "true" that fails silently at drain;
-        //  - true means "accepted and queued": the entity is immediately
-        //    visible via getEntity(id)/getEntity(UUID) (pending set), but
-        //    NOT yet in section storage, so spatial queries
-        //    (getEntities(AABB) etc.) do not see it until drain later this
-        //    tick, and the spawn event only fires at drain -- if a handler
-        //    cancels there, the entity is dropped from the pending set and
-        //    the rejection is logged;
-        //  - repeat adds of the same entity in the phase dedupe against
-        //    the level-wide pending set (not just this thread's), and also
-        //    return true, consistent with the first call.
-        if (!(entity instanceof ServerPlayer)
-                && fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.isDeferring()) {
-            if (entity.valid) {
-                return true; // already in a world; sync path also returns true
-            }
-            if (entity.isRemoved()) {
-                return false;
-            }
-            if (entity instanceof net.minecraft.world.entity.item.ItemEntity item && item.getItem().isEmpty()) {
-                return false;
-            }
-            final boolean firstAdd;
-            synchronized (this.mili$pendingDeferredAdds) {
-                firstAdd = this.mili$pendingDeferredAdds.add(entity);
-                if (firstAdd) {
-                    this.mili$pendingDeferredAddCount++;
-                }
-            }
-            if (firstAdd) {
-                fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.PENDING_ADDS.get().add(entity);
-                final boolean queued = fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.defer(() -> {
-                    // Leave the pending set before the real add: during the
-                    // spawn event the sync path also has the entity in
-                    // neither storage nor any lookup, and if this drain
-                    // somehow runs inside another deferring phase the
-                    // re-entrant addEntity must be able to re-queue it
-                    // instead of deduping against a stale pending entry.
-                    synchronized (this.mili$pendingDeferredAdds) {
-                        if (this.mili$pendingDeferredAdds.remove(entity)) {
-                            this.mili$pendingDeferredAddCount--;
-                        }
-                    }
-                    if (!this.addEntity(entity, spawnReason)) {
-                        LOGGER.warn("Deferred add of {} was rejected at drain "
-                                + "(spawn event cancelled or entity removed during parallel tick)", entity);
-                    }
-                });
-                if (!queued) {
-                    synchronized (this.mili$pendingDeferredAdds) {
-                        if (this.mili$pendingDeferredAdds.remove(entity)) {
-                            this.mili$pendingDeferredAddCount--;
-                        }
-                    }
-                    return false;
-                }
-            }
-            return true;
-        }
-        // Mili end
         org.spigotmc.AsyncCatcher.catchOp("entity add"); // Spigot
         entity.generation = false; // Paper - Don't fire sync event during generation; Reset flag if it was added during a ServerLevel generation process
         // Paper start - extra debug info
@@ -2289,15 +2191,6 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
         // CraftBukkit end
         if (entity.getSelfAndPassengers().map(Entity::getUUID).anyMatch(this.moonrise$getEntityLookup()::hasEntity)) { // Paper - rewrite chunk system
             return false;
-        }
-        // Mili: a passenger tree already queued as a pending deferred add
-        // is not in the lookup yet; treat it as present so a second
-        // tryAdd... in the same parallel phase does not double-add.
-        if (this.mili$pendingDeferredAddCount != 0) synchronized (this.mili$pendingDeferredAdds) {
-            if (!this.mili$pendingDeferredAdds.isEmpty()
-                    && entity.getSelfAndPassengers().anyMatch(this.mili$pendingDeferredAdds::contains)) {
-                return false;
-            }
         }
 
         this.addFreshEntityWithPassengers(entity, reason); // CraftBukkit
@@ -3114,40 +3007,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
 
     @Override
     public @Nullable Entity getEntity(final int id) {
-        final Entity entity = this.getEntities().get(id);
-        if (entity != null) {
-            return entity;
-        }
-        // Mili: pending deferred adds are visible by id/UUID immediately
-        // (see addEntity); spatial storage queries still wait for drain.
-        if (this.mili$pendingDeferredAddCount == 0) {
-            return null;
-        }
-        synchronized (this.mili$pendingDeferredAdds) {
-            for (final Entity pending : this.mili$pendingDeferredAdds) {
-                if (pending.getId() == id) {
-                    return pending;
-                }
-            }
-        }
-        return null;
-    }
-
-    // Mili: see getEntity(int) -- pending deferred-add visibility by UUID.
-    @Override
-    public @Nullable Entity getEntity(final UUID uuid) {
-        final Entity entity = super.getEntity(uuid);
-        if (entity != null || this.mili$pendingDeferredAddCount == 0) {
-            return entity;
-        }
-        synchronized (this.mili$pendingDeferredAdds) {
-            for (final Entity pending : this.mili$pendingDeferredAdds) {
-                if (pending.getUUID().equals(uuid)) {
-                    return pending;
-                }
-            }
-        }
-        return null;
+        return this.getEntities().get(id);
     }
 
     @Override

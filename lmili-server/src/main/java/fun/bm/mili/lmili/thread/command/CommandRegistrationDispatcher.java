@@ -9,8 +9,11 @@ import org.jetbrains.annotations.NotNull;
 import org.slf4j.Logger;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -44,9 +47,13 @@ import java.util.concurrent.locks.ReentrantLock;
  * </ul>
  *
  * <h3>生命周期</h3>
- * <p>插件卸载时其未执行的注册项被丢弃（{@link #drop(String)}），避免插件禁用后命令仍被
- * 注册。插件侧调用方式不变（仍为 {@code commandMap.registerAll}），仅调用时机被派发，
- * 属于 server-side 内部行为，<b>不新增公开 API</b>。</p>
+ * <p>插件卸载时其未执行的注册项被丢弃（{@link #drop(String)}），包括已派发到全局
+ * tick 线程但尚未执行的项（IN_FLIGHT 注册表 + tombstone，执行前检查），避免插件
+ * 禁用后命令仍被注册。{@code registerAll} 失败会被记录（{@link #lastFailure} /
+ * {@link #failureCount}），且同步 {@link #enqueue} 直接抛出
+ * {@link IllegalStateException} 告知调用方，不静默吞掉。插件侧调用方式不变
+ * （仍为 {@code commandMap.registerAll}），仅调用时机被派发，属于 server-side
+ * 内部行为，<b>不新增公开 API</b>。</p>
  */
 public final class CommandRegistrationDispatcher {
 
@@ -66,6 +73,22 @@ public final class CommandRegistrationDispatcher {
 
     /** 已成功派发的注册批次数（诊断）。 */
     private static final LongAdder DISPATCHED = new LongAdder();
+
+    /**
+     * Mili fix(review2-6, B 版整合): 已派发未执行项注册表。flush 把批次
+     * 从 PENDING 取走后（内联执行队列或投到全局 tick 线程），旧 drop()
+     * 只能删 PENDING 里的项，已派发的 lambda 仍会在插件卸载后注册命令。
+     * 现在批次一离开 PENDING 即登记到 IN_FLIGHT，drop() 对其打
+     * tombstone，executeClaimed 在执行锁内、registerAll 前检查；
+     * 执行完毕（或被丢弃结算）后移除。
+     */
+    private static final Set<Pending> IN_FLIGHT =
+            Collections.newSetFromMap(new ConcurrentHashMap<>());
+
+    /** Mili fix(review2-9, B 版整合): registerAll 失败记录（owner -> 最近失败）。 */
+    private static final ConcurrentHashMap<String, Throwable> LAST_FAILURES =
+            new ConcurrentHashMap<>();
+    private static final LongAdder FAILURES = new LongAdder();
 
     private CommandRegistrationDispatcher() {}
 
@@ -116,6 +139,16 @@ public final class CommandRegistrationDispatcher {
         } else {
             flushInternal(false);
             awaitExecuted(pending);
+        }
+        // Mili fix(review2-9, B 版整合): 本实现所有 enqueue 路径都是同步
+        // 完成（内联或等待全局线程），registerAll 失败必须告知调用方 ——
+        // 只打 warn 会让插件以为命令已注册、onEnable 里 getCommand 拿到
+        // 半成品。被 drop() 丢弃的项 failure 为 null，不抛。等待超时且
+        // 执行方仍未结算时 failure 尚未写入，沿用 ensureExecuted 的告警
+        // 路径，不在此误报。
+        if (pending.failure != null) {
+            throw new IllegalStateException(
+                    "Command registration failed for " + owner, pending.failure);
         }
     }
 
@@ -196,6 +229,13 @@ public final class CommandRegistrationDispatcher {
                 || RegionizedServer.isGlobalTickThread());
     }
 
+    /**
+     * Mili fix(review2-10, B 版整合): while 循环排空而非 finally 递归
+     * flush —— 旧递归在持续入队时栈深度随批次增长。释放 FLUSHING 后
+     * 复查队列：释放窗口期内新入队的条目由本线程重新认领继续排空，
+     * 若已被其它 flush 线程认领则直接返回（其循环会排空）。forceInline
+     * 在整个循环内不变，防死锁路由与递归版一致。
+     */
     private static void flushInternal(final boolean forceInline) {
         if (!FLUSHING.compareAndSet(false, true)) {
             // Another thread is flushing; enqueue() callers still guarantee
@@ -203,39 +243,53 @@ public final class CommandRegistrationDispatcher {
             // here cannot leave a caller with an unregistered command.
             return;
         }
+        boolean holding = true;
         try {
-            final List<Pending> batch = new ArrayList<>();
-            Pending pending;
-            while ((pending = PENDING.poll()) != null) {
-                batch.add(pending);
-            }
-            if (batch.isEmpty()) {
-                return;
-            }
-            // Bukkit semantics: plugin.yml commands must be registered BEFORE
-            // onEnable runs (plugins call getCommand(name).setExecutor(...)
-            // inside onEnable, e.g. ViaVersion), so inline batches execute
-            // here in FIFO order; dispatched batches are awaited by their
-            // enqueue() caller. Either way registerAll runs under
-            // EXECUTE_LOCK, serialized against every other batch.
-            if (forceInline) {
-                for (final Pending item : batch) {
-                    execute(item);
+            while (true) {
+                final List<Pending> batch = new ArrayList<>();
+                Pending pending;
+                while ((pending = PENDING.poll()) != null) {
+                    batch.add(pending);
                 }
-            } else {
-                final RegionizedServer server = RegionizedServer.getInstance();
-                for (final Pending item : batch) {
-                    server.addTask(() -> execute(item));
+                if (batch.isEmpty()) {
+                    FLUSHING.set(false);
+                    holding = false;
+                    if (PENDING.isEmpty()
+                            || !FLUSHING.compareAndSet(false, true)) {
+                        return;
+                    }
+                    holding = true;
+                    continue;
                 }
+                // review2-6: 批次离开 PENDING 即登记，drop() 才能覆盖
+                // 已派发（或内联批次中排队等待）未执行的项。
+                IN_FLIGHT.addAll(batch);
+                // Bukkit semantics: plugin.yml commands must be registered BEFORE
+                // onEnable runs (plugins call getCommand(name).setExecutor(...)
+                // inside onEnable, e.g. ViaVersion), so inline batches execute
+                // here in FIFO order; dispatched batches are awaited by their
+                // enqueue() caller. Either way registerAll runs under
+                // EXECUTE_LOCK, serialized against every other batch.
+                if (forceInline) {
+                    for (final Pending item : batch) {
+                        execute(item);
+                    }
+                } else {
+                    final RegionizedServer server = RegionizedServer.getInstance();
+                    for (final Pending item : batch) {
+                        server.addTask(() -> execute(item));
+                    }
+                }
+                LOGGER.info("[CommandRegistration] {} {} registration batch(es)",
+                        forceInline ? "registered inline" : "dispatched to the global tick thread",
+                        batch.size());
+                // 循环继续排空 flush 期间新入队的条目（review2-10）。
             }
-            LOGGER.info("[CommandRegistration] {} {} registration batch(es)",
-                    forceInline ? "registered inline" : "dispatched to the global tick thread",
-                    batch.size());
         } finally {
-            FLUSHING.set(false);
-            // 释放窗口期内新入队的条目：继续排空（通常为空，代价极低）
-            if (!PENDING.isEmpty()) {
-                flushInternal(forceInline);
+            // holding 为 false 时 FLUSHING 已释放（可能已被其它线程认领），
+            // 不得再 set(false) 踩掉对方的 flush 保护。
+            if (holding) {
+                FLUSHING.set(false);
             }
         }
     }
@@ -244,20 +298,41 @@ public final class CommandRegistrationDispatcher {
     private static void execute(final @NotNull Pending item) {
         if (item.claimed().compareAndSet(false, true)) {
             executeClaimed(item);
+        } else if (item.done().getCount() == 0L) {
+            // 已被内联兜底执行完或被 drop() 结算，本次派发是重复到达：
+            // 清掉 IN_FLIGHT 登记，避免泄漏与 drop() 误计。认领中未结算
+            // （done 未归零）则保留登记，drop() 仍可打 tombstone，执行方
+            // 的 executeClaimed finally 会移除。
+            IN_FLIGHT.remove(item);
         }
     }
 
     private static void executeClaimed(final @NotNull Pending item) {
         EXECUTE_LOCK.lock();
         try {
+            // Mili fix(review2-6, B 版整合): 执行前检查 tombstone（在锁内，
+            // 等锁期间被 drop() 打标也能拦住）—— 插件已卸载则跳过注册，
+            // 不给已禁用插件留命令。已越过此检查正在 registerAll 的项
+            // 无法撤回，与 B 版口径一致。
+            if (item.dropped) {
+                LOGGER.info("[CommandRegistration] skipped registration for unloaded plugin {} "
+                        + "(dropped after dispatch)", item.owner());
+                return;
+            }
             item.commandMap().registerAll(item.fallbackPrefix(), item.commands());
             DISPATCHED.increment();
             LOGGER.debug("[CommandRegistration] registered {} command(s) for {} on {}",
                     item.commands().size(), item.owner(), Thread.currentThread().getName());
         } catch (final Throwable t) {
+            // Mili fix(review2-9, B 版整合): 失败记录 + 计数；同步 enqueue
+            // 由调用方抛出告知，事后可经 lastFailure(owner) 查询。
+            item.failure = t;
+            LAST_FAILURES.put(item.owner(), t);
+            FAILURES.increment();
             LOGGER.warn("[CommandRegistration] registration failed for {}",
                     item.owner(), t);
         } finally {
+            IN_FLIGHT.remove(item);
             EXECUTE_LOCK.unlock();
             item.done().countDown();
         }
@@ -274,20 +349,49 @@ public final class CommandRegistrationDispatcher {
         for (final Iterator<Pending> it = PENDING.iterator(); it.hasNext(); ) {
             final Pending p = it.next();
             if (bukkitPluginName.equals(p.owner())) {
+                p.dropped = true;
                 it.remove();
                 // Claim + release any enqueue() waiter: this batch will
                 // never register, and a later flush must not resurrect it.
+                // If already claimed (inline fallback executing), the
+                // executor sees the tombstone under EXECUTE_LOCK and
+                // counts the latch down itself.
                 if (p.claimed().compareAndSet(false, true)) {
                     p.done().countDown();
+                    IN_FLIGHT.remove(p);
                 }
                 dropped++;
             }
         }
+        // Mili fix(review2-6, B 版整合): 已派发未执行项打 tombstone，
+        // executeClaimed 执行前检查后跳过并结算 latch；此处不认领，
+        // 避免与执行方的结算重复。已结算的残留登记顺手清掉不计数。
+        for (final Pending p : IN_FLIGHT) {
+            if (!bukkitPluginName.equals(p.owner())) {
+                continue;
+            }
+            if (p.done().getCount() == 0L) {
+                IN_FLIGHT.remove(p);
+            } else if (!p.dropped) {
+                p.dropped = true;
+                dropped++;
+            }
+        }
         if (dropped > 0) {
-            LOGGER.info("[CommandRegistration] dropped {} pending registration(s) for unloaded plugin {}",
-                    dropped, bukkitPluginName);
+            LOGGER.info("[CommandRegistration] dropped {} pending/in-flight registration(s) "
+                    + "for unloaded plugin {}", dropped, bukkitPluginName);
         }
         return dropped;
+    }
+
+    /** @return 该插件最近一次 registerAll 失败（无则 null，review2-9）。 */
+    public static Throwable lastFailure(final @NotNull String owner) {
+        return owner == null ? null : LAST_FAILURES.get(owner);
+    }
+
+    /** @return registerAll 累计失败批次数（诊断）。 */
+    public static long failureCount() {
+        return FAILURES.sum();
     }
 
     /** @return 仍在队列中（未派发）的注册批次数。 */
@@ -300,17 +404,33 @@ public final class CommandRegistrationDispatcher {
         return DISPATCHED.sum();
     }
 
-    private record Pending(@NotNull String owner,
-                           @NotNull CommandMap commandMap,
-                           @NotNull String fallbackPrefix,
-                           @NotNull List<Command> commands,
-                           @NotNull CountDownLatch done,
-                           @NotNull AtomicBoolean claimed) {
+    private static final class Pending {
+        private final String owner;
+        private final CommandMap commandMap;
+        private final String fallbackPrefix;
+        private final List<Command> commands;
+        private final CountDownLatch done = new CountDownLatch(1);
+        private final AtomicBoolean claimed = new AtomicBoolean(false);
+        /** tombstone：drop() 打标，executeClaimed 检查（review2-6）。 */
+        volatile boolean dropped;
+        /** registerAll 失败（review2-9，同步 enqueue 抛出）。 */
+        volatile Throwable failure;
+
         Pending(final @NotNull String owner,
                 final @NotNull CommandMap commandMap,
                 final @NotNull String fallbackPrefix,
                 final @NotNull List<Command> commands) {
-            this(owner, commandMap, fallbackPrefix, commands, new CountDownLatch(1), new AtomicBoolean(false));
+            this.owner = owner;
+            this.commandMap = commandMap;
+            this.fallbackPrefix = fallbackPrefix;
+            this.commands = commands;
         }
+
+        String owner() { return owner; }
+        CommandMap commandMap() { return commandMap; }
+        String fallbackPrefix() { return fallbackPrefix; }
+        List<Command> commands() { return commands; }
+        CountDownLatch done() { return done; }
+        AtomicBoolean claimed() { return claimed; }
     }
 }

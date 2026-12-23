@@ -65,18 +65,18 @@ public final class EntityTickDispatcher {
         // Mili: 虚拟线程 fallback —— 当前 dispatch 在 region tick thread 上跑，Folia 设置了
         // currentTickingWorldRegionizedData，但虚拟线程未来可能执行本 dispatch。
         // 显式设置 RegionDataThreadLocal，finally 清除（try-with-resources 模式）。
-        final boolean threadLocalSet;
-        if (RegionDataThreadLocal.getCurrent() == null && regionizedWorldData != null) {
+        // Mili fix(review2-7): save/restore。旧实现已有值时不覆盖
+        // （可能用着别的 region 的数据）、无值时 set 后 clear；
+        // 现在保存旧值、安装本 region 数据、finally 还原旧值。
+        final RegionizedWorldData prevRegionData = RegionDataThreadLocal.getCurrent();
+        if (regionizedWorldData != null) {
             RegionDataThreadLocal.setCurrent(regionizedWorldData);
-            threadLocalSet = true;
-        } else {
-            threadLocalSet = false;
         }
         try {
             dispatchInternal(regionId, context, level, regionizedWorldData);
         } finally {
-            if (threadLocalSet) {
-                RegionDataThreadLocal.clear();
+            if (regionizedWorldData != null) {
+                RegionDataThreadLocal.setCurrent(prevRegionData);
             }
         }
     }
@@ -175,7 +175,18 @@ public final class EntityTickDispatcher {
                 && smoothBudgetNanos > 0L
                 && regionizedWorldData.getEntityCount()
                    >= EntityTickPerformanceConfig.entityTickSmoothMinEntities;
-        final RegionRollout rollout = smoothEnabled
+        // Mili fix(review2-3): 实体并行与 smooth 解耦。旧实现并行入口
+        // 只在 rolloutTick 内，smooth 关闭/预算为 0/实体数低于 smooth
+        // 门槛时并行永不触发。现在并行候选独立判定（开关 + 规模 +
+        // 无 Kaiiju/硬预算强制串行），smooth 只管串行滚动预算语义。
+        // 预算耦合残余见 RegionTickPoolConfig.entity-parallel 注释：
+        // 并行整轮不受 smooth 软预算截断，串行集亦然（有计数日志）。
+        final boolean parallelCandidate = isEntityParallelEnabled()
+                && !kaiijuEnabled
+                && EntityTickPerformanceConfig.entityTickBudgetMs <= 0.0
+                && EntityTickPerformanceConfig.entityTickShardSize <= 0
+                && regionizedWorldData.getEntityCount() >= 512;
+        final RegionRollout rollout = (smoothEnabled || parallelCandidate)
                 ? rollouts.computeIfAbsent(regionId, k -> new RegionRollout())
                 : null;
 
@@ -188,8 +199,8 @@ public final class EntityTickDispatcher {
 
         // Mili start - perf: 单实体计时按需开启 —— metrics 关闭且慢实体告警阈值设为 0 时，
         // 热路径不再付出每实体两次 System.nanoTime() 的固定成本。
-        final boolean perEntityTimed = metrics != null || RegionTickPoolConfig.perEntityWarnMs > 0L;
-        final long slowEntityThresholdNanos = (long) (RegionTickPoolConfig.perEntityWarnMs * 1_000_000.0);
+        final boolean perEntityTimed = metrics != null || RegionTickPoolConfig.getPerEntityWarnMs() > 0L;
+        final long slowEntityThresholdNanos = (long) (RegionTickPoolConfig.getPerEntityWarnMs() * 1_000_000.0);
         // Mili end
 
         // 用于循环 ticking entities 的辅助 consumer
@@ -274,6 +285,10 @@ public final class EntityTickDispatcher {
                     metrics.recordRolloutTick();
                 }
                 // Mili end
+            } else if (parallelCandidate && rollout != null
+                    && tryParallelEntityTick(rollout, tickingEntities, tickAction,
+                            regionizedWorldData, regionId)) {
+                // review2-3: smooth 关闭时实体并行独立入口（整轮完成）。
             } else if (tickingEntities != null) {
                 // 优先级排序路径：用 for 替代 forEachTickingEntity（与 Consumer 同语义但允许 throw 跳出）
                 // P3 接入：依赖图拓扑序（载具先于乘客），仅同线程顺序重排
@@ -392,11 +407,23 @@ public final class EntityTickDispatcher {
             buf = new Entity[cap];
             rollout.snapshot = buf;
         }
-        final Entity[] target = buf;
+        // Mili fix(review2-16): 容量兜底 + 清尾引用。旧实现假设
+        // getEntityCount >= ticking 数，不变式被打破时 lambda 内
+        // AIOOBE 穿透 dispatch；且缓冲尾部残留上一轮实体引用，
+        // 已移除实体被长期持有。现在超容量动态扩容，写完清尾。
+        final Entity[][] holder = {buf};
         final int[] count = {0};
-        regionizedWorldData.forEachTickingEntity(entity -> target[count[0]++] = entity);
+        regionizedWorldData.forEachTickingEntity(entity -> {
+            if (count[0] >= holder[0].length) {
+                holder[0] = java.util.Arrays.copyOf(holder[0],
+                        Math.max(16, holder[0].length * 2));
+            }
+            holder[0][count[0]++] = entity;
+        });
+        rollout.snapshot = holder[0];
+        java.util.Arrays.fill(holder[0], count[0], holder[0].length, null);
         sizeOut[0] = count[0];
-        return target;
+        return holder[0];
     }
 
     /**
@@ -446,10 +473,25 @@ public final class EntityTickDispatcher {
         // Mili end
         final long startNanos = System.nanoTime();
         int i = start;
-        do {
-            tickAction.accept(base[i]);
-            i++;
-        } while (i < n && System.nanoTime() - startNanos <= budgetNanos);
+        try {
+            do {
+                tickAction.accept(base[i]);
+                i++;
+            } while (i < n && System.nanoTime() - startNanos <= budgetNanos);
+        } catch (TickBudgetExceededException budget) {
+            // 硬预算在 tick 实体 i 之前抛出：锚点停在 i-1，下一 tick
+            // 从 i 继续（i==start 时无推进，靠预算配置本身保证进展）。
+            if (i > start) {
+                window.pause(ids[i - 1]);
+            }
+            throw budget;
+        } catch (Throwable t) {
+            // Mili fix(review2-11): 实体 tick 异常时锚点越过该实体
+            // 再抛。旧实现锚点不推进，下一 tick 又从同一实体开始，
+            // 反复异常的实体让其后全部实体饿死。
+            window.pause(ids[i]);
+            throw t;
+        }
 
         if (i >= n) {
             // 走完一整圈 —— 清空锚点，下一 tick 回到普通路径（新实体立即参与调度）
@@ -465,12 +507,11 @@ public final class EntityTickDispatcher {
     /**
      * Mili fix(review-6): 实体并行独立开关。
      *
-     * <p>配置定义（RegionTickPoolConfig）不在本次可改文件内，先以系统属性
-     * {@code -Dlmili.entity-parallel=true/false} 作为独立开关兜底：未设置时
-     * 跟随 chunk-parallel-mode；chunk-parallel-mode=SERIAL 时实体并行与
-     * 自然生成并行检查全关（serial 服要的是 Folia 原版语义），系统属性也
-     * 不能越过 SERIAL 强开。后续应把 entity-parallel-mode 正式加进
-     * RegionTickPoolConfig 并在此读取。</p>
+     * <p>正式开关为 RegionTickPoolConfig.entity-parallel，与
+     * entity-tick-smooth 解耦（review2-3）；系统属性
+     * {@code -Dlmili.entity-parallel} 可覆盖。chunk-parallel-mode=
+     * SERIAL 时全关（serial 服要 Folia 原版语义），系统属性也不能
+     * 越过 SERIAL 强开。</p>
      */
     public static boolean isEntityParallelEnabled() {
         if (RegionTickPoolConfig.chunkParallelMode
@@ -481,10 +522,35 @@ public final class EntityTickDispatcher {
         if (prop != null) {
             return Boolean.parseBoolean(prop);
         }
-        // 独立开关 parallel-entity-tick（默认开），SERIAL 已在上方强制关。
-        return RegionTickPoolConfig.parallelEntityTick
-                && RegionTickPoolConfig.chunkParallelMode
-                == fun.bm.mili.lmili.enums.EnumChunkParallelMode.PARALLEL;
+        // Mili fix(review2-3): 正式配置开关（entity-parallel），
+        // 与 smooth 解耦；系统属性仍可覆盖（不能越过 SERIAL）。
+        return RegionTickPoolConfig.entityParallel;
+    }
+
+    /**
+     * review2-3: smooth 关闭时的实体并行独立入口。快照后走
+     * parallelEntityTick；空间分布不足返回 false 时尚未 tick 任何
+     * 实体，调用方回退原串行路径，语义不变。
+     */
+    private boolean tryParallelEntityTick(final RegionRollout rollout,
+                                          final Entity[] tickingEntities,
+                                          final java.util.function.Consumer<Entity> tickAction,
+                                          final RegionizedWorldData regionData,
+                                          final long regionId) {
+        final Entity[] base;
+        final int n;
+        if (tickingEntities != null) {
+            base = tickingEntities;
+            n = tickingEntities.length;
+        } else {
+            final int[] size = {0};
+            base = snapshotTicking(rollout, regionData, size);
+            n = size[0];
+        }
+        if (n < 512) {
+            return false;
+        }
+        return parallelEntityTick(base, n, tickAction, regionData, regionId);
     }
 
     /** 邻近玩家的判定半径（格）：cell 与该半径相交即整 cell 串行。 */
@@ -512,6 +578,13 @@ public final class EntityTickDispatcher {
                 || e instanceof net.minecraft.world.entity.ExperienceOrb
                 || e instanceof net.minecraft.world.entity.AreaEffectCloud
                 || e instanceof net.minecraft.world.entity.npc.villager.Villager
+                // Mili fix(review2-14): 流浪商人（交易/拴羊驼）、空载具
+                // （玩家随时上船/上车、推挤）、闪电（点火/转化跨 cell）、
+                // 末影水晶（爆炸/治疗末影龙）同样串行。
+                || e instanceof net.minecraft.world.entity.npc.wanderingtrader.WanderingTrader
+                || e instanceof net.minecraft.world.entity.vehicle.VehicleEntity
+                || e instanceof net.minecraft.world.entity.LightningBolt
+                || e instanceof net.minecraft.world.entity.boss.enderdragon.EndCrystal
                 || e instanceof net.minecraft.world.entity.boss.enderdragon.EnderDragon
                 || e instanceof net.minecraft.world.entity.boss.wither.WitherBoss) {
             return true;
@@ -645,14 +718,30 @@ public final class EntityTickDispatcher {
         // ---- Phase 1：串行集在 tick 线程独占 tick（worker 尚未提交） ----
         // 不安装 DeferredEntityOps：无并发，remove/add/section-move 走原版路径。
         // 异常语义与原版串行一致（向上抛），此时 worker 未启动，无半成品状态。
+        // Mili fix(review2-3): 串行集预算语义 —— 串行集不受 smooth
+        // 软预算截断（玩家/可交互实体不能顺延），但耗时计数+节流日志，
+        // 串行集过大导致的超预算可观测（耦合说明见配置注释）。
+        final long serialStartNanos = System.nanoTime();
         for (final Entity e : serial) {
             tickAction.accept(e);
+        }
+        final long serialMs = (System.nanoTime() - serialStartNanos) / 1_000_000L;
+        if (serialMs > 20L) {
+            LOGGER.warn("[EntityTickDispatcher] Serial entity set in region #{} took {}ms "
+                            + "({} entities, not bounded by smooth budget)",
+                    regionId, serialMs, serial.size());
         }
 
         // ---- Phase 2：worker 并行 tick 其余 cell ----
         final var region = io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegion();
-        final java.util.List<java.util.List<Runnable>> deferredQueues =
-                java.util.Collections.synchronizedList(new ArrayList<>());
+        // 队列按 partition 下标预分配（review2-15）；drain 时跨队列
+        // 按 defer 全局序号合并排序（DeferredEntityOps.drainMerged），
+        // 执行顺序 = op 实际发生顺序，不再是 partition 序。
+        @SuppressWarnings("unchecked")
+        final java.util.List<Runnable>[] deferredQueues = new java.util.List[workers];
+        for (int i = 0; i < workers; i++) {
+            deferredQueues[i] = new ArrayList<>();
+        }
         final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(workers - 1); // Mili perf(P0-2)
         // Mili fix(review-5): worker 异常收集（首个带栈 + 总数），不静默。
         final java.util.concurrent.atomic.AtomicReference<Throwable> firstWorkerError =
@@ -660,93 +749,129 @@ public final class EntityTickDispatcher {
         final java.util.concurrent.atomic.AtomicInteger workerErrors =
                 new java.util.concurrent.atomic.AtomicInteger();
         final Thread submitter = Thread.currentThread();
-        for (int i = 1; i < workers; i++) {
-            final java.util.List<Entity> partition = partitions.get(i);
-            if (partition.isEmpty()) { latch.countDown(); continue; }
-            final Runnable task = () -> {
-                final Thread cur = Thread.currentThread();
-                final java.util.List<Runnable> queue = new ArrayList<>();
-                deferredQueues.add(queue);
-                // 内联兜底在 tick 线程执行时不得覆盖/清除其 region 上下文
-                final boolean installContext = cur != submitter;
-                if (installContext
-                        && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
-                    worker.currentTickingRegion = region;
-                    worker.currentTickingWorldRegionizedData = regionData;
-                    worker.setRegionOwnership(regionId, 1L);
-                }
-                RegionDataThreadLocal.setCurrent(regionData);
-                DeferredEntityOps.QUEUE.set(queue);
-                try {
-                    for (final Entity e : partition) {
-                        try { tickAction.accept(e); }
-                        catch (Throwable t) {
-                            workerErrors.incrementAndGet();
-                            if (firstWorkerError.compareAndSet(null, t)) {
-                                LOGGER.error("[EntityTickDispatcher] parallel entity tick failed for {} in region #{}", e, regionId, t);
-                            }
-                        }
-                    }
-                } finally {
-                    DeferredEntityOps.QUEUE.remove();
-                    DeferredEntityOps.PENDING_ADDS.get().clear(); // Mili perf(P0-4)
-                    RegionDataThreadLocal.clear();
+        final boolean[] submitted = new boolean[workers];
+        submitted[0] = true;
+        // Mili fix(review2-4): 提交循环 + partition 0 全部在 try 内，
+        // finally 必 awaitWorkers + drain。旧实现提交中途异常
+        // （如 OOM/拒绝内联抛错）直接穿透，已提交 worker 与后续
+        // tick 阶段并发、deferred ops 永不 drain。
+        try {
+            for (int i = 1; i < workers; i++) {
+                final int partitionIndex = i;
+                final java.util.List<Entity> partition = partitions.get(i);
+                if (partition.isEmpty()) { submitted[i] = true; latch.countDown(); continue; }
+                final Runnable task = () -> {
+                    final Thread cur = Thread.currentThread();
+                    final java.util.List<Runnable> queue = deferredQueues[partitionIndex];
+                    // 内联兜底在 tick 线程执行时不得覆盖/清除其 region 上下文
+                    final boolean installContext = cur != submitter;
+                    // Mili fix(review2-7): save/restore 而非无条件 clear。
+                    final var prevRegion = installContext
+                            && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread w0
+                            ? w0.currentTickingRegion : null;
+                    final var prevData = installContext
+                            && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread w1
+                            ? w1.currentTickingWorldRegionizedData : null;
+                    final RegionizedWorldData prevRegionData = RegionDataThreadLocal.getCurrent();
                     if (installContext
                             && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
-                        worker.clearRegionOwnership();
-                        worker.currentTickingRegion = null;
-                        worker.currentTickingWorldRegionizedData = null;
+                        worker.currentTickingRegion = region;
+                        worker.currentTickingWorldRegionizedData = regionData;
+                        worker.setRegionOwnership(regionId, 1L);
                     }
-                    latch.countDown();
+                    RegionDataThreadLocal.setCurrent(regionData);
+                    final java.util.List<Runnable> prevQueue = DeferredEntityOps.install(queue);
+                    final java.util.Set<Object> prevPending = DeferredEntityOps.swapPendingAdds();
+                    try {
+                        for (final Entity e : partition) {
+                            try { tickAction.accept(e); }
+                            catch (OutOfMemoryError oom) {
+                                // Mili fix(review2-18): OOM 中断本 partition，
+                                // 不再逐实体继续分配。
+                                workerErrors.incrementAndGet();
+                                LOGGER.error("[EntityTickDispatcher] OOM in parallel entity tick "
+                                        + "region #{} partition {}; interrupting partition",
+                                        regionId, partitionIndex, oom);
+                                break;
+                            }
+                            catch (Throwable t) {
+                                workerErrors.incrementAndGet();
+                                if (firstWorkerError.compareAndSet(null, t)) {
+                                    LOGGER.error("[EntityTickDispatcher] parallel entity tick failed for {} in region #{}", e, regionId, t);
+                                }
+                            }
+                        }
+                    } finally {
+                        DeferredEntityOps.restore(prevQueue);
+                        DeferredEntityOps.restorePendingAdds(prevPending);
+                        RegionDataThreadLocal.setCurrent(prevRegionData);
+                        if (installContext
+                                && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
+                            worker.clearRegionOwnership();
+                            worker.currentTickingRegion = prevRegion;
+                            worker.currentTickingWorldRegionizedData = prevData;
+                        }
+                        latch.countDown();
+                    }
+                };
+                submitted[i] = true;
+                try {
+                    ChunkTickDispatcher.executeSlice(regionId, task);
+                } catch (java.util.concurrent.RejectedExecutionException rejected) {
+                    // Mili fix(review-5): 提交被拒内联执行，不让 latch 永久等待。
+                    LOGGER.error("[EntityTickDispatcher] Entity slice submission rejected in region #{}; "
+                            + "running inline", regionId, rejected);
+                    task.run();
                 }
-            };
-            try {
-                ChunkTickDispatcher.executeSlice(regionId, task);
-            } catch (java.util.concurrent.RejectedExecutionException rejected) {
-                // Mili fix(review-5): 提交被拒内联执行，不让 latch 永久等待。
-                LOGGER.error("[EntityTickDispatcher] Entity slice submission rejected in region #{}; "
-                        + "running inline", regionId, rejected);
-                task.run();
             }
-        }
-        // tick thread: partition 0, also deferring storage ops
-        final java.util.List<Runnable> tickQueue = new ArrayList<>();
-        deferredQueues.add(tickQueue);
-        DeferredEntityOps.QUEUE.set(tickQueue);
-        try {
-            for (final Entity e : partitions.get(0)) {
-                try { tickAction.accept(e); }
-                catch (Throwable t) {
-                    workerErrors.incrementAndGet();
-                    if (firstWorkerError.compareAndSet(null, t)) {
-                        LOGGER.error("[EntityTickDispatcher] parallel entity tick failed for {} in region #{}", e, regionId, t);
+            // tick thread: partition 0, also deferring storage ops
+            final java.util.List<Runnable> prevQueue = DeferredEntityOps.install(deferredQueues[0]);
+            final java.util.Set<Object> prevPending = DeferredEntityOps.swapPendingAdds();
+            try {
+                for (final Entity e : partitions.get(0)) {
+                    try { tickAction.accept(e); }
+                    catch (OutOfMemoryError oom) {
+                        workerErrors.incrementAndGet();
+                        LOGGER.error("[EntityTickDispatcher] OOM in parallel entity tick "
+                                + "region #{} partition 0; interrupting partition",
+                                regionId, oom);
+                        break;
+                    }
+                    catch (Throwable t) {
+                        workerErrors.incrementAndGet();
+                        if (firstWorkerError.compareAndSet(null, t)) {
+                            LOGGER.error("[EntityTickDispatcher] parallel entity tick failed for {} in region #{}", e, regionId, t);
+                        }
                     }
                 }
+            } finally {
+                DeferredEntityOps.restore(prevQueue);
+                DeferredEntityOps.restorePendingAdds(prevPending);
             }
         } finally {
-            DeferredEntityOps.QUEUE.remove();
-            DeferredEntityOps.PENDING_ADDS.get().clear(); // Mili perf(P0-4)
-        }
-        // Mili fix(review-5): 超时/中断都不放行，worker 全结束才 drain。
-        ChunkTickDispatcher.awaitWorkers(latch, "entity-tick", regionId);
-        if (workerErrors.get() > 0) {
-            LOGGER.error("[EntityTickDispatcher] {} parallel entity tick error(s) in region #{} "
-                    + "(first error logged above)", workerErrors.get(), regionId);
-        }
-        // drain deferred storage mutations serially on the tick thread
-        int deferredErrors = 0;
-        for (final java.util.List<Runnable> queue : deferredQueues) {
-            for (final Runnable op : queue) {
-                try { op.run(); }
-                catch (Throwable t) {
-                    deferredErrors++;
-                    LOGGER.error("[EntityTickDispatcher] deferred entity op failed in region #{}", regionId, t);
+            // review2-4: 未提交 partition 先结算 latch，再等已提交
+            // worker 全结束，最后合并 drain —— 异常路径同样执行。
+            for (int i = 1; i < workers; i++) {
+                if (!submitted[i]) {
+                    latch.countDown();
                 }
             }
-        }
-        if (deferredErrors > 0) {
-            LOGGER.error("[EntityTickDispatcher] {} deferred entity op error(s) in region #{}",
-                    deferredErrors, regionId);
+            // Mili fix(review-5): 超时/中断都不放行，worker 全结束才 drain。
+            ChunkTickDispatcher.awaitWorkers(latch, "entity-tick", regionId);
+            if (workerErrors.get() > 0) {
+                LOGGER.error("[EntityTickDispatcher] {} parallel entity tick error(s) in region #{} "
+                        + "(first error logged above)", workerErrors.get(), regionId);
+            }
+            // drain deferred storage mutations serially, merged across
+            // worker queues in global defer-sequence order (the order
+            // the ops actually happened in this region)
+            final int deferredErrors = DeferredEntityOps.drainMerged(
+                    java.util.Arrays.asList(deferredQueues),
+                    t -> LOGGER.error("[EntityTickDispatcher] deferred entity op failed in region #{}", regionId, t));
+            if (deferredErrors > 0) {
+                LOGGER.error("[EntityTickDispatcher] {} deferred entity op error(s) in region #{}",
+                        deferredErrors, regionId);
+            }
         }
         return true;
     }

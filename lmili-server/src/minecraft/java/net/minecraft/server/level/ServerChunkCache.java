@@ -654,151 +654,16 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
 
             foliaProfiler.startTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.SPAWN_TICK); try { // Folia - profiler
             foliaProfiler.addCounter(ca.spottedleaf.leafprofiler.LProfilerRegistry.SPAWN_CHUNK_COUNT, (long)spawningChunks.size()); // Folia - profiler
-            // Mili start - perf: parallel natural-spawn checks. Chunks are
-            // partitioned across slice workers with region context installed;
-            // entity additions are queued and applied on the tick thread after
-            // join (entity storage mutation stays single-threaded).
-            // Mili fix(review-6): 自然生成并行检查跟随实体并行开关，
-            // chunk-parallel-mode=SERIAL 时全关（旧实现 SERIAL 下仍并行）。
-            if (spawnCookie != null && !spawningCategories.isEmpty() && spawningChunks.size() >= 512
-                    && NaturalSpawner.isParallelSpawnEnabled()
-                    && fun.bm.mili.lmili.thread.regiontick.RegionTickDispatcher.getInstance() != null) {
-                final var mili$region = io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegion();
-                final int mili$workers = fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher.SLICE_WORKERS;
-                final int mili$ranges = mili$workers * 2;
-                final int mili$rangeSize = Math.max(1, (spawningChunks.size() + mili$ranges - 1) / mili$ranges);
-                // tick thread also pays createState/collect/join: half range
-                final int mili$tickRange = Math.max(1, mili$rangeSize / 2);
-                // Mili fix(review-10): pending 按 range 下标预分配，合并按 range 顺序
-                // （确定性事件顺序），不按 worker 完成顺序。
-                @SuppressWarnings("unchecked")
-                final java.util.List<Object[]>[] mili$pendingLists = new java.util.List[mili$ranges];
-                final java.util.concurrent.CountDownLatch mili$latch = new java.util.concurrent.CountDownLatch(mili$ranges); // Mili perf(P0-2)
-                // Mili fix(review-5): worker 异常收集（首个带栈 + 总数），不静默；
-                // 提交被拒内联执行；latch 超时/中断不放行。
-                final java.util.concurrent.atomic.AtomicReference<Throwable> mili$firstError =
-                        new java.util.concurrent.atomic.AtomicReference<>();
-                final java.util.concurrent.atomic.AtomicInteger mili$errors =
-                        new java.util.concurrent.atomic.AtomicInteger();
-                final Thread mili$submitter = Thread.currentThread();
-                for (int r = 0; r < mili$ranges; r++) {
-                    final int from = mili$tickRange + r * mili$rangeSize;
-                    final int to = Math.min(from + mili$rangeSize, spawningChunks.size());
-                    if (from >= to) { mili$latch.countDown(); continue; }
-                    final int mili$rangeIndex = r;
-                    final NaturalSpawner.SpawnState workerState = spawnCookie.copyForWorker();
-                    final Runnable mili$task = () -> {
-                        final Thread cur = Thread.currentThread();
-                        final boolean installContext = cur != mili$submitter;
-                        if (installContext && mili$region != null && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
-                            worker.currentTickingRegion = mili$region;
-                            worker.currentTickingWorldRegionizedData = regionizedWorldData;
-                            worker.setRegionOwnership(mili$region.id, 1L);
-                        }
-                        fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.setCurrent(regionizedWorldData);
-                        final java.util.List<Object[]> pending = new java.util.ArrayList<>();
-                        NaturalSpawner.PENDING_ADDS.set(pending);
-                        try {
-                            for (int i = from; i < to; i++) {
-                                this.tickSpawningChunk(spawningChunks.get(i), spawningCategories, workerState);
-                            }
-                        } catch (Throwable t) {
-                            mili$errors.incrementAndGet();
-                            if (mili$firstError.compareAndSet(null, t)) {
-                                LOGGER.error("[ServerChunkCache] Parallel spawn check failed in region #{}",
-                                        mili$region == null ? -1L : mili$region.id, t);
-                            }
-                        } finally {
-                            NaturalSpawner.PENDING_ADDS.remove();
-                            fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.clear();
-                            if (installContext && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
-                                worker.clearRegionOwnership();
-                                worker.currentTickingRegion = null;
-                                worker.currentTickingWorldRegionizedData = null;
-                            }
-                            mili$pendingLists[mili$rangeIndex] = pending;
-                            mili$latch.countDown();
-                        }
-                    };
-                    try {
-                        fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher
-                                .executeSlice(mili$region == null ? -1L : mili$region.id, mili$task);
-                    } catch (java.util.concurrent.RejectedExecutionException rejected) {
-                        LOGGER.error("[ServerChunkCache] Spawn slice submission rejected; running inline",
-                                rejected);
-                        mili$task.run();
-                    }
-                }
-                final int mili$firstTo = Math.min(mili$tickRange, spawningChunks.size());
-                for (int i = 0; i < mili$firstTo; i++) {
-                    this.tickSpawningChunk(spawningChunks.get(i), spawningCategories, spawnCookie);
-                }
-                fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher.awaitWorkers(
-                        mili$latch, "spawn-check", mili$region == null ? -1L : mili$region.id);
-                if (mili$errors.get() > 0) {
-                    LOGGER.error("[ServerChunkCache] {} parallel spawn check error(s) in region #{} "
-                            + "(first error logged above)",
-                            mili$errors.get(), mili$region == null ? -1L : mili$region.id);
-                }
-                int mili$addErrors = 0;
-                for (final var pendingList : mili$pendingLists) {
-                    if (pendingList == null) continue;
-                    for (final Object[] add : pendingList) {
-                        final net.minecraft.world.entity.Mob mili$mob =
-                                (net.minecraft.world.entity.Mob) add[0];
-                        // Mili fix(review-10): 已被移除/事件取消的 pending mob
-                        // 回滚预留计数，不在本 tick 内多计。
-                        if (mili$mob.isRemoved()) {
-                            if (add.length > 2 && add[2] instanceof Runnable rollback) rollback.run();
-                            continue;
-                        }
-                        try {
-                            this.level.addFreshEntityWithPassengers(mili$mob,
-                                    (org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason) add[1]);
-                            if (mili$mob.isRemoved()
-                                    && add.length > 2 && add[2] instanceof Runnable rollback) {
-                                rollback.run();
-                            }
-                        } catch (Throwable t) {
-                            mili$addErrors++;
-                            if (add.length > 2 && add[2] instanceof Runnable rollback) rollback.run();
-                            LOGGER.error("[ServerChunkCache] Deferred spawn add failed", t);
-                        }
-                    }
-                }
-                if (mili$addErrors > 0) {
-                    LOGGER.error("[ServerChunkCache] {} deferred spawn add error(s)", mili$addErrors);
-                }
-            } else {
-                for (LevelChunk chunk : spawningChunks) {
-                    this.tickSpawningChunk(chunk, spawningCategories, spawnCookie);
-                }
+            for (LevelChunk chunk : spawningChunks) {
+                this.tickSpawningChunk(chunk, spawningCategories, spawnCookie);
             }
-            // Mili end
             } finally { foliaProfiler.stopTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.SPAWN_TICK); } // Folia - profiler
         } finally {
             spawningChunks.clear();
         }
 
         profiler.popPush("tickTickingChunks");
-        // Mili start - perf(P0-1)/fix(review-8): LMili RegionTickDispatcher
-        // 运行时，随机刻由 DAG chunk_tick 节点唯一执行（统一调度接管），
-        // 原版遍跳过避免重复一遍；但旧门控只看 dispatcher 实例是否存在，
-        // DAG 未覆盖的那一 tick 随机刻整遍丢失。现走覆盖账本：每 tick
-        // 先 claim，dispatch 结清；上一 tick claim 未结清且世界有玩家时
-        // 原版遍补跑。无 region 上下文时 DAG 不会覆盖，直接原版遍。
-        // 随机刻速度两条路径都取 gamerule randomTickSpeed（review-8）。
-        if (fun.bm.mili.lmili.thread.regiontick.RegionTickDispatcher.getInstance() == null) {
-            this.iterateTickingChunksFaster(); // Paper - chunk tick iteration optimizations
-        } else {
-            final var mili$tickRegion = io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegion();
-            if (mili$tickRegion == null
-                    || fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher.claimRandomTickPass(
-                            mili$tickRegion.id, !this.level.players().isEmpty())) {
-                this.iterateTickingChunksFaster();
-            }
-        }
-        // Mili end
+        this.iterateTickingChunksFaster(); // Paper - chunk tick iteration optimizations
         if (doMobSpawning) {
             profiler.popPush("customSpawners");
             foliaProfiler.startTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.MISC_MOB_SPAWN_TICK); try { // Folia - profiler

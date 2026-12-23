@@ -1,6 +1,9 @@
 package fun.bm.mili.lmili.thread.regiontick;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 
 /**
  * Deferred entity-storage mutations for parallel entity tick.
@@ -9,7 +12,7 @@ import java.util.List;
  * entity storage (remove / add / section move) must not run concurrently:
  * the previous attempt crashed with AIOOBE in entity section arrays.
  * Workers install a queue here; Entity.setRemoved, ServerLevel.addEntity
- * and PersistentEntitySectionManager.Callback.onMove check it and enqueue
+ * and moonrise EntityLookup.EntityCallback.onMove check it and enqueue
  * the real operation instead. The region tick thread drains all queues
  * serially after joining the workers, before the tick proceeds.</p>
  *
@@ -40,9 +43,23 @@ import java.util.List;
  *   <li><b>队列生命周期</b>：QUEUE/PENDING_ADDS 是 ThreadLocal，worker
  *       在 finally 中 remove/clear；tick 线程 partition 0 同样如此。
  *       drain 在全部 worker 结束后进行，队列内容只被 tick 线程消费。</li>
+ *   <li><b>drain 顺序 = defer 顺序</b>：{@link #defer} 时打全局序号
+ *       （AtomicLong），{@link #drainMerged} 跨 worker 队列合并后按序号
+ *       排序执行。旧实现按 partition 下标逐队列 drain，跨 worker 的
+ *       同实体操作（如 A worker mount、B worker dismount）顺序与实际
+ *       发生顺序无关；现在同一 drain 集合内严格按 defer 调用顺序，
+ *       region 内顺序语义与串行 tick 一致。序号是全局的：不同 region
+ *       的 op 序号交错不影响各自 drain 集合内的相对顺序。嵌套阶段
+ *       （外层队列）单独 drain 时只保证该集合内有序。</li>
  * </ul>
  */
 public final class DeferredEntityOps {
+    // Mili fix: QUEUE 必须 public —— spawn 路径（ServerChunkCache，
+    // net.minecraft 包）直接 get/set/remove 本 ThreadLocal 并自带
+    // List<Runnable> 队列逐 range drain；元素类型保持 Runnable，
+    // defer 打序号的包装对该路径透明（run() 直达原 op），其
+    // 「deferred ops 先于同 range pending adds」的交错语义不变。
+    // EntityTickDispatcher 则经 install/restore + drainMerged 使用。
     public static final ThreadLocal<List<Runnable>> QUEUE = new ThreadLocal<>();
     // Mili perf(P0-4): identity set of entities whose add is already queued
     // on this thread, so a second addEntity for the same entity in the same
@@ -50,17 +67,127 @@ public final class DeferredEntityOps {
     public static final ThreadLocal<java.util.Set<Object>> PENDING_ADDS =
             ThreadLocal.withInitial(() -> java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>()));
 
+    /** 全局 defer 序号：跨 worker/region 单调递增（溢出需 2^63 次 defer，忽略）。 */
+    private static final AtomicLong SEQUENCE = new AtomicLong();
+
     private DeferredEntityOps() {}
+
+    /** 带全局序号的延迟 op；对既有 List&lt;Runnable&gt; 队列/drain 透明。 */
+    static final class SequencedOp implements Runnable {
+        final long sequence;
+        private final Runnable op;
+
+        SequencedOp(final long sequence, final Runnable op) {
+            this.sequence = sequence;
+            this.op = op;
+        }
+
+        @Override
+        public void run() {
+            op.run();
+        }
+    }
 
     /** @return true if the op was deferred to the tick thread. */
     public static boolean defer(final Runnable op) {
         final List<Runnable> queue = QUEUE.get();
         if (queue == null) return false;
-        queue.add(op);
+        queue.add(new SequencedOp(SEQUENCE.getAndIncrement(), op));
         return true;
     }
 
     public static boolean isDeferring() {
         return QUEUE.get() != null;
+    }
+
+    /**
+     * 把多个 worker 队列合并为按 defer 序号排序的执行序列（不执行、
+     * 不清队列）。未经 {@link #defer} 直接入队的 Runnable 无序号，
+     * 排在所有带序号 op 之后且保持其相对顺序（稳定排序）；正常路径
+     * 下所有 op 都经 defer 入队。
+     */
+    public static List<Runnable> mergeSorted(final List<? extends List<Runnable>> queues) {
+        int total = 0;
+        for (final List<Runnable> queue : queues) {
+            if (queue != null) total += queue.size();
+        }
+        final List<Runnable> merged = new ArrayList<>(total);
+        for (final List<Runnable> queue : queues) {
+            if (queue != null) merged.addAll(queue);
+        }
+        // List.sort 是稳定排序：同序号不可能（AtomicLong 唯一），
+        // 无序号项之间保持入队相对顺序。
+        merged.sort((a, b) -> Long.compare(sequenceOf(a), sequenceOf(b)));
+        return merged;
+    }
+
+    private static long sequenceOf(final Runnable op) {
+        return op instanceof SequencedOp sequenced ? sequenced.sequence : Long.MAX_VALUE;
+    }
+
+    /**
+     * 跨 worker 队列合并按序号排序串行执行，并清空各队列。单个 op
+     * 失败不中断其余 op：异常交给 {@code onError}（可为 null，此时
+     * 只计数），返回失败个数。调用方须已 join 全部 worker，保证
+     * drain 不与 worker 并发；drain 期间新 defer 的 op 进入当前
+     * 线程彼时安装的队列（外层阶段），不属于本次集合。
+     */
+    public static int drainMerged(final List<? extends List<Runnable>> queues,
+                                  final Consumer<? super Throwable> onError) {
+        final List<Runnable> merged = mergeSorted(queues);
+        for (final List<Runnable> queue : queues) {
+            if (queue != null) queue.clear();
+        }
+        int errors = 0;
+        for (final Runnable op : merged) {
+            try {
+                op.run();
+            } catch (final Throwable t) {
+                errors++;
+                if (onError != null) {
+                    onError.accept(t);
+                }
+            }
+        }
+        return errors;
+    }
+
+    /**
+     * 安装本线程的延迟队列，返回被替换的外层队列（review2-7
+     * save/restore：嵌套并行阶段不得抹掉外层队列）。PENDING_ADDS
+     * 由 swapPendingAdds/restorePendingAdds 单独 save/restore。
+     */
+    static List<Runnable> install(final List<Runnable> queue) {
+        final List<Runnable> prev = QUEUE.get();
+        QUEUE.set(queue);
+        return prev;
+    }
+
+    /** 恢复 install 前的队列；prev 为 null 时 remove 而非留空队列。 */
+    static void restore(final List<Runnable> prev) {
+        if (prev == null) {
+            QUEUE.remove();
+        } else {
+            QUEUE.set(prev);
+        }
+    }
+
+    /**
+     * 清理本线程 PENDING_ADDS 并恢复旧集合（review2-15：clear 改
+     * remove，避免空集合常驻 ThreadLocal；review2-7：不无条件
+     * clear 外层集合）。
+     */
+    static java.util.Set<Object> swapPendingAdds() {
+        final java.util.Set<Object> prev = PENDING_ADDS.get();
+        PENDING_ADDS.remove();
+        return prev;
+    }
+
+    static void restorePendingAdds(final java.util.Set<Object> prev) {
+        if (prev == null || prev.isEmpty()) {
+            PENDING_ADDS.remove();
+        } else {
+            PENDING_ADDS.set(prev);
+        }
     }
 }

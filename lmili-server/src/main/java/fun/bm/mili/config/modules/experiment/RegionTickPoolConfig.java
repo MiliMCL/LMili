@@ -31,12 +31,6 @@ public class RegionTickPoolConfig implements IConfigModule {
             关闭后自然生成回到 region tick 线程串行，语义与 Folia 原版一致。""")
     public static boolean parallelSpawn = true;
 
-    @ConfigInfo(name = "parallel-entity-tick", comments = """
-            region 内实体 tick 是否按空间 cell 切分到 slice worker 并行。
-            默认开启；chunk-parallel-mode=serial 时强制关闭（本项不能越过 serial）。
-            含玩家/可交互实体的 cell 始终串行。关闭后实体 tick 全串行。""")
-    public static boolean parallelEntityTick = true;
-
     @HotReloadUnsupported
     @ConfigInfo(name = "use-unified-runtime", comments = """
             是否装配 P1 统一运行时（UnifiedRuntime）。
@@ -55,26 +49,52 @@ public class RegionTickPoolConfig implements IConfigModule {
             关闭后回退优先级调度器的原生顺序。""")
     public static boolean entityDependencyOrder = true;
 
+    @ConfigInfo(name = "entity-parallel", comments = """
+            region 内实体并行 tick（空间 cell 分区 + worker 并行，串行集
+            先行独占，结构变更延迟 drain）。
+            与 entity-tick-smooth（滚动预算）已解耦：本开关独立决定实体
+            并行是否启用，不要求 smooth 开启；smooth 只决定串行路径的
+            滚动预算语义。注意预算耦合残余：并行路径整轮 tick 全部实体，
+            不受 smooth 软预算截断（并行本身即削峰手段）；串行集（玩家/
+            可交互/邻近玩家 cell）在 tick 线程独占执行，同样不受 smooth
+            预算约束，串行集过大时单 tick 仍可能超预算（有计数日志）。
+            chunk-parallel-mode=serial 时本开关被强制关闭（serial 服要
+            Folia 原版语义），系统属性 -Dlmili.entity-parallel 可覆盖
+            本开关（同样不能越过 serial）。默认开启。""")
+    public static boolean entityParallel = true;
+
     @HotReloadUnsupported
     @ConfigInfo(name = "worker-count", comments = """
-            RegionTickPool 的 worker 线程总数。
-            默认为 (CPU 核心数 - 1)，最小为 2。""")
+            RegionTickPool 的 worker 线程总数，同时决定 chunk slice
+            并行池（SLICE_POOL）尺寸：池在类静态初始化时读本配置，
+            改后需重启生效（热重载不支持）。
+            0 = 自动 (CPU 核心数 - 1)；有效值 clamp 到 [2, 256]。""")
     public static int workerCount = 0;
 
     @ConfigInfo(name = "max-workers-per-region", comments = """
-            单个 region 最多可分配的 worker 数。
-            默认为 worker-count 的一半，最小为 1。""")
+            单个 region 最多可分配的 worker 数（旧 platform worker
+            分配路径）。注意：不作用于 SLICE_POOL 的 chunk slice /
+            实体分区提交 —— 单 region 可提交 slice 数不受此限制，
+            多 region 公平性由 slice 池的按 region 轮转派发保证，
+            在飞总数不超过 worker-count。
+            0 = worker-count 的一半；有效值 clamp 到 [1, worker-count]。""")
     public static int maxWorkersPerRegion = 0;
 
+    @HotReloadUnsupported
     @ConfigInfo(name = "parallelism-threshold", comments = """
             region 拥有的 chunk 数量达到此阈值时才启用并行 tick。
-            低于此值的 region 由单线程 tick，避免调度开销。""")
+            低于此值的 region 由单线程 tick，避免调度开销。
+            构造期注入 ChunkTickDispatcher，热重载不生效，需重启。
+            有效值 clamp 到 [1, 100000]。""")
     public static int parallelismThreshold = 4;
 
+    @HotReloadUnsupported
     @ConfigInfo(name = "slice-size", comments = """
             每个 tick 切片包含的 chunk 数量。
             较小值 → 更好的负载均衡但更多调度开销
-            较大值 → 更少调度开销但可能负载不均""")
+            较大值 → 更少调度开销但可能负载不均
+            构造期注入 ChunkTickDispatcher，热重载不生效，需重启。
+            有效值 clamp 到 [1, 100000]。""")
     public static int sliceSize = 16;
 
     @ConfigInfo(name = "min-workers-per-region", comments = """
@@ -129,18 +149,56 @@ public class RegionTickPoolConfig implements IConfigModule {
             设为 0 禁用统计日志。默认 0（禁用）。""")
     public static int statsLogInterval = 0;
 
+    // Mili fix(review2-17): 全部数值配置 clamp 校验，防 0/负数/极端值
+    // 导致除零、池爆炸或超时语义反转。getter 是唯一推荐读法；直接读
+    // 字段的旧路径（如 perEntityWarnMs）由消费方自行 clamp。
+
     public static int getWorkerCount() {
         int cores = Runtime.getRuntime().availableProcessors();
-        if (workerCount > 0) return Math.max(2, workerCount);
-        return Math.max(2, cores - 1);
+        final int raw = workerCount > 0 ? workerCount : cores - 1;
+        return Math.max(2, Math.min(raw, 256));
     }
 
     public static int getMaxWorkersPerRegion() {
-        if (maxWorkersPerRegion > 0) return Math.max(1, maxWorkersPerRegion);
-        return Math.max(1, getWorkerCount() / 2);
+        final int workers = getWorkerCount();
+        final int raw = maxWorkersPerRegion > 0 ? maxWorkersPerRegion : workers / 2;
+        return Math.max(1, Math.min(raw, workers));
     }
 
     public static int getMinWorkersPerRegion() {
-        return Math.max(1, minWorkersPerRegion);
+        return Math.max(1, Math.min(minWorkersPerRegion, getWorkerCount()));
+    }
+
+    public static int getParallelismThreshold() {
+        return Math.max(1, Math.min(parallelismThreshold, 100_000));
+    }
+
+    public static int getSliceSize() {
+        return Math.max(1, Math.min(sliceSize, 100_000));
+    }
+
+    public static long getPerEntityWarnMs() {
+        return Math.max(0L, Math.min(perEntityWarnMs, 60_000L));
+    }
+
+    public static long getVirtualThreadTimeoutMs() {
+        // 必须小于 Folia watchdog（默认 5000ms）并留余量。
+        return Math.max(100L, Math.min(virtualThreadTimeoutMs, 4_500L));
+    }
+
+    public static long getTaskIsolationSlowMs() {
+        return Math.max(1L, Math.min(taskIsolationSlowMs, 60_000L));
+    }
+
+    public static int getTaskIsolationAfterSlowTicks() {
+        return Math.max(1, Math.min(taskIsolationAfterSlowTicks, 1_000));
+    }
+
+    public static long getTaskIsolationIdleTimeoutMs() {
+        return Math.max(1_000L, Math.min(taskIsolationIdleTimeoutMs, 3_600_000L));
+    }
+
+    public static int getStatsLogInterval() {
+        return Math.max(0, Math.min(statsLogInterval, 1_000_000));
     }
 }
