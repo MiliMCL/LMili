@@ -34,7 +34,7 @@ public class LocalMobCapCalculator {
     public void mergeFrom(final LocalMobCapCalculator other) {
         other.playerMobCounts.forEach((player, counts) -> {
             final MobCounts mine = this.playerMobCounts.computeIfAbsent(player, key -> new MobCounts());
-            counts.counts.forEach((category, count) -> mine.counts.addTo(category, count));
+            counts.counts.forEach((category, count) -> mine.counts.put(category, mine.counts.getOrDefault(category, 0) + count));
         });
     }
 
@@ -55,14 +55,6 @@ public class LocalMobCapCalculator {
         public void add(final MobCategory category) {
             this.counts.computeInt(category, (k, count) -> count == null ? 1 : count + 1);
         }
-
-        // Mili perf(P0-3): merge worker-local counts; integer sums are exact.
-    public void mergeFrom(final LocalMobCapCalculator other) {
-        other.playerMobCounts.forEach((player, counts) -> {
-            final MobCounts mine = this.playerMobCounts.computeIfAbsent(player, key -> new MobCounts());
-            counts.counts.forEach((category, count) -> mine.counts.addTo(category, count));
-        });
-    }
 
     public boolean canSpawn(final MobCategory category) {
             return this.counts.getOrDefault(category, 0) < category.getMaxInstancesPerChunk();

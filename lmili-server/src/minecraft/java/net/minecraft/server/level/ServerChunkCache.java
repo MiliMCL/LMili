@@ -666,7 +666,7 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
                 final int mili$rangeSize = Math.max(1, (spawningChunks.size() + mili$ranges - 1) / mili$ranges);
                 // tick thread also pays createState/collect/join: half range
                 final int mili$tickRange = Math.max(1, mili$rangeSize / 2);
-                final java.util.List<java.util.List<Object[]>> mili$pendingLists = java.util.Collections.synchronizedList(new ArrayList<>());
+                final java.util.List<java.util.List<Object[]>> mili$pendingLists = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
                 final java.util.concurrent.CountDownLatch mili$latch = new java.util.concurrent.CountDownLatch(mili$ranges); // Mili perf(P0-2)
                 for (int r = 0; r < mili$ranges; r++) {
                     final int from = mili$tickRange + r * mili$rangeSize;

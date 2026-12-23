@@ -365,8 +365,8 @@ public final class ChunkTickDispatcher {
         // Mili perf(P0-2): direct execute + done flags; completion is
         // already tracked by context latch (arriveSlice), CompletableFuture
         // + allOf only added allocation/wakeup overhead per tick.
-        final java.util.concurrent.atomic.AtomicBooleanArray sliceDone =
-                new java.util.concurrent.atomic.AtomicBooleanArray(sliceCount);
+        final java.util.concurrent.atomic.AtomicIntegerArray sliceDone =
+                new java.util.concurrent.atomic.AtomicIntegerArray(sliceCount);
 
         // 在 try 块之前获取 asyncCatcher，确保 finally 中释放
         asyncCatcherManager.acquire();
@@ -393,7 +393,7 @@ public final class ChunkTickDispatcher {
                     // defer: submit parallel slices first, then run slice 0 here
                     firstSlice = slice;
                     firstChunks = chunksInSlice;
-                    sliceDone.set(i, true);
+                    sliceDone.set(i, 1);
                 } else {
                     final var region = io.papermc.paper.threadedregions.TickRegionScheduler
                             .getCurrentRegion();
@@ -410,7 +410,7 @@ public final class ChunkTickDispatcher {
                             executeSliceOnCurrentThread(regionData, slice, sliceIndex,
                                     chunksInSlice, regionId, context, generationId);
                         } finally {
-                            sliceDone.set(sliceIndex, true);
+                            sliceDone.set(sliceIndex, 1);
                             if (cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
                                 worker.clearRegionOwnership();
                                 worker.currentTickingRegion = null;
@@ -459,19 +459,19 @@ public final class ChunkTickDispatcher {
     // 仍不终止则按 LATE_GENERATION 记录冲突，保证监控口径与 platform 路径一致。
     private void fenceStragglerSlices(final long regionId,
                                       final long generationId,
-                                      final java.util.concurrent.atomic.AtomicBooleanArray sliceDone) {
+                                      final java.util.concurrent.atomic.AtomicIntegerArray sliceDone) {
         if (sliceDone == null || sliceDone.length() == 0) return;
         final long deadline = System.nanoTime() + STRAGGLER_FENCE_NS;
         while (System.nanoTime() < deadline) {
             boolean allDone = true;
             for (int i = 0; i < sliceDone.length(); i++) {
-                if (!sliceDone.get(i)) { allDone = false; break; }
+                if (sliceDone.get(i) == 0) { allDone = false; break; }
             }
             if (allDone) return;
             java.util.concurrent.locks.LockSupport.parkNanos(50_000L);
         }
         for (int i = 0; i < sliceDone.length(); i++) {
-            if (sliceDone.get(i)) continue;
+            if (sliceDone.get(i) != 0) continue;
             fun.bm.mili.lmili.thread.runtime.conflict.ConflictDetectorHolder.get()
                     .recordConflict(
                             fun.bm.mili.lmili.thread.runtime.conflict.ParallelConflictDetector.ConflictType.LATE_GENERATION,
