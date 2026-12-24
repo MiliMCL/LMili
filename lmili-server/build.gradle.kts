@@ -25,7 +25,10 @@ val paperMavenPublicUrl = "https://repo.papermc.io/repository/maven-public/"
 
 dependencies {
     mache("io.papermc:mache:26.2+build.1")
-    hyacinthusclip(files(rootProject.layout.projectDirectory.file("libs/hyacinthusclip.jar")))
+    // LMili start - clip 启动器：CI 下载 Riceear（Hyacinthusclip fork）到 libs/riceear.jar，
+    // 本地开发同样使用该文件；libs/ 已被 gitignore，不落库。
+    hyacinthusclip(files(rootProject.layout.projectDirectory.file("libs/riceear.jar")))
+    // LMili end
 }
 
 paperweight {
