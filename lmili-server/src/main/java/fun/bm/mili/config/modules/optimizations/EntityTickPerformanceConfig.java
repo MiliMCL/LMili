@@ -3,6 +3,7 @@ package fun.bm.mili.config.modules.optimizations;
 import fun.bm.mili.config.TomlConfigData;
 import fun.bm.mili.lmili.config.IConfigModule;
 import fun.bm.mili.lmili.config.flags.ConfigClassInfo;
+import fun.bm.mili.lmili.config.flags.ConfigInfo;
 import fun.bm.mili.lmili.config.flags.DoNotLoad;
 import fun.bm.mili.lmili.thread.regiontick.PlayerChunkPreloadListener;
 import fun.bm.mili.lmili.enums.EnumConfigCategory;
@@ -14,7 +15,7 @@ import java.util.Set;
 /**
  * 实体 Tick 高性能配置 —— 现代化高性能实体 tick 系统的总开关。
  *
- * <p>所有项默认禁用 / 原版行为，启用后获得 Kaiiju 集成之外的额外现代化优化：
+ * <p>开关项默认开启，获得 Kaiiju 集成之外的额外现代化优化：
  * <ul>
  *   <li><b>时间预算 + shard 分片</b> —— 类型无关的全 region tick 兜底（Kaiiju 已做类型级降频分片）</li>
  *   <li><b>实体 tick 优先级排序</b> —— 按"到最近玩家距离"分桶，先 tick 玩家附近实体（近→远），
@@ -47,6 +48,7 @@ public class EntityTickPerformanceConfig implements IConfigModule {
      * <p>与 Kaiiju limit 互补：Kaiiju 做类型级降频分片（真正跨 tick 窗口轮转），
      * 本项做类型无关的本 tick 全局兜底，防止未配置类型堆积导致 watchdog 卡死。
      */
+    @ConfigInfo(name = "entity-tick-budget-ms", comments = "单 region 单 tick 实体 tick 时间预算（毫秒）。0 = 禁用（默认）；推荐 4.0-10.0。超预算跳过本 tick 剩余实体。", range = {0.0, 10000.0})
     public static double entityTickBudgetMs = 0.0;
 
     /**
@@ -55,6 +57,7 @@ public class EntityTickPerformanceConfig implements IConfigModule {
      * <p>0 = 禁用。
      * <p>推荐 256 - 1024。
      */
+    @ConfigInfo(name = "entity-tick-shard-size", comments = "单 region 单 tick 最大 tick 实体数。0 = 禁用（默认）；推荐 256-1024。", range = {0, 1000000})
     public static int entityTickShardSize = 0;
 
     /**
@@ -77,6 +80,7 @@ public class EntityTickPerformanceConfig implements IConfigModule {
      *
      * <p>false = 禁用（回退到原版全量 tick + 上述硬预算语义）。
      */
+    @ConfigInfo(name = "entity-tick-smooth-enabled", comments = "启用实体 tick 滚动预算削峰（默认开启）。false = 禁用，回退原版全量 tick + 硬预算语义。")
     public static boolean entityTickSmoothEnabled = true;
 
     /**
@@ -87,6 +91,7 @@ public class EntityTickPerformanceConfig implements IConfigModule {
      * 方块实体 tick / 网络留给余量）。调小 → 峰值更低但实体平均 tick 频率下降更快；
      * 调大 → 接近原版行为。
      */
+    @ConfigInfo(name = "entity-tick-smooth-budget-ms", comments = "滚动预算单 region 单 tick 软预算（毫秒，默认 20.0）。0 = 视为禁用。仅 entity-tick-smooth-enabled 开启时生效。", range = {0.0, 10000.0})
     public static double entityTickSmoothBudgetMs = 20.0;
 
     /**
@@ -95,6 +100,7 @@ public class EntityTickPerformanceConfig implements IConfigModule {
      * <p>低于此数量的 region 直接走原版全量路径 —— 这种规模不可能吃掉软预算，
      * 介入只会增加无谓的快照开销与行为差异。默认 128。
      */
+    @ConfigInfo(name = "entity-tick-smooth-min-entities", comments = "进入滚动预算路径的最小实体数（默认 128）。低于此值走原版全量路径。", range = {0, 1000000})
     public static int entityTickSmoothMinEntities = 128;
 
     /**
@@ -107,24 +113,28 @@ public class EntityTickPerformanceConfig implements IConfigModule {
      *   <li>正整数 = 启用，启用后每 {@link #entityCleanupIntervalMs} ms 检查一次</li>
      * </ul>
      */
+    @ConfigInfo(name = "entity-cleanup-cap", comments = "世界级实体总数硬上限。-1 = 禁用（默认）；正整数启用，按优先级移除远处非持久 Mob。", range = {-1, 10000000})
     public static int entityCleanupCap = -1;
 
     /**
      * 实体清理扫描间隔（毫秒）。仅在 {@link #entityCleanupCap} &gt; 0 时生效。
      * <p>默认 5000 ms。
      */
+    @ConfigInfo(name = "entity-cleanup-interval-ms", comments = "实体清理扫描间隔（毫秒，默认 5000）。仅 entity-cleanup-cap > 0 时生效。", range = {1, 3600000})
     public static long entityCleanupIntervalMs = 5000L;
 
     /**
      * 清理时优先移除离任何玩家超过此距离（方块）的实体。
      * <p>默认 128（实体激活范围附近边界 —— 远处未激活实体优先清，保留玩家附近实体）。
      */
+    @ConfigInfo(name = "entity-cleanup-min-player-distance", comments = "清理时优先移除离任何玩家超过此距离（方块，默认 128）的实体。", range = {0.0, 100000.0})
     public static double entityCleanupMinPlayerDistance = 128.0;
 
     /**
      * 启用实体 tick 指标收集（每 region ticked / skipped / removed 计数、平均 tick 耗时）。
      * <p>默认 true。可通过 {@code EntityTickDispatcher.getStats()} / region 指标快照查看。
      */
+    @ConfigInfo(name = "metrics-enabled", comments = "启用实体 tick 指标收集（默认开启）。false = 禁用。")
     public static boolean metricsEnabled = true;
 
     /**
@@ -140,12 +150,14 @@ public class EntityTickPerformanceConfig implements IConfigModule {
      *
      * <p>false = 禁用（原版行为，无距离优先级）。
      */
-    public static boolean tickPriorityByDistance = false;
+    @ConfigInfo(name = "tick-priority-by-distance", comments = "启用按到最近玩家距离分桶的实体 tick 优先级排序（默认开启）。false = 禁用（原版顺序）。")
+    public static boolean tickPriorityByDistance = true;
 
     /**
      * 距离桶数量（仅在 {@link #tickPriorityByDistance} 启用时生效）。
      * <p>默认 8（每桶 32 方块，覆盖 0-256 方块，最末桶 = 超 256 方块 skip 候选）。
      */
+    @ConfigInfo(name = "tick-priority-buckets", comments = "距离桶数量（默认 8）。仅 tick-priority-by-distance 开启时生效；调度器构造期注入，改后需重启。", range = {1, 1024})
     public static int tickPriorityBuckets = 8;
 
     /**
@@ -153,6 +165,7 @@ public class EntityTickPerformanceConfig implements IConfigModule {
      * <p>默认 20（1 秒）。玩家位置每秒可能移动数 chunk，但每 tick 重算成本高
      * （O(实体×玩家) 距离平方），20 ticks 平衡精度/性能。
      */
+    @ConfigInfo(name = "tick-priority-recalc-interval-ticks", comments = "距离桶顺序重算间隔（ticks，默认 20）。仅 tick-priority-by-distance 开启时生效。", range = {1, 72000})
     public static int tickPriorityRecalcIntervalTicks = 20;
 
     /**
@@ -160,6 +173,7 @@ public class EntityTickPerformanceConfig implements IConfigModule {
      * <p>默认 16（256 方块）—— 实体到最近玩家超过 16 个 chunk（约 256 方块），
      * 直接 skip 本 tick（等待下次重算时再看）。
      */
+    @ConfigInfo(name = "tick-priority-max-distance-chunks", comments = "超过此 chunk 距离的实体本 tick skip（默认 16）。调度器构造期注入，改后需重启。", range = {1, 1024})
     public static int tickPriorityMaxDistanceChunks = 16;
 
     /**
@@ -172,12 +186,14 @@ public class EntityTickPerformanceConfig implements IConfigModule {
      * <p>Folia 默认也有"load radius"（提前 1-2 chunk 加载），本项可扩大半径或调优先级。
      * false = 禁用（原版行为，使用 Folia 默认 load radius）。
      */
-    public static boolean chunkPreloadEnabled = false;
+    @ConfigInfo(name = "chunk-preload-enabled", comments = "启用玩家周围 chunk 异步预加载（默认开启）。false = 禁用（Folia 默认 load radius）。")
+    public static boolean chunkPreloadEnabled = true;
 
     /**
      * 玩家周围预加载半径（chunk 数）。仅在 {@link #chunkPreloadEnabled} 启用时生效。
      * <p>默认 2（玩家周围 5x5 chunks）。
      */
+    @ConfigInfo(name = "chunk-preload-radius-chunks", comments = "玩家周围预加载半径（chunk，默认 2）。仅 chunk-preload-enabled 开启时生效。", range = {0, 32})
     public static int chunkPreloadRadiusChunks = 2;
 
     /**
@@ -190,7 +206,8 @@ public class EntityTickPerformanceConfig implements IConfigModule {
      *
      * <p>false = 禁用（原版行为，无预热）。
      */
-    public static boolean entityPreActivateEnabled = false;
+    @ConfigInfo(name = "entity-pre-activate-enabled", comments = "启用新加载实体预激活（默认开启）。false = 禁用。")
+    public static boolean entityPreActivateEnabled = true;
 
     /**
      * 启用跨 region chunk 预加载 —— 在玩家还在 A region 时预测并预加载 B region 的 chunks。
@@ -203,18 +220,21 @@ public class EntityTickPerformanceConfig implements IConfigModule {
      *
      * <p>false = 禁用（原版行为，使用 Folia 默认 region 切换处理）。
      */
-    public static boolean crossRegionChunkPreloadEnabled = false;
+    @ConfigInfo(name = "cross-region-chunk-preload-enabled", comments = "启用跨 region chunk 预测预加载（默认开启）。false = 禁用。")
+    public static boolean crossRegionChunkPreloadEnabled = true;
 
     /**
      * 跨 region chunk 预加载 —— 预测未来 chunks 数（玩家当前速度方向上的 chunks）。
      * <p>默认 2（玩家未来 2 chunks）。值越大越激进，但可能浪费（玩家转向）。
      */
+    @ConfigInfo(name = "cross-region-chunk-preload-lookahead-chunks", comments = "跨 region 预加载预测未来 chunk 数（默认 2）。仅 cross-region-chunk-preload-enabled 开启时生效。", range = {0, 32})
     public static int crossRegionChunkPreloadLookaheadChunks = 2;
 
     /**
      * 跨 region chunk 预加载 —— 预加载半径（以预测 chunk 为中心的周围 chunks 数）。
      * <p>默认 2（5×5 chunks）。与 {@link #chunkPreloadRadiusChunks} 独立。
      */
+    @ConfigInfo(name = "cross-region-chunk-preload-radius-chunks", comments = "跨 region 预加载半径（chunk，默认 2）。仅 cross-region-chunk-preload-enabled 开启时生效。", range = {0, 32})
     public static int crossRegionChunkPreloadRadiusChunks = 2;
 
     /**
@@ -229,12 +249,14 @@ public class EntityTickPerformanceConfig implements IConfigModule {
      *
      * <p>true = 启用（默认推荐，几乎零风险，原版语义保留：缓存 miss 时 fallback full 扫描）。
      */
+    @ConfigInfo(name = "move-to-block-goal-cache-enabled", comments = "启用 MoveToBlockGoal 查找缓存（默认开启）。false = 禁用（原版全扫描）。")
     public static boolean moveToBlockGoalCacheEnabled = true;
 
     /**
      * MoveToBlockGoal 缓存最大有效期（ticks）。
      * <p>默认 100（5 秒）。超过此 tick 数强制 full 扫描（避免长时间缓存失效）。
      */
+    @ConfigInfo(name = "move-to-block-goal-cache-max-age-ticks", comments = "MoveToBlockGoal 缓存最大有效期（ticks，默认 100）。仅 move-to-block-goal-cache-enabled 开启时生效。", range = {0, 72000})
     public static int moveToBlockGoalCacheMaxAgeTicks = 100;
 
     /**
@@ -264,7 +286,8 @@ public class EntityTickPerformanceConfig implements IConfigModule {
      * <p><b>false = 禁用（原版行为）</b>。启用后玩家靠近（进入 activation range 或 256 方块内）
      * 立即恢复 FULL 路径，无永久跳过。
      */
-    public static boolean entityThrottleEnabled = false;
+    @ConfigInfo(name = "entity-throttle-enabled", comments = "启用远距离 Mob 降频节流（默认开启）。false = 禁用（原版行为）。")
+    public static boolean entityThrottleEnabled = true;
 
     /**
      * 节流距离阈值（方块，线性距离，非平方）。仅在 {@link #entityThrottleEnabled} 启用时生效。
@@ -272,6 +295,7 @@ public class EntityTickPerformanceConfig implements IConfigModule {
      * <p>默认 256。代码内部会平方为 {@code 256 * 256 = 65536} 与 {@code distanceToSqr()} 结果比较，
      * 避免"16*16=256 误当 256 blocks"的单位错误。
      */
+    @ConfigInfo(name = "entity-throttle-distance-blocks", comments = "节流距离阈值（方块，默认 256）。仅 entity-throttle-enabled 开启时生效。", range = {0.0, 100000.0})
     public static double entityThrottleDistanceBlocks = 256.0;
 
     /**
@@ -281,6 +305,7 @@ public class EntityTickPerformanceConfig implements IConfigModule {
      * <p>默认 4。节拍用 {@code entity.tickCount % interval == 0} 判断（tickCount 已在
      * {@code tickNonPassenger} 入口递增），无需额外 per-entity 计数器。
      */
+    @ConfigInfo(name = "entity-throttle-interval-ticks", comments = "节流间隔（ticks，默认 4）：每 N tick 执行一次完整 inactiveTick。仅 entity-throttle-enabled 开启时生效。", range = {1, 72000})
     public static int entityThrottleIntervalTicks = 4;
 
     // Mili: Bukkit listener —— 玩家下线时清理 PlayerChunkPreloader / CrossRegionChunkPreloader 的 per-player 缓存

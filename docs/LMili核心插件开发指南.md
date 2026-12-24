@@ -5,7 +5,7 @@
 
 ## 0. 先记住三条硬规则
 
-1. **JAR 根目录必须有 `lmili.json`**，且 `schedulerDelegation` 为 `LMILI_REQUIRED`，否则插件在 enable 阶段被强制禁用。
+1. **JAR 根目录必须有 `lmili.json`**，且 `schedulerDelegation` 为 `LMILI_REQUIRED`，否则插件在 enable 阶段被强制禁用。（服主可开 `misc.disable-check.disable-mili-compatibility-check=true` 跳过此准入检查、只警告放行，风险自担；插件作者不要依赖它。）
 2. **不要自建线程**（`new Thread` / `Executors` / `ScheduledExecutorService`）。统一走 `Mili.scheduler()` 或 `Threading`。
 3. **任何加载阶段的插件都可以直接提交任务**。LMili 的统一调度器与公共调度 API 在 `loadPlugins` 之前就已引导完成（含 `load: STARTUP` 插件），`onEnable` 里不需要 `isSupported()` 试探或轮询等待；只有非标准启动路径才可能遇到未就绪场景。
 

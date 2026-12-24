@@ -7,8 +7,8 @@ import fun.bm.mili.lmili.enums.EnumConfigCategory;
 
 @ConfigClassInfo(category = EnumConfigCategory.OPTIMIZATIONS, name = "network-optimizer")
 public class NetworkOptimizerConfig implements IConfigModule {
-    @ConfigInfo(name = "enabled", comments = "启用网络优化器（默认禁用以保留原版网络行为）")
-    public static boolean enabled = false;
+    @ConfigInfo(name = "enabled", comments = "启用网络优化器（默认开启）")
+    public static boolean enabled = true;
 
     @ConfigInfo(name = "packet-compression-level", comments = "包压缩级别 (1-22, 越高压缩率越大但更慢)")
     public static int packetCompressionLevel = 3;
@@ -29,7 +29,7 @@ public class NetworkOptimizerConfig implements IConfigModule {
     public static boolean viewDistanceOptimization = true;
 
     @ConfigInfo(name = "silent-chunk-loads", comments = "静默区块加载 (不发送多余的加载动画包)")
-    public static boolean silentChunkLoads = true;
+    public static boolean silentChunkLoads = false;
 
     // --- Network stability settings ---
 

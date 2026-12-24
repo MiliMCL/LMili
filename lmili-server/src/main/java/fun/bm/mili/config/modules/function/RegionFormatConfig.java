@@ -17,7 +17,7 @@ import java.util.Set;
 public class RegionFormatConfig implements IConfigModule {
     @HotReloadUnsupported
     @TransformedConfig(name = "format", directory = {"misc", "region_format"})
-    @ConfigInfo(name = "format", allowAutoReset = false, comments = "可选值：MCA、O_LINEAR")
+    @ConfigInfo(name = "format", allowAutoReset = false, comments = "可选值：MCA、O_LINEAR。默认 MCA（o_linear 禁用）；下方 linear_* / olinear_* 为 o_linear 专属项，format=MCA 时不生效，仅切换为 O_LINEAR 后才起作用")
     public static EnumRegionFormat regionFormat = EnumRegionFormat.MCA;
     @HotReloadUnsupported
     @TransformedConfig(name = "linear_compression_level", directory = {"misc", "region_format"})

@@ -19,7 +19,7 @@ public class CpuAffinityConfig implements IConfigModule {
     @HotReloadUnsupported
     @ConfigInfo(name = "enabled", comments = "启用后可将 tick region 调度器的线程绑定到下方 'tickregion_affinity' 配置列出的 CPU 核心，\n" +
             "对带 P 核与 E 核的 CPU（如第 12/13/14 代 Intel Core 等）尤其有用")
-    public static boolean cpuAffinityEnabled = false;
+    public static boolean cpuAffinityEnabled = true;
     @HotReloadUnsupported
     @TransformedConfig(name = "enabled", directory = {"misc", "tickregion_affinity"})
     @ConfigInfo(name = "tickregion_affinity", comments = "希望 tick region 线程绑定到的核心编号")

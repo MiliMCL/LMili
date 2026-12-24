@@ -18,7 +18,7 @@ public class SecureSeedConfig implements IConfigModule {
             注意：若使用 V1，将面临地形高程攻击的风险。
                      ***** 警告：如果你的旧存档也在使用安全种子，必须保持开启！否则会损坏存档 *****""")
     @HotReloadUnsupported
-    public static boolean enabled = false;
+    public static boolean enabled = true;
 
     @ConfigInfo(name = "version", comments = """
             版本 1：Blake2b（不安全，在熵足够时 GPU/ASIC 集群可在数分钟内逆向）

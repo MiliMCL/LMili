@@ -323,6 +323,11 @@ public final class RegionTickDispatcher {
                                     @NotNull final ServerLevel level,
                                     @NotNull final RegionizedWorldData regionizedWorldData) {
         if (this.shutdown.get()) return;
+        // straggler 栅栏扩到 entity 阶段：chunk 阶段超时后本 tick 的
+        // entity tick（及栅栏未清期间每 tick 的 entity tick）整段跳过，
+        // 不与未结束 slice 并发写同一批 chunk/实体。调用方以
+        // dispatcher 非 null 判定已接管，不会回退串行 entity tick。
+        if (ChunkTickDispatcher.stragglerFenceBlocks(regionId, "entity")) return;
         entityDispatcher.dispatch(regionId, context, level, regionizedWorldData);
     }
 

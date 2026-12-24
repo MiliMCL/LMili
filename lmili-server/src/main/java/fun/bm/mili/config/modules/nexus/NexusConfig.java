@@ -17,7 +17,7 @@ public class NexusConfig implements IConfigModule {
     @ConfigInfo(name = "enabled",
             comments = "启用 LMili Nexus 服务端基础设施（自定义负载通道 lmili:nexus）。",
             range = {})
-    public static boolean enabled = false;
+    public static boolean enabled = true;
 
     // ── 会话与限流 ──────────────────────────────────────────
 
@@ -78,7 +78,7 @@ public class NexusConfig implements IConfigModule {
     @ConfigInfo(name = "chunk_prediction_aggressive",
             comments = "激进预取模式：更高频率、更大半径并常开邻近预热。惰性（false）只沿预测移动方向预取。",
             range = {})
-    public static boolean chunkPredictionAggressive = false;
+    public static boolean chunkPredictionAggressive = true;
 
     @ConfigInfo(name = "chunk_prediction_radius_chunks",
             comments = "围绕预测区块的预取半径（钳制到 [0, 8]）。",
@@ -148,9 +148,9 @@ public class NexusConfig implements IConfigModule {
 
     @ConfigInfo(name = "render_enabled",
             comments = "启用内容注册表下发与渲染预加载（REGISTRY_DELTA / RENDER_PRELOAD / RENDER_ACK）。"
-                    + "默认关闭：仅在需要客户端 mod 识别自定义内容（如 CraftEngine 物品）时开启。",
+                    + "默认开启；仅在需要客户端 mod 识别自定义内容（如 CraftEngine 物品）时才需要。",
             range = {})
-    public static boolean renderEnabled = false;
+    public static boolean renderEnabled = true;
 
     @ConfigInfo(name = "render_preload_max_ids",
             comments = "握手后单次预加载请求包含的最大内容 id 数（钳制到 [1, 4096]）。",

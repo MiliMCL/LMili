@@ -39,15 +39,15 @@ steerable again.**
 > **Upstream chain**: Minecraft → Paper → Folia → **LMili**
 > **Package** `fun.bm.mili` ｜ **Repository** [MiliMCL/LMili](https://github.com/MiliMCL/LMili) (`ver/26.2`) ｜ **Coordinates** `io.github.xucy10:lmili-api`
 
-### Two switchable product identities
+### Product identity
 
-Selected by the single key `experiment.region_tick_pool.chunk-parallel-mode`. Behavioral contract:
-[Fidelity Matrix](docs/FIDELITY_MATRIX.md) · methodology: [Benchmark Methodology](docs/BENCHMARK_METHODOLOGY.md).
+Per-region chunk / entity / natural-spawn parallelism is always on; there is no mode switch.
+Behavioral contract: [Fidelity Matrix](docs/FIDELITY_MATRIX.md) · methodology:
+[Benchmark Methodology](docs/BENCHMARK_METHODOLOGY.md).
 
-| Mode | Identity | Best for |
-| --- | --- | --- |
-| `serial` | A leaner Folia: per-region tick semantics match stock Folia | Redstone / technical servers, plugins that depend on cross-chunk timing |
-| `parallel` (default) | A new core with per-region chunk-parallel ticking | Large survival servers with dense overworlds |
+| Identity | Best for |
+| --- | --- |
+| A core with per-region chunk-parallel ticking | Large survival servers with dense overworlds |
 
 ### Naming
 
@@ -92,7 +92,7 @@ and cross-region forwarding all traverse the same chain:
 ### RegionTickPool
 
 Replaces Folia's original "one exclusive thread per region" EDF scheduler with a shared worker pool plus work
-stealing; whether ticks within a region run in parallel is switched by `chunk-parallel-mode`.
+stealing; ticks within a region always run in parallel (no mode switch).
 
 - **Virtual Thread backend**: built on JDK 25 virtual threads, letting asynchronous logic stay written in a
   synchronous style.
@@ -294,9 +294,9 @@ A single TOML file, `lmili_config.toml`; module sources live in
 
 | Key | Default | Notes |
 | --- | --- | --- |
-| `experiment.region_tick_pool.chunk-parallel-mode` | `parallel` | `serial` preserves Folia ordering |
 | `experiment.region_tick_pool.worker-count` | `0` = CPU cores − 1 (min 2) | Total worker threads |
 | `experiment.region_tick_pool.use-unified-runtime` | `true` | Disabling falls back to the old greedy dispatch path and disconnects the metrics chain |
+| `misc.disable-check.disable-mili-compatibility-check` | `false` | When `true`, skips the `lmili.json` admission check with a warning only (at your own risk) |
 
 See [Configuration Format](docs/CONFIG_FORMAT.md).
 
@@ -356,13 +356,14 @@ LMili/
 
 ## Compatibility boundaries
 
-- With `chunk-parallel-mode = parallel`, chunk tick ordering inside a region is **not strictly identical** to
+- Per-region parallelism is always on, so chunk tick ordering inside a region is **not strictly identical** to
   stock Folia; gameplay depending on cross-chunk timing (notably cross-chunk redstone sync) may drift. Technical /
-  redstone servers should use `serial`.
+  redstone servers should measure their own machines before adopting it.
 - The public scheduler registers in `RegionizedServer.init()` (just before POSTWORLD plugins are enabled). Before
   that point `Mili.scheduler()` yields the no-op. Do not use `load: STARTUP`.
 - The Folia `folia-supported` flag check was removed; admission is owned by `lmili.json`.
-- The two `chunk-parallel-mode` positions are a server-level trade-off, not a bug-fix switch.
+  To allow unadapted plugins, set `misc.disable-check.disable-mili-compatibility-check=true`
+  to skip that admission check (warning only, conflict detection still applies, at your own risk).
 
 ---
 

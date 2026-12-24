@@ -11,5 +11,5 @@ public class ItemMultitaskConfig implements IConfigModule {
     @TransformedConfig(name = "enabled", directory = {"function", "item_multitask"})
     @ConfigInfo(name = "enabled", comments = """
             防止服务器在方块交互或快捷栏槽位切换时打断物品状态。""")
-    public static boolean enabled = false;
+    public static boolean enabled = true;
 }
