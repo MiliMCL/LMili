@@ -50,7 +50,7 @@ public class RegionTickPoolConfig implements IConfigModule {
                 if (!found.isEmpty()) {
                     found.append(", ");
                 }
-                found.append(key).append('=').append(configInstance.get(fullKey));
+                found.append(key).append('=').append(String.valueOf(configInstance.get(fullKey)));
             }
         }
         if (found.isEmpty() || !LEGACY_PARALLEL_WARNED.compareAndSet(false, true)) {
