@@ -40,8 +40,12 @@ import java.util.concurrent.locks.ReentrantLock;
  *       调用线程分流，见 enqueue 注释：primary/global 线程内联执行；普通异步线程
  *       投递全局 tick 线程后阻塞等待完成；tick 线程（等待全局线程可能与 region
  *       tick 互等死锁）与调度器未就绪（全局队列可能尚未开始 drain，等待会卡住
- *       启动）时在调用线程内联执行。所有实际 {@code registerAll} 都经同一把
- *       执行锁串行化，不同线程内联也不会并发写命令树。</li>
+ *       启动）时在调用线程内联执行。异步 flush 在飞时 tick 线程的注册项可能被
+ *       一并投递到全局队列：此类 tick 来源项全局线程不认领，留给 tick 线程
+ *       直接同步注册；tick 线程等他人认领/等执行锁均为有界等待，超时抛
+ *       {@link IllegalStateException} 并打 error 日志，绝不静默返回未注册。
+ *       所有实际 {@code registerAll} 都经同一把执行锁串行化，不同线程内联
+ *       也不会并发写命令树。</li>
  *   <li>调度器就绪信号 {@link #onSchedulerReady()} 仍会 flush 任何残留队列项
  *       （正常路径下 enqueue 已同步完成，残留只来自异常路径）。</li>
  * </ul>
@@ -70,6 +74,13 @@ public final class CommandRegistrationDispatcher {
 
     /** 异步线程等待全局 tick 线程执行注册的上限；超时后改为内联执行兜底。 */
     private static final long WAIT_TIMEOUT_SECONDS = 30L;
+
+    /**
+     * tick 线程有界等待上限（等他人认领的注册完成 / 等执行锁）。
+     * 全局线程可能反过来等 region tick 结束，tick 线程在此无界
+     * 等待即互等死锁；超时抛错告知调用方，不静默。
+     */
+    private static final long TICK_WAIT_SECONDS = 5L;
 
     /** 已成功派发的注册批次数（诊断）。 */
     private static final LongAdder DISPATCHED = new LongAdder();
@@ -107,6 +118,11 @@ public final class CommandRegistrationDispatcher {
         if (commands == null || commands.isEmpty()) return;
         final String owner = plugin == null ? fallbackPrefix : plugin.getName();
         final Pending pending = new Pending(owner, commandMap, fallbackPrefix, List.copyOf(commands));
+        // tick 来源标记须在入队前设置：异步 flush 可能抢先把本项
+        // 投递到全局队列，全局线程据此不认领（见 execute）。
+        final boolean tickCaller = ca.spottedleaf.moonrise.common.util.TickThread.isTickThread()
+                || ca.spottedleaf.moonrise.common.util.TickThread.isShutdownThread();
+        pending.tickOrigin = tickCaller;
         PENDING.add(pending);
         if (LOGGER.isDebugEnabled()) {
             LOGGER.debug("[CommandRegistration] queued {} command(s) for {}", commands.size(), owner);
@@ -130,12 +146,22 @@ public final class CommandRegistrationDispatcher {
         // EXECUTE_LOCK inside execute().
         final boolean inlineCaller = org.bukkit.Bukkit.isPrimaryThread()
                 || RegionizedServer.isGlobalTickThread()
-                || ca.spottedleaf.moonrise.common.util.TickThread.isTickThread()
-                || ca.spottedleaf.moonrise.common.util.TickThread.isShutdownThread()
+                || tickCaller
                 || !fun.bm.mili.lmili.thread.scheduler.PluginSchedulerBridge.isReady();
         if (inlineCaller) {
-            flushInternal(true);
-            ensureExecuted(pending);
+            try {
+                flushInternal(true);
+            } catch (final Throwable flushFailure) {
+                // flush 异常时本项可能已被投递全局队列却无人 ensure：
+                // 清 tick 来源标记，让全局任务可认领执行，不 stranded；
+                // 异常本身照常抛给调用方，不静默。
+                pending.tickOrigin = false;
+                throw flushFailure;
+            }
+            // 异步 flush 在飞时 flushInternal 直接返回、本项可能已在
+            // 全局队列中：ensureExecuted 在 tick 线程直接认领同步
+            // 注册（全局线程对 tick 来源项不认领），不等待全局。
+            ensureExecuted(pending, tickCaller);
         } else {
             flushInternal(false);
             awaitExecuted(pending);
@@ -143,9 +169,8 @@ public final class CommandRegistrationDispatcher {
         // Mili fix(review2-9, B 版整合): 本实现所有 enqueue 路径都是同步
         // 完成（内联或等待全局线程），registerAll 失败必须告知调用方 ——
         // 只打 warn 会让插件以为命令已注册、onEnable 里 getCommand 拿到
-        // 半成品。被 drop() 丢弃的项 failure 为 null，不抛。等待超时且
-        // 执行方仍未结算时 failure 尚未写入，沿用 ensureExecuted 的告警
-        // 路径，不在此误报。
+        // 半成品。被 drop() 丢弃的项 failure 为 null，不抛。等待
+        // 超时由 ensureExecuted 直接抛错，不会走到这里静默返回。
         if (pending.failure != null) {
             throw new IllegalStateException(
                     "Command registration failed for " + owner, pending.failure);
@@ -163,11 +188,11 @@ public final class CommandRegistrationDispatcher {
                 LOGGER.warn("[CommandRegistration] global tick thread did not register commands for {} within {}s; "
                         + "registering inline on {}", pending.owner(), WAIT_TIMEOUT_SECONDS,
                         Thread.currentThread().getName());
-                ensureExecuted(pending);
+                ensureExecuted(pending, false);
             }
         } catch (final InterruptedException e) {
             interrupted = true;
-            ensureExecuted(pending);
+            ensureExecuted(pending, false);
         } finally {
             if (interrupted) {
                 Thread.currentThread().interrupt();
@@ -176,11 +201,15 @@ public final class CommandRegistrationDispatcher {
     }
 
     /**
-     * 保证该注册项已执行：若尚未被任何线程认领则在当前线程内联执行；
-     * 若已被认领（正在另一线程执行中）则等其完成 -- 等待对象是正在运行的
-     * registerAll 本身而非队列，不存在等 tick 的死锁环。
+     * 保证该注册项已执行：若尚未被任何线程认领则在当前线程内联执行
+     * （tick 线程即直接同步注册，不等全局队列）；若已被认领则有界
+     * 等待其完成，超时抛 {@link IllegalStateException} —— 旧实现
+     * 30s 超时只打 warn 就返回，enqueue 调用方以为已注册、实际
+     * getCommand 拿不到，且认领方若在等 region tick 即互等死锁
+     * 直到超时。tick 线程等待上限更短（{@link #TICK_WAIT_SECONDS}）。
      */
-    private static void ensureExecuted(final @NotNull Pending pending) {
+    private static void ensureExecuted(final @NotNull Pending pending,
+                                       final boolean tickCaller) {
         if (pending.done().getCount() == 0L) {
             return;
         }
@@ -188,17 +217,26 @@ public final class CommandRegistrationDispatcher {
             executeClaimed(pending);
             return;
         }
+        final long waitSeconds = tickCaller ? TICK_WAIT_SECONDS : WAIT_TIMEOUT_SECONDS;
         boolean interrupted = false;
         try {
-            // Claimed by a thread actively executing (or by drop()): bounded
-            // by that registerAll, but keep a timeout so a wedged executor
-            // cannot hang plugin enable forever.
-            if (!pending.done().await(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                LOGGER.warn("[CommandRegistration] registration for {} claimed but not finished within {}s",
-                        pending.owner(), WAIT_TIMEOUT_SECONDS);
+            if (!pending.done().await(waitSeconds, TimeUnit.SECONDS)) {
+                LOGGER.error("[CommandRegistration] registration for {} claimed by another "
+                                + "thread but not finished within {}s on {}; failing enqueue "
+                                + "instead of returning with commands unregistered",
+                        pending.owner(), waitSeconds, Thread.currentThread().getName());
+                throw new IllegalStateException("Command registration for " + pending.owner()
+                        + " was claimed by another thread and did not finish within "
+                        + waitSeconds + "s; commands may not be registered");
             }
         } catch (final InterruptedException e) {
             interrupted = true;
+            if (pending.done().getCount() != 0L) {
+                LOGGER.error("[CommandRegistration] interrupted waiting for registration of {} "
+                        + "claimed by another thread; failing enqueue", pending.owner());
+                throw new IllegalStateException("Interrupted waiting for command registration of "
+                        + pending.owner() + "; commands may not be registered", e);
+            }
         } finally {
             if (interrupted) {
                 Thread.currentThread().interrupt();
@@ -296,6 +334,16 @@ public final class CommandRegistrationDispatcher {
 
     /** 认领并执行；已被认领（内联兜底/丢弃/全局任务先到）则直接返回。 */
     private static void execute(final @NotNull Pending item) {
+        if (item.tickOrigin && RegionizedServer.isGlobalTickThread()
+                && item.done().getCount() != 0L) {
+            // tick 来源项被异步 flush 一并投递到全局队列：全局线程
+            // 不认领，留给 tick 线程 ensureExecuted 直接同步注册。
+            // 若全局认领后等执行锁、tick 线程又等本项完成，而全局
+            // tick 本身可能等 region tick —— 三方互等。tick 调用方
+            // 就在 enqueue 栈上，必然会 ensure 本项，不会 stranded
+            // （flush 异常路径已清标记，见 enqueue）。
+            return;
+        }
         if (item.claimed().compareAndSet(false, true)) {
             executeClaimed(item);
         } else if (item.done().getCount() == 0L) {
@@ -308,8 +356,37 @@ public final class CommandRegistrationDispatcher {
     }
 
     private static void executeClaimed(final @NotNull Pending item) {
-        EXECUTE_LOCK.lock();
+        // tick 线程等执行锁必须有界：持锁方（全局/异步线程的
+        // registerAll）可能反过来等 region tick，无界 lock() 即
+        // 互等死锁。超时记录 failure 并结算 latch，enqueue 调用方
+        // 据此抛错，不静默。非 tick 线程无此互等环，保持 lock()。
+        final boolean tickThread = ca.spottedleaf.moonrise.common.util.TickThread.isTickThread()
+                || ca.spottedleaf.moonrise.common.util.TickThread.isShutdownThread();
+        boolean locked = false;
         try {
+            if (tickThread) {
+                try {
+                    locked = EXECUTE_LOCK.tryLock(TICK_WAIT_SECONDS, TimeUnit.SECONDS);
+                } catch (final InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    locked = false;
+                }
+                if (!locked) {
+                    final IllegalStateException failure = new IllegalStateException(
+                            "Timed out after " + TICK_WAIT_SECONDS + "s waiting for the command "
+                                    + "registration lock on tick thread "
+                                    + Thread.currentThread().getName()
+                                    + "; commands for " + item.owner() + " not registered");
+                    item.failure = failure;
+                    LAST_FAILURES.put(item.owner(), failure);
+                    FAILURES.increment();
+                    LOGGER.error("[CommandRegistration] {}", failure.getMessage());
+                    return;
+                }
+            } else {
+                EXECUTE_LOCK.lock();
+                locked = true;
+            }
             // Mili fix(review2-6, B 版整合): 执行前检查 tombstone（在锁内，
             // 等锁期间被 drop() 打标也能拦住）—— 插件已卸载则跳过注册，
             // 不给已禁用插件留命令。已越过此检查正在 registerAll 的项
@@ -333,7 +410,9 @@ public final class CommandRegistrationDispatcher {
                     item.owner(), t);
         } finally {
             IN_FLIGHT.remove(item);
-            EXECUTE_LOCK.unlock();
+            if (locked) {
+                EXECUTE_LOCK.unlock();
+            }
             item.done().countDown();
         }
     }
@@ -413,6 +492,8 @@ public final class CommandRegistrationDispatcher {
         private final AtomicBoolean claimed = new AtomicBoolean(false);
         /** tombstone：drop() 打标，executeClaimed 检查（review2-6）。 */
         volatile boolean dropped;
+        /** tick 线程来源：全局线程不认领，tick 线程直接同步注册。 */
+        volatile boolean tickOrigin;
         /** registerAll 失败（review2-9，同步 enqueue 抛出）。 */
         volatile Throwable failure;
 

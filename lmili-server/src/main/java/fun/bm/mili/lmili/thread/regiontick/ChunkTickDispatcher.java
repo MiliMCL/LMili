@@ -379,13 +379,17 @@ public final class ChunkTickDispatcher {
      * <p>slice 超时后旧实现只在 fence 窗口内有界等待，窗口过后就 endTick，
      * 下一 tick 重新 dispatch 同一批 chunk，与未结束的 straggler 并发写。
      * 现在超时未结束的 generation 登记栅栏：栅栏未清（remaining&gt;0）期间，
-     * 该 region 的 chunk dispatch 与原版随机刻兜底都跳过，不重入同一批
-     * chunk；最后一个 straggler 结束时由其回调自动摘除栅栏，下一 tick
-     * 恢复。代价是该 region 在 straggler 结束前少 tick 若干轮 —— 安全优先，
-     * 且有节流日志可观测。region 注销时栅栏一并清理（见 unregister）。</p>
+     * 该 region 的 chunk dispatch、原版随机刻兜底、entity 阶段与 spawn
+     * 阶段（createState/collect/spawn 检查，见
+     * {@link #stragglerFenceBlocks}）都跳过，不与未结束的 slice 并发写
+     * 同一批 chunk/实体；最后一个 straggler 结束时由其回调自动摘除栅栏，
+     * 下一 tick 恢复。同一 region 多代栅栏合并跟踪（Set），新栅栏不覆盖
+     * 未结清的旧栅栏，任一代未清都挡住后续阶段。代价是该 region 在
+     * straggler 结束前少 tick 若干轮 —— 安全优先，且有节流日志可观测。
+     * region 注销时栅栏一并清理（见 unregister）。</p>
      */
-    private static final ConcurrentHashMap<Long, StragglerFence> STRAGGLER_FENCES =
-            new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Long, java.util.Set<StragglerFence>>
+            STRAGGLER_FENCES = new ConcurrentHashMap<>();
 
     static final class StragglerFence {
         final long regionId;
@@ -398,6 +402,8 @@ public final class ChunkTickDispatcher {
         private final java.util.concurrent.atomic.AtomicIntegerArray doneFlags;
         final long createdNanos = System.nanoTime();
         volatile long lastLogNanos;
+        /** entity/spawn 阶段被栅栏挡下的节流日志时间戳（与 chunk 分开）。 */
+        volatile long lastStageLogNanos;
 
         StragglerFence(final long regionId, final long generationId, final int sliceCount) {
             this.regionId = regionId;
@@ -420,7 +426,17 @@ public final class ChunkTickDispatcher {
             if (doneFlags.compareAndSet(sliceIndex, 0, 1)) {
                 settledLatch.countDown();
                 if (remaining.decrementAndGet() == 0) {
-                    STRAGGLER_FENCES.remove(regionId, this);
+                    // 合并跟踪：只摘除本代栅栏，同 region 其它未结清
+                    // 代际继续挡住后续阶段；Set 空了才摘除 map 条目。
+                    // compute 与 register 的 compute 按 key 原子互斥，
+                    // 不会出现新栅栏加进已被摘除的 Set 而丢失跟踪。
+                    STRAGGLER_FENCES.compute(regionId, (id, fences) -> {
+                        if (fences == null) {
+                            return null;
+                        }
+                        fences.remove(this);
+                        return fences.isEmpty() ? null : fences;
+                    });
                 }
             }
         }
@@ -488,30 +504,96 @@ public final class ChunkTickDispatcher {
         }
     }
 
-    /** 超时后登记栅栏；登记竞态下若 straggler 恰好全部结束，立即摘除。 */
+    /**
+     * 超时后登记栅栏；登记竞态下若 straggler 恰好全部结束，立即摘除。
+     * 合并跟踪：新栅栏加入该 region 的栅栏 Set，绝不覆盖未结清的旧
+     * 栅栏 —— 旧代 straggler 未结束前，后续阶段仍被挡住，哪怕新代
+     * 先结清。
+     */
     private static void registerStragglerFence(@NotNull final StragglerFence fence) {
         if (!fence.active()) {
             return;
         }
-        STRAGGLER_FENCES.put(fence.regionId, fence);
+        STRAGGLER_FENCES.compute(fence.regionId, (id, fences) -> {
+            final java.util.Set<StragglerFence> merged = fences != null
+                    ? fences : ConcurrentHashMap.newKeySet();
+            merged.add(fence);
+            return merged;
+        });
         if (!fence.active()) {
-            STRAGGLER_FENCES.remove(fence.regionId, fence);
+            // 登记竞态：sliceDone 的摘除可能跑在 add 之前，这里补摘；
+            // 跑在 add 之后则由 sliceDone 自己摘除，两条路径都收敛。
+            STRAGGLER_FENCES.compute(fence.regionId, (id, fences) -> {
+                if (fences == null) {
+                    return null;
+                }
+                fences.remove(fence);
+                return fences.isEmpty() ? null : fences;
+            });
             return;
         }
         LOGGER.warn("[RegionTickPool] Region #{} gen={} has {} straggler slice(s) after "
-                        + "timeout; chunk tick fenced until they finish",
-                fence.regionId, fence.generationId, fence.remaining.get());
+                        + "timeout ({} across all fenced generations); chunk/entity/spawn "
+                        + "stages fenced until they finish",
+                fence.regionId, fence.generationId, fence.remaining.get(),
+                stragglerRemaining(fence.regionId));
+    }
+
+    /** 该 region 任一未结清栅栏（无则 null）；多代并存时取任意一代。 */
+    private static StragglerFence activeStraggler(final long regionId) {
+        final java.util.Set<StragglerFence> fences = STRAGGLER_FENCES.get(regionId);
+        if (fences == null) {
+            return null;
+        }
+        for (final StragglerFence fence : fences) {
+            if (fence.active()) {
+                return fence;
+            }
+        }
+        return null;
+    }
+
+    /** 该 region 全部未结清栅栏的 straggler slice 总数（诊断日志）。 */
+    private static int stragglerRemaining(final long regionId) {
+        final java.util.Set<StragglerFence> fences = STRAGGLER_FENCES.get(regionId);
+        if (fences == null) {
+            return 0;
+        }
+        int total = 0;
+        for (final StragglerFence fence : fences) {
+            total += Math.max(0, fence.remaining.get());
+        }
+        return total;
     }
 
     /** 该 region 是否有未结束的 straggler slice（原版随机刻兜底也必须避让）。 */
     public static boolean hasActiveStraggler(final long regionId) {
-        final StragglerFence fence = STRAGGLER_FENCES.get(regionId);
+        return activeStraggler(regionId) != null;
+    }
+
+    /**
+     * entity/spawn 阶段入口的栅栏判定：chunk 阶段超时登记的栅栏同样
+     * 挡住本 tick 后续的 entity 阶段与下一 tick 的 spawn 阶段
+     * （ServerChunkCache.tickChunks 在 chunk dispatch 之前运行，只挡
+     * chunk 时 spawn 的 createState/collect/spawn 检查与 entity tick
+     * 都会与未结束 slice 并发写同一批 chunk/实体）。
+     *
+     * @return true 表示栅栏未清、调用方必须整段跳过该阶段
+     */
+    public static boolean stragglerFenceBlocks(final long regionId,
+                                               @NotNull final String stage) {
+        final StragglerFence fence = activeStraggler(regionId);
         if (fence == null) {
             return false;
         }
-        if (!fence.active()) {
-            STRAGGLER_FENCES.remove(regionId, fence);
-            return false;
+        final long now = System.nanoTime();
+        if (now - fence.lastStageLogNanos >= TimeUnit.SECONDS.toNanos(5L)) {
+            fence.lastStageLogNanos = now;
+            LOGGER.warn("[RegionTickPool] Region #{} {} stage skipped: {} straggler "
+                            + "slice(s) from gen={} still running ({}ms)",
+                    regionId, stage, stragglerRemaining(regionId),
+                    fence.generationId,
+                    TimeUnit.NANOSECONDS.toMillis(now - fence.createdNanos));
         }
         return true;
     }
@@ -619,8 +701,14 @@ public final class ChunkTickDispatcher {
     // section per thread keeps the full check semantics. Key includes
     // region id + world identity hash so a thread switching region or
     // world never reuses a stale verdict.
+    // fix: 世代戳 —— memo 带 region tick 计数，tick 计数一变即失效。
+    // 旧实现无世代戳：同一线程下一 tick 查同一 section/region 时直接
+    // 命中上一 tick 的判定，region merge/split 或所有权转移后陈旧
+    // verdict 会跨 tick 存活（误判拥有/不拥有）。现在跨 tick 必重查
+    // isTickThreadFor，同 tick 内仍命中 memo。
     private static final ThreadLocal<long[]> OWNERSHIP_MEMO =
-            ThreadLocal.withInitial(() -> new long[]{Long.MIN_VALUE, Long.MIN_VALUE, 0L});
+            ThreadLocal.withInitial(() -> new long[]{
+                    Long.MIN_VALUE, Long.MIN_VALUE, 0L, Long.MIN_VALUE});
 
     public static boolean ownsChunkMemoised(
             final net.minecraft.server.level.ServerLevel level,
@@ -635,8 +723,10 @@ public final class ChunkTickDispatcher {
                 | ((chunkZ >> 5) & 0xffffffffL);
         final long regionKey = region.getData().id * 31L
                 + System.identityHashCode(level);
+        final long tickStamp = region.getData().getCurrentTick();
         final long[] memo = OWNERSHIP_MEMO.get();
-        if (memo[0] == sectionKey && memo[1] == regionKey) {
+        if (memo[0] == sectionKey && memo[1] == regionKey
+                && memo[3] == tickStamp) {
             return memo[2] != 0L;
         }
         final boolean owned = ca.spottedleaf.moonrise.common.util.TickThread
@@ -644,6 +734,7 @@ public final class ChunkTickDispatcher {
         memo[0] = sectionKey;
         memo[1] = regionKey;
         memo[2] = owned ? 1L : 0L;
+        memo[3] = tickStamp;
         return owned;
     }
 
@@ -724,8 +815,8 @@ public final class ChunkTickDispatcher {
         // Mili fix(review-4): straggler 栅栏未清时整轮跳过，不与上一代
         // 未结束的 slice 并发 tick 同一批 chunk。claim 同步结清，防止
         // 原版随机刻补跑重入（review-8）。
-        final StragglerFence activeFence = STRAGGLER_FENCES.get(context.regionId);
-        if (activeFence != null && activeFence.active()) {
+        final StragglerFence activeFence = activeStraggler(context.regionId);
+        if (activeFence != null) {
             // Mili fix(review2-2): 栅栏跳过是 not-run，不结清 claim；
             // 下一 tick claimRandomTickPass 若栅栏仍在会结清防重入，
             // 若已清除则原版遍补跑这一遍。
@@ -735,7 +826,7 @@ public final class ChunkTickDispatcher {
                 activeFence.lastLogNanos = now;
                 LOGGER.warn("[RegionTickPool] Region #{} chunk tick skipped: {} straggler "
                                 + "slice(s) from gen={} still running ({}ms)",
-                        context.regionId, activeFence.remaining.get(),
+                        context.regionId, stragglerRemaining(context.regionId),
                         activeFence.generationId,
                         TimeUnit.NANOSECONDS.toMillis(now - activeFence.createdNanos));
             }
@@ -1048,15 +1139,18 @@ public final class ChunkTickDispatcher {
                         final var prevData = installContext
                                 && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread w1
                                 ? w1.currentTickingWorldRegionizedData : null;
-                        if (installContext
-                                && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
-                            worker.currentTickingRegion = region;
-                            worker.currentTickingWorldRegionizedData = regionData;
-                            // DAG ownership: tick thread delegates this generation's
-                            // slice to the worker; join before tick proceeds.
-                            worker.setRegionOwnership(regionId, generationId);
-                        }
                         try {
+                            // 安装也在 try 内：安装抛错进 catch 结算栅栏，
+                            // 不让该 slice 的 fence 计数永不归零（region
+                            // 被永久栅栏）。finally 恢复外层上下文。
+                            if (installContext
+                                    && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
+                                worker.currentTickingRegion = region;
+                                worker.currentTickingWorldRegionizedData = regionData;
+                                // DAG ownership: tick thread delegates this generation's
+                                // slice to the worker; join before tick proceeds.
+                                worker.setRegionOwnership(regionId, generationId);
+                            }
                             executeSliceOnCurrentThread(regionData, slice, sliceIndex,
                                     chunksInSlice, regionId, context, generationId, fence);
                         } catch (Throwable t) {
@@ -1571,7 +1665,6 @@ public final class ChunkTickDispatcher {
         // 在 worker/虚拟线程中设置 region data 回退
         // Mili fix(review2-7): save/restore，不无条件 clear 外层上下文。
         final RegionizedWorldData prevRegionData = RegionDataThreadLocal.getCurrent();
-        RegionDataThreadLocal.setCurrent(regionData);
         long sliceStartNanos = System.nanoTime();
         CompletionStage<Void> sliceStage = null;
         // 修复：failSlice 已 markTaskCompleted + countDown，finally 再 arriveSlice
@@ -1579,6 +1672,9 @@ public final class ChunkTickDispatcher {
         // barrier 在本轮仍有 slice 执行时就放行，下一 tick 与上一轮并发写 chunk。
         boolean arrived = false;
         try {
+            // 安装也在 try 内：setCurrent 抛错进 catch failSlice，
+            // finally 结算栅栏，不让 latch/fence 永不归零。
+            RegionDataThreadLocal.setCurrent(regionData);
             RegionTickExecutor executor = RegionTickExecutor.getRegisteredExecutor();
             if (executor != null) {
                 // P0-2：非阻塞提交；返回 CompletionStage 表示 DAG 完成（成功/失败/取消）。
@@ -1641,7 +1737,11 @@ public final class ChunkTickDispatcher {
      * 获取 pending chunk tick 数量。
      */
     public int getPendingChunkTickCount() {
-        return ((FairSliceExecutor) SLICE_POOL).pendingCount() + STRAGGLER_FENCES.size();
+        int fencedGenerations = 0;
+        for (final java.util.Set<StragglerFence> fences : STRAGGLER_FENCES.values()) {
+            fencedGenerations += fences.size();
+        }
+        return ((FairSliceExecutor) SLICE_POOL).pendingCount() + fencedGenerations;
     }
 
     /**

@@ -1,10 +1,17 @@
 package fun.bm.mili.config.modules.experiment;
 
+import com.mojang.logging.LogUtils;
+import fun.bm.mili.config.TomlConfigData;
 import fun.bm.mili.lmili.config.IConfigModule;
 import fun.bm.mili.lmili.config.flags.ConfigClassInfo;
 import fun.bm.mili.lmili.config.flags.ConfigInfo;
 import fun.bm.mili.lmili.config.flags.HotReloadUnsupported;
 import fun.bm.mili.lmili.enums.EnumConfigCategory;
+import org.jetbrains.annotations.Nullable;
+import org.slf4j.Logger;
+
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * RegionTickPool 配置 —— Mili 统一调度器的并行 chunk tick 子系统。
@@ -15,9 +22,43 @@ import fun.bm.mili.lmili.enums.EnumConfigCategory;
  * <p>旧版 toml 中残留的 {@code chunk-parallel-mode}、
  * {@code parallel-spawn}、{@code entity-parallel} 键会被自动忽略：
  * 配置加载器只反射已声明的字段，未知键不报错、也不生效，可手动删除。
+ * 启动加载时若检测到这些残留键，会 warn 一次明确提示已强制 parallel，
+ * 避免旧配置写了 {@code serial}/{@code false} 却无声失效。
  */
 @ConfigClassInfo(category = EnumConfigCategory.EXPERIMENT, name = "region_tick_pool")
 public class RegionTickPoolConfig implements IConfigModule {
+
+    private static final Logger LOGGER = LogUtils.getClassLogger();
+
+    /** 已删除的并行开关旧键（experiment.region_tick_pool.* 下）。 */
+    private static final String[] LEGACY_PARALLEL_KEYS = {
+            "chunk-parallel-mode", "parallel-spawn", "entity-parallel", "parallel-entity-tick"
+    };
+
+    /** 旧键提示只打一次（进程内），热重载不重复刷屏。 */
+    private static final AtomicBoolean LEGACY_PARALLEL_WARNED = new AtomicBoolean(false);
+
+    @Override
+    public void onLoaded(final TomlConfigData configInstance, @Nullable final Set<Exception> e) {
+        if (configInstance == null || LEGACY_PARALLEL_WARNED.get()) {
+            return;
+        }
+        final StringBuilder found = new StringBuilder();
+        for (final String key : LEGACY_PARALLEL_KEYS) {
+            final String fullKey = "experiment.region_tick_pool." + key;
+            if (configInstance.contains(fullKey)) {
+                if (!found.isEmpty()) {
+                    found.append(", ");
+                }
+                found.append(key).append('=').append(configInstance.get(fullKey));
+            }
+        }
+        if (found.isEmpty() || !LEGACY_PARALLEL_WARNED.compareAndSet(false, true)) {
+            return;
+        }
+        LOGGER.warn("[LMili] 检测到已删除的旧配置键 [{}]：chunk / 实体 / 自然生成并行已强制开启"
+                + "（parallel），serial / false 不再接受，上述键已被忽略，可从 toml 中删除。", found);
+    }
 
     @HotReloadUnsupported
     @ConfigInfo(name = "use-unified-runtime", comments = """

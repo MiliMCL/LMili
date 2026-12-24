@@ -101,8 +101,8 @@ public final class EntityTickDispatcher {
         // │ Layer 1（微观）   pushEntities 有界查询 + sensor 排序（上一轮已做）       │
         // └─────────────────────────────────────────────────────────────────────────┘
         //
-        // 所有优化默认禁用：KaiijuEntityLimits.enabled=false（Kaiiju YAML）/
-        // EntityTickPerformanceConfig 全 false/0/-1（原版行为），启用任意一项时按需激活，零功能回退。
+        // KaiijuEntityLimits 默认禁用（Kaiiju YAML）；EntityTickPerformanceConfig
+        // 默认全启用（budget/shard/cleanup-cap 等数值项 0/-1 为禁用），可在 toml 关闭。
 
         // Mili: Kaiiju tickLimiterStart/Finish 由外层 mili$tickRegion (line 1123 / line 1172)
         // 负责开/关 —— 这里**不**重复调用，避免 tickLimiterStart 被调两次（每次 region tick）。
@@ -459,8 +459,9 @@ public final class EntityTickDispatcher {
         // concurrently (AIOOBE in section arrays). This variant:
         //  - partitions by 64-block spatial cells, whole cells per worker,
         //    so interacting entities stay on one thread;
-        //  - players/interactable/near-player cells + boundary band tick
-        //    serially on the tick thread BEFORE workers start (review-3);
+        //  - serial set (per-entity: players/interactable, within 4
+        //    blocks of a player, boundary band, lava/drowning) ticks
+        //    serially on the tick thread BEFORE workers start;
         //  - remove/add/section-move are deferred via DeferredEntityOps and
         //    applied serially on the tick thread after joining workers;
         //  - workers install region context + DAG ownership like chunk slices.
@@ -543,16 +544,18 @@ public final class EntityTickDispatcher {
     }
 
     /**
-     * 邻近玩家的判定半径（格）：cell 与该半径相交即整 cell 串行。
+     * 邻近玩家的判定半径（格，水平距离）：距任一玩家 ≤ 本半径的
+     * 实体逐实体串行（不连累同 cell 其余实体）。
      *
      * <p>宽度评估：近战/拾取/繁殖/交易等真正写对方实体的交互半径
-     * 都远小于 32；32 外 Mob 的传感器锁定玩家只是读玩家位置 + 写
-     * 自身 target（下一 tick 即因有目标整 cell 串行），同 tick 造成
-     * 伤害需先进入近战/射程并完成攻击前摇，射出物又是延迟 add。
-     * 例外是作用半径超过 32 的光环类实体（远古守卫者挖掘疲劳约
-     * 50 格），已按类型整 cell 串行（见 {@link #isInteractable}），
-     * 不靠加大本半径——加大到 48/64 会让玩家周围 3×3 以上 cell
-     * 全串行，玩家密集场景并行基本消失。</p>
+     * 在数格内，4 格覆盖之；4 格外 Mob 的传感器锁定玩家只是读
+     * 玩家位置 + 写自身 target（目标进入 6 格后该 Mob 本身即因
+     * {@link #isInteractable} 的目标判定串行），同 tick 造成伤害
+     * 需先进入近战/射程并完成攻击前摇，射出物又是延迟 add。
+     * 例外是作用半径远超 4 格的光环类实体（远古守卫者挖掘疲劳
+     * 约 50 格），已按类型逐实体串行（见 {@link #isInteractable}），
+     * 不靠加大本半径——加大半径会让玩家周围实体大批串行，玩家
+     * 密集场景并行基本消失。</p>
      */
     private static final double PLAYER_SERIAL_RADIUS = 4.0;
     /**
@@ -565,10 +568,11 @@ public final class EntityTickDispatcher {
      * 则两者 AABB 边缘到边界的距离之和 ≥ 2·BAND + 两者速度之和，
      * 本 tick 内即使相向全速移动也进不了 2 格交互距——对推挤/
      * 近战/拾取这一类交互是可证的隔离，不只是经验收紧。证不了的
-     * 是交互距超过 2 格且分类时无目标的大型 Mob（如劫掠兽近战
-     * 边缘距约 2.9 格，同 tick 锁定并攻击）、瞬移（末影人/潜影贝
-     * 受击瞬移、紫颂果）与远程/光环类——前者靠有目标即整 cell
-     * 串行兜底大半，后两者见 {@link #isInteractable} 的类型清单
+     * 是交互距超过 2 格且分类时无目标（或目标在 6 格外）的大型
+     * Mob（如劫掠兽近战边缘距约 2.9 格，同 tick 锁定并攻击）、
+     * 瞬移（末影人/潜影贝受击瞬移、紫颂果）与远程/光环类——前者
+     * 靠目标进入 6 格即本身串行兜底大半，后两者见
+     * {@link #isInteractable} 的类型清单
      * 与残余风险说明。</p>
      */
     private static final double CELL_BOUNDARY_BAND = 2.0;
@@ -576,8 +580,9 @@ public final class EntityTickDispatcher {
     /**
      * Mili fix(review-3): 难以跨 cell 隔离的实体类型/状态。
      *
-     * <p>命中者所在 cell 整 cell 串行 tick：玩家、载具/乘客、投射物
-     * （飞行中跨 cell 命中）、有攻击目标的 Mob（追击/攻击跨 cell）、
+     * <p>命中者本身逐实体串行 tick（同 cell 其余实体仍并行）：
+     * 玩家、载具/乘客、投射物（飞行中跨 cell 命中）、攻击目标在
+     * 6 格内的 Mob（目标更远时只写自身寻路/移动，仍并行）、
      * 求偶中的 Animal（繁殖寻伴）、幼年 AgeableMob（跟随亲代）、
      * 被拴绳实体、PrimedTnt/FallingBlockEntity（爆炸/落地改方块）、
      * ItemEntity/ExperienceOrb（玩家拾取/吸引）、AreaEffectCloud、
@@ -591,12 +596,11 @@ public final class EntityTickDispatcher {
      * EvokerFangs（非 Projectile 子类，范围伤害）、EnderDragonPart
      * （本体已串行，部件单独成实体）、Allay（跟随玩家/音符盒、拾取
      * 物品跨 cell）、Goat（冲撞目标存于 goal 而非 Mob.target）、
-     * 抱方块的 EnderMan（放下方块是跨 cell 方块写；未抱方块者不
-     * 串行——末影人农场是实体并行的主要收益场景，其随机瞬移后
-     * 本 tick 剩余逻辑的跨 cell 写为已知残余）、未坐下的已驯服
+     * EnderMan（按类型串行：瞬移/抱放方块是跨 cell 写）、未坐下
+     * 的已驯服
      * TamableAnimal（跟随主人跨 cell、协助攻击）。拴绳持有者一侧
      * 无廉价反向索引可查：常见持有者（玩家/流浪商人/载具）本身
-     * 已整 cell 串行，被拴者亦然，持有者为其他实体的情形靠这两
+     * 已逐实体串行，被拴者亦然，持有者为其他实体的情形靠这两
      * 侧覆盖大半，余下为残余。</p>
      */
     // perf round4: type-only serial classification cached per class;
@@ -686,11 +690,13 @@ public final class EntityTickDispatcher {
     }
 
     /**
-     * 自身 tick 必然/大概率同步触发 Bukkit 伤害事件的状态：燃烧、
-     * 岩浆、溺水。此类实体单独串行（不连累整 cell），使其伤害事件
-     * 在 tick 线程触发；代价是熔岩刀刷怪塔等场景中燃烧实体逐个
-     * 串行 tick。只能覆盖自伤事件——被其他实体在 worker 上攻击
-     * 触发的事件仍在 worker 线程，见残余风险说明。
+     * 自身 tick 必然/大概率同步触发 Bukkit 伤害事件且与方块/流体
+     * 交互的状态：岩浆、溺水。此类实体逐实体串行，使其伤害事件
+     * 在 tick 线程触发。单纯燃烧（fire ticks）不串行——白天燃烧
+     * 的亡灵是常见情形，串行会把整个实体集拖回 tick 线程，其
+     * 燃烧伤害事件在 worker 触发属已记录的事件线程残余。只能
+     * 覆盖自伤事件——被其他实体在 worker 上攻击触发的事件仍在
+     * worker 线程，见残余风险说明。
      */
     private static boolean isSelfEventHeavy(final Entity e) {
         // perf round2: mere fire ticks no longer force serial. Daylight
@@ -738,11 +744,13 @@ public final class EntityTickDispatcher {
      * 且与 worker <b>同时</b> tick（串行集并不串行），cell 边界两侧的
      * 推挤/攻击/繁殖/投射物命中全是跨线程并发写。现在：</p>
      * <ul>
-     *   <li>含玩家/可交互实体（见 {@link #isInteractable}）、或与玩家
-     *       {@value #PLAYER_SERIAL_RADIUS} 格半径相交的 cell，整 cell 串行；</li>
-     *   <li>非串行 cell 中 AABB 边缘距 cell 边界小于
+     *   <li>逐实体判定（不整 cell）：玩家/可交互实体本身（见
+     *       {@link #isInteractable}，含目标在 6 格内的 Mob）、距玩家
+     *       水平 {@value #PLAYER_SERIAL_RADIUS} 格内的实体串行，
+     *       同 cell 其余实体仍并行；</li>
+     *   <li>AABB 边缘距 cell 边界小于
      *       {@value #CELL_BOUNDARY_BAND} 格 + 本 tick 水平位移的实体，
-     *       以及燃烧/岩浆/溺水等自伤事件实体，单独串行
+     *       以及岩浆/溺水自伤事件实体（单纯燃烧不串行），逐实体串行
      *       （见 {@link #isBoundarySerial} / {@link #isSelfEventHeavy}）；</li>
      *   <li>串行集在 worker 提交<b>之前</b>由 tick 线程独占 tick 完
      *       （不安装 DeferredEntityOps，存储变更走原版直达路径），
@@ -926,16 +934,28 @@ public final class EntityTickDispatcher {
                             && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread w1
                             ? w1.currentTickingWorldRegionizedData : null;
                     final RegionizedWorldData prevRegionData = RegionDataThreadLocal.getCurrent();
-                    if (installContext
-                            && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
-                        worker.currentTickingRegion = region;
-                        worker.currentTickingWorldRegionizedData = regionData;
-                        worker.setRegionOwnership(regionId, 1L);
-                    }
-                    RegionDataThreadLocal.setCurrent(regionData);
-                    final java.util.List<Runnable> prevQueue = DeferredEntityOps.install(queue);
-                    final java.util.Set<Object> prevPending = DeferredEntityOps.swapPendingAdds();
+                    // prevQueue/prevPending 先 save（纯读），安装写在
+                    // try 内：任一安装抛错都进 finally 恢复 + countDown，
+                    // latch 不再永不归零（旧实现安装在 try 外）。
+                    final java.util.List<Runnable> prevQueue = DeferredEntityOps.QUEUE.get();
+                    final java.util.Set<Object> prevPending = DeferredEntityOps.PENDING_ADDS.get();
+                    Boolean prevWorker = null;
+                    boolean workerEntered = false;
                     try {
+                        if (installContext
+                                && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
+                            worker.currentTickingRegion = region;
+                            worker.currentTickingWorldRegionizedData = regionData;
+                            worker.setRegionOwnership(regionId, 1L);
+                        }
+                        RegionDataThreadLocal.setCurrent(regionData);
+                        // worker 标记只在真 worker 线程安装：内联兜底跑回
+                        // 提交者 tick 线程时 installContext=false，不安装，
+                        // 玩家传送/移除走 tick 线程同步路径而非硬拒。
+                        prevWorker = DeferredEntityOps.enterParallelWorker(installContext);
+                        workerEntered = true;
+                        DeferredEntityOps.QUEUE.set(queue);
+                        DeferredEntityOps.PENDING_ADDS.remove();
                         for (final Entity e : partition) {
                             try { tickAction.accept(e); }
                             catch (OutOfMemoryError oom) {
@@ -954,17 +974,33 @@ public final class EntityTickDispatcher {
                                 }
                             }
                         }
-                    } finally {
-                        DeferredEntityOps.restore(prevQueue);
-                        DeferredEntityOps.restorePendingAdds(prevPending);
-                        RegionDataThreadLocal.setCurrent(prevRegionData);
-                        if (installContext
-                                && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
-                            worker.clearRegionOwnership();
-                            worker.currentTickingRegion = prevRegion;
-                            worker.currentTickingWorldRegionizedData = prevData;
+                    } catch (Throwable t) {
+                        // 安装段抛错（逐实体异常已在内层 catch）：记录
+                        // 后走 finally 恢复 + countDown，不穿透到池。
+                        workerErrors.incrementAndGet();
+                        if (firstWorkerError.compareAndSet(null, t)) {
+                            LOGGER.error("[EntityTickDispatcher] parallel entity worker "
+                                            + "install failed in region #{} partition {}",
+                                    regionId, partitionIndex, t);
                         }
-                        latch.countDown();
+                    } finally {
+                        // 恢复抛错也不得吞掉 countDown：嵌套 finally 必结算。
+                        try {
+                            DeferredEntityOps.restore(prevQueue);
+                            if (workerEntered) {
+                                DeferredEntityOps.exitParallelWorker(prevWorker);
+                            }
+                            DeferredEntityOps.restorePendingAdds(prevPending);
+                            RegionDataThreadLocal.setCurrent(prevRegionData);
+                            if (installContext
+                                    && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
+                                worker.clearRegionOwnership();
+                                worker.currentTickingRegion = prevRegion;
+                                worker.currentTickingWorldRegionizedData = prevData;
+                            }
+                        } finally {
+                            latch.countDown();
+                        }
                     }
                 };
                 submitted[i] = true;
@@ -977,10 +1013,14 @@ public final class EntityTickDispatcher {
                     task.run();
                 }
             }
-            // tick thread: partition 0, also deferring storage ops
-            final java.util.List<Runnable> prevQueue = DeferredEntityOps.install(deferredQueues[0]);
-            final java.util.Set<Object> prevPending = DeferredEntityOps.swapPendingAdds();
+            // tick thread: partition 0, also deferring storage ops.
+            // 安装同样在 try 内：安装抛错也走 finally 恢复，不把队列
+            // 泄漏在 tick 线程上（外层 finally 仍 join + drain）。
+            final java.util.List<Runnable> prevQueue = DeferredEntityOps.QUEUE.get();
+            final java.util.Set<Object> prevPending = DeferredEntityOps.PENDING_ADDS.get();
             try {
+                DeferredEntityOps.QUEUE.set(deferredQueues[0]);
+                DeferredEntityOps.PENDING_ADDS.remove();
                 for (final Entity e : partitions.get(0)) {
                     try { tickAction.accept(e); }
                     catch (OutOfMemoryError oom) {

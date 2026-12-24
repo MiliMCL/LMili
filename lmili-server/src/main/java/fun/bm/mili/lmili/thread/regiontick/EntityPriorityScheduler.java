@@ -226,9 +226,15 @@ public final class EntityPriorityScheduler {
 
         // 按桶索引 stable sort（保持 entityTickList 原顺序）
         // 修复：使用缓存的 perm 缓冲区
+        // Mili fix: 只排 [0, n) —— n 是本轮 forEachTickingEntity 实际收集的
+        // ticking 实体数，而 permBuffer 是按历史峰值扩容的缓存（容量可 > n）。
+        // 此前排整个 buffer，尾部残留的旧索引（或初始 0）会混入排序结果，
+        // 造成实体重复 tick / 漏 tick，残留索引还可能越过本轮 bucketsIdx
+        // 有效范围。排完把尾部填 -1 哨兵，避免残留值被误读。
         final int[] perm = this.permBuffer;
         for (int i = 0; i < n; i++) perm[i] = i;
-        IntArrays.stableSort(perm, (a, b) -> Integer.compare(bucketsIdx[a], bucketsIdx[b]));
+        IntArrays.stableSort(perm, 0, n, (a, b) -> Integer.compare(bucketsIdx[a], bucketsIdx[b]));
+        java.util.Arrays.fill(perm, n, perm.length, -1);
 
         // 按排序后顺序构建 sortedTicking
         int keepCount = 0;

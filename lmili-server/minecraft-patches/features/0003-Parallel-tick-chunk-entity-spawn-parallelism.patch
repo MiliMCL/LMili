@@ -28,7 +28,7 @@ index ff6d0b83..52e8029b 100644
 +        // Tick thread during the phase (queue installed, no worker
 +        // marker) keeps the synchronous path, e.g. player adds.
 +        if (fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.isDeferring()
-+                && fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.getCurrent() != null) {
++                && fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.isParallelWorker()) {
 +            LOGGER.warn("Refusing direct entity add of {} from a parallel entity worker; "
 +                    + "route it through ServerLevel.addEntity so it defers to drain", entity);
 +            return false;
@@ -116,7 +116,7 @@ index ff6d0b83..52e8029b 100644
 +            // deferred safely on its own (the entity is not marked
 +            // removed), so hard-reject it.
 +            if (fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.isDeferring()
-+                    && fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.getCurrent() != null) {
++                    && fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.isParallelWorker()) {
 +                throw new IllegalStateException("Cannot remove entity " + this.entity
 +                        + " from a parallel entity worker; use Entity.setRemoved so it defers to drain");
 +            }
@@ -157,7 +157,7 @@ index f5601ee6..0414dc43 100644
  import net.minecraft.world.level.TicketStorage;
  import net.minecraft.world.level.block.Blocks;
  import net.minecraft.world.level.chunk.ChunkAccess;
-@@ -751,6 +752,128 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+@@ -751,6 +752,134 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
          final int size = tickingChunks.size();
  
          Objects.checkFromToIndex(0, size, raw.length);
@@ -206,13 +206,16 @@ index f5601ee6..0414dc43 100644
 +                    final var previousWorldData = installContext
 +                            && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread w1
 +                            ? w1.currentTickingWorldRegionizedData : null;
-+                    if (installContext && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker && region != null) {
-+                        worker.currentTickingRegion = region;
-+                        worker.currentTickingWorldRegionizedData = regionData;
-+                        worker.setRegionOwnership(region.id, 1L);
-+                    }
-+                    fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.setCurrent(regionData);
++                    // Install inside try: an install failure is caught
++                    // below (range redone serially) and finally always
++                    // restores + countDown; the latch can never hang.
 +                    try {
++                        if (installContext && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker && region != null) {
++                            worker.currentTickingRegion = region;
++                            worker.currentTickingWorldRegionizedData = regionData;
++                            worker.setRegionOwnership(region.id, 1L);
++                        }
++                        fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.setCurrent(regionData);
 +                        for (int i = from; i < to; i++) {
 +                            final LevelChunk c = raw[i];
 +                            if (this.isChunkNearPlayer((ChunkMap)(Object)this, c.getPos(), c)) parts[wi].add(c);
@@ -223,13 +226,16 @@ index f5601ee6..0414dc43 100644
 +                            LOGGER.error("[ChunkMap] Parallel collectSpawningChunks range failed", t);
 +                        }
 +                    } finally {
-+                        fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.setCurrent(previousRegionData);
-+                        if (installContext && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
-+                            worker.clearRegionOwnership();
-+                            worker.currentTickingRegion = previousRegion;
-+                            worker.currentTickingWorldRegionizedData = previousWorldData;
++                        try {
++                            fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.setCurrent(previousRegionData);
++                            if (installContext && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
++                                worker.clearRegionOwnership();
++                                worker.currentTickingRegion = previousRegion;
++                                worker.currentTickingWorldRegionizedData = previousWorldData;
++                            }
++                        } finally {
++                            latch.countDown();
 +                        }
-+                        latch.countDown();
 +                    }
 +                };
 +                try {
@@ -324,7 +330,7 @@ index b3b39f18..f65e6b5b 100644
          for (ChunkHolder chunkHolder : regionizedWorldData.chunkHoldersToBroadcast) { // Folia - region threading - note: do not need to thread check, as getChunkToSend is only non-null when the chunkholder is loaded
              LevelChunk chunk = chunkHolder.getChunkToSend(); // Paper - rewrite chunk system
              if (chunk != null) {
-@@ -581,13 +587,16 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+@@ -581,13 +587,31 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
          }
  
          regionizedWorldData.chunkHoldersToBroadcast.clear(); // Folia - region threading
@@ -339,10 +345,25 @@ index b3b39f18..f65e6b5b 100644
          final ca.spottedleaf.leafprofiler.RegionizedProfiler.Handle foliaProfiler = io.papermc.paper.threadedregions.TickRegionScheduler.getProfiler(); // Folia - profiler
          profiler.push("naturalSpawnCount");
 +        try {
++        // Straggler fence covers the spawn stage too: tickChunks runs
++        // before chunk dispatch, so without this gate createState /
++        // collect / spawn checks (and custom spawners) would race an
++        // unfinished slice from the timed-out generation. The random-
++        // tick claim is settled exactly as the tickTickingChunks
++        // section below would settle it under the fence, so the
++        // coverage ledger is unchanged.
++        final var mili$spawnRegion = io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegion();
++        if (mili$spawnRegion != null
++                && fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher.stragglerFenceBlocks(
++                        mili$spawnRegion.getData().id, "spawn")) {
++            fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher.claimRandomTickPass(
++                    mili$spawnRegion.getData().id, !this.level.players().isEmpty());
++            return;
++        }
          int chunkCount = this.distanceManager.getNaturalSpawnChunkCount();
          // Paper start - Optional per player mob spawns
          NaturalSpawner.SpawnState spawnCookie;
-@@ -654,30 +663,330 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+@@ -654,30 +678,347 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
  
              foliaProfiler.startTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.SPAWN_TICK); try { // Folia - profiler
              foliaProfiler.addCounter(ca.spottedleaf.leafprofiler.LProfilerRegistry.SPAWN_CHUNK_COUNT, (long)spawningChunks.size()); // Folia - profiler
@@ -423,32 +444,43 @@ index b3b39f18..f65e6b5b 100644
 +                            final var previousPending = NaturalSpawner.PENDING_ADDS.get();
 +                            final var previousQueue =
 +                                    fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.QUEUE.get();
-+                            final var previousDeferredAdds = new java.util.ArrayList<>(
-+                                    fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.PENDING_ADDS.get());
++                            // Snapshot filled inside the try below (after
++                            // install, before the loop mutates PENDING_ADDS).
++                            final java.util.List<Object> previousDeferredAdds = new java.util.ArrayList<>();
 +                            final var previousRegion = installContext
 +                                    && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread w0
 +                                    ? w0.currentTickingRegion : null;
 +                            final var previousWorldData = installContext
 +                                    && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread w1
 +                                    ? w1.currentTickingWorldRegionizedData : null;
-+                            if (installContext && mili$region != null && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
-+                                worker.currentTickingRegion = mili$region;
-+                                worker.currentTickingWorldRegionizedData = regionizedWorldData;
-+                                worker.setRegionOwnership(mili$region.id, 1L);
-+                            }
-+                            fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.setCurrent(regionizedWorldData);
 +                            final java.util.List<NaturalSpawner.PendingSpawn> pending = new java.util.ArrayList<>();
-+                            NaturalSpawner.PENDING_ADDS.set(pending);
-+                            // finalizeSpawn (and anything it calls) may add
-+                            // entities directly -- passengers, jockeys, trap
-+                            // riders. Install the deferred-ops queue so those
-+                            // storage mutations are queued and drained on the
-+                            // tick thread at merge, instead of racing the
-+                            // other workers. Without this the spawn workers
-+                            // were not deferring at all.
 +                            final java.util.List<Runnable> deferred = new java.util.ArrayList<>();
-+                            fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.QUEUE.set(deferred);
++                            Boolean previousWorker = null;
++                            boolean workerEntered = false;
++                            // Install inside try: an install failure is
++                            // caught below (counted in mili$errors) and
++                            // finally always restores + countDown; the
++                            // latch can never hang on an install throw.
 +                            try {
++                                if (installContext && mili$region != null && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
++                                    worker.currentTickingRegion = mili$region;
++                                    worker.currentTickingWorldRegionizedData = regionizedWorldData;
++                                    worker.setRegionOwnership(mili$region.id, 1L);
++                                }
++                                fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.setCurrent(regionizedWorldData);
++                                NaturalSpawner.PENDING_ADDS.set(pending);
++                                // finalizeSpawn (and anything it calls) may add
++                                // entities directly -- passengers, jockeys, trap
++                                // riders. Install the deferred-ops queue so those
++                                // storage mutations are queued and drained on the
++                                // tick thread at merge, instead of racing the
++                                // other workers (worker marker likewise, real
++                                // worker threads only). Without this no deferral.
++                                previousWorker = fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.enterParallelWorker(installContext);
++                                workerEntered = true;
++                                fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.QUEUE.set(deferred);
++                                previousDeferredAdds.addAll(
++                                        fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.PENDING_ADDS.get());
 +                                for (int i = from; i < to; i++) {
 +                                    this.tickSpawningChunk(spawningChunks.get(i), spawningCategories, workerState, false);
 +                                }
@@ -459,29 +491,35 @@ index b3b39f18..f65e6b5b 100644
 +                                            mili$region == null ? -1L : mili$region.id, t);
 +                                }
 +                            } finally {
-+                                if (previousPending != null) {
-+                                    NaturalSpawner.PENDING_ADDS.set(previousPending);
-+                                } else {
-+                                    NaturalSpawner.PENDING_ADDS.remove();
-+                                }
-+                                if (previousQueue != null) {
-+                                    fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.QUEUE.set(previousQueue);
-+                                } else {
-+                                    fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.QUEUE.remove();
-+                                }
-+                                final var deferredAdds =
-+                                        fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.PENDING_ADDS.get();
-+                                deferredAdds.clear();
-+                                deferredAdds.addAll(previousDeferredAdds);
-+                                fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.setCurrent(previousRegionData);
-+                                if (installContext && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
-+                                    worker.clearRegionOwnership();
-+                                    worker.currentTickingRegion = previousRegion;
-+                                    worker.currentTickingWorldRegionizedData = previousWorldData;
-+                                }
 +                                mili$pendingLists[mili$rangeIndex] = pending;
 +                                mili$deferredLists[mili$rangeIndex] = deferred;
-+                                mili$latch.countDown();
++                                try {
++                                    if (previousPending != null) {
++                                        NaturalSpawner.PENDING_ADDS.set(previousPending);
++                                    } else {
++                                        NaturalSpawner.PENDING_ADDS.remove();
++                                    }
++                                    if (workerEntered) {
++                                        fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.exitParallelWorker(previousWorker);
++                                    }
++                                    if (previousQueue != null) {
++                                        fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.QUEUE.set(previousQueue);
++                                    } else {
++                                        fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.QUEUE.remove();
++                                    }
++                                    final var deferredAdds =
++                                            fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.PENDING_ADDS.get();
++                                    deferredAdds.clear();
++                                    deferredAdds.addAll(previousDeferredAdds);
++                                    fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.setCurrent(previousRegionData);
++                                    if (installContext && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
++                                        worker.clearRegionOwnership();
++                                        worker.currentTickingRegion = previousRegion;
++                                        worker.currentTickingWorldRegionizedData = previousWorldData;
++                                    }
++                                } finally {
++                                    mili$latch.countDown();
++                                }
 +                            }
 +                        };
 +                        try {
@@ -507,9 +545,9 @@ index b3b39f18..f65e6b5b 100644
 +                            fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.QUEUE.get();
 +                    final var mili$previousDeferredAdds = new java.util.ArrayList<>(
 +                            fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.PENDING_ADDS.get());
-+                    NaturalSpawner.PENDING_ADDS.set(mili$tickPending);
-+                    fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.QUEUE.set(mili$tickDeferred);
 +                    try {
++                        NaturalSpawner.PENDING_ADDS.set(mili$tickPending);
++                        fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.QUEUE.set(mili$tickDeferred);
 +                        final int mili$firstTo = Math.min(mili$tickRange, spawningChunks.size());
 +                        for (int i = 0; i < mili$firstTo; i++) {
 +                            this.tickSpawningChunk(spawningChunks.get(i), spawningCategories, spawnCookie, false);
@@ -816,7 +854,7 @@ index 656fab48..cf7308fa 100644
 +        // Tick thread during the parallel phase: sync path, correct thread.
 +        // Worker: hard-reject instead of mutating storage concurrently.
 +        if (fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.isDeferring()
-+                && fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.getCurrent() != null) {
++                && fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.isParallelWorker()) {
 +            throw new IllegalStateException("Cannot add ServerPlayer " + player
 +                    + " from a parallel entity worker; schedule it on the region tick thread");
 +        }
@@ -853,7 +891,7 @@ index 656fab48..cf7308fa 100644
 +            if (entity instanceof ServerPlayer) {
 +                // Not deferred (see addPlayer): tick thread falls through
 +                // to the sync path, worker hard-rejects.
-+                if (fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.getCurrent() != null) {
++                if (fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.isParallelWorker()) {
 +                    LOGGER.warn("Refusing to add ServerPlayer {} from a parallel entity worker; "
 +                            + "schedule it on the region tick thread", entity);
 +                    return false;
@@ -1471,7 +1509,7 @@ index 170dcda5..2d0ec08e 100644
 +                // worker there is no safe option, so hard-reject instead
 +                // of mutating storage concurrently: callers must schedule
 +                // player removal on the region tick thread.
-+                if (fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.getCurrent() != null) {
++                if (fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.isParallelWorker()) {
 +                    throw new IllegalStateException("Cannot remove ServerPlayer " + this
 +                            + " from a parallel entity worker; schedule it on the region tick thread");
 +                }
@@ -1974,7 +2012,7 @@ index 94c1d9c2..c2ea0bea 100644
      private static final Logger LOGGER = LogUtils.getLogger();
      private static final int MIN_SPAWN_DISTANCE = 24;
      public static final int SPAWN_DISTANCE_CHUNK = 8;
-@@ -82,46 +255,254 @@ public final class NaturalSpawner {
+@@ -82,46 +255,260 @@ public final class NaturalSpawner {
      ) {
          // Paper end - Optional per player mob spawns
          Iterable<Entity> entities = level.getCurrentWorldData().getLoadedEntities(); // Folia - region threading
@@ -2070,13 +2108,16 @@ index 94c1d9c2..c2ea0bea 100644
 +                            final var previousWorldData = installContext
 +                                    && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread w1
 +                                    ? w1.currentTickingWorldRegionizedData : null;
-+                            if (installContext && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker && region != null) {
-+                                worker.currentTickingRegion = region;
-+                                worker.currentTickingWorldRegionizedData = regionData;
-+                                worker.setRegionOwnership(region.id, 1L);
-+                            }
-+                            fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.setCurrent(regionData);
++                            // Install inside try: an install failure is
++                            // recorded in workerErrors below and finally
++                            // always restores + countDown; latch never hangs.
 +                            try {
++                                if (installContext && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker && region != null) {
++                                    worker.currentTickingRegion = region;
++                                    worker.currentTickingWorldRegionizedData = regionData;
++                                    worker.setRegionOwnership(region.id, 1L);
++                                }
++                                fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.setCurrent(regionData);
 +                                for (int i = from; i < to; i++) {
 +                                    final Entity entity = entityArray[i];
 +                                    if (entity != null) {
@@ -2086,13 +2127,16 @@ index 94c1d9c2..c2ea0bea 100644
 +                            } catch (Throwable t) {
 +                                workerErrors[wi] = t;
 +                            } finally {
-+                                fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.setCurrent(previousRegionData);
-+                                if (installContext && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
-+                                    worker.clearRegionOwnership();
-+                                    worker.currentTickingRegion = previousRegion;
-+                                    worker.currentTickingWorldRegionizedData = previousWorldData;
++                                try {
++                                    fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.setCurrent(previousRegionData);
++                                    if (installContext && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
++                                        worker.clearRegionOwnership();
++                                        worker.currentTickingRegion = previousRegion;
++                                        worker.currentTickingWorldRegionizedData = previousWorldData;
++                                    }
++                                } finally {
++                                    latch.countDown();
 +                                }
-+                                latch.countDown();
 +                            }
 +                    };
 +                    try {
@@ -2258,7 +2302,7 @@ index 94c1d9c2..c2ea0bea 100644
      public static Biome getRoughBiome(final BlockPos pos, final ChunkAccess chunk) { // Mili - private -> public
          return chunk.getNoiseBiome(QuartPos.fromBlock(pos.getX()), QuartPos.fromBlock(pos.getY()), QuartPos.fromBlock(pos.getZ())).value();
      }
-@@ -161,7 +542,7 @@ public final class NaturalSpawner {
+@@ -161,7 +548,7 @@ public final class NaturalSpawner {
      ) {
          ProfilerFiller profiler = Profiler.get();
          profiler.push("spawner");
@@ -2267,7 +2311,7 @@ index 94c1d9c2..c2ea0bea 100644
          for (MobCategory mobCategory : spawningCategories) {
              // Paper start - Optional per player mob spawns
              final boolean canSpawn;
-@@ -191,13 +572,49 @@ public final class NaturalSpawner {
+@@ -191,13 +578,49 @@ public final class NaturalSpawner {
                  canSpawn = state.canSpawnForCategoryLocal(mobCategory, chunk.getPos());
              }
              if (canSpawn) {
@@ -2320,7 +2364,7 @@ index 94c1d9c2..c2ea0bea 100644
      }
  
      // Paper start - Add mobcaps commands
-@@ -317,6 +734,7 @@ public final class NaturalSpawner {
+@@ -317,6 +740,7 @@ public final class NaturalSpawner {
                                  && extraTest.test(currentSpawnData.type(), level, pos, chunk)) {
                                  Mob mob = getMobForSpawn(level, currentSpawnData.type());
                                  if (mob == null) {
@@ -2328,7 +2372,7 @@ index 94c1d9c2..c2ea0bea 100644
                                      return;
                                  }
  
-@@ -327,11 +745,41 @@ public final class NaturalSpawner {
+@@ -327,11 +751,41 @@ public final class NaturalSpawner {
                                      );
                                      // CraftBukkit start
                                      // SPIGOT-7045: Give ocelot babies back their special spawn reason. Note: This is the only modification required as ocelots count as monsters which means they only spawn during normal chunk ticking and do not spawn during chunk generation as starter mobs.
@@ -2372,7 +2416,7 @@ index 94c1d9c2..c2ea0bea 100644
 +                                        if (trackEntity != null && mili$pendingEntry == null) {
 +                                            // Pending path: merger tracks on tick thread.
                                              trackEntity.accept(mob);
-@@ -339,6 +787,15 @@ public final class NaturalSpawner {
+@@ -339,6 +793,15 @@ public final class NaturalSpawner {
                                          // Paper end - Optional per player mob spawns
                                      }
                                      // CraftBukkit end
@@ -2388,7 +2432,7 @@ index 94c1d9c2..c2ea0bea 100644
                                      if (clusterSize >= maxSpawns || clusterSize >= mob.getMaxSpawnClusterSize()) { // Paper - Optional per player mob spawns
                                          return;
                                      }
-@@ -346,6 +803,10 @@ public final class NaturalSpawner {
+@@ -346,6 +809,10 @@ public final class NaturalSpawner {
                                      if (mob.isMaxGroupSizeReached(groupSize)) {
                                          break;
                                      }
@@ -2399,7 +2443,7 @@ index 94c1d9c2..c2ea0bea 100644
                                  }
                              }
                          }
-@@ -391,6 +852,11 @@ public final class NaturalSpawner {
+@@ -391,6 +858,11 @@ public final class NaturalSpawner {
      ) {
          // Paper start - PreCreatureSpawnEvent
          EntityType<?> type = currentSpawnData.type();
@@ -2411,7 +2455,7 @@ index 94c1d9c2..c2ea0bea 100644
          // Lmili start - Do not fire pre creature spawn event unless some plugin is listening it
          if (com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent.getHandlerList().getRegisteredListeners().length != 0) {
              com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent event = new com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent(
-@@ -606,96 +1072,388 @@ public final class NaturalSpawner {
+@@ -606,96 +1078,388 @@ public final class NaturalSpawner {
      @FunctionalInterface
      public interface AfterSpawnCallback {
          void run(final Mob mob, final ChunkAccess levelChunk);

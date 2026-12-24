@@ -23,14 +23,16 @@ import java.util.function.Consumer;
  *       join 后由 region tick 线程串行 drain。join 使用
  *       {@code ChunkTickDispatcher.awaitWorkers}：超时/中断都不放行，
  *       drain 绝不与 worker 并发。</li>
- *   <li><b>串行集先行且独占</b>：玩家、可交互实体（有目标/愤怒 Mob、
- *       投射物、求偶 Animal、幼年、拴绳、TNT/掉落方块、掉落物/
+ *   <li><b>串行集先行且独占（逐实体判定，不整 cell）</b>：玩家与
+ *       可交互实体本身（目标在 6 格内的 Mob、愤怒 NeutralMob、
+ *       投射物、求偶 Animal、幼年、被拴、TNT/掉落方块、掉落物/
  *       经验球、村民、Boss、载具/乘客及 isInteractable 清单其余
- *       类型）所在 cell、邻近玩家（32 格）cell、cell 边界带
- *       （AABB 边缘 2 格 + 本 tick 水平位移）内实体与燃烧/岩浆/
- *       溺水等自伤事件实体，在 worker 提交之前由 tick 线程 tick 完，
- *       且不安装 QUEUE（存储变更走原版直达）。串行集与 worker 不并发
- *       tick；分类见 {@code EntityTickDispatcher.isInteractable}。</li>
+ *       类型/状态）、距玩家水平 4 格内的实体、cell 边界带
+ *       （AABB 边缘 2 格 + 本 tick 水平位移）内实体与岩浆/溺水
+ *       自伤事件实体（单纯燃烧不串行），在 worker 提交之前由
+ *       tick 线程 tick 完，且不安装 QUEUE（存储变更走原版直达）。
+ *       同 cell 的其余实体仍并行。串行集与 worker 不并发 tick；
+ *       分类见 {@code EntityTickDispatcher.isInteractable}。</li>
  *   <li><b>worker 只写自己 partition 的实体</b>，但跨 cell <i>读</i>
  *       （实体查询、位置字段）与对串行集实体的偶发写（临时锁定、跨界
  *       推挤）仍可能发生：串行集此时不在 tick 中，写是单线程的，但
@@ -44,7 +46,12 @@ import java.util.function.Consumer;
  *       （实体数 / 空间分布不足等）会走串行路径。</li>
  *   <li><b>队列生命周期</b>：QUEUE/PENDING_ADDS 是 ThreadLocal，worker
  *       在 finally 中 remove/clear；tick 线程 partition 0 同样如此。
- *       drain 在全部 worker 结束后进行，队列内容只被 tick 线程消费。</li>
+ *       drain 在全部 worker 结束后进行，队列内容只被 tick 线程消费。
+ *       注意 tick 线程 partition 0 也安装 QUEUE 且 RegionData 非空，
+ *       故「是否 worker」不能用 isDeferring + RegionData 判定（会把
+ *       partition 0 误判为 worker，硬拒玩家传送/移除）；worker 身份
+ *       只认 {@link #isParallelWorker} 标记，该标记仅在真正的 worker
+ *       线程安装（内联兜底跑在提交者 tick 线程上时不安装）。</li>
  *   <li><b>drain 顺序 = defer 顺序</b>：{@link #defer} 时打全局序号
  *       （AtomicLong），{@link #drainMerged} 跨 worker 队列合并后按序号
  *       排序执行。旧实现按 partition 下标逐队列 drain，跨 worker 的
@@ -87,7 +94,7 @@ import java.util.function.Consumer;
  *       任何 tick 中真实存在过（实体未以乘客身份 tick），发事件
  *       反而让插件观察到不存在的状态。保留折叠；依赖中间事件的
  *       插件在串行语义下也只会看到同 tick 内的瞬时状态。</li>
- *   <li><b>leash 时序</b>：被拴实体整 cell 串行（分类侧已覆盖），
+ *   <li><b>leash 时序</b>：被拴实体本身逐实体串行（分类侧已覆盖），
  *       但 worker 上被移除实体的拴绳清理在 onRemoval 中、即 drain
  *       时才跑，{@code isRemoved()} 标记与 leashData 清理、unleash
  *       事件之间隔着并行阶段剩余时间，事件顺序相对 remove 事件
@@ -118,6 +125,46 @@ public final class DeferredEntityOps {
 
     /** 全局 defer 序号：跨 worker/region 单调递增（溢出需 2^63 次 defer，忽略）。 */
     private static final AtomicLong SEQUENCE = new AtomicLong();
+
+    /**
+     * 真正的并行 worker 线程标记。只在 worker 安装点设置
+     * （EntityTickDispatcher 的 partition 1..n、ServerChunkCache 的
+     * spawn range worker，且任务确实跑在非提交者线程上时）；
+     * tick 线程 partition 0 / tick range 不安装，内联兜底跑回
+     * 提交者线程时也不安装。玩家 add/remove 等不可延迟的结构
+     * 操作以此区分「tick 线程同步直达」与「worker 硬拒」——
+     * isDeferring() 与 RegionDataThreadLocal 在 partition 0 上
+     * 同样成立，不能用作 worker 判定。
+     */
+    private static final ThreadLocal<Boolean> PARALLEL_WORKER = new ThreadLocal<>();
+
+    /** 当前线程是否为已安装标记的并行 worker（tick 线程恒 false）。 */
+    public static boolean isParallelWorker() {
+        return PARALLEL_WORKER.get() != null;
+    }
+
+    /**
+     * worker 任务入口：{@code worker} 为 true（任务跑在非提交者
+     * 线程）时安装标记；为 false（内联兜底跑在提交者 tick 线程）
+     * 时不安装、也不清掉外层标记。返回旧标记供 finally 恢复
+     * （嵌套并行阶段 save/restore，同 QUEUE 口径）。
+     */
+    public static Boolean enterParallelWorker(final boolean worker) {
+        final Boolean prev = PARALLEL_WORKER.get();
+        if (worker) {
+            PARALLEL_WORKER.set(Boolean.TRUE);
+        }
+        return prev;
+    }
+
+    /** 恢复 {@link #enterParallelWorker} 前的标记；prev 为 null 时 remove。 */
+    public static void exitParallelWorker(final Boolean prev) {
+        if (prev == null) {
+            PARALLEL_WORKER.remove();
+        } else {
+            PARALLEL_WORKER.set(prev);
+        }
+    }
 
     private DeferredEntityOps() {}
 
