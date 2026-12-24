@@ -444,7 +444,8 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
                                            final it.unimi.dsi.fastutil.longs.LongOpenHashSet sliceChunks) {
         final boolean checkDiagonal = ChunkTickFrontierGuardConfig.frontierGuardCheckDiagonal;
         return neighborsLoaded((x, z) -> {
-            final long key = net.minecraft.world.level.ChunkPos.asLong(x, z);
+            // ChunkPos pack layout (inverse of ChunkPos.getX/getZ(long)):
+            final long key = (x & 0xffffffffL) | ((z & 0xffffffffL) << 32);
             if (sliceChunks.contains(key)) {
                 return true;
             }
