@@ -25,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### 统一调度运行时
 
-- `chunk-parallel-mode`（`experiment.region_tick_pool`）：`serial` 保持 region 内 tick 语义与 Folia 原版一致；`parallel`（默认）并行切片。契约见 `docs/FIDELITY_MATRIX.md`。
+- 区域内 chunk / 实体 / 自然生成 tick 恒并行，没有模式开关（旧 `chunk-parallel-mode` 等配置项已删除，残留键自动忽略）。契约见 `docs/FIDELITY_MATRIX.md`。
 - `UnifiedRuntime` 正式接入主链：`UnifiedRuntimeHolder` 装配点与 `RegionSliceTask`（状态机 + 终态回调）；platform 模式切片经 `UnifiedRuntime.submit()` 走 work-stealing worker 池。
 - 自适应切片：`calculateSlicePlan` / `recordSliceExecution` 形成 EWMA 学习闭环，region 销毁时同步清理预测器。
 - P4 指标链接通：`RuntimeMetrics` 喂入 region tick 计时，经 `RuntimeMetricsAdapter` 暴露 worker 利用率/窃取统计；控制面面板接入。
@@ -50,7 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **判据是「整个世界零玩家」**，不是单个 region：只有 `ServerLevel.players()` 完全为空才可能剥离；任何时刻有玩家立刻恢复完整 tick，避免误伤玩家所在的世界。
 - **两种模式**（`experiment.empty_world_stripper.mode`）：`skip` 完全跳过该世界的动态 tick；`throttle` 按 `throttle-interval-ticks` 周期性放行一次完整 tick，兼顾远处世界的慢速演化。
 - **宽限期**：最后一次有玩家的时刻起 `grace-period-seconds` 内不剥离，防止玩家在两个世界之间来回传送时反复切换造成抖动。
-- **三处 tick 门控**：在 `ServerLevel.mili$tickRegion`（并行调度路径）与 `ServerLevel#tick` 的串行兜底路径中分别门控区块随机 tick、实体 tick（含 `ActivationRange`）、方块实体 tick，保证 `chunk-parallel-mode=serial` 或 dispatcher 未就绪时剥离依然生效；Kaiiju 实体节流的 `start/finish` 成对跳过，避免用过期计数推进节流窗口。时间/天气/world border/raids/计划刻等世界维护逻辑保持原样，不因剥离而跳变。
+- **三处 tick 门控**：在 `ServerLevel.mili$tickRegion`（并行调度路径）与 `ServerLevel#tick` 的串行兜底路径中分别门控区块随机 tick、实体 tick（含 `ActivationRange`）、方块实体 tick，保证 dispatcher 未就绪时剥离依然生效；Kaiiju 实体节流的 `start/finish` 成对跳过，避免用过期计数推进节流窗口。时间/天气/world border/raids/计划刻等世界维护逻辑保持原样，不因剥离而跳变。
 - **默认关闭**：`experiment.empty_world_stripper.enabled = false`，开启需显式配置；配置路径与说明由既有配置系统自动发现并写入 `lmili_config.toml`。
 - **可观测**：`/mili perf` 在开启时额外输出 `empty_world_stripper` 面板，含被剥离世界名单与累计跳过的三类 tick 次数；`RegionTickDispatcher.getStats()` 同步暴露。
 
@@ -64,7 +64,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### 兼容桥
 
 - `BukkitSchedulerBridge` 接管 Folia 下抛 `UnsupportedOperationException` 的 `CraftScheduler.handle`：同步调用转交全局 tick 线程，异步调用转交 worker。
-- 公共调度器在 `RegionizedServer.init()`（POSTWORLD 插件启用前）注册，早于该点的 `Mili.scheduler()` 为 no-op。
+- 公共调度器在 `DedicatedServer` 加载任何插件之前经 `RegionizedServer.init()` 注册（幂等，`initPostWorld` 二次调用短路）；`load: STARTUP` 与 `load: POSTWORLD` 插件在 `onEnable` 里都能直接用 `Mili.scheduler()` 提交任务。仅非标准启动路径下未注册时才退回 no-op。
 
 ### 村民优化
 

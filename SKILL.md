@@ -3,7 +3,7 @@ title: LMili 项目代码审查与 bug 修复工作流
 scope: workspace
 owner: "Mili"
 summary: |
-  面向 LMili（基于 Folia 的 Minecraft 26.2 服务端核心）的系统性代码审查与修复工作流。覆盖 Java 源码并发安全、NPE、整数溢出、时间尺度混淆、线程静默死亡，以及统一调度、插件身份、Nexus、配置系统的接线核实。
+  面向 LMili（基于 Folia 的 Minecraft 26.3 服务端核心）的系统性代码审查与修复工作流。覆盖 Java 源码并发安全、NPE、整数溢出、时间尺度混淆、线程静默死亡，以及统一调度、插件身份、Nexus、配置系统的接线核实。
 tags: [code-review, bug-fix, concurrency, minecraft, lmili]
 ---
 
@@ -11,7 +11,7 @@ tags: [code-review, bug-fix, concurrency, minecraft, lmili]
 
 ## 目标
 
-对 LMili（基于 Paper → Folia fork 链的 Minecraft 26.2 服务端核心，包名 `fun.bm.mili`）进行系统性 bug 排查与修复，覆盖 Java 源码中的并发安全、NPE、整数溢出、时间尺度混淆、线程静默死亡等问题，并核实文档/API 断言与当前代码一致。
+对 LMili（基于 Paper → Folia fork 链的 Minecraft 26.3 服务端核心，包名 `fun.bm.mili`）进行系统性 bug 排查与修复，覆盖 Java 源码中的并发安全、NPE、整数溢出、时间尺度混淆、线程静默死亡等问题，并核实文档/API 断言与当前代码一致。
 
 ## 适用场景
 
@@ -120,7 +120,7 @@ JDK 25
 - 编译错误先确认 JDK 是 25（不是 21）
 - `applyAllPatches` 报补丁冲突：不要手工改生成树了事，回到子仓库修提交再重导
 - 启动期大量 `[LMili][PluginID] ... forced disabled`：说明插件缺 `lmili.json` 或 delegation 值不对
-- 调度 API 返回 no-op：检查是否在 POSTWORLD 之前调用（公共调度器在 `RegionizedServer.init()` 才注册）
+- 调度 API 返回 no-op：标准启动路径下公共调度器在加载任何插件之前已注册（`DedicatedServer` → `RegionizedServer.init()`），STARTUP 插件 `onEnable` 可直接用；出现 no-op 说明走了非标准启动路径或注册被挪后，属回归
 
 ## 维护记录
 

@@ -4,12 +4,12 @@ This file provides guidance to CodeBuddy / AI code assistants when working with 
 
 ## 项目概述
 
-**LMili**（仓库 MiliMCL/LMili，分支 `ver/26.2`）是基于 [Folia](https://github.com/PaperMC/Folia) 的 Minecraft 26.2 服务端核心，使用纯 Java 25 构建。上游链为 Minecraft → Paper → Folia → Luminol(rebrand) → LMili，在 Folia 区域多线程模型之上做稳定性修复、通用性能优化与自有 API（统一调度、插件身份、Nexus）。
+**LMili**（仓库 MiliMCL/LMili，分支 `ver/26.3`）是基于 [Folia](https://github.com/PaperMC/Folia) 的 Minecraft 26.3 服务端核心，使用纯 Java 25 构建。上游链为 Minecraft → Paper → Folia → Luminol(rebrand) → LMili，在 Folia 区域多线程模型之上做稳定性修复、通用性能优化与自有 API（统一调度、插件身份、Nexus）。
 
-- **版本**：`26.2-R0.1`（`gradle.properties`），`mcVersion=26.2`
+- **版本**：`26.3-R0.2`（`gradle.properties`），`mcVersion=26.3`
 - **包名**：`fun.bm.mili`；自有 API 子包 `fun.bm.mili.lmili`
-- **构建**：Gradle Kotlin DSL + Hyacinthusweight 补丁系统（`weightVersion=2.0.15`）+ Hyacinthusclip/Riceear（`clipVersion=3.0.18`）
-- **上游基线**：`foliaRef=57f643f10e0a9d01024773232d38ae666067d593`
+- **构建**：Gradle Kotlin DSL + Hyacinthusweight 补丁系统（`paperweightVersion=2.0.3-SNAPSHOT`）+ Hyacinthusclip/Riceear（`clipVersion=3.0.20`）
+- **上游基线**：`foliaRef=78a3f6279967dbc6dc26f7683e29ab7c35106861`
 - **许可证**：核心 GPL-3.0；`lmili-api` 发布 POM 为 LGPL-3.0
 
 > `paper-server/`、`folia-server/`、`paper-api/` 是 paperweight 生成的独立 git 仓库，已被 `.gitignore` 忽略，不要直接改。
@@ -101,7 +101,7 @@ Minecraft（原版）
 - **插件身份**：`lmili.json` 是硬门槛，`schedulerDelegation` 唯一合法值 `LMILI_REQUIRED`。身份必须先推进到 `ACTIVE` 再建 runtime context，否则 `onEnable` 期间调度被 `requireScheduleSlot` 误拒。
 - **配置**：TOML（`lmili_config.toml`），字段用 `@ConfigInfo(range/choices/comments)` 声明约束，`@HotReloadUnsupported` 标记不可热重载字段；首次启动导出 `lmili_global_config.example.toml`。键路径含分类前缀（如 `experiment.region_tick_pool.*`）。
 - **Nexus**：可选服务端↔客户端通道，协议 2.2，频道 `lmili:nexus`，七个服务（compute/chunk/media/event/notify/resourcepack/passthrough）。
-- **兼容桥**：`BukkitSchedulerBridge` 接管 Folia 下抛 `UnsupportedOperationException` 的 `CraftScheduler.handle`；公共调度器在 `RegionizedServer.init()`（POSTWORLD 前）才注册，早于此调用得到 no-op。
+- **兼容桥**：`BukkitSchedulerBridge` 接管 Folia 下抛 `UnsupportedOperationException` 的 `CraftScheduler.handle`；公共调度器在 `DedicatedServer` 加载任何插件之前经 `RegionizedServer.init()` 注册（幂等）；STARTUP/POSTWORLD 插件 `onEnable` 里可直接提交任务，仅非标准启动路径未注册时退回 no-op。
 
 ---
 
@@ -109,7 +109,7 @@ Minecraft（原版）
 
 | 文件 | 说明 |
 |------|------|
-| `gradle.properties` | 版本 `26.2-R0.1`、`mcVersion=26.2`、`foliaRef=57f643f…`、`weightVersion=2.0.15`、`clipVersion=3.0.18` |
+| `gradle.properties` | 版本 `26.3-R0.2`、`mcVersion=26.3`、`foliaRef=78a3f62…`、`paperweightVersion=2.0.3-SNAPSHOT`、`clipVersion=3.0.20` |
 | `settings.gradle.kts` | 根项目名 `mili`，含 `lmili-api`、`lmili-server`、`lmili-api-dev/example/LMiliTestPlugin` |
 | `lmili-server/build.gradle.kts` | paperweight fork 链、hyacinthusclip、paperclip 构建 |
 | `lmili_config.toml` | 运行时主配置（TOML） |

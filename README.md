@@ -101,7 +101,7 @@ java -Xms2G -Xmx6G -jar lmili-26.3-paperclip.jar nogui
 ### 调度 API
 
 ```java
-// 兼容检查（启动早期 scheduler 是 Noop，探测必须用它）
+// 兼容检查（非标准启动路径下 scheduler 可能为 Noop，探测用它）
 if (Mili.isSupported()) { /* ... */ }
 
 // 全局异步 / 延迟
@@ -119,7 +119,7 @@ Mili.scheduler().forEntity(entity).run(ctx -> {
 PluginScheduler ps = UnifiedSchedulerAPI.forCurrentPlugin();
 ```
 
-要点：插件不得自建线程；同步任务默认 5ms 超时、禁止嵌套同步，超时返回 `SyncTaskResult.Failure` 而非阻塞调用方。公共调度器在 POSTWORLD 插件启用前才注册，插件不要使用 `load: STARTUP`。
+要点：插件不得自建线程；同步任务默认 5ms 超时、禁止嵌套同步，超时返回 `SyncTaskResult.Failure` 而非阻塞调用方。公共调度器在加载任何插件之前就已注册，`load: STARTUP` 与 `load: POSTWORLD` 插件在 `onEnable` 里都能直接提交任务。
 
 完整说明：[核心插件开发指南](docs/LMili核心插件开发指南.md) · [统一调度 API 参考](docs/UNIFIED_SCHEDULER_API.md) · [插件身份系统](docs/Plugin-Identity-System-zh.md)
 
