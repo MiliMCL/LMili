@@ -19,6 +19,9 @@ java {
 val annotationsVersion = "26.0.2"
 val adventureVersion = "5.2.0"
 val bungeeCordChatVersion = "1.21-R0.2-deprecated+build.21"
+// LMili start - 外部服务端 API（compileOnly）：与 Mili 26.2 基线对应的 Paper API 版本
+val paperApiVersion = "26.2.build.135-stable"
+// LMili end
 val slf4jVersion = "2.0.17"
 val log4jVersion = "2.26.0"
 
@@ -78,6 +81,14 @@ dependencies {
     implementation("org.apache.maven.resolver:maven-resolver-connector-basic:1.9.18")
     implementation("org.apache.maven.resolver:maven-resolver-transport-http:1.9.18")
 
+    // LMili start - lmili-api 只保留自有 API，不再打包/传递 Paper / Folia / Bukkit。
+    // 自有 API 的公开签名引用 org.bukkit 类型（Location/World/Entity/Event...），
+    // 因此编译期仍需要一份外部 Bukkit API；这里用 compileOnly，不进 POM、不进 jar，
+    // 消费者需自行声明对应的服务端 API 依赖。
+    compileOnly("io.papermc.paper:paper-api:$paperApiVersion")
+    testCompileOnly("io.papermc.paper:paper-api:$paperApiVersion")
+    // LMili end
+
     // Annotations - Slowly migrate to jspecify
     val annotations = "org.jetbrains:annotations:$annotationsVersion"
     compileOnly(annotations)
@@ -100,36 +111,6 @@ dependencies {
     testRuntimeOnly("org.junit.platform:junit-platform-launcher:6.0.3")
 }
 
-val generatedDir: java.nio.file.Path = rootProject.layout.projectDirectory.dir("paper-api/src/generated/java").asFile.toPath()
-idea {
-    module {
-        generatedSourceDirs.add(generatedDir.toFile())
-    }
-}
-sourceSets {
-    main {
-        java {
-            srcDir(generatedDir)
-            srcDir(file("../paper-api/src/main/java"))
-            srcDir(file("../folia-api/src/main/java"))
-        }
-        resources {
-            srcDir(file("../paper-api/src/main/resources"))
-            srcDir(file("../folia-api/src/main/resources"))
-        }
-    }
-    test {
-        java {
-            srcDir(file("../paper-api/src/test/java"))
-            srcDir(file("../folia-api/src/test/java"))
-        }
-        resources {
-            srcDir(file("../paper-api/src/test/resources"))
-            srcDir(file("../folia-api/src/test/resources"))
-        }
-    }
-}
-
 val outgoingVariants = arrayOf("runtimeElements", "apiElements", "sourcesElements")
 val mainCapability = "${project.group}:${project.name}:${project.version}"
 configurations {
@@ -140,14 +121,11 @@ configurations {
                 attribute(io.papermc.paperweight.util.mainCapabilityAttribute, mainCapability)
             }
             outgoing {
+                // LMili start - 只声明自身 capability：不再对外提供 Paper / Folia /
+                // Bukkit，也不声明 paper-mojangapi / spigot-api / bukkit 等上游 capability
+                // （避免与消费者自备的 paper-api/folia-api 产生 capability 冲突）。
                 capability(mainCapability)
-                // Paper-MojangAPI has been merged into Paper-API
-                capability("io.papermc.paper:paper-mojangapi:${project.version}")
-                capability("com.destroystokyo.paper:paper-mojangapi:${project.version}")
-                // Conflict with old coordinates
-                capability("com.destroystokyo.paper:paper-api:${project.version}")
-                capability("org.spigotmc:spigot-api:${project.version}")
-                capability("org.bukkit:bukkit:${project.version}")
+                // LMili end
             }
         }
     }
@@ -229,7 +207,9 @@ tasks.jar {
     from(generateApiVersioningFile.flatMap { it.outputFile })
     manifest {
         attributes(
-            "Automatic-Module-Name" to "org.bukkit"
+            // LMili start - jar 内不再含 org.bukkit 类，模块名改为 LMili 自有
+            "Automatic-Module-Name" to "io.github.xucy10.lmili.api"
+            // LMili end
         )
     }
 }

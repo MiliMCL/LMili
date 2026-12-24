@@ -131,6 +131,11 @@ sourceSets {
         resources { srcDir("../paper-server/src/main/resources") }
         java { srcDir("../folia-server/src/main/java") }
         resources { srcDir("../folia-server/src/main/resources") }
+        // LMili start - lmili-api 不再打包/传递 Paper API，服务端接管 paper-api 源：
+        // 一方面供自身编译，另一方面继续为插件运行期提供 org/bukkit / io/papermc 类型。
+        java { srcDir("../paper-api/src/main/java") }
+        java { srcDir("../paper-api/src/generated/java") }
+        // LMili end
         java { srcDir("src/main/java") }
         resources { srcDir("src/main/resources") }
     }
