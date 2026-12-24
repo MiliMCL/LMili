@@ -41,20 +41,28 @@ jobs:
           ./gradlew publishToMavenLocal --no-daemon
           echo "Hyacinthusweight plugin installed to mavenLocal"
 
-      - name: Download Hyacinthusclip
+      - name: Download Riceear (Hyacinthusclip fork)
         run: |
           mkdir -p libs
-          CLIP_VERSION=$(grep clipVersion gradle.properties | cut -d= -f2)
-          echo "Downloading hyacinthusclip v${CLIP_VERSION}"
-          curl -sL "https://github.com/xucy10/Hyacinthusclip/releases/download/v${CLIP_VERSION}/hyacinthusclip-${CLIP_VERSION}.jar" -o libs/hyacinthusclip.jar
-          if [ ! -s libs/hyacinthusclip.jar ]; then
-            echo "ERROR: Failed to download hyacinthusclip jar"
+          # Anchored + first-match on purpose: comments may mention these property names.
+          CLIP_VERSION=$(grep '^clipVersion=' gradle.properties | head -n1 | cut -d= -f2-)
+          RICEEAR_SHA256=$(grep '^riceearSha256=' gradle.properties | head -n1 | cut -d= -f2-)
+          echo "Downloading riceear v${CLIP_VERSION}"
+          curl -sL --retry 3 "https://github.com/xucy10/Hyacinthusclip/releases/download/v${CLIP_VERSION}/riceear-${CLIP_VERSION}.jar" -o libs/riceear.jar
+          if [ ! -s libs/riceear.jar ]; then
+            echo "ERROR: Failed to download riceear jar"
             exit 1
           fi
-          ls -la libs/hyacinthusclip.jar
+          # Pin the exact binary so a re-upload or asset-name change cannot silently regress the launcher.
+          if [ -n "$RICEEAR_SHA256" ]; then
+            echo "$RICEEAR_SHA256  libs/riceear.jar" | sha256sum -c -
+          else
+            echo "WARN: riceearSha256 not set in gradle.properties - skipping launcher integrity check"
+          fi
+          ls -la libs/riceear.jar
           # Validate the downloaded JAR is a real, non-corrupted zip
-          if ! python3 -c "import zipfile,sys; zipfile.ZipFile('libs/hyacinthusclip.jar').testzip(); print('OK: valid zip')"; then
-            echo "ERROR: hyacinthusclip.jar is corrupted (invalid zip)"
+          if ! python3 -c "import zipfile,sys; zipfile.ZipFile('libs/riceear.jar').testzip(); print('OK: valid zip')"; then
+            echo "ERROR: riceear.jar is corrupted (invalid zip)"
             exit 1
           fi
 
