@@ -102,51 +102,59 @@ jobs:
       # ==========================================
       # 🌟 从 Maven Central 查询实时最新版本，再递增
       # ==========================================
+            # ==========================================
+      # 🌟 修复：主版本线取自本地，patch 从 Maven 同系列取最大再 +1
+      # ==========================================
       - name: Calculate Next Version
         id: version_bump
         run: |
           set -euo pipefail
 
-          # —— Maven 坐标（与 gradle.properties 中的 group 保持一致）——
+          # 1. 读取本地版本，确定主版本线（例如 26.2-R0.1 -> 前缀 26.2-R0.）
+          LOCAL_VERSION=$(grep -E '^version=' gradle.properties | head -n1 | cut -d'=' -f2- | xargs)
+          if [ -z "$LOCAL_VERSION" ]; then
+            echo "ERROR: 无法在 gradle.properties 中读取 version 属性！"
+            exit 1
+          fi
+          echo "本地版本 (Local version): $LOCAL_VERSION"
+
+          if [[ "$LOCAL_VERSION" =~ ^(.*\.)([0-9]+)$ ]]; then
+            LOCAL_PREFIX="${BASH_REMATCH[1]}"
+            LOCAL_PATCH="${BASH_REMATCH[2]}"
+          else
+            LOCAL_PREFIX="${LOCAL_VERSION}."
+            LOCAL_PATCH="0"
+          fi
+          echo "主版本线前缀 (Prefix): $LOCAL_PREFIX"
+          echo "本地 patch: $LOCAL_PATCH"
+
+          # 2. 查询 Maven Central 元数据，只筛选同前缀的版本
           GROUP_ID="io.github.xucy10"
           ARTIFACT_ID="lmili-api"
           GROUP_PATH="${GROUP_ID//./\/}"
           METADATA_URL="https://repo1.maven.org/maven2/${GROUP_PATH}/${ARTIFACT_ID}/maven-metadata.xml"
-
           echo "查询 Maven Central 元数据: $METADATA_URL"
 
-          # 优先取 <release>（正式版），退化取 <latest>；带重试避免偶发网络抖动
-          RAW_VERSION=""
+          MAX_PATCH="$LOCAL_PATCH"
           if METADATA_XML=$(curl -fsSL --retry 3 --retry-delay 2 "$METADATA_URL" 2>/dev/null); then
-            RAW_VERSION=$(printf '%s' "$METADATA_XML" | grep -oP '(?<=<release>)[^<]+' | head -n1 || true)
-            if [ -z "$RAW_VERSION" ]; then
-              RAW_VERSION=$(printf '%s' "$METADATA_XML" | grep -oP '(?<=<latest>)[^<]+' | head -n1 || true)
-            fi
-          fi
-
-          # —— 若 Maven Central 上还没有历史版本或查询失败，回退到本地 gradle.properties ——
-          if [ -z "$RAW_VERSION" ]; then
-            echo "WARN: 未能从 Maven Central 读取到任何已发布版本，回退到 gradle.properties 的 version 字段"
-            RAW_VERSION=$(grep -E '^version=' gradle.properties | head -n1 | cut -d'=' -f2- | xargs)
-          fi
-
-          if [ -z "$RAW_VERSION" ]; then
-            echo "ERROR: Maven Central 与 gradle.properties 都未能提供基准版本！"
-            exit 1
-          fi
-
-          echo "基准版本 (Baseline version): $RAW_VERSION"
-
-          # 26.2-R0.1 -> 26.2-R0.2
-          if [[ "$RAW_VERSION" =~ ^(.*\.)([0-9]+)$ ]]; then
-            BASE="${BASH_REMATCH[1]}"
-            PATCH="${BASH_REMATCH[2]}"
-            NEW_PATCH=$((PATCH + 1))
-            NEW_VERSION="${BASE}${NEW_PATCH}"
+            VERSIONS=$(printf '%s' "$METADATA_XML" | grep -oP '(?<=<version>)[^<]+' || true)
+            for V in $VERSIONS; do
+              # 只处理以本地主版本线开头的版本，忽略 26.3 等其他系列
+              if [[ "$V" == "${LOCAL_PREFIX}"* ]]; then
+                PATCH_PART="${V#${LOCAL_PREFIX}}"
+                if [[ "$PATCH_PART" =~ ^[0-9]+$ ]] && [ "$PATCH_PART" -gt "$MAX_PATCH" ]; then
+                  MAX_PATCH="$PATCH_PART"
+                fi
+              fi
+            done
+            echo "Maven 上 ${LOCAL_PREFIX}* 系列最大 patch: $MAX_PATCH"
           else
-            NEW_VERSION="${RAW_VERSION}.1"
+            echo "WARN: 无法访问 Maven Central 元数据，仅使用本地版本"
           fi
 
+          # 3. 计算新版本：同系列最大 patch + 1
+          NEW_PATCH=$((MAX_PATCH + 1))
+          NEW_VERSION="${LOCAL_PREFIX}${NEW_PATCH}"
           echo "下一个版本 (Next version): $NEW_VERSION"
           echo "NEW_VERSION=$NEW_VERSION" >> "$GITHUB_ENV"
 
