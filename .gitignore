@@ -1,0 +1,46 @@
+# Ignore Gradle project-specific cache directory
+.gradle
+
+# Ignore local configuration files (contains sensitive/local-only settings)
+local.properties
+
+# Ignore Gradle build output directory
+build
+/run
+**/bin/
+*.class
+/paper-server
+/folia-server
+/paper-api
+/paper-api-generator
+
+# Paperweight-generated Minecraft sources (rebuilt by applyAllPatches from
+# lmili-server/minecraft-patches/); never commit them, they only bloat clones.
+/lmili-server/src/minecraft
+
+# Local caches / patch-reject leftovers
+/cache/
+*.rej
+
+.idea/
+.vscode/
+libs/
+mili-rust/src/rust/target
+
+# Paperweight auto-clones Minecraft resources/data into these dirs during build
+# They contain their own .git repos which get mistaken for submodules
+AGENTS.md
+.mcp.json
+.workbuddy
+.run-verify
+nexus-client/build/
+nexus-client/.gradle/
+nexus-client/logs/
+.tmp-server
+.tmp-nexus-verify
+.tmp-pm-verify
+.tmp-mv-verify
+.tmp-ews-verify
+.tmp-bench
+.tmp-spark-verify
+.tmp-perf

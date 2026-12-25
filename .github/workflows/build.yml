@@ -1,0 +1,408 @@
+name: Mili CI
+
+on:
+  push:
+    branches:
+      - "**"
+  pull_request:
+    branches:
+      - "**"
+  workflow_dispatch:
+    inputs:
+      force-release:
+        description: "Force release control"
+        required: false
+        default: ""
+      force-push:
+        description: "Force push control"
+        required: false
+        default: ""
+      comments:
+        description: "Add comments to release"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build-and-cross:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      # paperweight 在应用补丁后会执行 git commit/tag，需要提交身份；
+      # job 级 env 由 runner 进程注入，对随后启动的 Gradle daemon 同样生效。
+      GIT_AUTHOR_NAME: Mili CI
+      GIT_AUTHOR_EMAIL: xucy0609@gmail.com
+      GIT_COMMITTER_NAME: Mili CI
+      GIT_COMMITTER_EMAIL: xucy0609@gmail.com
+      GIT_CONFIG_COUNT: 4
+      GIT_CONFIG_KEY_0: user.name
+      GIT_CONFIG_VALUE_0: Mili CI
+      GIT_CONFIG_KEY_1: user.email
+      GIT_CONFIG_VALUE_1: xucy0609@gmail.com
+      GIT_CONFIG_KEY_2: advice.mergeConflict
+      GIT_CONFIG_VALUE_2: false
+      GIT_CONFIG_KEY_3: init.defaultBranch
+      GIT_CONFIG_VALUE_3: main
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Configure Git identity (needed by paperweight's patch commits)
+        run: |
+          set -eux
+          git config --global user.email "xucy0609@gmail.com"
+          git config --global user.name "Mili CI"
+          git config --global advice.mergeConflict false
+          git config --global init.defaultBranch main
+          echo "GIT_AUTHOR_NAME=Mili CI" >> "$GITHUB_ENV"
+          echo "GIT_AUTHOR_EMAIL=xucy0609@gmail.com" >> "$GITHUB_ENV"
+          echo "GIT_COMMITTER_NAME=Mili CI" >> "$GITHUB_ENV"
+          echo "GIT_COMMITTER_EMAIL=xucy0609@gmail.com" >> "$GITHUB_ENV"
+          echo "== git var =="; git var GIT_AUTHOR_IDENT || true
+          echo "== useConfigOnly =="; git config --get user.useConfigOnly || echo '(unset)'
+          echo "== HOME =="; echo "$HOME"; ls -l "$HOME/.gitconfig" || true
+
+      - name: Set up JDK
+        uses: actions/setup-java@v5
+        with:
+          distribution: zulu
+          java-version: 25
+
+      - name: Build paperweight (Milihyacinthus fork) from source
+        run: |
+          set -eux
+          # repo.menthamc.org is not reliably reachable, so build the patcher from
+          # source and install it to mavenLocal under the upstream coordinates.
+          # The compat patch covers Gradle 9.7+ nested-build API and shallow-upstream
+          # base refs; see ci/hyacinthusweight-2.0.17-compat.patch.
+          cd /tmp
+          git clone --depth 1 https://github.com/xucy10/Milihyacinthus.git
+          cd Milihyacinthus
+          git apply "$GITHUB_WORKSPACE/ci/hyacinthusweight-2.0.17-compat.patch"
+          sed -i 's/^group = .*/group = io.papermc.paperweight/; s/^version = .*/version = '"$PAPERWEIGHT_VERSION"'/' gradle.properties
+          chmod +x gradlew
+          set +e
+          ./gradlew publishToMavenLocal --no-daemon 2>&1 | tee build.log
+          status=${PIPESTATUS[0]}
+          set -e
+          tail -60 build.log >> "$GITHUB_STEP_SUMMARY" || true
+          if [ "$status" -ne 0 ]; then
+            echo "first attempt failed (exit $status), retrying once"
+            ./gradlew publishToMavenLocal --no-daemon 2>&1 | tee -a build.log
+            exit ${PIPESTATUS[0]}
+          fi
+          echo "paperweight plugin installed to mavenLocal"
+        env:
+          PAPERWEIGHT_VERSION: 2.0.3-SNAPSHOT
+
+      - name: Download Riceear (Hyacinthusclip fork)
+        run: |
+          mkdir -p libs
+          # Anchored + first-match on purpose: comments may mention these property names.
+          CLIP_VERSION=$(grep '^clipVersion=' gradle.properties | head -n1 | cut -d= -f2-)
+          RICEEAR_SHA256=$(grep '^riceearSha256=' gradle.properties | head -n1 | cut -d= -f2-)
+          echo "Downloading riceear v${CLIP_VERSION}"
+          curl -sL --retry 3 "https://github.com/xucy10/Hyacinthusclip/releases/download/v${CLIP_VERSION}/riceear-${CLIP_VERSION}.jar" -o libs/riceear.jar
+          if [ ! -s libs/riceear.jar ]; then
+            echo "ERROR: Failed to download riceear jar"
+            exit 1
+          fi
+          # Pin the exact binary so a re-upload or asset-name change cannot silently regress the launcher.
+          if [ -n "$RICEEAR_SHA256" ]; then
+            echo "$RICEEAR_SHA256  libs/riceear.jar" | sha256sum -c -
+          else
+            echo "WARN: riceearSha256 not set in gradle.properties - skipping launcher integrity check"
+          fi
+          ls -la libs/riceear.jar
+          # Validate the downloaded JAR is a real, non-corrupted zip
+          if ! python3 -c "import zipfile,sys; zipfile.ZipFile('libs/riceear.jar').testzip(); print('OK: valid zip')"; then
+            echo "ERROR: riceear.jar is corrupted (invalid zip)"
+            exit 1
+          fi
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Configure Git User Details
+        run: |
+          git config --global user.email "282142033+xucy10@users.noreply.github.com"
+          git config --global user.name "Mili CI"
+          git config --global advice.mergeConflict false
+          git config --global init.defaultBranch main
+
+      - name: Clean build output only
+        run: |
+          set -eux
+          # Clean build outputs (generated Minecraft sources are rebuilt by applyAllPatches)
+          rm -rf lmili-server/build lmili-api/build
+          rm -rf .gradle/configuration-cache
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
+          cache-encryption-key: ${{ secrets.GRADLE_ENCRYPTION_KEY || '' }}
+          gradle-home-cache-cleanup: true
+          cache-exclude: |
+            **/paperweight/**
+            **/caches/paperweight/**
+
+      - name: Apply All Patches (generate paper-api + paper-server + folia-server)
+        run: |
+          set -uxo pipefail
+          # Run full applyAllPatches to ensure correct task chain for upstream checkout.
+          # This regenerates everything including lmili-server/src/minecraft/.
+          ./gradlew applyAllPatches --no-configuration-cache --refresh-dependencies --stacktrace 2>&1 | tee apply-patches.log
+          exit ${PIPESTATUS[0]}
+
+      - name: Collect CI diagnostics (always)
+        if: always()
+        run: |
+          set -eux
+          D="$PWD/ci-diag"
+          mkdir -p "$D"
+          {
+            echo "## git ident"
+            git var GIT_AUTHOR_IDENT || true
+            git var GIT_COMMITTER_IDENT || true
+            echo "## user.useConfigOnly"
+            git config --get user.useConfigOnly || echo '(unset)'
+            echo "## git config (global)"
+            git config --global --list || true
+            echo "## HOME"; echo "$HOME"; ls -l "$HOME/.gitconfig" || true
+            echo "## mavenLocal paperweight-core jars"
+            ls -l "$HOME/.m2/repository/io/papermc/paperweight/paperweight-core/"*/ 2>/dev/null || true
+            echo "## weight jar really contains the JGit-based apply?"
+            for j in $(find "$HOME/.m2/repository/io/papermc/paperweight" -name 'paperweight-core-*.jar' | grep -v sources | grep -v javadoc); do
+              echo "jar: $j"
+              unzip -p "$j" io/papermc/paperweight/core/tasks/patching/ApplyFeaturePatches.class 2>/dev/null | strings | grep -c 'jgit' || true
+            done
+            echo "## lmili gradle props"
+            grep -E 'paperweightVersion|clipVersion|riceearSha256' gradle.properties || true
+            echo "## case-sensitive file-name probe (src/minecraft/java)"
+            find lmili-server/src/minecraft/java \( -iname 'EnderMan*.java' -o -iname 'Enderman*.java' -o -iname 'RedStoneWireBlock*.java' -o -iname 'RedstoneWireBlock*.java' \) 2>/dev/null | head -20 || true
+            echo "## normalize markers (apply-patches.log)"
+            grep -nE 'normalize|Normalized|clash' apply-patches.log 2>/dev/null | head -40 || true
+          } > "$D/report.txt" 2>&1 || true
+          cat "$D/report.txt" || true
+          if [ -n "$GITHUB_STEP_SUMMARY" ]; then
+            cat "$D/report.txt" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Restore Committed lmili-api/build.gradle.kts
+        run: |
+          set -eux
+          # applyAllPatches may rewrite this checked-in generated file; restore it.
+          # NOTE: lmili-server/src/minecraft/ is intentionally no longer tracked —
+          # it is rebuilt from lmili-server/minecraft-patches/ on every run.
+          git checkout HEAD -- lmili-api/build.gradle.kts
+          echo "Restored lmili-api/build.gradle.kts"
+
+      - name: Verify Generated Source
+        run: |
+          echo "=== Checking source dirs ==="
+          for d in paper-api lmili-api paper-server folia-server; do
+            if [ -d "$d" ] && [ "$(ls -A $d 2>/dev/null)" ]; then
+              echo "OK: $d/ exists ($(find $d -name '*.java' | wc -l) java files)"
+            else
+              echo "MISSING: $d/"
+            fi
+          done
+          # Verify paperweight-generated mili-server/src/minecraft is present
+          if [ -d "lmili-server/src/minecraft" ] && [ "$(ls -A lmili-server/src/minecraft 2>/dev/null)" ]; then
+            echo "OK: lmili-server/src/minecraft/ preserved ($(find lmili-server/src/minecraft -name '*.java' | wc -l) java files)"
+          else
+            echo "ERROR: lmili-server/src/minecraft/ was deleted!"
+            exit 1
+          fi
+
+      - name: Install lmili-api into mavenLocal (needed by spark-lmili)
+        run: |
+          set -eux
+          V=$(grep '^version=' gradle.properties | head -n1 | cut -d= -f2)
+          ./gradlew :lmili-api:jar :lmili-api:generatePomFileForMavenPublication --no-daemon
+          D="$HOME/.m2/repository/io/github/xucy10/lmili-api/${V}"
+          mkdir -p "$D"
+          cp lmili-api/build/libs/lmili-api-${V}.jar "$D/"
+          cp lmili-api/build/publications/maven/pom-default.xml "$D/lmili-api-${V}.pom"
+          if [ -f lmili-api/build/publications/maven/module.json ]; then
+            cp lmili-api/build/publications/maven/module.json "$D/lmili-api-${V}.module"
+          fi
+          ls -la "$D"
+
+      - name: Normalize minecraft source file-name casing (Linux is case-sensitive)
+        run: |
+          set -eux
+          python3 "$GITHUB_WORKSPACE/ci/normalize_mc_filenames.py" lmili-server/src/minecraft/java
+          if [ -n "$(git -C lmili-server/src/minecraft/java status --porcelain)" ]; then
+            git -C lmili-server/src/minecraft/java add -A
+            git -C lmili-server/src/minecraft/java \
+               -c user.name="Mili CI" -c user.email="282142033+xucy10@users.noreply.github.com" \
+               commit -q -m "normalize minecraft source file name casing"
+          fi
+
+      - name: Build Paperclip Jar
+        run: |
+          set -uo pipefail
+          # Re-run the case-only normalization right before compiling: paperweight's
+          # patch tasks may have recreated the sources from an upstream checkout.
+          python3 "$GITHUB_WORKSPACE/ci/normalize_mc_filenames.py" lmili-server/src/minecraft/java || true
+          ./gradlew :lmili-server:createPaperclipJar --no-configuration-cache --refresh-dependencies -PbstatsPluginId=${{ secrets.BSTATS_PLUGIN_ID }} 2>&1 | tee build.log
+          exit ${PIPESTATUS[0]}
+
+      - name: Publish failure log for offline diagnosis
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          FOUND=""
+          for f in build.log apply-patches.log ci-diag/report.txt; do
+            if [ -s "$f" ]; then FOUND="$FOUND $f"; fi
+          done
+          if [ -z "$FOUND" ]; then echo "no logs captured"; exit 0; fi
+          cd "$GITHUB_WORKSPACE"
+          git checkout -q --orphan ci-diag-tmp
+          git rm -r --cached . >/dev/null 2>&1 || true
+          i=0
+          for f in $FOUND; do
+            i=$((i+1))
+            cp "$f" "report-${i}-$(basename "$f")"
+          done
+          git add report-*.txt report-*.log 2>/dev/null || true
+          git -c user.name="Mili CI" -c user.email="282142033+xucy10@users.noreply.github.com" \
+             commit -qm "[skip ci] build log for ${GITHUB_RUN_ID} (${GITHUB_SHA})"
+          git push -f "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/ci-diagnostics
+          git checkout -q "${GITHUB_SHA}"
+
+      - name: Post-Build Verification
+        run: |
+          JAR_PATH="lmili-server/build/libs"
+          echo "=== Build Verification ==="
+          if ls "$JAR_PATH"/*-paperclip-*.jar 1>/dev/null 2>&1; then
+            JAR=$(ls "$JAR_PATH"/*-paperclip-*.jar | head -1)
+            JAR_SIZE=$(stat -c%s "$JAR" 2>/dev/null || stat --format=%s "$JAR" 2>/dev/null || echo "unknown")
+            echo "OK: JAR built — $JAR (${JAR_SIZE} bytes)"
+          else
+            echo "WARN: No paperclip JAR found at $JAR_PATH"
+          fi
+
+      - name: Check minecraft patch set is present
+        run: |
+          # lmili-server/src/minecraft/ is generated and not tracked, so the old
+          # "uncommitted changes" diff check no longer applies. Instead verify the
+          # patches that rebuild it are actually in the repo.
+          n=$(find lmili-server/minecraft-patches/features -maxdepth 1 -name '*.patch' | wc -l)
+          s=$(find lmili-server/minecraft-patches/sources -name '*.patch' | wc -l)
+          echo "minecraft feature patches: $n, source file patches: $s"
+          if [ "$n" -eq 0 ]; then
+            echo "ERROR: minecraft-patches/features/ is empty — sources cannot be regenerated"
+            exit 1
+          fi
+          echo "OK: minecraft sources will be rebuilt by applyAllPatches from these patches"
+
+      - name: Upload a Build Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: Mili CI Artifacts
+          path: lmili-server/build/libs/*-paperclip-*.jar
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 9
+          overwrite: true
+          include-hidden-files: false
+
+      - name: Set Environment
+        if: github.event_name != 'pull_request'
+        run: sh scripts/SetENV.sh
+
+      - name: Check If Release Exists
+        if: github.event_name != 'pull_request' && env.flag_release == 'true'
+        run: |
+          git fetch --tags
+          if [ -n "$(git tag -l "${{ env.tag }}")" ]; then
+            echo "Release already exists"
+            release_exists=true
+          else
+            echo "Release does not exist"
+            release_exists=false
+          fi
+          if [ "$release_exists" == "true" ]; then
+            counter=1
+            while [ -n "$(git tag -l "${{ env.tag }}-${counter}")" ]; do
+              counter=$((counter + 1))
+            done
+            echo "tag=${{ env.tag }}-${counter}" >> $GITHUB_ENV
+            echo "release_count= - ${counter}" >> $GITHUB_ENV
+          fi
+          echo "release_exists=${release_exists}" >> $GITHUB_ENV
+
+      - name: Check If Branch In Expectations
+        if: github.event_name != 'pull_request' && env.flag_release == 'true'
+        run: |
+          if [[ "$GITHUB_REF_NAME" == ver/* ]] || [[ "$GITHUB_REF_NAME" == exp/* ]] || [[ "$GITHUB_REF_NAME" == dev/* ]] || [[ "$GITHUB_REF_NAME" == master ]]; then
+            echo "unexpect=false" >> $GITHUB_ENV
+          else
+            echo "unexpect=true" >> $GITHUB_ENV
+          fi
+
+      - name: Create Release - Pre Process
+        if: ( github.event_name != 'pull_request' && env.unexpect != 'true' && env.flag_release == 'true' && env.release_exists != 'true' && inputs.force-release != '2' ) || inputs.force-release == '1'
+        run: |
+          if [ "${{ inputs.comments }}" == "" ]; then
+            echo "No comments provided"
+            echo "flag_comment=false" >> $GITHUB_ENV
+          else
+            echo "Comments provided: ${{ inputs.comments }}"
+            echo "flag_comment=true" >> $GITHUB_ENV
+          fi
+
+      - name: Create Release - No Comment
+        if: env.flag_comment == 'false' && github.event_name != 'pull_request'
+        uses: ncipollo/release-action@v1
+        with:
+          tag: ${{ env.tag }}
+          name: ${{ env.project_id_b }} ${{ env.mcversion }} - ${{ env.commit_id }}${{ env.release_count }}
+          body: |
+            📦Version: `${{ env.mcversion }}` | Commit ${{ env.commit_id }} [![download](https://img.shields.io/github/downloads/MiliMC/${{ env.project_id }}/${{ env.tag }}/total?color=red&style=flat)
+            This release is automatically compiled by GitHub Actions
+            ### Branch Info
+            > ${{ github.ref_name }}
+            ### Commit Message
+            ${{ env.commit_msg }}
+          artifacts: ${{ env.jar_dir }}
+          generateReleaseNotes: true
+          prerelease: ${{ env.pre }}
+          makeLatest: ${{ env.make_latest }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create Release - With Comment
+        if: env.flag_comment == 'true' && github.event_name != 'pull_request'
+        uses: ncipollo/release-action@v1
+        with:
+          tag: ${{ env.tag }}
+          name: ${{ env.project_id_b }} ${{ env.mcversion }} - ${{ env.commit_id }}${{ env.release_count }}
+          body: |
+            📦Version: `${{ env.mcversion }}` | Commit ${{ env.commit_id }} [![download](https://img.shields.io/github/downloads/MiliMC/${{ env.project_id }}/${{ env.tag }}/total?color=red&style=flat)
+            This release is automatically compiled by GitHub Actions
+            ### Comments
+            > ${{ inputs.comments }}
+            ### Branch Info
+            > ${{ github.ref_name }}
+            ### Commit Message
+            ${{ env.commit_msg }}
+          artifacts: ${{ env.jar_dir }}
+          generateReleaseNotes: true
+          prerelease: ${{ env.pre }}
+          makeLatest: ${{ env.make_latest }}
+          token: ${{ secrets.GITHUB_TOKEN }}

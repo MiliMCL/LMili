@@ -1,0 +1,188 @@
+Downloading https://services.gradle.org/distributions/gradle-9.7.1-bin.zip
+..............10%..............20%...............30%..............40%...............50%..............60%...............70%..............80%..............90%...............100%
+
+Welcome to Gradle 9.7.1!
+
+Here are the highlights of this release:
+ - Isolated Projects graduates to incubating
+ - Broader Configuration Cache compatibility
+ - Resilient Sync helps you fix broken builds
+ - More source locations in problem reports
+
+For more details see https://docs.gradle.org/9.7.1/release-notes.html
+
+Starting a Gradle Daemon (subsequent builds will be faster)
+w: file:///home/runner/work/LMili/LMili/settings.gradle.kts:2:39: 'fun Settings.provideDelegate(any: Any?, property: KProperty<*>): PropertyDelegate' is deprecated. Use 'providers.gradleProperty(name)' for Gradle properties or 'extra[name]' for extra properties instead. See the Gradle 9.6 upgrading guide.
+
+> Configure project :
+paperweight-patcher v2.0.3-SNAPSHOT (running on 'Linux')
+
+> Configure project :lmili-api
+w: file:///home/runner/work/LMili/LMili/lmili-api/build.gradle.kts:28:49: 'fun provideDelegate(thisRef: Any?, property: KProperty<*>): ExistingDomainObjectDelegate<Configuration>' is deprecated. Use 'val element = create(name)' instead. See the Gradle 9.6 upgrading guide.
+w: file:///home/runner/work/LMili/LMili/lmili-api/build.gradle.kts:28:49: 'val <T : Any> NamedDomainObjectContainer<T>.creating: NamedDomainObjectContainerCreatingDelegateProvider<T>' is deprecated. Use 'val element = create(name)' instead. See the Gradle 9.6 upgrading guide.
+w: file:///home/runner/work/LMili/LMili/lmili-api/build.gradle.kts:28:49: 'fun <T> ExistingDomainObjectDelegate<out T>.getValue(receiver: Any?, property: KProperty<*>): T' is deprecated. Use the named() API instead. See the Gradle 9.6 upgrading guide.
+w: file:///home/runner/work/LMili/LMili/lmili-api/build.gradle.kts:32:56: 'fun provideDelegate(thisRef: Any?, property: KProperty<*>): ExistingDomainObjectDelegate<Configuration>' is deprecated. Use 'val element = create(name)' instead. See the Gradle 9.6 upgrading guide.
+w: file:///home/runner/work/LMili/LMili/lmili-api/build.gradle.kts:32:56: 'fun <T : Any> NamedDomainObjectContainer<T>.creating(configuration: T.() -> Unit): NamedDomainObjectContainerCreatingDelegateProvider<T>' is deprecated. Use 'val element = create(name) { }' instead. See the Gradle 9.6 upgrading guide.
+w: file:///home/runner/work/LMili/LMili/lmili-api/build.gradle.kts:32:56: 'fun <T> ExistingDomainObjectDelegate<out T>.getValue(receiver: Any?, property: KProperty<*>): T' is deprecated. Use the named() API instead. See the Gradle 9.6 upgrading guide.
+w: file:///home/runner/work/LMili/LMili/lmili-api/build.gradle.kts:287:33: 'fun <U : Task> RegisteringDomainObjectDelegateProviderWithTypeAndAction<out TaskContainer, U>.provideDelegate(receiver: Any?, property: KProperty<*>): ExistingDomainObjectDelegate<TaskProvider<U>>' is deprecated. Use 'val task = tasks.register<Type>(name) { }' instead. See the Gradle 9.6 upgrading guide.
+w: file:///home/runner/work/LMili/LMili/lmili-api/build.gradle.kts:287:33: 'fun <T : Any, C : PolymorphicDomainObjectContainer<T>, U : T> C.registering(type: KClass<U>, action: U.() -> Unit): RegisteringDomainObjectDelegateProviderWithTypeAndAction<out C, U>' is deprecated. Use 'val element = register<Type>(name) { }' instead. See the Gradle 9.6 upgrading guide.
+w: file:///home/runner/work/LMili/LMili/lmili-api/build.gradle.kts:287:33: 'fun <T> ExistingDomainObjectDelegate<out T>.getValue(receiver: Any?, property: KProperty<*>): T' is deprecated. Use the named() API instead. See the Gradle 9.6 upgrading guide.
+
+> Configure project :lmili-server
+paperweight-core v2.0.3-SNAPSHOT (running on 'Linux')
+
+> Task :checkoutFoliaRepo
+
+> Configure project :folia
+paperweight-patcher v2.0.0-beta.24 (running on 'Linux')
+
+> Task :folia:checkoutPaperRepo
+> Task :folia:filterPaperApiFromPaper
+
+> Task :folia:applyFoliaPaperApiFilePatches
+Applied 0 patches
+
+> Task :folia:applyFoliaPaperApiFeaturePatches
+> Task :folia:applyFoliaPaperApiPatches
+> Task :folia:filterPaperCheckstyleConfigFromPaper
+> Task :applyUpstream
+
+> Task :folia:applyFoliaPaperCheckstyleConfigFilePatches
+Applied 0 patches
+
+> Task :folia:applyFoliaPaperCheckstyleConfigFeaturePatches
+> Task :folia:applyFoliaPaperCheckstyleConfigPatches
+> Task :folia:filterPaperCheckstyleFromPaper
+
+> Task :folia:applyFoliaPaperCheckstyleFilePatches
+Applied 0 patches
+
+> Task :folia:applyFoliaPaperCheckstyleFeaturePatches
+> Task :folia:applyFoliaPaperCheckstylePatches
+> Task :folia:applyPaperSingleFilePatches
+> Task :folia:applyPaperPatches
+> Task :folia:applyForDownstream
+> Task :applyFoliaSingleFilePatches
+> Task :checkoutPaperApiFromFolia
+
+> Task :applyPaperApiFilePatches
+Applied 0 patches
+
+> Task :applyPaperApiFeaturePatches
+> Task :applyPaperApiPatches
+> Task :applyFoliaPatches
+
+> Configure project :LMili
+paperweight-patcher v2.0.3-SNAPSHOT (running on 'Linux')
+
+> Configure project :LMili:lmili-server
+paperweight-core v2.0.3-SNAPSHOT (running on 'Linux')
+
+> Task :LMili:lmili-server:downloadMcManifest
+> Task :LMili:lmili-server:downloadMcVersionManifest
+> Task :LMili:lmili-server:downloadServerJar
+> Task :LMili:lmili-server:extractFromBundler
+
+> Task :LMili:lmili-server:setupMacheResources
+Copy initial sources...
+Setup git repo...
+
+> Task :LMili:lmili-server:extractMacheResources
+
+> Task :LMili:lmili-server:applyPaperMinecraftResourcePatches
+Applied 3 patches
+
+> Task :LMili:lmili-server:applyFoliaMinecraftResourcePatches
+Applied 0 patches
+
+> Task :LMili:lmili-server:applyMinecraftResourcePatches
+Applied 0 patches
+
+> Task :LMili:lmili-server:downloadMcLibrariesSources
+> Task :applyAllPatches
+> Task :LMili:lmili-server:downloadRuntimeClasspathSources
+> Task :LMili:lmili-server:macheRemapJar
+> Task :LMili:lmili-server:indexLibraryFiles
+
+> Task :LMili:lmili-server:importPaperLibraryFiles
+Importing 16 classes from library sources...
+
+> Task :LMili:lmili-server:macheDecompileJar
+> Task :LMili:lmili-server:collectPaperATsFromPatches
+> Task :LMili:lmili-server:mergePaperATs
+
+> Task :LMili:lmili-server:setupMacheSources
+Copy initial sources...
+Setup git repo...
+Applying mache patches...
+Applied 105 mache patches
+Applying access transformers...
+
+> Task :LMili:lmili-server:extractMacheSources
+
+> Task :LMili:lmili-server:applyPaperMinecraftSourcePatches
+Applied 947 patches
+
+> Task :LMili:lmili-server:applyPaperMinecraftFilePatches
+> Task :LMili:lmili-server:applyPaperMinecraftFeaturePatches
+
+> Task :LMili:lmili-server:importFoliaLibraryFiles
+Importing 0 classes from library sources...
+
+> Task :LMili:lmili-server:collectFoliaATsFromPatches
+> Task :LMili:lmili-server:mergeFoliaATs
+> Task :LMili:lmili-server:runFoliaSetup
+
+> Task :LMili:lmili-server:applyFoliaMinecraftSourcePatches
+Applied 0 patches
+
+> Task :LMili:lmili-server:applyFoliaMinecraftFilePatches
+> Task :LMili:lmili-server:applyFoliaMinecraftFeaturePatches
+
+> Task :LMili:lmili-server:importLmiliLibraryFiles
+Importing 1 classes from library sources...
+
+> Task :LMili:lmili-server:collectLmiliATsFromPatches
+> Task :LMili:lmili-server:mergeLmiliATs
+> Task :LMili:lmili-server:runLmiliSetup
+
+> Task :LMili:lmili-server:applyMinecraftSourcePatches
+Applied 1 patches
+
+> Task :LMili:lmili-server:applyMinecraftFilePatches
+> Task :LMili:lmili-server:applyMinecraftFeaturePatches
+> Task :LMili:lmili-server:applyMinecraftPatches
+> Task :LMili:lmili-server:filterFoliaServerFromFolia
+
+> Task :LMili:lmili-server:applyFoliaServerFilePatches
+Applied 0 patches
+
+> Task :LMili:lmili-server:applyFoliaServerFeaturePatches
+> Task :LMili:lmili-server:applyFoliaServerPatches
+> Task :LMili:lmili-server:filterPaperServerFromPaper
+
+> Task :LMili:lmili-server:applyFoliaPaperServerFilePatches
+Applied 1 patches
+
+> Task :LMili:lmili-server:applyFoliaPaperServerFeaturePatches
+> Task :LMili:lmili-server:checkoutPaperServerFromFolia
+
+> Task :LMili:lmili-server:applyPaperServerFilePatches
+Applied 13 patches
+
+> Task :LMili:lmili-server:applyPaperServerFeaturePatches
+> Task :LMili:lmili-server:applyPaperServerPatches
+> Task :LMili:lmili-server:applyServerPatches
+> Task :LMili:lmili-server:applyAllServerPatches
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_7-1798194121170.json
+
+[Incubating] Problems report is available at: file:///home/runner/work/LMili/LMili/build/reports/problems/problems-report.html
+
+Deprecated Gradle features were used in this build, making it incompatible with Gradle 10.
+
+You can use '--warning-mode all' to show the individual deprecation warnings and determine if they come from your own scripts or plugins.
+
+For more on this, please refer to https://docs.gradle.org/9.7.1/userguide/command_line_interface.html#sec:command_line_warnings in the Gradle documentation.
+
+BUILD SUCCESSFUL in 4m 5s
+7 actionable tasks: 7 executed

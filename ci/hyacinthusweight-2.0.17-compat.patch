@@ -1,0 +1,170 @@
+diff --git a/buildSrc/src/main/kotlin/utils.kt b/buildSrc/src/main/kotlin/utils.kt
+index 1c8f11e..46b87b9 100644
+--- a/buildSrc/src/main/kotlin/utils.kt
++++ b/buildSrc/src/main/kotlin/utils.kt
+@@ -15,8 +15,10 @@ fun Configuration.compatibilityAttributes(objects: ObjectFactory) {
+ }
+ 
+ fun GradlePluginDevelopmentExtension.setupPlugin(prefix: String, op: Action<PluginDeclaration>) {
++    // Allow the plugin id prefix to be overridden (e.g. -DpluginIdPrefix=moe.luminolmc.hyacinthusweight)
++    val idPrefix = System.getProperty("pluginIdPrefix", "io.papermc.paperweight")
+     plugins.register("paperweight-$prefix") {
+-        id = "io.papermc.paperweight." + prefix
++        id = idPrefix + "." + prefix
+         displayName = "paperweight $prefix"
+         tags.set(listOf("paper", "minecraft"))
+         op.execute(this)
+diff --git a/paperweight-core/src/main/kotlin/io/papermc/paperweight/core/tasks/RunNestedBuild.kt b/paperweight-core/src/main/kotlin/io/papermc/paperweight/core/tasks/RunNestedBuild.kt
+index 71a75ee..f1e20e9 100644
+--- a/paperweight-core/src/main/kotlin/io/papermc/paperweight/core/tasks/RunNestedBuild.kt
++++ b/paperweight-core/src/main/kotlin/io/papermc/paperweight/core/tasks/RunNestedBuild.kt
+@@ -38,6 +38,7 @@ import org.gradle.api.tasks.Internal
+ import org.gradle.api.tasks.TaskAction
+ import org.gradle.api.tasks.UntrackedTask
+ import org.gradle.internal.build.NestedRootBuildRunner
++import org.gradle.internal.classpath.ClassPath
+ import org.gradle.internal.service.ServiceRegistry
+ 
+ @UntrackedTask(because = "Nested build does it's own up-to-date checking")
+@@ -68,11 +69,27 @@ abstract class RunNestedBuild : BaseTask() {
+ 
+         params.systemPropertiesArgs[PAPERWEIGHT_DEBUG] = System.getProperty(PAPERWEIGHT_DEBUG, "false")
+ 
+-        NestedRootBuildRunner::class.java.getDeclaredMethod(
+-            "runNestedRootBuild",
+-            String::class.java,
+-            StartParameterInternal::class.java,
+-            ServiceRegistry::class.java
+-        ).invoke(null, null, params, services)
++        // Gradle 9.7 added a ClassPath parameter to runNestedRootBuild; older versions only take three.
++        val method = try {
++            NestedRootBuildRunner::class.java.getDeclaredMethod(
++                "runNestedRootBuild",
++                String::class.java,
++                StartParameterInternal::class.java,
++                ServiceRegistry::class.java,
++                ClassPath::class.java
++            )
++        } catch (ignored: NoSuchMethodException) {
++            NestedRootBuildRunner::class.java.getDeclaredMethod(
++                "runNestedRootBuild",
++                String::class.java,
++                StartParameterInternal::class.java,
++                ServiceRegistry::class.java
++            )
++        }
++        if (method.parameterTypes.size == 4) {
++            method.invoke(null, null, params, services, ClassPath.EMPTY)
++        } else {
++            method.invoke(null, null, params, services)
++        }
+     }
+ }
+diff --git a/paperweight-core/src/main/kotlin/io/papermc/paperweight/core/tasks/patching/ApplyFeaturePatches.kt b/paperweight-core/src/main/kotlin/io/papermc/paperweight/core/tasks/patching/ApplyFeaturePatches.kt
+index 1e5a51c..6a2ce5e 100644
+--- a/paperweight-core/src/main/kotlin/io/papermc/paperweight/core/tasks/patching/ApplyFeaturePatches.kt
++++ b/paperweight-core/src/main/kotlin/io/papermc/paperweight/core/tasks/patching/ApplyFeaturePatches.kt
+@@ -117,8 +117,10 @@ abstract class ApplyFeaturePatches : ControllableOutputTask() {
+             return
+         }
+ 
+-        // This prevents the `git am` command line from getting too big with too many patches
+-        // mostly an issue with Windows
++        // Mili start - keep upstream's `git am`, but make sure a committer identity is always
++        // present: GitHub runners may enable user.useConfigOnly / have no global config, and
++        // `git am` creates a commit per patch (it also handles new files/rename targets and
++        // creates missing directories - plain `git apply` does not).
+         layout.cache.createDirectories()
+         val tempDir = createTempDirectory(layout.cache, "paperweight")
+         try {
+@@ -151,5 +153,50 @@ abstract class ApplyFeaturePatches : ControllableOutputTask() {
+         } finally {
+             tempDir.deleteRecursive()
+         }
++
++        // Mili start - case-only file name normalization.
++        // Some upstream sources keep an older vanilla file name (e.g. EnderMan.java,
++        // RedStoneWireBlock.java) while the public type already uses different casing
++        // (Enderman, RedstoneWireBlock). Windows folds both onto one file; Linux keeps
++        // them apart and javac then fails with "class X is public, should be declared
++        // in a file named X.java". Normalize inside this task so a later checkout or
++        // reset cannot silently undo the rename.
++        var renamedAny = false
++        val root = outputDir.toFile()
++        for (file in root.walkTopDown().filter { it.isFile && it.name.endsWith(".java") }) {
++            val text = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: continue
++            val match = Regex(
++                """^public\s+(?:final\s+|abstract\s+|sealed\s+|non-sealed\s+)*(?:class|interface|enum|record)\s+(\w+)""",
++                RegexOption.MULTILINE,
++            ).find(text) ?: continue
++            val typeName = match.groupValues[1]
++            if (file.nameWithoutExtension == typeName) continue
++            val target = file.parentFile.resolve("$typeName.java")
++            if (target.exists()) {
++                // Both casings present: identical content means the old name is a stale
++                // duplicate - drop it. Differing content: keep the correctly named file
++                // and surface the clash rather than guessing which one wins.
++                if (file.readBytes().contentEquals(target.readBytes())) {
++                    file.delete()
++                    git("rm", "--ignore-unmatch", root.toPath().relativize(file.toPath()).invariantSeparatorsPathString)
++                        .runSilently(silenceErr = true)
++                    renamedAny = true
++                } else {
++                    logger.warn("Case-only file clash, keeping {} over {}", target, file)
++                }
++                continue
++            }
++            val relFrom = root.toPath().relativize(file.toPath()).invariantSeparatorsPathString
++            val relTo = root.toPath().relativize(target.toPath()).invariantSeparatorsPathString
++            git("mv", relFrom, relTo).runSilently(silenceErr = true)
++            renamedAny = true
++            logger.lifecycle("Normalized file name: ${file.name} -> ${target.name}")
++        }
++        if (renamedAny) {
++            git("add", "-A").executeSilently(silenceErr = true)
++            git("commit", "--allow-empty", "-m", "normalize minecraft source file name casing")
++                .executeSilently(silenceErr = true)
++        }
++        // Mili end
+     }
+ }
+diff --git a/paperweight-lib/src/main/kotlin/io/papermc/paperweight/util/git.kt b/paperweight-lib/src/main/kotlin/io/papermc/paperweight/util/git.kt
+index 2fa76bd..7b953f0 100644
+--- a/paperweight-lib/src/main/kotlin/io/papermc/paperweight/util/git.kt
++++ b/paperweight-lib/src/main/kotlin/io/papermc/paperweight/util/git.kt
+@@ -47,7 +47,17 @@ class Git(private val repo: Path, private val env: Map<String, String> = emptyMa
+     fun withEnv(env: Map<String, String>): Git = Git(repo, env)
+ 
+     private fun cmd(args: Array<out String>) =
+-        arrayOf("git", "-c", "commit.gpgsign=false", "-c", "core.safecrlf=false", *args)
++        // -c 身份兜底：CI runner 可能启用 user.useConfigOnly，此时环境变量
++        // (GIT_AUTHOR_*/GIT_COMMITTER_*) 与 GIT_CONFIG_* 都不会被采纳，只有命令行
++        // 级 -c 一定生效——patch 应用后的 commit/tag 才不会报 "empty ident name"。
++        arrayOf(
++            "git",
++            "-c", "commit.gpgsign=false",
++            "-c", "core.safecrlf=false",
++            "-c", "user.name=Mili CI",
++            "-c", "user.email=282142033+xucy10@users.noreply.github.com",
++            *args,
++        )
+ 
+     fun exec(providers: ProviderFactory, vararg args: String): Provider<String> {
+         val cmd = cmd(args)
+@@ -277,6 +287,16 @@ fun checkoutRepoFromUpstream(
+     if (git("checkout", branchName).runSilently(silenceErr = true) != 0) {
+         git("checkout", "-b", branchName).runSilently(silenceErr = true)
+     }
++    if (ref) {
++        // Upstreams are often shallow clones. Git refuses to update refs that point at a shallow
++        // root during fetch, so the base ref may be missing locally even though it exists upstream.
++        // Read it straight from the upstream repository and create the local ref ourselves.
++        val baseSha = Git(upstream).invoke("rev-parse", "--verify", "--quiet", upstreamBranch)
++            .captureOut(false).out.trim()
++        if (baseSha.isNotEmpty()) {
++            git("update-ref", "refs/heads/$upstreamBranch", baseSha).runSilently(silenceErr = true)
++        }
++    }
+     git("reset", "--hard", if (ref) upstreamBranch else "$upstreamName/$upstreamBranch")
+         .executeSilently(silenceErr = true)
+     git("gc").runSilently(silenceErr = true)

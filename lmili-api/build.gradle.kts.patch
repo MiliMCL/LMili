@@ -1,0 +1,214 @@
+--- a/folia-api/build.gradle.kts
++++ b/folia-api/build.gradle.kts
+@@ -1,42 +1,32 @@
+-import io.papermc.paperweight.checkstyle.JavadocTag
++import com.vanniktech.maven.publish.SonatypeHost
+ import paper.libs.com.google.gson.Gson
+ 
+ plugins {
+     `java-library`
+-    `maven-publish`
++    id("com.vanniktech.maven.publish") version "0.30.0"
++    signing
+     idea
+-    id("io.papermc.paperweight.paper-checkstyle")
+ }
+ 
+ java {
+     withSourcesJar()
+-    withJavadocJar()
+-}
+-
+-val projectCustomJavadocTags = setOf(
+-    JavadocTag("apiNote", "a", "API Note:"),
+-)
+-
+-paperCheckstyle {
+-    customJavadocTags = projectCustomJavadocTags
+-    directoriesToSkipFile = layout.projectDirectory.file("../paper-api/.checkstyle/ignored_directories.txt")
+-}
+-
+-tasks.named<io.papermc.paperweight.checkstyle.tasks.MergeCheckstyleConfigs>("mergeCheckstyleConfigs") {
+-    overrideConfigFile.set(layout.projectDirectory.file("../paper-api/.checkstyle/checkstyle.xml"))
++    // Note: withJavadocJar() is omitted because vanniktech maven-publish plugin creates its own javadoc jar (mavenPlainJavadocJar)
++    toolchain {
++        languageVersion = JavaLanguageVersion.of(25)
++    }
+ }
+ 
+-val annotationsVersion = "26.1.0"
++val annotationsVersion = "26.0.2"
+ val adventureVersion = "5.2.0"
+ val bungeeCordChatVersion = "1.21-R0.2-deprecated+build.21"
+ val slf4jVersion = "2.0.17"
+ val log4jVersion = "2.26.0"
+ 
+-val apiAndDocs: Configuration = configurations.create("apiAndDocs")
++val apiAndDocs: Configuration by configurations.creating
+ configurations.api {
+     extendsFrom(apiAndDocs)
+ }
+-val javadocSourcepath: Configuration = configurations.create("javadocSourcepath") {
++val javadocSourcepath: Configuration by configurations.creating {
+     attributes {
+         attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category.DOCUMENTATION))
+         attribute(Bundling.BUNDLING_ATTRIBUTE, objects.named(Bundling.EXTERNAL))
+@@ -61,11 +51,14 @@ dependencies {
+     api("com.google.guava:guava:33.6.0-jre")
+     api("com.google.code.gson:gson:2.14.0")
+     api("org.yaml:snakeyaml:2.2")
+-    api("org.joml:joml:1.10.9")
++    api("org.joml:joml:1.10.8") {
++        isTransitive = false // https://github.com/JOML-CI/JOML/issues/352
++    }
+     api("it.unimi.dsi:fastutil:8.5.18")
+     api("org.apache.logging.log4j:log4j-api:$log4jVersion")
+     api("org.slf4j:slf4j-api:$slf4jVersion")
+-    api("com.mojang:brigadier:1.3.11")
++    api("com.mojang:brigadier:1.3.10")
++    api("io.sentry:sentry:8.0.0-rc.2") // Pufferfish
+ 
+     // Deprecate bungeecord-chat in favor of adventure
+     api("net.md-5:bungeecord-chat:$bungeeCordChatVersion") {
+@@ -91,7 +84,7 @@ dependencies {
+     testCompileOnly(annotations)
+     javadocSourcepath(annotations) // For adventure-api module requirements
+ 
+-    val checkerQual = "org.checkerframework:checker-qual:4.2.3"
++    val checkerQual = "org.checkerframework:checker-qual:3.49.2"
+     compileOnlyApi(checkerQual)
+     testCompileOnly(checkerQual)
+ 
+@@ -102,12 +95,9 @@ dependencies {
+     testImplementation("org.junit.jupiter:junit-jupiter:6.0.3")
+     testImplementation("org.hamcrest:hamcrest:2.2")
+     testImplementation("org.mockito:mockito-core:5.22.0")
+-    testImplementation("org.ow2.asm:asm-tree:9.11.1")
++    testImplementation("org.ow2.asm:asm-tree:9.9.1")
+     mockitoAgent("org.mockito:mockito-core:5.22.0") { isTransitive = false } // configure mockito agent that is needed in newer java versions
+     testRuntimeOnly("org.junit.platform:junit-platform-launcher:6.0.3")
+-
+-    // checkstyle
+-    checkstyle(project(":folia-checkstyle"))
+ }
+ 
+ val generatedDir: java.nio.file.Path = rootProject.layout.projectDirectory.dir("paper-api/src/generated/java").asFile.toPath()
+@@ -163,16 +153,50 @@ configurations {
+     }
+ }
+ 
+-configure<PublishingExtension> {
+-    publications.create<MavenPublication>("maven") {
+-        // For Brigadier API
+-        outgoingVariants.forEach {
+-            suppressPomMetadataWarningsFor(it)
++mavenPublishing {
++    // Publish to the new Central Publishing Portal (OSSRH was retired on 2025-06-30)
++    publishToMavenCentral(SonatypeHost.CENTRAL_PORTAL, automaticRelease = true)
++    signAllPublications()
++
++    // Central Portal (and Maven Central) does not support -SNAPSHOT versions, use release version
++    val releaseVersion = project.version.toString().replace("-SNAPSHOT", "")
++    coordinates("io.github.xucy10", "lmili-api", releaseVersion)
++
++    // Maven Central required POM metadata
++    pom {
++        name.set("LMili API")
++        description.set("Mili Minecraft Server API - A Folia/Paper fork with parallel tick scheduling")
++        url.set("https://github.com/MiliMCL/LMili")
++
++        licenses {
++            license {
++                name.set("GNU Lesser General Public License v3.0")
++                url.set("https://www.gnu.org/licenses/lgpl-3.0.html")
++            }
++        }
++
++        developers {
++            developer {
++                id.set("mili")
++                name.set("MiliMC")
++                url.set("https://github.com/MiliMCL")
++            }
++        }
++
++        scm {
++            connection.set("scm:git:git://github.com/MiliMCL/LMili.git")
++            developerConnection.set("scm:git:ssh://github.com:MiliMCL/LMili.git")
++            url.set("https://github.com/MiliMCL/LMili")
+         }
+-        from(components["java"])
+     }
+ }
+ 
++signing {
++    val signingKey = System.getenv("ORG_GRADLE_PROJECT_signingKey")
++    val signingPassword = System.getenv("ORG_GRADLE_PROJECT_signingPassword")
++    useInMemoryPgpKeys(signingKey, signingPassword)
++}
++
+ abstract class GenerateApiVersioningFile : DefaultTask() {
+     @get:OutputFile
+     abstract val outputFile: RegularFileProperty
+@@ -203,6 +227,11 @@ val generateApiVersioningFile = tasks.register<GenerateApiVersioningFile>("gener
+ 
+ tasks.jar {
+     from(generateApiVersioningFile.flatMap { it.outputFile })
++    manifest {
++        attributes(
++            "Automatic-Module-Name" to "org.bukkit"
++        )
++    }
+ }
+ 
+ abstract class Services {
+@@ -220,7 +249,7 @@ tasks.withType<Javadoc>().configureEach {
+         "https://guava.dev/releases/33.6.0-jre/api/docs/",
+         "https://www.javadocs.dev/org.yaml/snakeyaml/2.2/",
+         "https://www.javadocs.dev/org.jetbrains/annotations/$annotationsVersion/",
+-        "https://www.javadocs.dev/org.joml/joml/1.10.9/",
++        "https://www.javadocs.dev/org.joml/joml/1.10.8/",
+         "https://www.javadocs.dev/com.google.code.gson/gson/2.14.0",
+         "https://jspecify.dev/docs/api/",
+         "https://jd.papermc.io/adventure/$adventureVersion/",
+@@ -228,7 +257,7 @@ tasks.withType<Javadoc>().configureEach {
+         "https://logging.apache.org/log4j/2.x/javadoc/log4j-api/",
+         "https://www.javadocs.dev/org.apache.maven.resolver/maven-resolver-api/1.7.3",
+     )
+-    options.tags(projectCustomJavadocTags.map { it.toOptionString() })
++    options.tags("apiNote:a:API Note:")
+ 
+     inputs.files(javadocSourcepath).ignoreEmptyDirectories().withPropertyName(javadocSourcepath.name + "-configuration")
+     val javadocSourcepathElements = javadocSourcepath.elements
+@@ -239,6 +268,15 @@ tasks.withType<Javadoc>().configureEach {
+         )
+     }
+ 
++    // Add jdk.incubator.vector module for SIMD classes (Pufferfish)
++    // Use reflection to access jFlags for standard javadoc options (addStringOption only adds doclet options with single dash)
++    val jFlagsField = options::class.java.superclass.getDeclaredField("jFlags")
++    jFlagsField.isAccessible = true
++    @Suppress("UNCHECKED_CAST")
++    val jFlags = jFlagsField.get(options) as MutableList<String>
++    jFlags.add("--add-modules")
++    jFlags.add("jdk.incubator.vector")
++
+     // workaround for https://github.com/gradle/gradle/issues/4046
+     inputs.dir("../paper-api/src/main/javadoc").withPropertyName("javadoc-sourceset")
+     val fsOps = services.fileSystemOperations
+@@ -266,7 +304,7 @@ tasks.compileTestJava {
+     options.compilerArgs.add("-parameters")
+ }
+ 
+-val scanJarForBadCalls = tasks.register<io.papermc.paperweight.tasks.ScanJarForBadCalls>("scanJarForBadCalls") {
++val scanJarForBadCalls by tasks.registering(io.papermc.paperweight.tasks.ScanJarForBadCalls::class) {
+     badAnnotations.add("Lio/papermc/paper/annotation/DoNotUse;")
+     jarToScan.set(tasks.jar.flatMap { it.archiveFile })
+     classpath.from(configurations.compileClasspath)
+@@ -289,4 +327,4 @@ tasks.withType<JavaCompile> {
+     compilerArgs.add("-Xlint:-removal")
+     compilerArgs.add("-Xlint:-dep-ann")
+ }
+-// LMili end
++// LMili end
+\ No newline at end of file

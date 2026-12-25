@@ -1,0 +1,1190 @@
+package fun.bm.mili.lmili.thread.regiontick;
+
+import com.mojang.logging.LogUtils;
+import dev.kaiijumc.kaiiju.KaiijuEntityLimits;
+import dev.kaiijumc.kaiiju.KaiijuEntityThrottler;
+import fun.bm.mili.config.modules.experiment.RegionTickPoolConfig;
+import fun.bm.mili.config.modules.optimizations.EntityTickPerformanceConfig;
+import io.papermc.paper.threadedregions.RegionizedWorldData;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.Entity;
+import org.slf4j.Logger;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
+
+/**
+ * Entity Tick 分派器 —— 在 region tick 线程上同步执行实体 tick。
+ *
+ * <p>注意：实体 tick 会调用 {@code Level.getLocalPlayers()}，依赖 Folia 的线程本地 region 数据，
+ * 因此必须在 region tick 线程上直接执行，不能派发到其他线程。
+ */
+public final class EntityTickDispatcher {
+
+    private static final Logger LOGGER = LogUtils.getLogger();
+    private static final int MAX_SLOW_ENTITY_LOG = 20;
+
+    // 修复：使用有界队列替代 ConcurrentLinkedQueue，避免 size() 操作 O(n) 性能问题
+    // ConcurrentLinkedQueue.size() 需要遍历整个链表，在高频调用时成为瓶颈
+    private final java.util.concurrent.ArrayBlockingQueue<String> slowEntities =
+            new java.util.concurrent.ArrayBlockingQueue<>(MAX_SLOW_ENTITY_LOG);
+
+    // Mili: 每 region 的实体 tick 指标（LongAdder 高并发累加器），用于现代运维诊断与自适应调优
+    private final ConcurrentHashMap<Long, EntityTickMetrics> regionMetrics = new ConcurrentHashMap<>();
+
+    // Mili: 每 region 的滚动预算状态（Layer 0 削峰调度）—— 只在该 region 的 tick 线程访问
+    private final ConcurrentHashMap<Long, RegionRollout> rollouts = new ConcurrentHashMap<>();
+
+    // Mili: 每 region 的世界级实体清理上次执行时间（毫秒），用于 entityCleanupIntervalMs 节流
+    private final ConcurrentHashMap<Long, Long> lastCleanupMs = new ConcurrentHashMap<>();
+
+    // Mili: 每 region 的 region tick 计数器（用于 EntityPriorityScheduler 的重算间隔判断）
+    // AtomicLong 避免 merge(Long::sum) 每 tick 每 region 一次 Long 装箱
+    private final ConcurrentHashMap<Long, java.util.concurrent.atomic.AtomicLong> regionTickCounters = new ConcurrentHashMap<>();
+
+    // Mili: 每 region 的实体优先级调度器（按玩家距离分桶），懒初始化
+    private final ConcurrentHashMap<Long, EntityPriorityScheduler> regionPriorities = new ConcurrentHashMap<>();
+
+    // Mili: 时间/shard 预算超限控制流异常 —— 单例 + 关闭 stack trace，零开销跳出 forEachTickingEntity
+    private static final TickBudgetExceededException BUDGET_EXCEEDED = new TickBudgetExceededException();
+
+    // Mili: 复用缓冲的空数组常量（避免每次进入滚动路径都分配）
+    private static final Entity[] EMPTY_ENTITY_ARRAY = new Entity[0];
+    private static final long[] EMPTY_LONG_ARRAY = new long[0];
+
+    /**
+     * 分派实体 tick。
+     */
+    public void dispatch(long regionId,
+                         RegionTickContext context,
+                         ServerLevel level,
+                         RegionizedWorldData regionizedWorldData) {
+        // Mili: 虚拟线程 fallback —— 当前 dispatch 在 region tick thread 上跑，Folia 设置了
+        // currentTickingWorldRegionizedData，但虚拟线程未来可能执行本 dispatch。
+        // 显式设置 RegionDataThreadLocal，finally 清除（try-with-resources 模式）。
+        // Mili fix(review2-7): save/restore。旧实现已有值时不覆盖
+        // （可能用着别的 region 的数据）、无值时 set 后 clear；
+        // 现在保存旧值、安装本 region 数据、finally 还原旧值。
+        final RegionizedWorldData prevRegionData = RegionDataThreadLocal.getCurrent();
+        if (regionizedWorldData != null) {
+            RegionDataThreadLocal.setCurrent(regionizedWorldData);
+        }
+        try {
+            dispatchInternal(regionId, context, level, regionizedWorldData);
+        } finally {
+            if (regionizedWorldData != null) {
+                RegionDataThreadLocal.setCurrent(prevRegionData);
+            }
+        }
+    }
+
+    /**
+     * 实际 dispatch 逻辑 —— 由 dispatch() 调用（包装 RegionDataThreadLocal 设置/清除）。
+     */
+    private void dispatchInternal(long regionId,
+                                   RegionTickContext context,
+                                   ServerLevel level,
+                                   RegionizedWorldData regionizedWorldData) {
+        // Mili start - 现代化高性能实体 tick 系统（八层防卡死协同）
+        //
+        // ┌─────────────────────────────────────────────────────────────────────────┐
+        // │ Layer 0（削峰）   滚动预算 + 跨 tick 轮转 —— 多实体区域 mspt 峰值削平     │
+        // │ Layer 7（兜底）   全局时间/shard 预算   —— 类型无关本 tick 跳出          │
+        // │ Layer 6（精细）   Kaiiju 类型级限流     —— removal 销毁 + limit 降频分片 │
+        // │ Layer 5（分级）   按玩家距离分桶排序    —— 玩家近→远，远处 skip          │
+        // │ Layer 4（治标）   玩家周围 chunk 预加载  —— chunk load 与移动并行        │
+        // │ Layer 3（治本）   世界级硬上限清理       —— cap 触发按距离优先级 remove  │
+        // │ Layer 2（监控）   LongAdder 高并发指标   —— ticked/skipped/removed/耗时  │
+        // │ Layer 1（微观）   pushEntities 有界查询 + sensor 排序（上一轮已做）       │
+        // └─────────────────────────────────────────────────────────────────────────┘
+        //
+        // KaiijuEntityLimits 默认禁用（Kaiiju YAML）；EntityTickPerformanceConfig
+        // 默认全启用（budget/shard/cleanup-cap 等数值项 0/-1 为禁用），可在 toml 关闭。
+
+        // Mili: Kaiiju tickLimiterStart/Finish 由外层 mili$tickRegion (line 1123 / line 1172)
+        // 负责开/关 —— 这里**不**重复调用，避免 tickLimiterStart 被调两次（每次 region tick）。
+        final boolean kaiijuEnabled = KaiijuEntityLimits.enabled;
+        final EntityTickMetrics metrics = EntityTickPerformanceConfig.metricsEnabled
+            ? regionMetrics.computeIfAbsent(regionId, k -> new EntityTickMetrics())
+            : null;
+
+        // ─── Layer 4：玩家周围 chunk 异步预加载（region tick 开头） ─────────────
+        if (EntityTickPerformanceConfig.chunkPreloadEnabled) {
+            try {
+                PlayerChunkPreloader.preload(level, regionizedWorldData, context,
+                    EntityTickPerformanceConfig.chunkPreloadRadiusChunks);
+            } catch (Throwable t) {
+                LOGGER.warn("[EntityTickDispatcher] PlayerChunkPreloader failed: {}", t.getMessage());
+            }
+        }
+
+        // ─── Layer 4c：Nexus 区块需求预测（保守预取，需订阅） ─────────────
+        // 复用同一 moonrise$loadChunksAsync 路径；未订阅玩家零开销。
+        if (fun.bm.mili.nexus.chunk.NexusChunkIntelligenceHooks.isPredictionRunning()) {
+            try {
+                fun.bm.mili.nexus.chunk.NexusChunkIntelligenceHooks.onRegionTick(
+                        level, regionizedWorldData, context);
+            } catch (Throwable t) {
+                LOGGER.warn("[EntityTickDispatcher] Nexus chunk prediction failed: {}", t.getMessage());
+            }
+        }
+
+        // ─── Layer 5：实体优先级调度器（懒初始化） ───────────────────────────
+        final boolean priorityEnabled = EntityTickPerformanceConfig.tickPriorityByDistance;
+        final EntityPriorityScheduler priorityScheduler = priorityEnabled
+            ? regionPriorities.computeIfAbsent(regionId, k -> new EntityPriorityScheduler(regionId, regionizedWorldData,
+                EntityTickPerformanceConfig.tickPriorityBuckets,
+                EntityTickPerformanceConfig.tickPriorityMaxDistanceChunks))
+            : null;
+
+        // ─── Layer 4b：新加载实体预激活 + 距离预算 ─────────────────────────────
+        if (EntityTickPerformanceConfig.entityPreActivateEnabled && priorityScheduler != null) {
+            try {
+                EntityWarmupManager.warmup(level, regionizedWorldData, priorityScheduler);
+            } catch (Throwable t) {
+                LOGGER.warn("[EntityTickDispatcher] EntityWarmupManager failed: {}", t.getMessage());
+            }
+        }
+
+        // ─── 获取当前 tick 的 ticking entities（按优先级排序，或原版顺序） ─────
+        final long tickCounter = regionTickCounters
+            .computeIfAbsent(regionId, k -> new java.util.concurrent.atomic.AtomicLong())
+            .incrementAndGet();
+        final Entity[] tickingEntities;
+        final int skippedByPriority;
+        if (priorityScheduler != null) {
+            tickingEntities = priorityScheduler.getSortedTicking(tickCounter,
+                EntityTickPerformanceConfig.tickPriorityRecalcIntervalTicks);
+            skippedByPriority = priorityScheduler.getSkippedCount();
+            if (metrics != null && skippedByPriority > 0) {
+                metrics.recordSkippedBatch(skippedByPriority);
+            }
+        } else {
+            tickingEntities = null; // 走 forEachTickingEntity 路径
+            skippedByPriority = 0;
+        }
+
+        // ─── Layer 0：滚动预算削峰（多实体集中区域） ─────────────────────────
+        // 仅在软预算启用且 region 实体规模达到门槛时介入；轻载 region 走原路径，行为零变化。
+        final long smoothBudgetNanos =
+                (long) (EntityTickPerformanceConfig.entityTickSmoothBudgetMs * 1_000_000.0);
+        final boolean smoothEnabled = EntityTickPerformanceConfig.entityTickSmoothEnabled
+                && smoothBudgetNanos > 0L
+                && regionizedWorldData.getEntityCount()
+                   >= EntityTickPerformanceConfig.entityTickSmoothMinEntities;
+        // Mili fix(review2-3): 实体并行与 smooth 解耦。旧实现并行入口
+        // 只在 rolloutTick 内，smooth 关闭/预算为 0/实体数低于 smooth
+        // 门槛时并行永不触发。现在并行候选独立判定（恒开 + 规模 +
+        // 无 Kaiiju/硬预算强制串行），smooth 只管串行滚动预算语义。
+        // 预算耦合残余：并行整轮不受 smooth 软预算截断，串行集亦然
+        // （有计数日志）；串行集过大时单 tick 仍可能超预算。
+        final boolean parallelCandidate = isEntityParallelEnabled()
+                && !kaiijuEnabled
+                && EntityTickPerformanceConfig.entityTickBudgetMs <= 0.0
+                && EntityTickPerformanceConfig.entityTickShardSize <= 0
+                && regionizedWorldData.getEntityCount() >= 512;
+        final RegionRollout rollout = (smoothEnabled || parallelCandidate)
+                ? rollouts.computeIfAbsent(regionId, k -> new RegionRollout())
+                : null;
+
+        final boolean budgetEnabled = EntityTickPerformanceConfig.entityTickBudgetMs > 0.0
+            || EntityTickPerformanceConfig.entityTickShardSize > 0;
+        final long budgetNanos = (long) (EntityTickPerformanceConfig.entityTickBudgetMs * 1_000_000.0);
+        final int shardSize = EntityTickPerformanceConfig.entityTickShardSize;
+        final long startNanos = (budgetEnabled || metrics != null) ? System.nanoTime() : 0L;
+        final java.util.concurrent.atomic.AtomicInteger tickedCounter = new java.util.concurrent.atomic.AtomicInteger();
+
+        // Mili start - perf: 单实体计时按需开启 —— metrics 关闭且慢实体告警阈值设为 0 时，
+        // 热路径不再付出每实体两次 System.nanoTime() 的固定成本。
+        final boolean perEntityTimed = metrics != null || RegionTickPoolConfig.getPerEntityWarnMs() > 0L;
+        final long slowEntityThresholdNanos = (long) (RegionTickPoolConfig.getPerEntityWarnMs() * 1_000_000.0);
+        // Mili end
+
+        // 用于循环 ticking entities 的辅助 consumer
+        final java.util.function.Consumer<Entity> tickAction = entity -> {
+            if (entity.isRemoved()) return;
+            if (level.tickRateManager().isEntityFrozen(entity)) return;
+
+            long entityStartNanos = perEntityTimed ? System.nanoTime() : 0L;
+            try {
+                entity.checkDespawn();
+            } catch (Throwable throwable) {
+                LOGGER.error("[RegionTickPool] Entity checkDespawn failed for {} in region #{}", entity, regionId, throwable);
+            }
+            if (entity.isRemoved()) return;
+            Entity vehicle = entity.getVehicle();
+            if (vehicle != null) {
+                if (!vehicle.isRemoved() && vehicle.hasPassenger(entity)) return;
+                entity.stopRiding();
+            }
+            // Layer 6: Kaiiju 限流
+            if (kaiijuEnabled) {
+                KaiijuEntityThrottler.EntityThrottlerReturn throttle =
+                    regionizedWorldData.entityThrottler.tickLimiterShouldSkip(entity);
+                if (throttle.remove && !entity.hasCustomName()) {
+                    entity.remove(Entity.RemovalReason.DISCARDED);
+                    if (metrics != null) metrics.recordRemoved();
+                    return;
+                }
+                if (throttle.skip) {
+                    if (metrics != null) metrics.recordSkipped();
+                    return;
+                }
+            }
+            // Layer 7: 全局时间/shard 预算
+            if (budgetEnabled) {
+                if (shardSize > 0 && tickedCounter.get() >= shardSize) {
+                    throw BUDGET_EXCEEDED;
+                }
+                if (budgetNanos > 0L && System.nanoTime() - startNanos > budgetNanos) {
+                    throw BUDGET_EXCEEDED;
+                }
+            }
+            level.guardEntityTick(level::tickNonPassenger, entity);
+            tickedCounter.incrementAndGet();
+
+            // Mili start - perf: 计时与慢实体诊断只在需要时进行（见 perEntityTimed）
+            if (perEntityTimed) {
+                long entityElapsedNanos = System.nanoTime() - entityStartNanos;
+                if (metrics != null) metrics.recordTicked(entityElapsedNanos);
+                if (entityElapsedNanos >= slowEntityThresholdNanos) {
+                    recordSlowEntity(entity, entityElapsedNanos / 1_000_000, regionId);
+                }
+            }
+            // Mili end
+        };
+
+        boolean budgetExceeded = false;
+        try {
+            if (smoothEnabled) {
+                // Mili start - Layer 0：滚动预算 + 跨 tick 轮转，削平多实体集中区域的 tick/mspt 峰值。
+                // 超预算的实体不丢弃，而是记锚点轮转到后续 tick 补齐（绝不永久跳过）。
+                final Entity[] base;
+                final int n;
+                if (tickingEntities != null) {
+                    // 已有优先级排序数组（近→远），直接在其上轮转：近处实体天然优先
+                    base = tickingEntities;
+                    n = tickingEntities.length;
+                } else {
+                    final int[] size = {0};
+                    base = snapshotTicking(rollout, regionizedWorldData, size);
+                    n = size[0];
+                }
+                if (metrics != null) metrics.recordSnapshotSize(n);
+                final long[] ids = rollout.ensureIds(n);
+                for (int i = 0; i < n; i++) {
+                    ids[i] = base[i].getId();
+                }
+                final int deferred = rolloutTick(rollout, base, ids, n, smoothBudgetNanos, tickAction,
+                        regionizedWorldData, kaiijuEnabled || budgetEnabled, regionId);
+                if (deferred > 0 && metrics != null) {
+                    metrics.recordDeferred(deferred);
+                    metrics.recordRolloutTick();
+                }
+                // Mili end
+            } else if (parallelCandidate && rollout != null
+                    && tryParallelEntityTick(rollout, tickingEntities, tickAction,
+                            regionizedWorldData, regionId)) {
+                // review2-3: smooth 关闭时实体并行独立入口（整轮完成）。
+            } else if (tickingEntities != null) {
+                // 优先级排序路径：用 for 替代 forEachTickingEntity（与 Consumer 同语义但允许 throw 跳出）
+                // P3 接入：依赖图拓扑序（载具先于乘客），仅同线程顺序重排
+                if (RegionTickPoolConfig.entityDependencyOrder && tickingEntities.length > 1) {
+                    tickInDependencyOrder(tickingEntities, tickAction);
+                } else {
+                    for (int i = 0; i < tickingEntities.length; i++) {
+                        tickAction.accept(tickingEntities[i]);
+                    }
+                }
+            } else {
+                // 原版路径：forEachTickingEntity
+                regionizedWorldData.forEachTickingEntity(tickAction);
+            }
+        } catch (TickBudgetExceededException e) {
+            budgetExceeded = true;
+        } finally {
+            // Mili: tickLimiterFinish 由外层 mili$tickRegion line 1172 统一调用
+            // （不依赖 dagResult，两条路径都会执行）—— 这里**不**调用，避免双边重复
+            // finish 会让 continueFrom 翻倍、toTick 翻倍，彻底破坏限流逻辑
+            if (metrics != null) {
+                metrics.recordTickCompletion(budgetExceeded);
+                metrics.recordLastTick(System.nanoTime() - startNanos);
+            }
+        }
+
+        // Layer 3: 世界级硬上限清理
+        if (EntityTickPerformanceConfig.entityCleanupCap > 0) {
+            long now = System.currentTimeMillis();
+            Long lastMs = lastCleanupMs.get(regionId);
+            if (lastMs == null || now - lastMs >= EntityTickPerformanceConfig.entityCleanupIntervalMs) {
+                lastCleanupMs.put(regionId, now);
+                EntityCleanupManager.tick(level, regionizedWorldData,
+                    EntityTickPerformanceConfig.entityCleanupCap,
+                    EntityTickPerformanceConfig.entityCleanupMinPlayerDistance,
+                    metrics);
+            }
+        }
+        // Mili end
+
+        // 限制慢实体诊断队列大小
+        trimSlowEntityLog();
+    }
+
+    /**
+     * P3 接入（安全边界内）：按依赖图拓扑序 tick 实体 —— 载具先于乘客。
+     *
+     * <p><b>边界声明</b>：实体 tick 依赖 Folia 的线程本地 region 数据
+     * （{@code Level.getLocalPlayers()}），因此本方法<b>只做同一 region tick 线程上
+     * 的顺序重排</b>，不做跨线程实体并行。Phase 拆分的跨线程实体模拟
+     * （{@code EntitySimulator}）需要 Folia 侧线程注册与 NMS patch 支持才能安全启用。</p>
+     *
+     * <p>实现注意：{@link fun.bm.mili.lmili.thread.runtime.entity.EntityDependencyGraph#topologicalSort}
+     * 基于 Kahn 算法，处于依赖环中的实体会被静默省略 —— 必须兜底回填（按原顺序），
+     * 否则环上实体会被跳过 tick。</p>
+     */
+    private void tickInDependencyOrder(final Entity[] entities,
+                                       final java.util.function.Consumer<Entity> tickAction) {
+        final fun.bm.mili.lmili.thread.runtime.entity.EntityDependencyGraph graph =
+                new fun.bm.mili.lmili.thread.runtime.entity.EntityDependencyGraph();
+        // Mili start - perf: 原实现用 HashMap<Long,Entity>（每个 entry 两个包装对象），
+        // 且每 tick 一个实体都要 O(n) 反查数组下标，整体 O(n²)/region/tick；
+        // entityDependencyOrder 默认为 true，属生产热路径。改为 fastutil 原始类型映射
+        // + id→下标直达，复杂度降为 O(n)，语义不变。
+        final it.unimi.dsi.fastutil.longs.Long2ObjectMap<Entity> byId =
+                new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>(entities.length * 2);
+        final it.unimi.dsi.fastutil.longs.Long2IntMap idToIndex =
+                new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap(entities.length * 2);
+        idToIndex.defaultReturnValue(-1);
+        for (int i = 0; i < entities.length; i++) {
+            final Entity entity = entities[i];
+            if (entity.isRemoved()) continue;
+            final long id = entity.getId();
+            byId.put(id, entity);
+            idToIndex.put(id, i);
+            final Entity vehicle = entity.getVehicle();
+            if (vehicle != null && !vehicle.isRemoved()) {
+                // 乘客依赖载具：拓扑序保证载具先被 tick
+                graph.addDependency(id, vehicle.getId());
+            }
+        }
+
+        final it.unimi.dsi.fastutil.longs.LongList ordered =
+                graph.topologicalSortPrimitive(byId.keySet());
+        final boolean[] ticked = new boolean[entities.length];
+        for (int oi = 0, on = ordered.size(); oi < on; oi++) {
+            final int index = idToIndex.get(ordered.getLong(oi));
+            if (index < 0) continue;
+            tickAction.accept(entities[index]);
+            ticked[index] = true;
+        }
+        // Mili end
+        // Kahn 环兜底：拓扑排序省略的实体（互相骑乘等环）按原顺序补 tick
+        for (int i = 0; i < entities.length; i++) {
+            if (!ticked[i]) {
+                tickAction.accept(entities[i]);
+            }
+        }
+    }
+
+    /**
+     * Layer 0：快照当前 region 的 ticking entities 到复用缓冲（避免每 tick 分配数组）。
+     *
+     * <p>容量上界取 {@code RegionizedWorldData.getEntityCount()}（{@code allEntities ⊇ ticking}），
+     * 因此正常情况不会越界；该不变式由 Folia 的实体归属维护保证。</p>
+     *
+     * @param sizeOut 长度 1 的输出数组，带回实际快照实体数
+     * @return 快照数组（前 {@code sizeOut[0]} 个元素有效）
+     */
+    private Entity[] snapshotTicking(final RegionRollout rollout,
+                                     final RegionizedWorldData regionizedWorldData,
+                                     final int[] sizeOut) {
+        Entity[] buf = rollout.snapshot;
+        final int cap = Math.max(0, regionizedWorldData.getEntityCount());
+        if (buf.length < cap) {
+            buf = new Entity[cap];
+            rollout.snapshot = buf;
+        }
+        // Mili fix(review2-16): 容量兜底 + 清尾引用。旧实现假设
+        // getEntityCount >= ticking 数，不变式被打破时 lambda 内
+        // AIOOBE 穿透 dispatch；且缓冲尾部残留上一轮实体引用，
+        // 已移除实体被长期持有。现在超容量动态扩容，写完清尾。
+        final Entity[][] holder = {buf};
+        final int[] count = {0};
+        regionizedWorldData.forEachTickingEntity(entity -> {
+            if (count[0] >= holder[0].length) {
+                holder[0] = java.util.Arrays.copyOf(holder[0],
+                        Math.max(16, holder[0].length * 2));
+            }
+            holder[0][count[0]++] = entity;
+        });
+        rollout.snapshot = holder[0];
+        java.util.Arrays.fill(holder[0], count[0], holder[0].length, null);
+        sizeOut[0] = count[0];
+        return holder[0];
+    }
+
+    /**
+     * Layer 0：从轮转窗口的锚点继续推进实体 tick，直到软预算耗尽或走完一整圈。
+     *
+     * <p><b>至少推进一个实体</b>：即使单个实体自身的 tick 就超过整轮预算，也保证游标前进，
+     * 避免锚点卡死在同一位置、导致其后实体永远得不到 tick。</p>
+     *
+     * @param base        待 tick 的实体数组（已排序或快照顺序）
+     * @param ids         与 {@code base} 同序的实体 id（用于锚点定位）
+     * @param n           有效长度
+     * @param budgetNanos 本轮软预算（纳秒，墙钟）
+     * @return 本轮因软预算未 tick、顺延到后续 tick 的实体数（{@code 0} 表示走完一整圈）
+     */
+    private int rolloutTick(final RegionRollout rollout,
+                            final Entity[] base,
+                            final long[] ids,
+                            final int n,
+                            final long budgetNanos,
+                            final java.util.function.Consumer<Entity> tickAction,
+                            final RegionizedWorldData regionData,
+                            final boolean forceSerial,
+                            final long regionId) {
+        final RolloutWindow window = rollout.window;
+        if (n <= 0) {
+            window.complete();
+            return 0;
+        }
+        final int start = window.isActive() ? window.locateStart(ids, n) : 0;
+        // Mili start - perf: parallel entity tick (stable variant).
+        // Previous attempt (opt8/opt9) partitioned the snapshot naively and
+        // crashed: despawn/remove/add/section-move mutated entity storage
+        // concurrently (AIOOBE in section arrays). This variant:
+        //  - partitions by 64-block spatial cells, whole cells per worker,
+        //    so interacting entities stay on one thread;
+        //  - serial set (per-entity: players/interactable, within 4
+        //    blocks of a player, boundary band, lava/drowning) ticks
+        //    serially on the tick thread BEFORE workers start;
+        //  - remove/add/section-move are deferred via DeferredEntityOps and
+        //    applied serially on the tick thread after joining workers;
+        //  - workers install region context + DAG ownership like chunk slices.
+        if (!forceSerial && start == 0 && n >= 512
+                && isEntityParallelEnabled()
+                && parallelEntityTick(base, n, tickAction, regionData, regionId)) {
+            window.complete();
+            return 0;
+        }
+        // Mili end
+        final long startNanos = System.nanoTime();
+        int i = start;
+        try {
+            do {
+                tickAction.accept(base[i]);
+                i++;
+            } while (i < n && System.nanoTime() - startNanos <= budgetNanos);
+        } catch (TickBudgetExceededException budget) {
+            // 硬预算在 tick 实体 i 之前抛出：锚点停在 i-1，下一 tick
+            // 从 i 继续（i==start 时无推进，靠预算配置本身保证进展）。
+            if (i > start) {
+                window.pause(ids[i - 1]);
+            }
+            throw budget;
+        } catch (Throwable t) {
+            // Mili fix(review2-11): 实体 tick 异常时锚点越过该实体
+            // 再抛。旧实现锚点不推进，下一 tick 又从同一实体开始，
+            // 反复异常的实体让其后全部实体饿死。
+            window.pause(ids[i]);
+            throw t;
+        }
+
+        if (i >= n) {
+            // 走完一整圈 —— 清空锚点，下一 tick 回到普通路径（新实体立即参与调度）
+            window.complete();
+            return 0;
+        }
+        // 锚点记录「最后一个已成功 tick 的实体」，下一 tick 从其之后继续
+        window.pause(ids[i - 1]);
+        return n - i;
+    }
+
+
+    /**
+     * 实体并行恒开，无配置开关。
+     *
+     * <p>与 entity-tick-smooth 解耦（review2-3）：smooth 只决定串行路径的
+     * 滚动预算语义。内部安全回退仍在：实体数不足（候选门槛 512）、
+     * 空间分布不足、Kaiiju / 硬预算强制串行时走串行路径，见调用方与
+     * {@code parallelEntityTick}。</p>
+     */
+    public static boolean isEntityParallelEnabled() {
+        return true;
+    }
+
+    /**
+     * review2-3: smooth 关闭时的实体并行独立入口。快照后走
+     * parallelEntityTick；空间分布不足返回 false 时尚未 tick 任何
+     * 实体，调用方回退原串行路径，语义不变。
+     */
+    private boolean tryParallelEntityTick(final RegionRollout rollout,
+                                          final Entity[] tickingEntities,
+                                          final java.util.function.Consumer<Entity> tickAction,
+                                          final RegionizedWorldData regionData,
+                                          final long regionId) {
+        final Entity[] base;
+        final int n;
+        if (tickingEntities != null) {
+            base = tickingEntities;
+            n = tickingEntities.length;
+        } else {
+            final int[] size = {0};
+            base = snapshotTicking(rollout, regionData, size);
+            n = size[0];
+        }
+        if (n < 512) {
+            return false;
+        }
+        return parallelEntityTick(base, n, tickAction, regionData, regionId);
+    }
+
+    /**
+     * 邻近玩家的判定半径（格，水平距离）：距任一玩家 ≤ 本半径的
+     * 实体逐实体串行（不连累同 cell 其余实体）。
+     *
+     * <p>宽度评估：近战/拾取/繁殖/交易等真正写对方实体的交互半径
+     * 在数格内，4 格覆盖之；4 格外 Mob 的传感器锁定玩家只是读
+     * 玩家位置 + 写自身 target（目标进入 6 格后该 Mob 本身即因
+     * {@link #isInteractable} 的目标判定串行），同 tick 造成伤害
+     * 需先进入近战/射程并完成攻击前摇，射出物又是延迟 add。
+     * 例外是作用半径远超 4 格的光环类实体（远古守卫者挖掘疲劳
+     * 约 50 格），已按类型逐实体串行（见 {@link #isInteractable}），
+     * 不靠加大本半径——加大半径会让玩家周围实体大批串行，玩家
+     * 密集场景并行基本消失。</p>
+     */
+    private static final double PLAYER_SERIAL_RADIUS = 4.0;
+    /**
+     * cell 边界带宽（格）：AABB 边缘距 cell 边界小于
+     * {@code BAND + 本 tick 水平位移} 的实体单独串行。
+     *
+     * <p>宽度评估：推挤需 AABB 重叠（边缘距 0），小型 Mob 近战
+     * 判定约在 AABB 边缘外 1 格内，拾取判定约膨胀 1 格，故 2.0
+     * 已留一倍余量。两侧实体各自按自身速度加宽：若两侧都不串行，
+     * 则两者 AABB 边缘到边界的距离之和 ≥ 2·BAND + 两者速度之和，
+     * 本 tick 内即使相向全速移动也进不了 2 格交互距——对推挤/
+     * 近战/拾取这一类交互是可证的隔离，不只是经验收紧。证不了的
+     * 是交互距超过 2 格且分类时无目标（或目标在 6 格外）的大型
+     * Mob（如劫掠兽近战边缘距约 2.9 格，同 tick 锁定并攻击）、
+     * 瞬移（末影人/潜影贝受击瞬移、紫颂果）与远程/光环类——前者
+     * 靠目标进入 6 格即本身串行兜底大半，后两者见
+     * {@link #isInteractable} 的类型清单
+     * 与残余风险说明。</p>
+     */
+    private static final double CELL_BOUNDARY_BAND = 2.0;
+
+    /**
+     * Mili fix(review-3): 难以跨 cell 隔离的实体类型/状态。
+     *
+     * <p>命中者本身逐实体串行 tick（同 cell 其余实体仍并行）：
+     * 玩家、载具/乘客、投射物（飞行中跨 cell 命中）、攻击目标在
+     * 6 格内的 Mob（目标更远时只写自身寻路/移动，仍并行）、
+     * 求偶中的 Animal（繁殖寻伴）、幼年 AgeableMob（跟随亲代）、
+     * 被拴绳实体、PrimedTnt/FallingBlockEntity（爆炸/落地改方块）、
+     * ItemEntity/ExperienceOrb（玩家拾取/吸引）、AreaEffectCloud、
+     * 村民（交易/八卦）、Boss（EnderDragon/Wither）。</p>
+     *
+     * <p>残余收紧（PR #19 评论）：愤怒中的 NeutralMob（target 尚未
+     * 设置时已可能追击/攻击）、aggressive 的 Mob、点燃的 Creeper
+     * （无目标被打火石点燃后爆炸跨 cell）、Warden（音爆/黑暗光环
+     * 远程写玩家）、ElderGuardian（挖掘疲劳光环约 50 格，超过玩家
+     * 串行半径）、Raider（袭击寻村/庆祝跨 cell 移动并攻击村民）、
+     * EvokerFangs（非 Projectile 子类，范围伤害）、EnderDragonPart
+     * （本体已串行，部件单独成实体）、Allay（跟随玩家/音符盒、拾取
+     * 物品跨 cell）、Goat（冲撞目标存于 goal 而非 Mob.target）、
+     * EnderMan（按类型串行：瞬移/抱放方块是跨 cell 写）、未坐下
+     * 的已驯服
+     * TamableAnimal（跟随主人跨 cell、协助攻击）。拴绳持有者一侧
+     * 无廉价反向索引可查：常见持有者（玩家/流浪商人/载具）本身
+     * 已逐实体串行，被拴者亦然，持有者为其他实体的情形靠这两
+     * 侧覆盖大半，余下为残余。</p>
+     */
+    // perf round4: type-only serial classification cached per class;
+    // the instanceof chain + descriptionId string compare ran per
+    // entity per tick (~0.65ms/tick self in spark NXEg2DGK3c).
+    private static final java.util.concurrent.ConcurrentHashMap<Class<?>, Boolean>
+            SERIAL_TYPE_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static boolean isSerialType(final Entity e) {
+        return SERIAL_TYPE_CACHE.computeIfAbsent(e.getClass(),
+                cls -> isSerialTypeUncached(e));
+    }
+
+    private static boolean isSerialTypeUncached(final Entity e) {
+        if ("entity.minecraft.enderman".equals(e.getType().getDescriptionId())) {
+            return true;
+        }
+        return e instanceof net.minecraft.server.level.ServerPlayer
+                || e instanceof net.minecraft.world.entity.projectile.Projectile
+                || e instanceof net.minecraft.world.entity.projectile.EvokerFangs
+                || e instanceof net.minecraft.world.entity.item.PrimedTnt
+                || e instanceof net.minecraft.world.entity.item.FallingBlockEntity
+                || e instanceof net.minecraft.world.entity.item.ItemEntity
+                || e instanceof net.minecraft.world.entity.ExperienceOrb
+                || e instanceof net.minecraft.world.entity.AreaEffectCloud
+                || e instanceof net.minecraft.world.entity.npc.villager.Villager
+                // Mili fix(review2-14): 流浪商人（交易/拴羊驼）、空载具
+                // （玩家随时上船/上车、推挤）、闪电（点火/转化跨 cell）、
+                // 末影水晶（爆炸/治疗末影龙）同样串行。
+                || e instanceof net.minecraft.world.entity.npc.wanderingtrader.WanderingTrader
+                || e instanceof net.minecraft.world.entity.vehicle.VehicleEntity
+                || e instanceof net.minecraft.world.entity.LightningBolt
+                || e instanceof net.minecraft.world.entity.boss.enderdragon.EndCrystal
+                || e instanceof net.minecraft.world.entity.boss.enderdragon.EnderDragon
+                || e instanceof net.minecraft.world.entity.boss.enderdragon.EnderDragonPart
+                || e instanceof net.minecraft.world.entity.boss.wither.WitherBoss
+                // 残余收紧：远程/光环/跨 cell 寻路类，见上方 javadoc。
+                || e instanceof net.minecraft.world.entity.monster.warden.Warden
+                || e instanceof net.minecraft.world.entity.monster.ElderGuardian
+                || e instanceof net.minecraft.world.entity.raid.Raider
+                || e instanceof net.minecraft.world.entity.animal.allay.Allay
+                || e instanceof net.minecraft.world.entity.animal.goat.Goat;
+    }
+
+    private static boolean isInteractable(final Entity e) {
+        if (e.getVehicle() != null || !e.getPassengers().isEmpty()
+                || isSerialType(e)) {
+            return true;
+        }
+        if (e instanceof net.minecraft.world.entity.Mob mob) {
+            // perf round2/3: a mob merely chasing a far target writes
+            // only itself this tick (pathing/movement). Melee reach is
+            // ~3 blocks and one tick of movement is well under a block,
+            // so 6 blocks is a generous interaction bound (perf
+            // round4: 12 serialised most of a mob-farm load, tick
+            // thread serial set +5ms/tick in spark NXEg2DGK3c); a ranged
+            // shot from beyond that is a deferred add and its damage
+            // event is the documented worker-event residual. The old
+            // 32-block bound serialised essentially every zombie in a
+            // mob-farm/pressure load (they all target the player).
+            // Leashed mobs stay serial.
+            final net.minecraft.world.entity.LivingEntity target = mob.getTarget();
+            if (target != null && mob.distanceToSqr(target) <= 6.0 * 6.0) {
+                return true;
+            }
+            if (mob instanceof net.minecraft.world.entity.Leashable leashable
+                    && leashable.isLeashed()) {
+                return true;
+            }
+        }
+        if (e instanceof net.minecraft.world.entity.NeutralMob neutral
+                && (neutral.getPersistentAngerTarget() != null || neutral.isAngry())) {
+            return true;
+        }
+        if (e instanceof net.minecraft.world.entity.monster.Creeper creeper
+                && creeper.isIgnited()) {
+            return true;
+        }
+        if (e instanceof net.minecraft.world.entity.TamableAnimal tamable
+                && tamable.isTame() && !tamable.isOrderedToSit()) {
+            return true;
+        }
+        if (e instanceof net.minecraft.world.entity.animal.Animal animal && animal.isInLove()) {
+            return true;
+        }
+        return e instanceof net.minecraft.world.entity.AgeableMob ageable && ageable.isBaby();
+    }
+
+    /**
+     * 自身 tick 必然/大概率同步触发 Bukkit 伤害事件且与方块/流体
+     * 交互的状态：岩浆、溺水。此类实体逐实体串行，使其伤害事件
+     * 在 tick 线程触发。单纯燃烧（fire ticks）不串行——白天燃烧
+     * 的亡灵是常见情形，串行会把整个实体集拖回 tick 线程，其
+     * 燃烧伤害事件在 worker 触发属已记录的事件线程残余。只能
+     * 覆盖自伤事件——被其他实体在 worker 上攻击触发的事件仍在
+     * worker 线程，见残余风险说明。
+     */
+    private static boolean isSelfEventHeavy(final Entity e) {
+        // perf round2: mere fire ticks no longer force serial. Daylight
+        // burning undead are the common case and serialised the whole
+        // entity set (50-bot TPS 13.3 -> 6.2); the fire damage event on
+        // a worker is the same already-documented event-thread residual
+        // as worker combat events. Lava/drowning stay serial: rarer,
+        // and they interact with blocks/fluids around the entity.
+        if (e.isInLava()) {
+            return true;
+        }
+        return e instanceof net.minecraft.world.entity.LivingEntity living
+                && living.getAirSupply() <= 0 && living.isInWater();
+    }
+
+    /**
+     * 边界带判定（残余收紧）：以 AABB 边缘而非实体中心计距——大
+     * 实体中心远离边界但身体已跨入相邻 cell 的旧判定会漏；再按
+     * 本 tick 水平速度加宽，高速实体（击退、冲刺）同 tick 跨带
+     * 与邻 cell 实体交互的情形一并串行。隔离性论证见
+     * {@link #CELL_BOUNDARY_BAND}。
+     */
+    private static boolean isBoundarySerial(final Entity e) {
+        final net.minecraft.world.phys.AABB bb = e.getBoundingBox();
+        final double cellMinX = Math.floor(e.getX() / 64.0) * 64.0;
+        final double cellMinZ = Math.floor(e.getZ() / 64.0) * 64.0;
+        final double distX = Math.min(bb.minX - cellMinX, cellMinX + 64.0 - bb.maxX);
+        final double distZ = Math.min(bb.minZ - cellMinZ, cellMinZ + 64.0 - bb.maxZ);
+        final net.minecraft.world.phys.Vec3 velocity = e.getDeltaMovement();
+        // |vx|+|vz| is an upper bound on horizontal speed: no sqrt in
+        // the per-entity classification path, band only widens.
+        final double horizontalSpeed = Math.abs(velocity.x) + Math.abs(velocity.z);
+        return Math.min(distX, distZ) < CELL_BOUNDARY_BAND + horizontalSpeed;
+    }
+
+    private static long cellKey(final int blockX, final int blockZ) {
+        return ((long) (blockX >> 6) << 32) | (blockZ >> 6 & 0xffffffffL);
+    }
+
+    /**
+     * Parallel entity tick over spatial cells. Returns false to fall back to
+     * the serial rollout when there is not enough spatial spread.
+     *
+     * <p>Mili fix(review-3): 并行条件收紧。旧实现只把玩家/载具放 tick 线程，
+     * 且与 worker <b>同时</b> tick（串行集并不串行），cell 边界两侧的
+     * 推挤/攻击/繁殖/投射物命中全是跨线程并发写。现在：</p>
+     * <ul>
+     *   <li>逐实体判定（不整 cell）：玩家/可交互实体本身（见
+     *       {@link #isInteractable}，含目标在 6 格内的 Mob）、距玩家
+     *       水平 {@value #PLAYER_SERIAL_RADIUS} 格内的实体串行，
+     *       同 cell 其余实体仍并行；</li>
+     *   <li>AABB 边缘距 cell 边界小于
+     *       {@value #CELL_BOUNDARY_BAND} 格 + 本 tick 水平位移的实体，
+     *       以及岩浆/溺水自伤事件实体（单纯燃烧不串行），逐实体串行
+     *       （见 {@link #isBoundarySerial} / {@link #isSelfEventHeavy}）；</li>
+     *   <li>串行集在 worker 提交<b>之前</b>由 tick 线程独占 tick 完
+     *       （不安装 DeferredEntityOps，存储变更走原版直达路径），
+     *       之后 worker 才 tick 其余 cell —— 串行集与 worker 不并发；</li>
+     *   <li>worker 实体仍可能读/写串行集实体（无目标 Mob 临时锁定玩家、
+     *       跨界推挤等）：此时串行集不在 tick 中，写是单线程的，但事件
+     *       仍在 worker 线程触发。</li>
+     * </ul>
+     *
+     * <p><b>残余风险（Bukkit 事件线程）</b>：worker 上 tick 的实体触发的
+     * Bukkit 事件（EntityDamage、EntityTarget、繁殖/生成等）无法回 tick
+     * 线程 —— 事件在 tick 逻辑中途同步触发，搬运事件等于改写实体 tick
+     * 语义。串行集收紧（可交互类型/状态、边界带、自伤事件实体）只能
+     * 缩小暴露面：分类是 tick 开始时的快照，worker 实体同 tick 内新
+     * 锁定目标、新进入交互、被邻 cell 实体攻击等仍会在 worker 上触发
+     * 事件；把全部实体都串行等于取消实体并行。插件须已是 Folia
+     * region 安全的；但 Folia 只保证「事件在所属 region 线程」，LMili
+     * worker 不是 region 线程，假设 {@code Bukkit.isPrimaryThread()} /
+     * region 线程身份的插件仍可能踩坑。这是实体并行的已知代价；无
+     * 配置开关可关闭，只有内部安全回退（实体数 / 空间分布不足等）
+     * 会走串行路径。</p>
+     *
+     * <p><b>其余残余</b>（延迟 op 语义，详见 {@link DeferredEntityOps}
+     * 类注释）：空间查询在并行阶段看到实体旧 section、看不到 pending
+     * add；{@code startRiding}/{@code addEntity} 返回 true 只表示已
+     * 接受排队、drain 时仍可能被事件取消；mount 后同阶段 dismount/
+     * 改骑折叠为最终状态、不发中间 mount/dismount 事件；被移除实体
+     * 的拴绳清理（onRemoval）滞后到 drain。这四项的根源都在 patch
+     * 层（Entity/ServerLevel/EntityLookup 的延迟实现）或语义取舍，
+     * 本文件与 DeferredEntityOps 内无安全修法，理由逐项写在
+     * DeferredEntityOps 类注释。</p>
+     */
+    private boolean parallelEntityTick(final Entity[] base, final int n,
+                                       final java.util.function.Consumer<Entity> tickAction,
+                                       final RegionizedWorldData regionData,
+                                       final long regionId) {
+        // ---- 分类：cell 划分 + 逐实体串行判定 ----
+        // 性能修正：旧实现含可交互实体/邻近玩家的 cell 整 cell 串行。
+        // 刷怪场景中僵尸与玩家同 cell，整 cell 串行使实体并行实际
+        // 归零（50 bot TPS 13.3 -> 6.3 的主因之一）。现逐实体判定：
+        // 可交互实体本身、距玩家 <=4 格的实体、边界带/自伤实体串行；
+        // 其余同 cell 实体仍并行。串行集仍在 worker 提交前由 tick
+        // 线程独占 tick 完，不与 worker 并发；worker 实体与串行实体
+        // 的同 tick 交互为已记录残余（事件线程），不再靠整 cell 掩盖。
+        final java.util.List<Entity> players = new ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            if (base[i] instanceof net.minecraft.server.level.ServerPlayer) {
+                players.add(base[i]);
+            }
+        }
+        final double playerR2 = PLAYER_SERIAL_RADIUS * PLAYER_SERIAL_RADIUS;
+        // perf round2: bucket players by 64-block cell; radius 4 << 64,
+        // so checking the entity's cell + neighbours is exact and avoids
+        // an O(entities x players) scan every tick.
+        final java.util.Map<Long, java.util.List<Entity>> playerCells = new java.util.HashMap<>();
+        for (final Entity player : players) {
+            playerCells.computeIfAbsent(cellKey(player.getBlockX(), player.getBlockZ()),
+                    k -> new ArrayList<>()).add(player);
+        }
+        final java.util.Map<Long, java.util.List<Entity>> cells = new java.util.HashMap<>();
+        final java.util.List<Entity> serial = new ArrayList<>();
+        int parallelCount = 0;
+        for (int i = 0; i < n; i++) {
+            final Entity e = base[i];
+            boolean serialEntity = isInteractable(e) || isBoundarySerial(e) || isSelfEventHeavy(e);
+            if (!serialEntity && !playerCells.isEmpty()
+                    && !(e instanceof net.minecraft.server.level.ServerPlayer)) {
+                final int cellX = e.getBlockX() >> 6;
+                final int cellZ = e.getBlockZ() >> 6;
+                // perf round3: radius 4 in a 64-block cell only reaches
+                // a neighbouring cell when the entity is within 4 blocks
+                // of that edge; skip the other 8 map lookups otherwise.
+                final int localX = e.getBlockX() & 63;
+                final int localZ = e.getBlockZ() & 63;
+                final int oxFrom = localX < 4 ? -1 : 0;
+                final int oxTo = localX > 59 ? 1 : 0;
+                final int ozFrom = localZ < 4 ? -1 : 0;
+                final int ozTo = localZ > 59 ? 1 : 0;
+                outer:
+                for (int ox = oxFrom; ox <= oxTo; ox++) {
+                    for (int oz = ozFrom; oz <= ozTo; oz++) {
+                        final java.util.List<Entity> near = playerCells.get(
+                                ((long) (cellX + ox) << 32) | ((cellZ + oz) & 0xffffffffL));
+                        if (near == null) continue;
+                        for (final Entity player : near) {
+                            final double dx = e.getX() - player.getX();
+                            final double dz = e.getZ() - player.getZ();
+                            if (dx * dx + dz * dz <= playerR2) {
+                                serialEntity = true;
+                                break outer;
+                            }
+                        }
+                    }
+                }
+            }
+            if (serialEntity) {
+                serial.add(e);
+            } else {
+                cells.computeIfAbsent(cellKey(e.getBlockX(), e.getBlockZ()),
+                        k -> new ArrayList<>()).add(e);
+                parallelCount++;
+            }
+        }
+        final java.util.List<java.util.List<Entity>> parallelCells =
+                new ArrayList<>(cells.values());
+        final int workers = ChunkTickDispatcher.SLICE_WORKERS + 1; // + tick thread
+        // 收紧后可并行部分太少则整体回退串行 rollout（预算语义不变）
+        if (parallelCells.size() < workers || parallelCount < 256) return false;
+        final java.util.List<java.util.List<Entity>> partitions = new ArrayList<>();
+        for (int i = 0; i < workers; i++) partitions.add(new ArrayList<>());
+        parallelCells.sort((a, b) -> Integer.compare(b.size(), a.size()));
+        // perf round2: the tick thread (partition 0) also pays the serial
+        // set, classification and deferred drain, so it takes a half
+        // share; workers absorb the rest instead of the tick thread
+        // becoming the straggler everyone waits on.
+        final double[] loads = new double[workers];
+        for (final java.util.List<Entity> cell : parallelCells) {
+            int smallest = 0;
+            for (int i = 1; i < workers; i++) {
+                if (loads[i] < loads[smallest]) smallest = i;
+            }
+            partitions.get(smallest).addAll(cell);
+            loads[smallest] += cell.size() * (smallest == 0 ? 2.0 : 1.0);
+        }
+
+        // ---- Phase 1：串行集在 tick 线程独占 tick（worker 尚未提交） ----
+        // 不安装 DeferredEntityOps：无并发，remove/add/section-move 走原版路径。
+        // 异常语义与原版串行一致（向上抛），此时 worker 未启动，无半成品状态。
+        // Mili fix(review2-3): 串行集预算语义 —— 串行集不受 smooth
+        // 软预算截断（玩家/可交互实体不能顺延），但耗时计数+节流日志，
+        // 串行集过大导致的超预算可观测（耦合说明见配置注释）。
+        final long serialStartNanos = System.nanoTime();
+        for (final Entity e : serial) {
+            tickAction.accept(e);
+        }
+        final long serialMs = (System.nanoTime() - serialStartNanos) / 1_000_000L;
+        if (serialMs > 20L) {
+            LOGGER.warn("[EntityTickDispatcher] Serial entity set in region #{} took {}ms "
+                            + "({} entities, not bounded by smooth budget)",
+                    regionId, serialMs, serial.size());
+        }
+
+        // ---- Phase 2：worker 并行 tick 其余 cell ----
+        final var region = io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegion();
+        // 队列按 partition 下标预分配（review2-15）；drain 时跨队列
+        // 按 defer 全局序号合并排序（DeferredEntityOps.drainMerged），
+        // 执行顺序 = op 实际发生顺序，不再是 partition 序。
+        @SuppressWarnings("unchecked")
+        final java.util.List<Runnable>[] deferredQueues = new java.util.List[workers];
+        for (int i = 0; i < workers; i++) {
+            deferredQueues[i] = new ArrayList<>();
+        }
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(workers - 1); // Mili perf(P0-2)
+        // Mili fix(review-5): worker 异常收集（首个带栈 + 总数），不静默。
+        final java.util.concurrent.atomic.AtomicReference<Throwable> firstWorkerError =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        final java.util.concurrent.atomic.AtomicInteger workerErrors =
+                new java.util.concurrent.atomic.AtomicInteger();
+        final Thread submitter = Thread.currentThread();
+        final boolean[] submitted = new boolean[workers];
+        submitted[0] = true;
+        // Mili fix(review2-4): 提交循环 + partition 0 全部在 try 内，
+        // finally 必 awaitWorkers + drain。旧实现提交中途异常
+        // （如 OOM/拒绝内联抛错）直接穿透，已提交 worker 与后续
+        // tick 阶段并发、deferred ops 永不 drain。
+        try {
+            for (int i = 1; i < workers; i++) {
+                final int partitionIndex = i;
+                final java.util.List<Entity> partition = partitions.get(i);
+                if (partition.isEmpty()) { submitted[i] = true; latch.countDown(); continue; }
+                final Runnable task = () -> {
+                    final Thread cur = Thread.currentThread();
+                    final java.util.List<Runnable> queue = deferredQueues[partitionIndex];
+                    // 内联兜底在 tick 线程执行时不得覆盖/清除其 region 上下文
+                    final boolean installContext = cur != submitter;
+                    // Mili fix(review2-7): save/restore 而非无条件 clear。
+                    final var prevRegion = installContext
+                            && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread w0
+                            ? w0.currentTickingRegion : null;
+                    final var prevData = installContext
+                            && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread w1
+                            ? w1.currentTickingWorldRegionizedData : null;
+                    final RegionizedWorldData prevRegionData = RegionDataThreadLocal.getCurrent();
+                    // prevQueue/prevPending 先 save（纯读），安装写在
+                    // try 内：任一安装抛错都进 finally 恢复 + countDown，
+                    // latch 不再永不归零（旧实现安装在 try 外）。
+                    final java.util.List<Runnable> prevQueue = DeferredEntityOps.QUEUE.get();
+                    final java.util.Set<Object> prevPending = DeferredEntityOps.PENDING_ADDS.get();
+                    Boolean prevWorker = null;
+                    boolean workerEntered = false;
+                    try {
+                        if (installContext
+                                && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
+                            worker.currentTickingRegion = region;
+                            worker.currentTickingWorldRegionizedData = regionData;
+                            worker.setRegionOwnership(regionId, 1L);
+                        }
+                        RegionDataThreadLocal.setCurrent(regionData);
+                        // worker 标记只在真 worker 线程安装：内联兜底跑回
+                        // 提交者 tick 线程时 installContext=false，不安装，
+                        // 玩家传送/移除走 tick 线程同步路径而非硬拒。
+                        prevWorker = DeferredEntityOps.enterParallelWorker(installContext);
+                        workerEntered = true;
+                        DeferredEntityOps.QUEUE.set(queue);
+                        DeferredEntityOps.PENDING_ADDS.remove();
+                        for (final Entity e : partition) {
+                            try { tickAction.accept(e); }
+                            catch (OutOfMemoryError oom) {
+                                // Mili fix(review2-18): OOM 中断本 partition，
+                                // 不再逐实体继续分配。
+                                workerErrors.incrementAndGet();
+                                LOGGER.error("[EntityTickDispatcher] OOM in parallel entity tick "
+                                        + "region #{} partition {}; interrupting partition",
+                                        regionId, partitionIndex, oom);
+                                break;
+                            }
+                            catch (Throwable t) {
+                                workerErrors.incrementAndGet();
+                                if (firstWorkerError.compareAndSet(null, t)) {
+                                    LOGGER.error("[EntityTickDispatcher] parallel entity tick failed for {} in region #{}", e, regionId, t);
+                                }
+                            }
+                        }
+                    } catch (Throwable t) {
+                        // 安装段抛错（逐实体异常已在内层 catch）：记录
+                        // 后走 finally 恢复 + countDown，不穿透到池。
+                        workerErrors.incrementAndGet();
+                        if (firstWorkerError.compareAndSet(null, t)) {
+                            LOGGER.error("[EntityTickDispatcher] parallel entity worker "
+                                            + "install failed in region #{} partition {}",
+                                    regionId, partitionIndex, t);
+                        }
+                    } finally {
+                        // 恢复抛错也不得吞掉 countDown：嵌套 finally 必结算。
+                        try {
+                            DeferredEntityOps.restore(prevQueue);
+                            if (workerEntered) {
+                                DeferredEntityOps.exitParallelWorker(prevWorker);
+                            }
+                            DeferredEntityOps.restorePendingAdds(prevPending);
+                            RegionDataThreadLocal.setCurrent(prevRegionData);
+                            if (installContext
+                                    && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
+                                worker.clearRegionOwnership();
+                                worker.currentTickingRegion = prevRegion;
+                                worker.currentTickingWorldRegionizedData = prevData;
+                            }
+                        } finally {
+                            latch.countDown();
+                        }
+                    }
+                };
+                submitted[i] = true;
+                try {
+                    ChunkTickDispatcher.executeSlice(regionId, task);
+                } catch (java.util.concurrent.RejectedExecutionException rejected) {
+                    // Mili fix(review-5): 提交被拒内联执行，不让 latch 永久等待。
+                    LOGGER.error("[EntityTickDispatcher] Entity slice submission rejected in region #{}; "
+                            + "running inline", regionId, rejected);
+                    task.run();
+                }
+            }
+            // tick thread: partition 0, also deferring storage ops.
+            // 安装同样在 try 内：安装抛错也走 finally 恢复，不把队列
+            // 泄漏在 tick 线程上（外层 finally 仍 join + drain）。
+            final java.util.List<Runnable> prevQueue = DeferredEntityOps.QUEUE.get();
+            final java.util.Set<Object> prevPending = DeferredEntityOps.PENDING_ADDS.get();
+            try {
+                DeferredEntityOps.QUEUE.set(deferredQueues[0]);
+                DeferredEntityOps.PENDING_ADDS.remove();
+                for (final Entity e : partitions.get(0)) {
+                    try { tickAction.accept(e); }
+                    catch (OutOfMemoryError oom) {
+                        workerErrors.incrementAndGet();
+                        LOGGER.error("[EntityTickDispatcher] OOM in parallel entity tick "
+                                + "region #{} partition 0; interrupting partition",
+                                regionId, oom);
+                        break;
+                    }
+                    catch (Throwable t) {
+                        workerErrors.incrementAndGet();
+                        if (firstWorkerError.compareAndSet(null, t)) {
+                            LOGGER.error("[EntityTickDispatcher] parallel entity tick failed for {} in region #{}", e, regionId, t);
+                        }
+                    }
+                }
+            } finally {
+                DeferredEntityOps.restore(prevQueue);
+                DeferredEntityOps.restorePendingAdds(prevPending);
+            }
+        } finally {
+            // review2-4: 未提交 partition 先结算 latch，再等已提交
+            // worker 全结束，最后合并 drain —— 异常路径同样执行。
+            for (int i = 1; i < workers; i++) {
+                if (!submitted[i]) {
+                    latch.countDown();
+                }
+            }
+            // Mili fix(review-5): 超时/中断都不放行，worker 全结束才 drain。
+            ChunkTickDispatcher.awaitWorkers(latch, "entity-tick", regionId);
+            if (workerErrors.get() > 0) {
+                LOGGER.error("[EntityTickDispatcher] {} parallel entity tick error(s) in region #{} "
+                        + "(first error logged above)", workerErrors.get(), regionId);
+            }
+            // drain deferred storage mutations serially, merged across
+            // worker queues in global defer-sequence order (the order
+            // the ops actually happened in this region)
+            final int deferredErrors = DeferredEntityOps.drainMerged(
+                    java.util.Arrays.asList(deferredQueues),
+                    t -> LOGGER.error("[EntityTickDispatcher] deferred entity op failed in region #{}", regionId, t));
+            if (deferredErrors > 0) {
+                LOGGER.error("[EntityTickDispatcher] {} deferred entity op error(s) in region #{}",
+                        deferredErrors, regionId);
+            }
+        }
+        return true;
+    }
+
+    /**
+     * 记录慢实体的诊断信息。
+     */
+    private void recordSlowEntity(net.minecraft.world.entity.Entity entity, long elapsedMs, long regionId) {
+        String entityInfo = String.format("%s[id=%d] at [%.1f, %.1f, %.1f] took %dms in region #%d",
+                entity.getType().toString(), entity.getId(),
+                entity.getX(), entity.getY(), entity.getZ(),
+                elapsedMs, regionId);
+        // 修复：使用有界队列，队列满时自动丢弃最旧条目
+        if (!slowEntities.offer(entityInfo)) {
+            // 队列已满，移除最旧条目后重新尝试
+            slowEntities.poll();
+            slowEntities.offer(entityInfo);
+        }
+    }
+
+    /**
+     * 限制慢实体诊断队列大小（保留最近 N 条）。
+     * 修复：ArrayBlockingQueue 本身有界，无需手动 trim。
+     * 保留此方法用于兼容性。
+     */
+    private void trimSlowEntityLog() {
+        // ArrayBlockingQueue 自动维护大小限制，无需手动清理
+    }
+
+    /**
+     * 获取慢实体诊断信息。
+     */
+    public ArrayList<String> getSlowEntityDiagnostics() {
+        return new ArrayList<>(slowEntities);
+    }
+
+    /**
+     * region 销毁钩子 —— 由 {@link RegionTickDispatcher#unregisterRegion} 调用。
+     *
+     * <p>清理该 region 在 EntityTickDispatcher 内部的 per-region 状态：
+     * <ul>
+     *   <li>{@link EntityPriorityScheduler} 实例（按 regionId 缓存的优先级调度器）</li>
+     *   <li>region 指标（{@link EntityTickMetrics}）</li>
+     *   <li>上次清理时间戳（{@code lastCleanupMs}）</li>
+     *   <li>region tick 计数器（{@code regionTickCounters}）</li>
+     *   <li>滚动预算状态（{@link RegionRollout}，含游标与快照缓冲）</li>
+     * </ul>
+     *
+     * <p>不清理 {@code slowEntities} 队列 —— 慢实体诊断是跨 region 全局日志，保留供运维事后分析。
+     */
+    public void onRegionDestroyed(final long regionId) {
+        final EntityPriorityScheduler scheduler = regionPriorities.remove(regionId);
+        if (scheduler != null) {
+            scheduler.clear();
+        }
+        regionMetrics.remove(regionId);
+        lastCleanupMs.remove(regionId);
+        regionTickCounters.remove(regionId);
+        rollouts.remove(regionId);
+        LOGGER.debug("[EntityTickDispatcher] Cleaned up per-region state for region #{}", regionId);
+    }
+
+    /**
+     * 获取统计信息。
+     */
+    public Map<String, Object> getStats() {
+        Map<String, Object> stats = new LinkedHashMap<>();
+        stats.put("slow_entity_diagnostics", new ArrayList<>(slowEntities));
+        // Mili: 每 region 指标快照 —— 运维诊断 / 自适应调优用
+        final Map<Long, Map<String, Object>> regionStats = new LinkedHashMap<>();
+        regionMetrics.forEach((regionId, m) -> regionStats.put(regionId, m.snapshot()));
+        stats.put("region_entity_metrics", regionStats);
+        return stats;
+    }
+
+    /**
+     * 获取指定 region 的指标快照（不存在则返回 null）。
+     */
+    public Map<String, Object> getRegionMetrics(final long regionId) {
+        final EntityTickMetrics m = regionMetrics.get(regionId);
+        return m == null ? null : m.snapshot();
+    }
+
+    /**
+     * per-region 滚动预算状态（Layer 0）。
+     *
+     * <p><b>线程</b>：实例归属于单个 region，只在该 region 的 tick 线程上读写
+     * （与 {@link EntityPriorityScheduler} 相同的假设），不做同步；
+     * region 销毁时由 {@link #onRegionDestroyed} 移除。</p>
+     */
+    private static final class RegionRollout {
+        /** 跨 tick 轮转窗口（锚点 + 定位） */
+        final RolloutWindow window = new RolloutWindow();
+        /** 复用的 ticking实体 快照缓冲 */
+        Entity[] snapshot = EMPTY_ENTITY_ARRAY;
+        /** 与 {@link #snapshot} 同序的实体 id 缓冲（用于锚点定位） */
+        long[] ids = EMPTY_LONG_ARRAY;
+
+        long[] ensureIds(final int minCap) {
+            if (this.ids.length < minCap) {
+                this.ids = new long[minCap];
+            }
+            return this.ids;
+        }
+    }
+
+    /**
+     * 时间/shard 预算超限控制流异常 —— 单例 + 关闭 stack trace，零开销跳出 forEachTickingEntity。
+     * 不参与正常错误处理，仅作控制流信号。
+     */
+    private static final class TickBudgetExceededException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+        TickBudgetExceededException() {
+            // disable stack trace + suppression + writable —— 纯控制流异常
+            super(null, null, false, false);
+        }
+        // 再次防御性关闭 fillInStackTrace，防止子类/JVM 反射启用
+        @Override
+        public synchronized Throwable fillInStackTrace() {
+            return this;
+        }
+    }
+}

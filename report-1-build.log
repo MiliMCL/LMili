@@ -1,0 +1,96 @@
+
+> Configure project :
+paperweight-patcher v2.0.3-SNAPSHOT (running on 'Linux')
+
+> Configure project :lmili-server
+paperweight-core v2.0.3-SNAPSHOT (running on 'Linux')
+
+> Task :lmili-server:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :lmili-server:downloadMcManifest
+> Task :lmili-server:downloadMcVersionManifest UP-TO-DATE
+> Task :lmili-server:downloadServerJar UP-TO-DATE
+> Task :lmili-server:extractFromBundler UP-TO-DATE
+> Task :lmili-spark:spark-common:generateJavaTemplates
+> Task :lmili-spark:spark-common:protobufDummy UP-TO-DATE
+
+> Task :lmili-spark:spark-api:compileJava
+warning: [options] source value 8 is obsolete and will be removed in a future release
+warning: [options] target value 8 is obsolete and will be removed in a future release
+warning: [options] To suppress warnings about obsolete options, use -Xlint:-options.
+3 warnings
+
+> Task :lmili-spark:spark-api:processResources NO-SOURCE
+> Task :lmili-spark:spark-api:classes
+> Task :lmili-spark:spark-common:extractProto
+> Task :lmili-spark:spark-api:jar
+> Task :lmili-spark:spark-lmili:processResources
+> Task :lmili-spark:spark-common:extractIncludeProto
+> Task :lmili-spark:spark-common:generateProto
+> Task :lmili-api:compileJava UP-TO-DATE
+> Task :lmili-api:processResources NO-SOURCE
+> Task :lmili-api:classes UP-TO-DATE
+> Task :lmili-api:generateApiVersioningFile UP-TO-DATE
+> Task :lmili-api:jar UP-TO-DATE
+> Task :lmili-server:processResources
+> Task :lmili-server:compileLog4jPluginsKotlin NO-SOURCE
+
+> Task :lmili-spark:spark-common:compileJava
+warning: [options] source value 8 is obsolete and will be removed in a future release
+warning: [options] target value 8 is obsolete and will be removed in a future release
+warning: [options] To suppress warnings about obsolete options, use -Xlint:-options.
+3 warnings
+
+> Task :lmili-spark:spark-common:processProtoResources
+> Task :lmili-spark:spark-common:processResources
+> Task :lmili-spark:spark-common:classes
+> Task :lmili-spark:spark-common:jar
+
+> Task :lmili-spark:spark-lmili:compileJava
+/home/runner/work/LMili/LMili/lmili-spark/spark-lmili/src/main/java/me/lucko/spark/lmili/LMiliWorldInfoProvider.java:91: warning: [removal] <T>getByName(@org.jetbrains.annotations.NotNull String) in GameRule has been deprecated and marked for removal
+                GameRule<?> ruleObj = GameRule.getByName(gameRule);
+                                              ^
+  where T is a type-variable:
+    T extends Object declared in method <T>getByName(@org.jetbrains.annotations.NotNull String)
+Note: Some input files use or override a deprecated API.
+Note: Recompile with -Xlint:deprecation for details.
+1 warning
+
+> Task :lmili-spark:spark-lmili:classes
+
+> Task :lmili-server:compileLog4jPluginsJava
+Note: GraalVmProcessor: writing GraalVM metadata for 1 Java classes to `META-INF/native-image/log4j-generated/io.github.xucy10/lmili-server/reflect-config.json`.
+Note: PluginProcessor: writing plugin descriptor for 1 Log4j Plugins to `META-INF/org/apache/logging/log4j/core/config/plugins/Log4j2Plugins.dat`.
+
+> Task :lmili-spark:spark-lmili:shadowJar
+> Task :lmili-server:compileKotlin NO-SOURCE
+
+> Task :lmili-server:compileJava
+[LMili] normalize minecraft source file names: scanned=5551 changed=0
+Note: Some input files use or override a deprecated API.
+Note: Recompile with -Xlint:deprecation for details.
+Note: Some input files use or override a deprecated API that is marked for removal.
+Note: Recompile with -Xlint:removal for details.
+Note: Some input files use unchecked or unsafe operations.
+Note: Recompile with -Xlint:unchecked for details.
+
+> Task :lmili-server:classes
+> Task :lmili-server:processLog4jPluginsResources NO-SOURCE
+> Task :lmili-server:log4jPluginsClasses
+> Task :lmili-server:jar
+> Task :lmili-server:createBundlerJar
+> Task :lmili-server:createPaperclipJar
+
+> Task :lmili-server:embedServerInPaperclip
+[LMili] paperclip 已内嵌 patched server 条目 'META-INF/versions/26.3/lmili-26.3.jar' 并移除 patches.list
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_13-1798194378519.json
+
+[Incubating] Problems report is available at: file:///home/runner/work/LMili/LMili/build/reports/problems/problems-report.html
+
+Deprecated Gradle features were used in this build, making it incompatible with Gradle 10.
+
+You can use '--warning-mode all' to show the individual deprecation warnings and determine if they come from your own scripts or plugins.
+
+For more on this, please refer to https://docs.gradle.org/9.7.1/userguide/command_line_interface.html#sec:command_line_warnings in the Gradle documentation.
+
+BUILD SUCCESSFUL in 2m 30s
+27 actionable tasks: 21 executed, 6 up-to-date

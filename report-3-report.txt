@@ -1,0 +1,63 @@
++ echo '## git ident'
+## git ident
++ git var GIT_AUTHOR_IDENT
+Mili CI <xucy0609@gmail.com> 1798194361 +0000
++ git var GIT_COMMITTER_IDENT
+Mili CI <xucy0609@gmail.com> 1798194361 +0000
++ echo '## user.useConfigOnly'
+## user.useConfigOnly
++ git config --get user.useConfigOnly
++ echo '(unset)'
+(unset)
++ echo '## git config (global)'
+## git config (global)
++ git config --global --list
+user.email=282142033+xucy10@users.noreply.github.com
+user.name=Mili CI
+advice.mergeconflict=false
+init.defaultbranch=main
++ echo '## HOME'
+## HOME
++ echo /home/runner
+/home/runner
++ ls -l /home/runner/.gitconfig
+-rw-r--r-- 1 runner runner 135 Dec 25 10:21 /home/runner/.gitconfig
++ echo '## mavenLocal paperweight-core jars'
+## mavenLocal paperweight-core jars
++ ls -l /home/runner/.m2/repository/io/papermc/paperweight/paperweight-core/2.0.3-SNAPSHOT/
+total 13116
+-rw-r--r-- 1 runner runner     1301 Dec 25 10:21 maven-metadata-local.xml
+-rw-r--r-- 1 runner runner      261 Dec 25 10:21 paperweight-core-2.0.3-SNAPSHOT-javadoc.jar
+-rw-r--r-- 1 runner runner   192579 Dec 25 10:21 paperweight-core-2.0.3-SNAPSHOT-sources.jar
+-rw-r--r-- 1 runner runner 13216942 Dec 25 10:21 paperweight-core-2.0.3-SNAPSHOT.jar
+-rw-r--r-- 1 runner runner     2841 Dec 25 10:21 paperweight-core-2.0.3-SNAPSHOT.module
+-rw-r--r-- 1 runner runner     1741 Dec 25 10:21 paperweight-core-2.0.3-SNAPSHOT.pom
++ echo '## weight jar really contains the JGit-based apply?'
+## weight jar really contains the JGit-based apply?
+++ find /home/runner/.m2/repository/io/papermc/paperweight -name 'paperweight-core-*.jar'
+++ grep -v sources
+++ grep -v javadoc
++ for j in $(find "$HOME/.m2/repository/io/papermc/paperweight" -name 'paperweight-core-*.jar' | grep -v sources | grep -v javadoc)
++ echo 'jar: /home/runner/.m2/repository/io/papermc/paperweight/paperweight-core/2.0.3-SNAPSHOT/paperweight-core-2.0.3-SNAPSHOT.jar'
+jar: /home/runner/.m2/repository/io/papermc/paperweight/paperweight-core/2.0.3-SNAPSHOT/paperweight-core-2.0.3-SNAPSHOT.jar
++ unzip -p /home/runner/.m2/repository/io/papermc/paperweight/paperweight-core/2.0.3-SNAPSHOT/paperweight-core-2.0.3-SNAPSHOT.jar io/papermc/paperweight/core/tasks/patching/ApplyFeaturePatches.class
++ strings
++ grep -c jgit
+0
++ true
++ echo '## lmili gradle props'
+## lmili gradle props
++ grep -E 'paperweightVersion|clipVersion|riceearSha256' gradle.properties
+clipVersion=3.0.20
+paperweightVersion=2.0.3-SNAPSHOT
+riceearSha256=1dea92eac1bb3d8461be4ab5568e949aa9fbbb50526bc67c5a47a5524a115079
++ echo '## case-sensitive file-name probe (src/minecraft/java)'
+## case-sensitive file-name probe (src/minecraft/java)
++ find lmili-server/src/minecraft/java '(' -iname 'EnderMan*.java' -o -iname 'Enderman*.java' -o -iname 'RedStoneWireBlock*.java' -o -iname 'RedstoneWireBlock*.java' ')'
++ head -20
+lmili-server/src/minecraft/java/net/minecraft/world/level/block/RedstoneWireBlock.java
+lmili-server/src/minecraft/java/net/minecraft/world/entity/monster/Enderman.java
++ echo '## normalize markers (apply-patches.log)'
+## normalize markers (apply-patches.log)
++ grep -nE 'normalize|Normalized|clash' apply-patches.log
++ head -40

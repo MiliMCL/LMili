@@ -1,0 +1,10 @@
+{
+  "id": "lucko.spark",
+  "name": "spark",
+  "version": "${pluginVersion}",
+  "publisher": "lucko",
+  "type": "plugin",
+  "dependencies": [],
+  "schedulerDelegation": "LMILI_REQUIRED",
+  "mainClass": "all"
+}
