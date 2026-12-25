@@ -12,11 +12,40 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      # paperweight 在应用补丁后会执行 git commit/tag，需要提交身份；
+      # job 级 env 由 runner 进程注入，对随后启动的 Gradle daemon 同样生效。
+      GIT_AUTHOR_NAME: Mili CI
+      GIT_AUTHOR_EMAIL: xucy0609@gmail.com
+      GIT_COMMITTER_NAME: Mili CI
+      GIT_COMMITTER_EMAIL: xucy0609@gmail.com
+      GIT_CONFIG_COUNT: 4
+      GIT_CONFIG_KEY_0: user.name
+      GIT_CONFIG_VALUE_0: Mili CI
+      GIT_CONFIG_KEY_1: user.email
+      GIT_CONFIG_VALUE_1: xucy0609@gmail.com
+      GIT_CONFIG_KEY_2: advice.mergeConflict
+      GIT_CONFIG_VALUE_2: false
+      GIT_CONFIG_KEY_3: init.defaultBranch
+      GIT_CONFIG_VALUE_3: main
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+
+      - name: Configure Git identity (needed by paperweight's patch commits)
+        run: |
+          set -eux
+          git config --global user.email "xucy0609@gmail.com"
+          git config --global user.name "Mili CI"
+          git config --global advice.mergeConflict false
+          git config --global init.defaultBranch main
+          echo "GIT_AUTHOR_NAME=Mili CI" >> "$GITHUB_ENV"
+          echo "GIT_AUTHOR_EMAIL=xucy0609@gmail.com" >> "$GITHUB_ENV"
+          echo "GIT_COMMITTER_NAME=Mili CI" >> "$GITHUB_ENV"
+          echo "GIT_COMMITTER_EMAIL=xucy0609@gmail.com" >> "$GITHUB_ENV"
+          echo "== git var =="; git var GIT_AUTHOR_IDENT || true
 
       - name: Set up JDK
         uses: actions/setup-java@v5
@@ -29,17 +58,35 @@ jobs:
         with:
           cache-read-only: true
 
-      - name: Build Hyacinthusweight plugin from source
+      - name: Build paperweight (Milihyacinthus fork) from source
         run: |
           set -eux
-          # repo.menthamc.org added JavaScript fingerprinting protection,
-          # so we build the plugin from source and install to mavenLocal
+          # 必须与 settings.gradle.kts 的插件坐标/版本一致（io.papermc.paperweight.*）：
+          # 从源码构建修补版并发布到 mavenLocal，之前的 Hyacinthusweight 步骤只发布
+          # 私有坐标，会导致 applyAllPatches 找不到 io.papermc.paperweight.patcher。
+          # repo.menthamc.org is not reliably reachable, so build the patcher from
+          # source and install it to mavenLocal under the upstream coordinates.
+          # The compat patch covers Gradle 9.7+ nested-build API and shallow-upstream
+          # base refs; see ci/hyacinthusweight-2.0.17-compat.patch.
           cd /tmp
-          git clone --depth 1 https://github.com/LuminolCustomArchive/Hyacinthusweight.git
-          cd Hyacinthusweight
+          git clone --depth 1 https://github.com/xucy10/Milihyacinthus.git
+          cd Milihyacinthus
+          git apply "$GITHUB_WORKSPACE/ci/hyacinthusweight-2.0.17-compat.patch"
+          sed -i 's/^group = .*/group = io.papermc.paperweight/; s/^version = .*/version = '"$PAPERWEIGHT_VERSION"'/' gradle.properties
           chmod +x gradlew
-          ./gradlew publishToMavenLocal --no-daemon
-          echo "Hyacinthusweight plugin installed to mavenLocal"
+          set +e
+          ./gradlew publishToMavenLocal --no-daemon 2>&1 | tee build.log
+          status=${PIPESTATUS[0]}
+          set -e
+          tail -60 build.log >> "$GITHUB_STEP_SUMMARY" || true
+          if [ "$status" -ne 0 ]; then
+            echo "first attempt failed (exit $status), retrying once"
+            ./gradlew publishToMavenLocal --no-daemon 2>&1 | tee -a build.log
+            exit ${PIPESTATUS[0]}
+          fi
+          echo "paperweight plugin installed to mavenLocal"
+        env:
+          PAPERWEIGHT_VERSION: 2.0.3-SNAPSHOT
 
       - name: Download Riceear (Hyacinthusclip fork)
         run: |

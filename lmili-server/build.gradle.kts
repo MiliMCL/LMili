@@ -136,6 +136,27 @@ sourceSets {
         resources { srcDir("../paper-server/src/main/resources") }
         java { srcDir("../folia-server/src/main/java") }
         resources { srcDir("../folia-server/src/main/resources") }
+        // LMili start - lmili-api 不再打包/传递 Paper API，服务端接管 paper-api 源：
+        // 一方面供自身编译，另一方面继续为插件运行期提供 org/bukkit / io/papermc 类型。
+        // paper-server 与 paper-api 有 8 个同名 package-info（fork 过滤产生的冗余），
+        // 合并编译会让 javac 报「package ... has already been annotated」；这里整路径
+        // 排除（两份都不参与编译）。它们只是 @NullMarked / @ApiStatus 声明，缺失不影响
+        // 类语义；若日后交集变化需同步维护此清单。
+        java {
+            srcDir("../paper-api/src/main/java")
+            srcDir("../paper-api/src/generated/java")
+            exclude(
+                "io/papermc/paper/datacomponent/item/package-info.java",
+                "io/papermc/paper/datacomponent/item/attribute/package-info.java",
+                "io/papermc/paper/datacomponent/item/consumable/package-info.java",
+                "io/papermc/paper/datacomponent/item/blocksattacks/package-info.java",
+                "io/papermc/paper/registry/event/package-info.java",
+                "io/papermc/paper/registry/event/type/package-info.java",
+                "io/papermc/paper/registry/data/package-info.java",
+                "io/papermc/paper/registry/set/package-info.java",
+            )
+        }
+        // LMili end
         java { srcDir("src/main/java") }
         resources { srcDir("src/main/resources") }
     }
@@ -178,6 +199,11 @@ abstract class MockitoAgentProvider : CommandLineArgumentProvider {
 
 dependencies {
     implementation(project(":lmili-api")) // Mili
+    // LMili start - lmili-api 拆分后不再传递 maven-resolver 实现库，而服务端编译
+    // paper-api 源（LibraryLoader / MavenLibraryResolver）与运行期插件库下载都需要它们。
+    implementation("org.apache.maven.resolver:maven-resolver-connector-basic:1.9.18")
+    implementation("org.apache.maven.resolver:maven-resolver-transport-http:1.9.18")
+    // LMili end
     // LMili start - Dependenices insert
     implementation("net.objecthunter:exp4j:0.4.8")
     implementation("io.netty:netty-all:4.2.15.Final") // used for io_uring
