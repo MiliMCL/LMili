@@ -130,6 +130,28 @@ if (project.providers.gradleProperty("publishDevBundle").isPresent) {
     }
 }
 
+// LMili start - paper-api 与 paper-server 存在同名 package-info.java（fork 过滤产生的
+// 冗余），合并进同一 sourceSet 编译会让 javac 报「package ... has already been
+// annotated」。这里按两个目录的实际交集动态生成排除清单（而非硬编码），
+// 这样无论上游/分支如何变化都能正确去重；目录不存在时（尚未 applyAllPatches）返回空。
+val paperApiSrcRoot = rootProject.layout.projectDirectory.dir("paper-api/src/main/java").asFile
+val paperServerSrcRoot = rootProject.layout.projectDirectory.dir("paper-server/src/main/java").asFile
+fun duplicatePaperApiPackageInfos(): List<String> {
+    if (!paperApiSrcRoot.isDirectory || !paperServerSrcRoot.isDirectory) return emptyList()
+    val serverPkgInfos = HashSet<String>()
+    paperServerSrcRoot.walkTopDown()
+        .filter { it.isFile && it.name == "package-info.java" }
+        .forEach { serverPkgInfos.add(it.toRelativeString(paperServerSrcRoot)) }
+    if (serverPkgInfos.isEmpty()) return emptyList()
+    return paperApiSrcRoot.walkTopDown()
+        .filter { it.isFile && it.name == "package-info.java" }
+        .map { it.toRelativeString(paperApiSrcRoot) }
+        .filter { serverPkgInfos.contains(it) }
+        .sorted()
+        .toList()
+}
+// LMili end
+
 sourceSets {
     main {
         java { srcDir("../paper-server/src/main/java"); srcDir("../paper-server/src/generated/java") }
@@ -138,23 +160,10 @@ sourceSets {
         resources { srcDir("../folia-server/src/main/resources") }
         // LMili start - lmili-api 不再打包/传递 Paper API，服务端接管 paper-api 源：
         // 一方面供自身编译，另一方面继续为插件运行期提供 org/bukkit / io/papermc 类型。
-        // paper-server 与 paper-api 有 8 个同名 package-info（fork 过滤产生的冗余），
-        // 合并编译会让 javac 报「package ... has already been annotated」；这里整路径
-        // 排除（两份都不参与编译）。它们只是 @NullMarked / @ApiStatus 声明，缺失不影响
-        // 类语义；若日后交集变化需同步维护此清单。
         java {
             srcDir("../paper-api/src/main/java")
             srcDir("../paper-api/src/generated/java")
-            exclude(
-                "io/papermc/paper/datacomponent/item/package-info.java",
-                "io/papermc/paper/datacomponent/item/attribute/package-info.java",
-                "io/papermc/paper/datacomponent/item/consumable/package-info.java",
-                "io/papermc/paper/datacomponent/item/blocksattacks/package-info.java",
-                "io/papermc/paper/registry/event/package-info.java",
-                "io/papermc/paper/registry/event/type/package-info.java",
-                "io/papermc/paper/registry/data/package-info.java",
-                "io/papermc/paper/registry/set/package-info.java",
-            )
+            exclude(duplicatePaperApiPackageInfos())
         }
         // LMili end
         java { srcDir("src/main/java") }
