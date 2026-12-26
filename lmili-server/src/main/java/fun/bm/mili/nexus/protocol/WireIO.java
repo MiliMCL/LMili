@@ -34,6 +34,51 @@ public final class WireIO {
     }
 
     /**
+     * 写入一个受长度前缀约束的 UTF-8 字符串（流式版本，用于动态缓冲编码）。
+     *
+     * <p>与 {@link #writeUtf(ByteBuffer, String, int)} 具有完全一致的线格式
+     * （short 长度 + 标准 UTF-8），供编码侧按需扩容，避免固定容量估算不足导致
+     * {@code BufferOverflowException}。
+     */
+    public static void writeUtf(final java.io.DataOutputStream out, final String value, final int maxChars)
+            throws java.io.IOException {
+        if (value == null) {
+            throw new ProtocolException("null string");
+        }
+        if (value.length() > maxChars) {
+            throw new ProtocolException("string too long: " + value.length() + " > " + maxChars);
+        }
+        final byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > 0xFFFF) {
+            throw new ProtocolException("encoded string too long");
+        }
+        out.writeShort((short) bytes.length);
+        out.write(bytes);
+    }
+
+    /** 动态缓冲编码的写入回调。 */
+    @FunctionalInterface
+    public interface Encoder {
+
+        void write(java.io.DataOutputStream out) throws java.io.IOException;
+    }
+
+    /**
+     * 动态缓冲编码 —— 不预设固定容量（UTF-8 每字符至多 4 字节，定长估算容易溢出）。
+     * 仅在内存中写出，不会失败；IOException 视为内部错误。
+     */
+    public static byte[] encodeDynamic(final Encoder encoder) {
+        try (final java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream(64);
+             final java.io.DataOutputStream out = new java.io.DataOutputStream(bos)) {
+            encoder.write(out);
+            out.flush();
+            return bos.toByteArray();
+        } catch (final java.io.IOException e) {
+            throw new IllegalStateException("in-memory encode failed", e);
+        }
+    }
+
+    /**
      * 读取一个受长度前缀约束的 UTF-8 字符串。
      *
      * @throws ProtocolException 长度越界或剩余字节不足

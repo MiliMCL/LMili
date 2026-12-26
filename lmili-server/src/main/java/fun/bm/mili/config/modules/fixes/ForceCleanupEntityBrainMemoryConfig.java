@@ -11,13 +11,13 @@ public class ForceCleanupEntityBrainMemoryConfig implements IConfigModule {
     @TransformedConfig(name = "enabled_for_entity", directory = {"optimizations", "enabled_for_entity"})
     @TransformedConfig(name = "enabled_for_entity", directory = {"experiment", "enabled_for_entity"})
     @ConfigInfo(name = "enabled_for_entity", comments = "启用后，实体大脑会清理类型为 entity 且不属于当前 tickregion 的记忆")
-    public static boolean enabledForEntity = false;
+    public static boolean enabledForEntity = true;
 
     @TransformedConfig(name = "enabled_for_block_pos", directory = {"optimizations", "enabled_for_block_pos"})
     @TransformedConfig(name = "enabled_for_block_pos", directory = {"experiment", "enabled_for_block_pos"})
     @ConfigInfo(name = "enabled_for_block_pos", comments = "启用后，实体大脑会清理类型为 block_pos 且不属于当前 tickregion 的记忆")
-    public static boolean enabledForBlockPos = false;
+    public static boolean enabledForBlockPos = true;
 
     @ConfigInfo(name = "enabled_for_position_tracker", comments = "启用后，实体大脑会清理类型为 position_tracker 且不属于当前 tickregion 的记忆")
-    public static boolean enabledForPositionTracker = false;
+    public static boolean enabledForPositionTracker = true;
 }

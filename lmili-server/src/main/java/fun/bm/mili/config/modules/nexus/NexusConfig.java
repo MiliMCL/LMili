@@ -8,8 +8,9 @@ import fun.bm.mili.lmili.enums.EnumConfigCategory;
 /**
  * Nexus 服务端—客户端协同基础设施配置。
  *
- * <p>默认 {@code enabled = false}：需要显式开启后才会装载会话、拦截频道与启动
- * 计算/区块/媒体服务，避免在未部署客户端 Mod 时产生任何额外开销。
+ * <p>默认 {@code enabled = true}：启动即装载会话、拦截频道并启动计算/区块/媒体等服务。
+ * 未部署客户端 Mod 时通道无对端，不产生实际通信开销；需要完全停用的场景（如仅服务端）
+ * 可显式设为 {@code false}。
  */
 @ConfigClassInfo(category = EnumConfigCategory.FUNCTION, name = "nexus")
 public class NexusConfig implements IConfigModule {
@@ -17,7 +18,7 @@ public class NexusConfig implements IConfigModule {
     @ConfigInfo(name = "enabled",
             comments = "启用 LMili Nexus 服务端基础设施（自定义负载通道 lmili:nexus）。",
             range = {})
-    public static boolean enabled = false;
+    public static boolean enabled = true;
 
     // ── 会话与限流 ──────────────────────────────────────────
 
@@ -78,7 +79,7 @@ public class NexusConfig implements IConfigModule {
     @ConfigInfo(name = "chunk_prediction_aggressive",
             comments = "激进预取模式：更高频率、更大半径并常开邻近预热。惰性（false）只沿预测移动方向预取。",
             range = {})
-    public static boolean chunkPredictionAggressive = false;
+    public static boolean chunkPredictionAggressive = true;
 
     @ConfigInfo(name = "chunk_prediction_radius_chunks",
             comments = "围绕预测区块的预取半径（钳制到 [0, 8]）。",
@@ -143,4 +144,17 @@ public class NexusConfig implements IConfigModule {
             comments = "启用插件自定义的基于 Nexus 的双向字节通道。",
             range = {})
     public static boolean passthroughEnabled = true;
+
+    // ── 内容注册表 / 渲染协作 ───────────────────────────────
+
+    @ConfigInfo(name = "render_enabled",
+            comments = "启用内容注册表下发与渲染预加载（REGISTRY_DELTA / RENDER_PRELOAD / RENDER_ACK）。"
+                    + "默认开启；无需客户端识别自定义内容（如 CraftEngine 物品）时可关闭以省去注册表维护。",
+            range = {})
+    public static boolean renderEnabled = true;
+
+    @ConfigInfo(name = "render_preload_max_ids",
+            comments = "握手后单次预加载请求包含的最大内容 id 数（钳制到 [1, 4096]）。",
+            range = {1, 4096})
+    public static int renderPreloadMaxIds = 256;
 }

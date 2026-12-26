@@ -34,5 +34,5 @@ public class ContainerExpansionConfig implements IConfigModule {
     @TransformedConfig(name = "same_nbt_shulker_stackable", directory = {"function", "container_expansion"})
     @TransformedConfig(name = "same_nbt_shulker_stackable", directory = {"misc", "container_expansion"})
     @ConfigInfo(name = "same_nbt_shulker_stackable", directory = {"shulker_box"})
-    public static boolean nbtShulkerStackable = false;
+    public static boolean nbtShulkerStackable = true;
 }

@@ -14,7 +14,7 @@ import java.util.Set;
 public class ChunkDeltaCompressionConfig implements IConfigModule {
     @ConfigInfo(name = "enabled", comments = """
             启用区块数据增量压缩""")
-    public static boolean enabled = false;
+    public static boolean enabled = true;
 
     @ConfigInfo(name = "max-delta-size", comments = """
             最大增量大小（字节）""")

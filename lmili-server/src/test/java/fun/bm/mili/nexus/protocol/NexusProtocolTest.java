@@ -83,7 +83,9 @@ class NexusProtocolTest {
         assertEquals(16, CapabilitySet.of(CapabilitySet.NOTIFY).toServiceMask());
         assertEquals(32, CapabilitySet.of(CapabilitySet.RESOURCE_PACK).toServiceMask());
         assertEquals(64, CapabilitySet.of(CapabilitySet.PASSTHROUGH).toServiceMask());
-        assertEquals(0x7F, all.toServiceMask());
+        // bit7 = render，随 2.3 渲染协作加入
+        assertEquals(128, CapabilitySet.of(CapabilitySet.RENDER).toServiceMask());
+        assertEquals(0xFF, all.toServiceMask());
     }
 
     @Test
@@ -97,8 +99,9 @@ class NexusProtocolTest {
 
     @Test
     void capabilityTokensUseLowerCaseNames() {
+        assertTrue(CapabilitySet.all().hasRender());
         assertEquals(java.util.Set.of("compute", "chunk_intelligence", "media", "fragmentation",
-                        "event", "notify", "resource_pack", "passthrough"),
+                        "event", "notify", "resource_pack", "passthrough", "render"),
                 CapabilitySet.all().toTokenSet());
     }
 

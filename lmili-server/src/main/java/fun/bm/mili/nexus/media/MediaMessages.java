@@ -32,15 +32,15 @@ public final class MediaMessages {
                             float volume, boolean loop, int startMs, int regionRadiusChunks) {
 
         public byte[] encode() {
-            final ByteBuffer buffer = ByteBuffer.allocate(64 + 256);
-            WireIO.writeUtf(buffer, this.trackId, 64);
-            WireIO.writeUtf(buffer, this.resourceId, 128);
-            buffer.put((byte) this.scope.id());
-            buffer.putFloat(this.volume);
-            buffer.put((byte) (this.loop ? 1 : 0));
-            buffer.putInt(this.startMs);
-            buffer.putInt(this.regionRadiusChunks);
-            return trim(buffer);
+            return encodeDynamic(out -> {
+                WireIO.writeUtf(out, this.trackId, 64);
+                WireIO.writeUtf(out, this.resourceId, 128);
+                out.writeByte((byte) this.scope.id());
+                out.writeFloat(this.volume);
+                out.writeByte((byte) (this.loop ? 1 : 0));
+                out.writeInt(this.startMs);
+                out.writeInt(this.regionRadiusChunks);
+            });
         }
 
         public static MediaPlay decode(final byte[] data) {
@@ -63,9 +63,7 @@ public final class MediaMessages {
     public record MediaTrackControl(String trackId) {
 
         public byte[] encode() {
-            final ByteBuffer buffer = ByteBuffer.allocate(64);
-            WireIO.writeUtf(buffer, this.trackId, 64);
-            return trim(buffer);
+            return encodeDynamic(out -> WireIO.writeUtf(out, this.trackId, 64));
         }
 
         public static MediaTrackControl decode(final byte[] data) {
@@ -80,10 +78,10 @@ public final class MediaMessages {
     public record MediaVolume(String trackId, float volume) {
 
         public byte[] encode() {
-            final ByteBuffer buffer = ByteBuffer.allocate(68);
-            WireIO.writeUtf(buffer, this.trackId, 64);
-            buffer.putFloat(this.volume);
-            return trim(buffer);
+            return encodeDynamic(out -> {
+                WireIO.writeUtf(out, this.trackId, 64);
+                out.writeFloat(this.volume);
+            });
         }
 
         public static MediaVolume decode(final byte[] data) {
@@ -100,10 +98,10 @@ public final class MediaMessages {
     public record MediaLoop(String trackId, boolean loop) {
 
         public byte[] encode() {
-            final ByteBuffer buffer = ByteBuffer.allocate(65);
-            WireIO.writeUtf(buffer, this.trackId, 64);
-            buffer.put((byte) (this.loop ? 1 : 0));
-            return trim(buffer);
+            return encodeDynamic(out -> {
+                WireIO.writeUtf(out, this.trackId, 64);
+                out.writeByte((byte) (this.loop ? 1 : 0));
+            });
         }
 
         public static MediaLoop decode(final byte[] data) {
@@ -120,10 +118,10 @@ public final class MediaMessages {
     public record MediaSeek(String trackId, int positionMs) {
 
         public byte[] encode() {
-            final ByteBuffer buffer = ByteBuffer.allocate(68);
-            WireIO.writeUtf(buffer, this.trackId, 64);
-            buffer.putInt(this.positionMs);
-            return trim(buffer);
+            return encodeDynamic(out -> {
+                WireIO.writeUtf(out, this.trackId, 64);
+                out.writeInt(this.positionMs);
+            });
         }
 
         public static MediaSeek decode(final byte[] data) {
@@ -140,10 +138,10 @@ public final class MediaMessages {
     public record MediaFeedback(String trackId, int code) {
 
         public byte[] encode() {
-            final ByteBuffer buffer = ByteBuffer.allocate(68);
-            WireIO.writeUtf(buffer, this.trackId, 64);
-            buffer.putInt(this.code);
-            return trim(buffer);
+            return encodeDynamic(out -> {
+                WireIO.writeUtf(out, this.trackId, 64);
+                out.writeInt(this.code);
+            });
         }
 
         public static MediaFeedback decode(final byte[] data) {
@@ -162,16 +160,17 @@ public final class MediaMessages {
                              boolean failed, String errorMessage) {
 
         public byte[] encode() {
-            final ByteBuffer buffer = ByteBuffer.allocate(96 + 256);
-            WireIO.writeUtf(buffer, this.trackId, 64);
-            WireIO.writeUtf(buffer, this.resourceId, 128);
-            buffer.put((byte) this.scope.id());
-            buffer.putFloat(this.volume);
-            buffer.put((byte) ((this.loop ? 1 : 0) | (this.playing ? 2 : 0) | (this.paused ? 4 : 0)));
-            buffer.putInt(this.positionMs);
-            buffer.put((byte) (this.failed ? 1 : 0));
-            WireIO.writeUtf(buffer, this.errorMessage == null ? "" : this.errorMessage, WireIO.MAX_STRING_CHARS);
-            return trim(buffer);
+            return encodeDynamic(out -> {
+                WireIO.writeUtf(out, this.trackId, 64);
+                WireIO.writeUtf(out, this.resourceId, 128);
+                out.writeByte((byte) this.scope.id());
+                out.writeFloat(this.volume);
+                out.writeByte((byte) ((this.loop ? 1 : 0) | (this.playing ? 2 : 0) | (this.paused ? 4 : 0)));
+                out.writeInt(this.positionMs);
+                out.writeByte((byte) (this.failed ? 1 : 0));
+                WireIO.writeUtf(out, this.errorMessage == null ? "" : this.errorMessage,
+                        WireIO.MAX_STRING_CHARS);
+            });
         }
 
         public static MediaState decode(final byte[] data) {
@@ -194,9 +193,24 @@ public final class MediaMessages {
         }
     }
 
-    private static byte[] trim(final ByteBuffer buffer) {
-        final byte[] bytes = new byte[buffer.position()];
-        System.arraycopy(buffer.array(), 0, bytes, 0, bytes.length);
-        return bytes;
+    /** 动态缓冲编码的写入回调。 */
+    @FunctionalInterface
+    private interface Encoder {
+        void write(java.io.DataOutputStream out) throws java.io.IOException;
+    }
+
+    /**
+     * 动态缓冲编码 —— 不预设固定容量（UTF-8 每字符至多 4 字节，定长估算容易溢出）。
+     * 仅在内存中写出，不会失败；IOException 视为内部错误。
+     */
+    private static byte[] encodeDynamic(final Encoder encoder) {
+        try (final java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream(64);
+             final java.io.DataOutputStream out = new java.io.DataOutputStream(bos)) {
+            encoder.write(out);
+            out.flush();
+            return bos.toByteArray();
+        } catch (final java.io.IOException e) {
+            throw new IllegalStateException("in-memory encode failed", e);
+        }
     }
 }

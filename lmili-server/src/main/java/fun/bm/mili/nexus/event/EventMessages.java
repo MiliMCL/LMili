@@ -35,14 +35,14 @@ public final class EventMessages {
                 throw new ProtocolException("client event data too large: " + length
                         + " > " + MAX_DATA_BYTES);
             }
-            final ByteBuffer buffer = ByteBuffer.allocate(3 + 64 + 4 + length);
-            WireIO.writeUtf(buffer, this.type == null ? "" : this.type, 64);
-            buffer.put((byte) Math.max(0, Math.min(0xFF, this.flags)));
-            buffer.putInt(length);
-            if (length > 0) {
-                buffer.put(this.data);
-            }
-            return trim(buffer);
+            return encodeDynamic(out -> {
+                WireIO.writeUtf(out, this.type == null ? "" : this.type, 64);
+                out.writeByte(Math.max(0, Math.min(0xFF, this.flags)));
+                out.writeInt(length);
+                if (length > 0) {
+                    out.write(this.data);
+                }
+            });
         }
 
         public static ClientEvent decode(final byte[] raw) {
@@ -65,11 +65,12 @@ public final class EventMessages {
     public record EventReceipt(String type, int code, String message) {
 
         public byte[] encode() {
-            final ByteBuffer buffer = ByteBuffer.allocate(64 + 8 + 256);
-            WireIO.writeUtf(buffer, this.type == null ? "" : this.type, 64);
-            buffer.putInt(this.code);
-            WireIO.writeUtf(buffer, this.message == null ? "" : this.message, WireIO.MAX_STRING_CHARS);
-            return trim(buffer);
+            return encodeDynamic(out -> {
+                WireIO.writeUtf(out, this.type == null ? "" : this.type, 64);
+                out.writeInt(this.code);
+                WireIO.writeUtf(out, this.message == null ? "" : this.message,
+                        WireIO.MAX_STRING_CHARS);
+            });
         }
 
         public static EventReceipt decode(final byte[] raw) {
@@ -85,9 +86,24 @@ public final class EventMessages {
         }
     }
 
-    private static byte[] trim(final ByteBuffer buffer) {
-        final byte[] bytes = new byte[buffer.position()];
-        System.arraycopy(buffer.array(), 0, bytes, 0, bytes.length);
-        return bytes;
+    /** 动态缓冲编码的写入回调。 */
+    @FunctionalInterface
+    private interface Encoder {
+        void write(java.io.DataOutputStream out) throws java.io.IOException;
+    }
+
+    /**
+     * 动态缓冲编码 —— 不预设固定容量（UTF-8 每字符至多 4 字节，定长估算容易溢出）。
+     * 仅在内存中写出，不会失败；IOException 视为内部错误。
+     */
+    private static byte[] encodeDynamic(final Encoder encoder) {
+        try (final java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream(64);
+             final java.io.DataOutputStream out = new java.io.DataOutputStream(bos)) {
+            encoder.write(out);
+            out.flush();
+            return bos.toByteArray();
+        } catch (final java.io.IOException e) {
+            throw new IllegalStateException("in-memory encode failed", e);
+        }
     }
 }

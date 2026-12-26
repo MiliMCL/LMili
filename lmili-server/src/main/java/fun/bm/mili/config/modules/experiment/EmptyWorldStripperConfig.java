@@ -14,7 +14,7 @@ import fun.bm.mili.lmili.enums.EnumEmptyWorldStripMode;
  * 本模块把「没有玩家的世界」从全局 tick 关键路径上剥离出去——无玩家且超过宽限期后，
  * 跳过其 chunk 随机 tick / 实体 tick / 方块实体 tick；一旦有玩家进入立刻恢复。
  *
- * <p><b>默认关闭</b>：冻结无玩家世界会改变玩法语义（刷怪塔停止、作物停止生长、
+ * <p><b>默认开启</b>：冻结无玩家世界会改变玩法语义（刷怪塔停止、作物停止生长、
  * 红石机械停摆），因此不做默认行为变更，由服主按需开启。
  */
 @ConfigClassInfo(category = EnumConfigCategory.EXPERIMENT, name = "empty_world_stripper")

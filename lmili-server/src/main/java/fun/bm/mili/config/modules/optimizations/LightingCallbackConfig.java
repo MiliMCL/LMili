@@ -14,7 +14,7 @@ import java.util.Set;
 public class LightingCallbackConfig implements IConfigModule {
     @ConfigInfo(name = "enabled", comments = """
             启用光照引擎回调""")
-    public static boolean enabled = false;
+    public static boolean enabled = true;
 
     @ConfigInfo(name = "track-sky-light", comments = """
             追踪天空光照变化""")

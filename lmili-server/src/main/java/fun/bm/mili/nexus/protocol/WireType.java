@@ -58,7 +58,15 @@ public enum WireType {
     RESOURCE_PACK_RESULT(0x52),
 
     // ── 通用透传（双向，方向由发送方决定） ───────────────────
-    PASSTHROUGH(0x60);
+    PASSTHROUGH(0x60),
+
+    // ── 内容注册表 / 渲染协作 ───────────────────────────────
+    /** 服务端下发权威内容登记增量（kind/id/displayName），用于客户端建立自定义内容身份表。 */
+    REGISTRY_DELTA(0x70),
+    /** 服务端请求客户端预加载指定内容（模型/纹理等静态资源），降低首次渲染开销。 */
+    RENDER_PRELOAD(0x71),
+    /** 客户端回执：预加载结果（成功/失败）。 */
+    RENDER_ACK(0x72);
 
     private final int id;
 

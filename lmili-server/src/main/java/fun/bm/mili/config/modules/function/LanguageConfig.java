@@ -24,7 +24,7 @@ public class LanguageConfig implements IConfigModule {
     @ConfigInfo(name = "lang", comments = """
             请使用 https://minecraft.wiki/w/Language 中的语言键
             格式示例：en_us zh_cn zh_hk zh_tw""")
-    public static String lang = "en_us";
+    public static String lang = "zh_cn";
 
     @ConfigInfo(name = "full_blocking_load", comments = """
             是否允许在加载本地化语言时阻塞服务器加载。

@@ -1,0 +1,283 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xucy10 <xucy0609@gmail.com>
+Date: Sat, 26 Dec 2026 15:10:00 +0800
+Subject: [PATCH] perf(P0): deferred entity add visibility + spawn budget (26.3 backport)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
+index 8cedb20..3081bd3 100644
+--- a/net/minecraft/server/level/ServerLevel.java
++++ b/net/minecraft/server/level/ServerLevel.java
+@@ -724,6 +724,44 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+     }
+     public final io.papermc.paper.threadedregions.RegionizedTaskQueue.WorldRegionTaskData taskQueueRegionData = new io.papermc.paper.threadedregions.RegionizedTaskQueue.WorldRegionTaskData(this);
+ 
++    // Mili: entities whose addEntity was deferred from the parallel entity
++    // phase and not yet drained into storage. Identity set (Entity.equals
++    // is by id) guarded by its own monitor; only populated during that
++    // phase and emptied by each drain op. Backs pending visibility in
++    // getEntity(id/UUID) and cross-worker add dedupe (PENDING_ADDS in
++    // DeferredEntityOps is per-thread, so it cannot dedupe two workers
++    // adding the same entity, nor answer lookups from another thread).
++    private final java.util.Set<Entity> mili$pendingDeferredAdds =
++            java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
++    // Mili: UUID/id indexes over the pending set, guarded by the same
++    // monitor. Two distinct entity objects with the same UUID or id
++    // must not both queue (the second would only fail in the lookup at
++    // drain, after spawn events); the later add is rejected at enqueue.
++    // Keys are captured at enqueue so drain removes exactly the entries
++    // it created even if the entity's UUID/id changed meanwhile.
++    private final java.util.Map<UUID, Entity> mili$pendingDeferredAddsByUuid = new java.util.HashMap<>();
++    private final java.util.Map<Integer, Entity> mili$pendingDeferredAddsById = new java.util.HashMap<>();
++    // Mili: lock-free fast path for getEntity misses when nothing is
++    // pending (the overwhelmingly common case); kept in sync under the
++    // pending set's monitor.
++    private volatile int mili$pendingDeferredAddCount;
++
++    // Mili: remove a pending deferred add and its index entries.
++    // Caller must hold the mili$pendingDeferredAdds monitor.
++    private void mili$removePendingDeferredAdd(final Entity entity,
++                                                 final @Nullable UUID capturedUuid,
++                                                 final @Nullable Integer capturedId) {
++        if (this.mili$pendingDeferredAdds.remove(entity)) {
++            this.mili$pendingDeferredAddCount--;
++        }
++        if (capturedUuid != null) {
++            this.mili$pendingDeferredAddsByUuid.remove(capturedUuid, entity);
++        }
++        if (capturedId != null) {
++            this.mili$pendingDeferredAddsById.remove(capturedId, entity);
++        }
++    }
++
+     public static final record PendingTeleport(Entity.EntityTreeNode rootVehicle, Vec3 to) {}
+     private final it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet<PendingTeleport> pendingTeleports = new it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet<>();
+ 
+@@ -1249,7 +1287,8 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+             if (holder != null) {
+                 final net.minecraft.world.level.chunk.LevelChunk chunk = holder.moonrise$getFullChunk();
+                 if (chunk != null && chunk.moonrise$isPostProcessingDone()) {
+-                    this.tickChunk(chunk, (int) tickRateManager.tickrate());
++                    // Mili fix(perf): 随机刻速度取 gamerule（默认 3），原误传 tickrate（默认 20）
++                    this.tickChunk(chunk, this.getGameRules().get(GameRules.RANDOM_TICK_SPEED));
+                 }
+             }
+         }
+@@ -1371,8 +1410,10 @@ private void optimiseRandomTick(final LevelChunk chunk, final int tickSpeed) {
+         // Mili end
+ 
+         for (int sectionIndex = 0, sectionsLen = sections.length; sectionIndex < sectionsLen; sectionIndex++) {
+-            // Mili start - check time budget before each section
+-            if (tickSpeed > 0 && (System.nanoTime() - chunkStartNanos) >= CHUNK_RANDOM_TICK_BUDGET_NANOS) {
++            // Mili start - perf: budget check every 8 sections (per-section nanoTime
++            // cost ~4% of tick at 5.8k chunks; budget granularity unaffected in practice)
++            if (tickSpeed > 0 && (sectionIndex & 7) == 0 && sectionIndex != 0
++                    && (System.nanoTime() - chunkStartNanos) >= CHUNK_RANDOM_TICK_BUDGET_NANOS) {
+                 break;
+             }
+             // Mili end
+@@ -2154,6 +2195,15 @@ public void tickChunk(final LevelChunk chunk, final int tickSpeed,
+     }
+ 
+     private void addPlayer(final ServerPlayer player) {
++        // Mili: player structural ops are not deferred (teleport/respawn
++        // sequences require synchronous application; see Entity.setRemoved).
++        // Tick thread during the parallel phase: sync path, correct thread.
++        // Worker: hard-reject instead of mutating storage concurrently.
++        if (fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.isDeferring()
++                && fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.isParallelWorker()) {
++            throw new IllegalStateException("Cannot add ServerPlayer " + player
++                    + " from a parallel entity worker; schedule it on the region tick thread");
++        }
+         Entity existing = this.getEntity(player.getUUID());
+         if (existing != null) {
+             LOGGER.warn("Force-added player with duplicate UUID {}", player.getUUID());
+@@ -2166,6 +2216,131 @@ public void tickChunk(final LevelChunk chunk, final int tickSpeed,
+ 
+     // CraftBukkit start
+     private boolean addEntity(final Entity entity, final org.bukkit.event.entity.CreatureSpawnEvent.@Nullable SpawnReason spawnReason) {
++        // Mili start - perf: parallel entity tick defers storage addition to tick thread.
++        // Delayed semantics, kept as close to synchronous as possible:
++        //  - deterministic rejections of the sync path below (already
++        //    removed, empty item) are checked now and return false now,
++        //    instead of a false "true" that fails silently at drain;
++        //  - true means "accepted and queued": the entity is immediately
++        //    visible via getEntity(id)/getEntity(UUID) (pending set), but
++        //    NOT yet in section storage, so spatial queries
++        //    (getEntities(AABB) etc.) do not see it until drain later this
++        //    tick, and the spawn event only fires at drain -- if a handler
++        //    cancels there, the entity is dropped from the pending set and
++        //    the rejection is logged;
++        //  - repeat adds of the same entity in the phase dedupe against
++        //    the level-wide pending set (not just this thread's), and also
++        //    return true, consistent with the first call; a different
++        //    entity object with a pending UUID/id is rejected now;
++        //  - generation/spawnReason are mirrored at enqueue exactly as
++        //    the sync path sets them, so reads during the phase match;
++        //  - cross-worker drain order is unspecified (per-worker FIFO);
++        //    same-entity hazards merge via the pending set here and the
++        //    pending mount/removal merging in Entity. Global sequencing
++        //    would need DeferredEntityOps/the drain loop to sort queues.
++        if (fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.isDeferring()) {
++            if (entity instanceof ServerPlayer) {
++                // Not deferred (see addPlayer): tick thread falls through
++                // to the sync path, worker hard-rejects.
++                if (fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.isParallelWorker()) {
++                    LOGGER.warn("Refusing to add ServerPlayer {} from a parallel entity worker; "
++                            + "schedule it on the region tick thread", entity);
++                    return false;
++                }
++            } else {
++                if (entity.valid) {
++                    return true; // already in a world; sync path also returns true
++                }
++                if (entity.isRemoved()) {
++                    return false;
++                }
++                if (entity instanceof net.minecraft.world.entity.item.ItemEntity item && item.getItem().isEmpty()) {
++                    return false;
++                }
++                final UUID capturedUuid = entity.getUUID();
++                Integer capturedId;
++                try {
++                    capturedId = entity.getId();
++                } catch (final IllegalStateException unassigned) {
++                    capturedId = null; // no id yet; UUID index still applies
++                }
++                final Integer pendingId = capturedId;
++                synchronized (this.mili$pendingDeferredAdds) {
++                    if (this.mili$pendingDeferredAdds.contains(entity)) {
++                        return true; // repeat add dedupe, as first call
++                    }
++                    // captureDrops: if a drop-capture window is active on
++                    // the region data (block-break handling on the tick
++                    // thread), the sync path captures the item instead of
++                    // adding it. Deferring would bypass that processing
++                    // (window is closed by drain), so capture now, under
++                    // the capture list's monitor. Residual: tick-thread
++                    // capture adds (Block.popResource) do not take that
++                    // monitor, so a simultaneous tick-thread capture add
++                    // remains a plain-ArrayList race -- still strictly
++                    // better than deterministically skipping capture.
++                    if (entity instanceof net.minecraft.world.entity.item.ItemEntity item) {
++                        final io.papermc.paper.threadedregions.RegionizedWorldData worldData = this.getCurrentWorldData();
++                        final java.util.List<net.minecraft.world.entity.item.ItemEntity> capture =
++                                worldData == null ? null : worldData.captureDrops;
++                        if (capture != null) {
++                            entity.generation = false;
++                            if (entity.spawnReason == null) entity.spawnReason = spawnReason;
++                            synchronized (capture) {
++                                capture.add(item);
++                            }
++                            return true;
++                        }
++                    }
++                    final Entity uuidConflict = capturedUuid == null ? null
++                            : this.mili$pendingDeferredAddsByUuid.get(capturedUuid);
++                    final Entity idConflict = pendingId == null ? null
++                            : this.mili$pendingDeferredAddsById.get(pendingId);
++                    if (uuidConflict != null || idConflict != null) {
++                        LOGGER.warn("Refusing deferred add of {}: {} already pending with same {}",
++                                entity, uuidConflict != null ? uuidConflict : idConflict,
++                                uuidConflict != null ? "UUID" : "id");
++                        return false;
++                    }
++                    entity.generation = false;
++                    if (entity.spawnReason == null) entity.spawnReason = spawnReason;
++                    this.mili$pendingDeferredAdds.add(entity);
++                    this.mili$pendingDeferredAddCount++;
++                    if (capturedUuid != null) {
++                        this.mili$pendingDeferredAddsByUuid.put(capturedUuid, entity);
++                    }
++                    if (pendingId != null) {
++                        this.mili$pendingDeferredAddsById.put(pendingId, entity);
++                    }
++                }
++                {
++                    fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.PENDING_ADDS.get().add(entity);
++                    final boolean queued = fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.defer(() -> {
++                        // Leave the pending set before the real add: during
++                        // the spawn event the sync path also has the entity
++                        // in neither storage nor any lookup, and if this
++                        // drain somehow runs inside another deferring phase
++                        // the re-entrant addEntity must be able to re-queue
++                        // it instead of deduping against a stale entry.
++                        synchronized (this.mili$pendingDeferredAdds) {
++                            this.mili$removePendingDeferredAdd(entity, capturedUuid, pendingId);
++                        }
++                        if (!this.addEntity(entity, spawnReason)) {
++                            LOGGER.warn("Deferred add of {} was rejected at drain "
++                                    + "(spawn event cancelled or entity removed during parallel tick)", entity);
++                        }
++                    });
++                    if (!queued) {
++                        synchronized (this.mili$pendingDeferredAdds) {
++                            this.mili$removePendingDeferredAdd(entity, capturedUuid, pendingId);
++                        }
++                        return false;
++                    }
++                }
++                return true;
++            }
++        }
++        // Mili end
+         org.spigotmc.AsyncCatcher.catchOp("entity add"); // Spigot
+         entity.generation = false; // Paper - Don't fire sync event during generation; Reset flag if it was added during a ServerLevel generation process
+         // Paper start - extra debug info
+@@ -2206,6 +2381,18 @@ public void tickChunk(final LevelChunk chunk, final int tickSpeed,
+         if (entity.getSelfAndPassengers().map(Entity::getUUID).anyMatch(this.moonrise$getEntityLookup()::hasEntity)) { // Paper - rewrite chunk system
+             return false;
+         }
++        // Mili: a passenger tree already queued as a pending deferred add
++        // is not in the lookup yet; treat it as present so a second
++        // tryAdd... in the same parallel phase does not double-add.
++        // A pending entity since marked removed will fail at drain, so it
++        // no longer counts as present.
++        if (this.mili$pendingDeferredAddCount != 0) synchronized (this.mili$pendingDeferredAdds) {
++            if (!this.mili$pendingDeferredAdds.isEmpty()
++                    && entity.getSelfAndPassengers().anyMatch(e -> !e.isRemoved()
++                            && this.mili$pendingDeferredAdds.contains(e))) {
++                return false;
++            }
++        }
+ 
+         this.addFreshEntityWithPassengers(entity, reason); // CraftBukkit
+         return true;
+@@ -2761,7 +2948,34 @@ public void tickChunk(final LevelChunk chunk, final int tickSpeed,
+ 
+     @Override
+     public @Nullable Entity getEntity(final int id) {
+-        return this.getEntities().get(id);
++        final Entity entity = this.getEntities().get(id);
++        if (entity != null) {
++            return entity;
++        }
++        // Mili: pending deferred adds are visible by id/UUID immediately
++        // (see addEntity); spatial storage queries still wait for drain.
++        // A pending entity marked removed since enqueue is not visible:
++        // its drain add will be rejected.
++        if (this.mili$pendingDeferredAddCount == 0) {
++            return null;
++        }
++        synchronized (this.mili$pendingDeferredAdds) {
++            final Entity pending = this.mili$pendingDeferredAddsById.get(id);
++            return pending != null && !pending.isRemoved() ? pending : null;
++        }
++    }
++
++    // Mili: see getEntity(int) -- pending deferred-add visibility by UUID.
++    @Override
++    public @Nullable Entity getEntity(final UUID uuid) {
++        final Entity entity = super.getEntity(uuid);
++        if (entity != null || this.mili$pendingDeferredAddCount == 0) {
++            return entity;
++        }
++        synchronized (this.mili$pendingDeferredAdds) {
++            final Entity pending = this.mili$pendingDeferredAddsByUuid.get(uuid);
++            return pending != null && !pending.isRemoved() ? pending : null;
++        }
+     }
+ 
+     @Override

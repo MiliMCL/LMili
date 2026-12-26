@@ -10,5 +10,5 @@ import fun.bm.mili.lmili.enums.EnumConfigCategory;
 public class TechnicalSurvivalModeConfig implements IConfigModule {
     @ConfigInfo(name = "enabled", comments = """
             是否启用科技生存模式""")
-    public static boolean enabled = false;
+    public static boolean enabled = true;
 }

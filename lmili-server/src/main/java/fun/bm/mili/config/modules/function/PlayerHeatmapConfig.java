@@ -16,7 +16,7 @@ import java.util.Set;
 public class PlayerHeatmapConfig implements IConfigModule {
     @ConfigInfo(name = "enabled", comments = """
             启用玩家活动热力图""")
-    public static boolean enabled = false;
+    public static boolean enabled = true;
 
     @ConfigInfo(name = "track-interval", comments = """
             记录间隔（tick）""")

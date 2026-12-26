@@ -14,7 +14,7 @@ import org.jetbrains.annotations.Nullable;
 public class PortalRateLimiterConfig implements IConfigModule {
     @ConfigInfo(name = "enable", comments = "实体进入传送门时是否限制传送速率")
     @HotReloadUnsupported
-    public static boolean enabled = false;
+    public static boolean enabled = true;
 
     @ConfigInfo(name = "maximum_portal_teleports_per_tick", comments = """
             决定单个 tick region 在一个 tick 内处理多少次传送门传送；超出部分将推迟到下一个 tick。

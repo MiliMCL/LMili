@@ -20,7 +20,7 @@ public final class NexusMetrics {
                            long mediaMissingResources, long events, long eventDispatched,
                            long eventFailures, long notifySent, long notifyDropped,
                            long rpPushes, long rpResults, long rpProgress,
-                           long passthroughIn, long passthroughOut) {
+                           long passthroughIn, long passthroughOut, long renderAcks) {
     }
 
     private final LongAdder framesIn = new LongAdder();
@@ -60,6 +60,7 @@ public final class NexusMetrics {
     private final LongAdder rpProgress = new LongAdder();
     private final LongAdder passthroughIn = new LongAdder();
     private final LongAdder passthroughOut = new LongAdder();
+    private final LongAdder renderAcks = new LongAdder();
 
     public void recordFrameIn(final int bytes) {
         this.framesIn.increment();
@@ -191,6 +192,10 @@ public final class NexusMetrics {
         this.passthroughOut.increment();
     }
 
+    public void recordRenderAck() {
+        this.renderAcks.increment();
+    }
+
     public Snapshot snapshot() {
         return new Snapshot(this.framesIn.sum(), this.framesOut.sum(), this.bytesIn.sum(),
                 this.bytesOut.sum(), this.framesDropped.sum(), this.handshakes.sum(),
@@ -203,7 +208,7 @@ public final class NexusMetrics {
                 this.mediaMissingResources.sum(), this.events.sum(), this.eventDispatched.sum(),
                 this.eventFailures.sum(), this.notifySent.sum(), this.notifyDropped.sum(),
                 this.rpPushes.sum(), this.rpResults.sum(), this.rpProgress.sum(),
-                this.passthroughIn.sum(), this.passthroughOut.sum());
+                this.passthroughIn.sum(), this.passthroughOut.sum(), this.renderAcks.sum());
     }
 
     /** 单行紧凑摘要，供诊断命令与周期日志使用。 */
@@ -218,7 +223,8 @@ public final class NexusMetrics {
                         + "event[received=%d dispatched=%d failures=%d] "
                         + "notify[sent=%d dropped=%d] "
                         + "resourcePack[pushes=%d results=%d progress=%d] "
-                        + "passthrough[in=%d out=%d]",
+                        + "passthrough[in=%d out=%d] "
+                        + "render[acks=%d]",
                 s.framesIn(), s.framesOut(), s.bytesIn(), s.bytesOut(), s.framesDropped(),
                 s.handshakes(), s.handshakeRejections(), s.protocolErrors(), s.pings(), s.rateLimited(),
                 s.sessionsCreated(), s.sessionsClosed(), s.incompleteHighWater(),
@@ -228,6 +234,6 @@ public final class NexusMetrics {
                 s.events(), s.eventDispatched(), s.eventFailures(),
                 s.notifySent(), s.notifyDropped(),
                 s.rpPushes(), s.rpResults(), s.rpProgress(),
-                s.passthroughIn(), s.passthroughOut());
+                s.passthroughIn(), s.passthroughOut(), s.renderAcks());
     }
 }

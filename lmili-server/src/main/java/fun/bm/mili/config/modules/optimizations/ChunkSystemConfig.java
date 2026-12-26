@@ -19,10 +19,10 @@ import java.util.Set;
 @ConfigClassInfo(category = EnumConfigCategory.OPTIMIZATIONS, name = "chunk-system")
 public class ChunkSystemConfig implements IConfigModule {
 
-    // Mili 修复：默认禁用以保留生电服务器的原版区块加载行为
+    // 默认开启（全部启用默认配置）
     @ConfigInfo(name = "enabled", comments = """
-            启用 Mili 区块系统（默认关闭以保留原版区块加载行为）""")
-    public static boolean enabled = false;
+            启用 Mili 区块系统（默认开启）""")
+    public static boolean enabled = true;
 
     @ConfigInfo(name = "async-threads", comments = """
             区块异步处理线程数""", range = {1, 64})
@@ -54,7 +54,7 @@ public class ChunkSystemConfig implements IConfigModule {
 
     @ConfigInfo(name = "dynamic-view-distance", comments = """
             启用按区块热度动态调整世界视距""")
-    public static boolean dynamicViewDistance = false;
+    public static boolean dynamicViewDistance = true;
 
     @ConfigInfo(name = "min-view-distance", comments = """
             动态视距的最小值""", range = {2, 32})

@@ -23,5 +23,11 @@ public enum ConflictReason {
     /** Future: signature subsystem reports a hash mismatch. Reserved. */
     SIGNATURE_MISMATCH,
     /** Future: declared publisher does not match the signed publisher. Reserved. */
-    PUBLISHER_MISMATCH
+    PUBLISHER_MISMATCH,
+
+    /**
+     * Mili start - fix：lmili.json 的 {@code conflicts} / {@code provides} 声明
+     * 与当前已注册身份发生互斥（后进入者被自动禁用）。
+     */
+    DECLARED_CONFLICT
 }

@@ -14,6 +14,7 @@ import fun.bm.mili.nexus.event.EventService;
 import fun.bm.mili.nexus.media.MediaService;
 import fun.bm.mili.nexus.notify.NotifyService;
 import fun.bm.mili.nexus.passthrough.PassthroughService;
+import fun.bm.mili.nexus.render.RenderService;
 import fun.bm.mili.nexus.resourcepack.ResourcePackService;
 import fun.bm.mili.nexus.protocol.CapabilitySet;
 import fun.bm.mili.nexus.protocol.HandshakeMessages;
@@ -75,6 +76,7 @@ public final class NexusManager {
     private volatile NotifyService notifyService;
     private volatile ResourcePackService resourcePackService;
     private volatile PassthroughService passthroughService;
+    private volatile RenderService renderService;
     private ScheduledFuture<?> reaper;
     private ScheduledFuture<?> metricsLogger;
     private Plugin listenerHost;
@@ -116,6 +118,8 @@ public final class NexusManager {
         this.notifyService = new NotifyService(this);
         this.resourcePackService = new ResourcePackService(this);
         this.passthroughService = new PassthroughService(this);
+        // 渲染协作默认开启（NexusConfig.renderEnabled=true）；服务恒创建以便热切换配置。
+        this.renderService = new RenderService(this);
 
         // 插件侧 API：装配后由 lmili-api 的 Nexus.get() 暴露给插件（未启用则保持 null）。
         fun.bm.mili.lmili.api.nexus.Nexus.install(
@@ -162,6 +166,9 @@ public final class NexusManager {
         }
         if (this.passthroughService != null) {
             this.passthroughService.shutdown();
+        }
+        if (this.renderService != null) {
+            this.renderService.shutdown();
         }
         fun.bm.mili.lmili.api.nexus.Nexus.install(null);
         unregisterQuitListener();
@@ -246,6 +253,9 @@ public final class NexusManager {
             if (this.resourcePackService != null) {
                 this.resourcePackService.clearSession(session.playerId());
             }
+            if (this.renderService != null) {
+                this.renderService.clearSession(session.playerId());
+            }
         }
     }
 
@@ -289,6 +299,10 @@ public final class NexusManager {
                 this.metrics.recordPassthroughIn();
                 this.passthroughService.handleInbound(session, payload);
             }
+            case RENDER_ACK -> {
+                this.metrics.recordRenderAck();
+                this.renderService.handleAck(session, payload);
+            }
             default -> session.sendError(HandshakeMessages.ErrorCode.FORBIDDEN,
                     "unsupported wire type: " + type);
         }
@@ -331,17 +345,23 @@ public final class NexusManager {
         }
         final CapabilitySet clientCaps = CapabilitySet.of(hello.capabilities());
         final CapabilitySet negotiated = clientCaps.intersect(CapabilitySet.of(NexusProtocol.SERVER_CAPABILITIES));
-        session.markHandshaken(negotiated, NexusProtocol.PROTOCOL_VERSION);
-        this.metrics.recordHandshake();
-        // 重组消息上限取“服务端常量”与“客户端声明”的较小值；客户端未声明（<=0）时用服务端常量。
+        // Mili start - fix(review): 重组上限先算后写入会话 —— 发送侧据此拒发超限帧。
         final int serverMaxMessageBytes = hello.maxMessageBytes() > 0
                 ? Math.min(NexusProtocol.MAX_REASSEMBLED_BYTES, hello.maxMessageBytes())
                 : NexusProtocol.MAX_REASSEMBLED_BYTES;
+        session.markHandshaken(negotiated, NexusProtocol.PROTOCOL_VERSION, serverMaxMessageBytes);
+        // Mili end
+        this.metrics.recordHandshake();
         session.send(WireType.WELCOME, HandshakeMessages.Welcome.ok(
                 NexusProtocol.PROTOCOL_MAJOR, NexusProtocol.PROTOCOL_MINOR, negotiated.bits(),
                 NexusProtocol.SERVER_IMPLEMENTATION, negotiated.toServiceMask(),
                 serverMaxMessageBytes, java.util.concurrent.ThreadLocalRandom.current().nextLong()).encode());
         LOGGER.debug("[Nexus] handshake ok for {} caps={}", session.playerName(), negotiated);
+        // 握手成功且双方具备渲染能力时下发内容注册表并请求预加载（NexusConfig.renderEnabled 默认开）。
+        final RenderService renderService = this.renderService;
+        if (renderService != null) {
+            renderService.onHandshake(session);
+        }
     }
 
     private void handleComputeSubmit(final NexusSession session, final byte[] payload) {
@@ -528,6 +548,10 @@ public final class NexusManager {
         return this.passthroughService;
     }
 
+    public RenderService renderService() {
+        return this.renderService;
+    }
+
     public boolean isEnabled() {
         return this.running;
     }
@@ -559,6 +583,9 @@ public final class NexusManager {
         }
         if (this.passthroughService != null) {
             builder.append(" passthrough=").append(this.passthroughService.diagnostics());
+        }
+        if (this.renderService != null) {
+            builder.append(" render=").append(this.renderService.diagnostics());
         }
         return builder.toString();
     }

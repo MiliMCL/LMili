@@ -49,14 +49,14 @@ public final class ResourcePackMessages {
                                    boolean required, String prompt) {
 
         public byte[] encode() {
-            final ByteBuffer buffer = ByteBuffer.allocate(64 + 512 + 64 + 8 + 1 + 256);
-            WireIO.writeUtf(buffer, this.id == null ? "" : this.id, 64);
-            WireIO.writeUtf(buffer, this.url == null ? "" : this.url, 512);
-            WireIO.writeUtf(buffer, this.sha1 == null ? "" : this.sha1, 64);
-            buffer.putLong(Math.max(0L, this.sizeBytes));
-            buffer.put((byte) (this.required ? 1 : 0));
-            WireIO.writeUtf(buffer, this.prompt == null ? "" : this.prompt, 256);
-            return trim(buffer);
+            return WireIO.encodeDynamic(out -> {
+                WireIO.writeUtf(out, this.id == null ? "" : this.id, 64);
+                WireIO.writeUtf(out, this.url == null ? "" : this.url, 512);
+                WireIO.writeUtf(out, this.sha1 == null ? "" : this.sha1, 64);
+                out.writeLong(Math.max(0L, this.sizeBytes));
+                out.writeByte((byte) (this.required ? 1 : 0));
+                WireIO.writeUtf(out, this.prompt == null ? "" : this.prompt, 256);
+            });
         }
 
         public static ResourcePackPush decode(final byte[] raw) {
@@ -79,12 +79,12 @@ public final class ResourcePackMessages {
     public record ResourcePackProgress(String id, int stage, long bytesDownloaded, String message) {
 
         public byte[] encode() {
-            final ByteBuffer buffer = ByteBuffer.allocate(64 + 1 + 8 + 256);
-            WireIO.writeUtf(buffer, this.id == null ? "" : this.id, 64);
-            buffer.put((byte) Math.max(0, Math.min(0xFF, this.stage)));
-            buffer.putLong(Math.max(0L, this.bytesDownloaded));
-            WireIO.writeUtf(buffer, this.message == null ? "" : this.message, 256);
-            return trim(buffer);
+            return WireIO.encodeDynamic(out -> {
+                WireIO.writeUtf(out, this.id == null ? "" : this.id, 64);
+                out.writeByte((byte) Math.max(0, Math.min(0xFF, this.stage)));
+                out.writeLong(Math.max(0L, this.bytesDownloaded));
+                WireIO.writeUtf(out, this.message == null ? "" : this.message, 256);
+            });
         }
 
         public static ResourcePackProgress decode(final byte[] raw) {
@@ -105,11 +105,11 @@ public final class ResourcePackMessages {
     public record ResourcePackResult(String id, int result, String message) {
 
         public byte[] encode() {
-            final ByteBuffer buffer = ByteBuffer.allocate(64 + 1 + 256);
-            WireIO.writeUtf(buffer, this.id == null ? "" : this.id, 64);
-            buffer.put((byte) Math.max(0, Math.min(0xFF, this.result)));
-            WireIO.writeUtf(buffer, this.message == null ? "" : this.message, 256);
-            return trim(buffer);
+            return WireIO.encodeDynamic(out -> {
+                WireIO.writeUtf(out, this.id == null ? "" : this.id, 64);
+                out.writeByte((byte) Math.max(0, Math.min(0xFF, this.result)));
+                WireIO.writeUtf(out, this.message == null ? "" : this.message, 256);
+            });
         }
 
         public static ResourcePackResult decode(final byte[] raw) {
@@ -125,9 +125,4 @@ public final class ResourcePackMessages {
         }
     }
 
-    private static byte[] trim(final ByteBuffer buffer) {
-        final byte[] bytes = new byte[buffer.position()];
-        System.arraycopy(buffer.array(), 0, bytes, 0, bytes.length);
-        return bytes;
-    }
 }

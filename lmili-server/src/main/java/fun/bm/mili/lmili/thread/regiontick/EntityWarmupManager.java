@@ -23,6 +23,19 @@ public final class EntityWarmupManager {
 
     private static final Logger LOGGER = LogUtils.getLogger();
 
+    // perf round5: warmup used to run every tick -- a full
+    // ActivationRange.activateEntities sweep plus invalidateRecalc(),
+    // which forced EntityPriorityScheduler to recompute its
+    // O(entities x players) distance buckets every tick (spark opt21:
+    // recompute 1.83 + warmup 1.16 ms/tick on the tick thread).
+    // New-entity warmup only matters when entities actually arrived,
+    // so gate on entity-count change, with a periodic sweep as a
+    // backstop for same-count replacements.
+    private static final java.util.Map<Long, long[]> LAST_WARMUP =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final long PERIODIC_WARMUP_TICKS = 100L;
+    private static final int COUNT_DELTA_THRESHOLD = 32;
+
     private EntityWarmupManager() {}
 
     /**
@@ -42,6 +55,16 @@ public final class EntityWarmupManager {
         if (level == null) {
             return;
         }
+        final long regionId = priorityScheduler != null ? priorityScheduler.getRegionId() : -1L;
+        final long[] last = LAST_WARMUP.computeIfAbsent(regionId, k -> new long[]{-1L, -1_000_000L});
+        final int entityCount = data.getEntityCount();
+        final long tick = level.getGameTime();
+        final boolean countChanged = Math.abs(entityCount - last[0]) >= COUNT_DELTA_THRESHOLD;
+        if (!countChanged && tick - last[1] < PERIODIC_WARMUP_TICKS) {
+            return;
+        }
+        last[0] = entityCount;
+        last[1] = tick;
         try {
             // 预激活：调用 Paper 的 ActivationRange 提前评估所有实体（幂等）
             ActivationRange.activateEntities(level);
@@ -51,7 +74,7 @@ public final class EntityWarmupManager {
 
         // 距离预算：如果启用了优先级调度，触发一次重算（让新加载实体进入排序）
         // 修复：移除冗余的 null 检查，直接调用（invalidateRecalc 内部已处理）
-        if (priorityScheduler != null) {
+        if (priorityScheduler != null && countChanged) {
             priorityScheduler.invalidateRecalc();
         }
     }

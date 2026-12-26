@@ -11,5 +11,5 @@ import fun.bm.mili.lmili.enums.EnumConfigCategory;
 )
 public class EntityGoalSelectorInactiveTickConfig implements IConfigModule {
     @ConfigInfo(name = "enabled")
-    public static boolean enabled = false;
+    public static boolean enabled = true;
 }

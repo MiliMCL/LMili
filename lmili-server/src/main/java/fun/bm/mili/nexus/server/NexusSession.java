@@ -34,6 +34,8 @@ public final class NexusSession {
     private volatile CapabilitySet capabilities = CapabilitySet.none();
     private volatile int negotiatedProtocolVersion = -1;
     private volatile long incompleteHighWater;
+    // Mili start - fix(review): 握手时对端声明的重组上限；未声明则为 0（= 由协议常量决定）
+    private volatile int peerMaxMessageBytes;
 
     public NexusSession(final ServerPlayer player, final int inboundBytesPerSecond,
                         final int inboundBytesBurst, final int outboundBytesPerSecond,
@@ -64,10 +66,22 @@ public final class NexusSession {
     }
 
     public void markHandshaken(final CapabilitySet capabilities, final int protocolVersion) {
+        markHandshaken(capabilities, protocolVersion, 0);
+    }
+
+    /**
+     * Mili start - fix(review): 记录对端重组上限，供发送侧拒发必然失败的帧。
+     * @param maxMessageBytes 客户端声明的上限；&lt;=0 视为未声明（不额外限制，
+     *                        由服务端常量与分片上限约束）。
+     */
+    public void markHandshaken(final CapabilitySet capabilities, final int protocolVersion,
+                              final int maxMessageBytes) {
         this.capabilities = capabilities == null ? CapabilitySet.none() : capabilities;
         this.negotiatedProtocolVersion = protocolVersion;
+        this.peerMaxMessageBytes = Math.max(0, maxMessageBytes);
         this.handshaked = true;
     }
+    // Mili end
 
     public CapabilitySet capabilities() {
         return this.capabilities;
@@ -104,8 +118,17 @@ public final class NexusSession {
      */
     public boolean send(final WireType type, final byte[] payload) {
         final List<byte[]> frames;
-        synchronized (this.framer) {
-            frames = this.framer.encode(type, (int) this.sequenceIds.getAndIncrement(), payload);
+        try {
+            synchronized (this.framer) {
+                frames = this.framer.encode(type, (int) this.sequenceIds.getAndIncrement(), payload,
+                        this.peerMaxMessageBytes, hasCapability(CapabilitySet.FRAGMENTATION));
+            }
+        } catch (final fun.bm.mili.nexus.protocol.ProtocolException e) {
+            // Mili start - fix(review): 超对端上限 / 未协商分片 —— 拒发并计数，
+            // 避免客户端重组失败或收下超限分片。
+            this.metrics.recordFrameDropped();
+            return false;
+            // Mili end
         }
         for (final byte[] frame : frames) {
             if (!this.outboundBytes.tryAcquire(frame.length)) {

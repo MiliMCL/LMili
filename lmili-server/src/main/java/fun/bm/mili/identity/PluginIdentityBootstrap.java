@@ -1,6 +1,7 @@
 package fun.bm.mili.identity;
 
 import fun.bm.mili.MiliLogger;
+import fun.bm.mili.config.modules.misc.DisableCheckConfig;
 import fun.bm.mili.lmili.api.LMili;
 import fun.bm.mili.lmili.api.identity.LifecycleState;
 import fun.bm.mili.lmili.api.identity.LmiliJsonLoader;
@@ -12,7 +13,10 @@ import fun.bm.mili.lmili.api.identity.PluginRuntimeContext;
 import fun.bm.mili.lmili.api.identity.PluginStatus;
 import fun.bm.mili.lmili.api.identity.PluginType;
 import fun.bm.mili.lmili.api.identity.SchedulerDomain;
+import fun.bm.mili.lmili.api.identity.conflict.ConflictReason;
 import fun.bm.mili.lmili.api.identity.conflict.PluginIdentityConflict;
+import fun.bm.mili.lmili.api.identity.exception.InvalidPluginMetadataException;
+import fun.bm.mili.lmili.i18n.I18nManager;
 import fun.bm.mili.lmili.api.threading.Threading;
 import fun.bm.mili.lmili.api.threading.ThreadingBackend;
 import fun.bm.mili.lmili.thread.scheduler.PluginSchedulerBridge;
@@ -24,6 +28,8 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.server.PluginDisableEvent;
 import org.bukkit.event.server.PluginEnableEvent;
 import org.bukkit.plugin.Plugin;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -57,12 +63,17 @@ import java.util.concurrent.ConcurrentMap;
  *       is recorded. The incoming plugin is marked CONFLICT.</li>
  *   <li>On {@link PluginDisableEvent} the context is removed and the registry
  *       entry is unregistered.</li>
- *   <li>Plugin 没有声明 → {@link #enforceLmiliRequired(Plugin)} 立即 disable。</li>
+ *   <li>Plugin 没有声明 → 立即 disable；例外是
+ *       {@code misc.disable-check.disable-mili-compatibility-check=true}
+ *       时跳过准入检查，只警告放行（冲突检测仍生效）。</li>
  * </ul>
  */
 public final class PluginIdentityBootstrap implements Listener {
 
     private static final String LOG_PREFIX = "[LMili][PluginID] ";
+
+    /** 冲突广播接收权限（与 {@code /pluginid} 一致）。 */
+    private static final String PERM_IDENTITY_ADMIN = "mili.admin.identity";
 
     private final Set<String> seenPluginNames = ConcurrentHashMap.newKeySet();
     private final ConcurrentMap<String, Plugin> bukkitById = new ConcurrentHashMap<>();
@@ -136,20 +147,42 @@ public final class PluginIdentityBootstrap implements Listener {
         //
         // 历史上（§18.9）曾放过没有 lmili.json 的 plugin（BUKKIT_ONLY fallback），
         // 但这导致观测失效 / 线程碎片 / quota 失效。本次收紧。
+        //
+        // 例外：misc.disable-check.disable-mili-compatibility-check=true 时
+        // 跳过下面两条准入检查，只警告并放行（继续走正常注册流程）；
+        // conflicts 冲突检测不受影响，仍在下方执行。
+        final boolean compatibilityCheckDisabled =
+                DisableCheckConfig.disableMiliCompatibilityCheck;
         if (!"lmili.json".equals(incoming.source())) {
-            MiliLogger.LOGGER.error("{}plugin {} has NO lmili.json. Per §C LMili Required, "
-                    + "this plugin is being DISABLED. Add lmili.json with schedulerDelegation "
-                    + "field (must equal \"LMILI_REQUIRED\") and reload.",
-                    LOG_PREFIX, name);
-            enforceDisable(bukkitPlugin, "missing lmili.json");
-            return;
+            if (compatibilityCheckDisabled) {
+                MiliLogger.LOGGER.warn("{}plugin {} has NO lmili.json, but the Mili "
+                        + "compatibility check is disabled "
+                        + "(misc.disable-check.disable-mili-compatibility-check=true); "
+                        + "allowing it at the operator's risk.",
+                        LOG_PREFIX, name);
+            } else {
+                MiliLogger.LOGGER.error("{}plugin {} has NO lmili.json. Per §C LMili Required, "
+                        + "this plugin is being DISABLED. Add lmili.json with schedulerDelegation "
+                        + "field (must equal \"LMILI_REQUIRED\") and reload.",
+                        LOG_PREFIX, name);
+                enforceDisable(bukkitPlugin, "missing lmili.json");
+                return;
+            }
         }
         if (incoming.delegation() != fun.bm.mili.lmili.api.identity.SchedulerDelegation.LMILI_REQUIRED) {
-            MiliLogger.LOGGER.error("{}plugin {} declared schedulerDelegation={}; "
-                    + "only LMILI_REQUIRED is accepted in LMili 26.2+.",
-                    LOG_PREFIX, name, incoming.delegation());
-            enforceDisable(bukkitPlugin, "non-LMILI_REQUIRED delegation");
-            return;
+            if (compatibilityCheckDisabled) {
+                MiliLogger.LOGGER.warn("{}plugin {} declared schedulerDelegation={} "
+                        + "(not LMILI_REQUIRED), but the Mili compatibility check is "
+                        + "disabled (misc.disable-check.disable-mili-compatibility-check=true); "
+                        + "allowing it at the operator's risk.",
+                        LOG_PREFIX, name, incoming.delegation());
+            } else {
+                MiliLogger.LOGGER.error("{}plugin {} declared schedulerDelegation={}; "
+                        + "only LMILI_REQUIRED is accepted in LMili 26.2+.",
+                        LOG_PREFIX, name, incoming.delegation());
+                enforceDisable(bukkitPlugin, "non-LMILI_REQUIRED delegation");
+                return;
+            }
         }
 
         MiliLogger.LOGGER.info("{}plugin {} accepted (delegation={}, source={})",
@@ -176,6 +209,35 @@ public final class PluginIdentityBootstrap implements Listener {
             return;
         }
 
+        // Mili start - fix：主类声明闭包校验（加载期只检查声明范围，不做全 jar 链接）。
+        final fun.bm.mili.identity.scope.DeclaredScopeResolver.Scope scope;
+        try {
+            scope = fun.bm.mili.identity.scope.DeclaredScopeResolver.resolve(bukkitPlugin, resolution.loaded());
+        } catch (final InvalidPluginMetadataException e) {
+            MiliLogger.LOGGER.error("{}plugin {} declared mainClass scope failed validation: {}",
+                    LOG_PREFIX, name, e.getMessage());
+            enforceDisable(bukkitPlugin, "invalid mainClass declaration: " + e.getMessage());
+            return;
+        }
+
+        // Mili start - fix：显式互斥声明（conflicts / provides）—— 保留先运行者，禁用后进入者。
+        final String conflictWith = detectDeclaredConflict(registered, manager);
+        if (conflictWith != null) {
+            MiliLogger.LOGGER.warn("{}plugin {} conflicts with {} per lmili.json declaration; disabling incoming",
+                    LOG_PREFIX, name, conflictWith);
+            final PluginIdentity existingIdentity = manager.getAll().stream()
+                    .filter(p -> (p.bukkitPluginName() != null && p.bukkitPluginName().equals(conflictWith))
+                            || p.name().equals(conflictWith))
+                    .findFirst().orElse(registered);
+            manager.setStatus(registered.id(), PluginStatus.CONFLICT);
+            LMili.pluginLifecycleBus().fireConflict(new PluginIdentityConflict(
+                    registered.id(), existingIdentity, registered, ConflictReason.DECLARED_CONFLICT));
+            broadcastConflict(name, conflictWith);
+            enforceDisable(bukkitPlugin, "declared conflict with " + conflictWith);
+            return;
+        }
+        // Mili end
+
         // Hot reload: if a runtime context already exists for this PluginId,
         // clean up the old runtime (cancel tasks, clear indices) before
         // building a new one. This ensures Identity, RuntimeContext,
@@ -189,6 +251,10 @@ public final class PluginIdentityBootstrap implements Listener {
         }
 
         final PluginRuntimeContext ctx = buildContext(registered);
+        // Mili start - fix: 登记运行期作用域（供统一调度的越界提交执法使用）。
+        fun.bm.mili.identity.scope.PluginScopeRegistry.getInstance()
+                .register(bukkitPlugin, registered.id(), scope);
+        // Mili end
         // Mili start - fix: 应用 lmili.json 的 permissions 声明。改造前
         // PermissionContext.granted 从未被填充，插件没有任何细粒度权限申请入口。
         if (resolution.loaded() != null) {
@@ -309,6 +375,9 @@ public final class PluginIdentityBootstrap implements Listener {
             // 3. registry → UNLOADED then unregister
             mgr.setStatus(current.id(), PluginStatus.UNLOADED);
             mgr.unregister(current.id());
+            // Mili start - fix: 同步注销运行期作用域索引（类名 → 属主），避免残留误判
+            fun.bm.mili.identity.scope.PluginScopeRegistry.getInstance().unregister(current.id());
+            // Mili end
         }
 
         // 4. remove Bukkit-name context index
@@ -316,6 +385,67 @@ public final class PluginIdentityBootstrap implements Listener {
         bukkitById.remove(name);
 
         MiliLogger.LOGGER.info("{}unregistered {}", LOG_PREFIX, name);
+    }
+
+    /**
+     * Mili start - fix：按 lmili.json 的 {@code conflicts} / {@code provides} 声明检测互斥。
+     *
+     * <p>对称检测：不仅看新插件声明了谁，也看既有插件是否声明了冲突本插件
+     * （否则后进入者反而挤掉先运行者）。返回与之冲突的插件展示名；无冲突返回 {@code null}。</p>
+     */
+    @Nullable
+    private String detectDeclaredConflict(@NotNull final PluginIdentity incoming,
+                                          @NotNull final PluginIdentityManager manager) {
+        for (final String raw : incoming.conflicts()) {
+            final PluginId other = PluginId.parseNullable(raw);
+            if (other == null || other.equals(incoming.id())) continue;
+            final var found = manager.find(other);
+            if (found.isPresent()) {
+                return displayName(found.get());
+            }
+        }
+        for (final PluginIdentity existing : manager.getAll()) {
+            if (existing.id().equals(incoming.id())) continue;
+            for (final String raw : existing.conflicts()) {
+                final PluginId other = PluginId.parseNullable(raw);
+                if (other != null && other.equals(incoming.id())) {
+                    return displayName(existing);
+                }
+            }
+            for (final String capability : incoming.provides()) {
+                if (capability == null || capability.isBlank()) continue;
+                for (final String otherCapability : existing.provides()) {
+                    if (capability.equalsIgnoreCase(otherCapability)) {
+                        return displayName(existing);
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String displayName(@NotNull final PluginIdentity identity) {
+        return identity.bukkitPluginName() != null ? identity.bukkitPluginName() : identity.name();
+    }
+
+    /**
+     * Mili start - fix：冲突自动禁用后以 i18n 文案广播到聊天栏（控制台 + 在线管理员）。
+     *
+     * <p>文案见契约文档「运行时加载与冲突」：｛0｝为被禁用的后进入者，｛1｝为先运行者。</p>
+     */
+    private void broadcastConflict(@NotNull final String incoming, @NotNull final String existing) {
+        try {
+            final Component message = Component.text(
+                    I18nManager.get("pluginid.conflict.chat", incoming, existing), NamedTextColor.RED);
+            Bukkit.getConsoleSender().sendMessage(message);
+            for (final org.bukkit.entity.Player player : Bukkit.getOnlinePlayers()) {
+                if (player.hasPermission(PERM_IDENTITY_ADMIN)) {
+                    player.sendMessage(message);
+                }
+            }
+        } catch (final Throwable t) {
+            MiliLogger.LOGGER.warn("{}failed to broadcast conflict message: {}", LOG_PREFIX, t.toString());
+        }
     }
 
     private PluginRuntimeContext buildContext(@NotNull final PluginIdentity registered) {

@@ -38,10 +38,19 @@ public final class BundledPluginInstaller {
     private static final String TARGET_FILE_NAME = "spark-lmili.jar";
     /** spark 内置插件的标记类 —— 用于确认资源确实可用。 */
     private static final String MARKER_CLASS = "me.lucko.spark.lmili.LMiliSparkPlugin";
+    /**
+     * 无原生采样库平台（spark 回退到内置 Java 采样引擎）的默认后台采样间隔（毫秒）。
+     *
+     * <p>spark 自身默认是 10ms，即每秒约 100 次 {@code ThreadMXBean.dumpAllThreads}；实测在该引擎下
+     * 会把空闲/轻载进程的 CPU 从 ~30ms/s 抬到 ~300ms/s。100ms（每秒 10 次）足以得到可用的
+     * 调用树与 TPS 曲线，同时把开销压回十分之一。</p>
+     */
+    private static final int SPARK_FALLBACK_INTERVAL_MS = 100;
 
     private static final Logger LOGGER = Logger.getLogger(BundledPluginInstaller.class.getName());
 
-    private BundledPluginInstaller() {
+    /** 包级可见 —— 供同包单测直接实例化（安装流程本身仍是静态入口）。 */
+    BundledPluginInstaller() {
     }
 
     /**
@@ -114,6 +123,75 @@ public final class BundledPluginInstaller {
             LOGGER.info("[LMili][BundledPlugin] released bundled spark -> " + target.toAbsolutePath()
                     + " (" + bytes.length + " bytes)");
         }
+
+        // 4. 首次安装时写入 spark 配置默认值（仅在服主尚未创建配置时，绝不覆盖用户配置）。
+        final String osName = System.getProperty("os.name", "");
+        final String osArch = System.getProperty("os.arch", "");
+        writeSparkSamplerDefaults(pluginsDir, isAsyncProfilerPlatformSupported(osName, osArch));
+    }
+
+    /**
+     * spark 原生异步采样库（libasyncProfiler）的打包平台 —— 与仓库内 {@code lmili-spark/spark-native/} 的目录一致。
+     *
+     * <p>只有这些平台能用 async-profiler 引擎做低频开销采样；其余平台（Windows 等）spark 会回退到
+     * 内置 Java 采样引擎，而该引擎默认采样间隔仅 10ms（每秒约 100 次全线程栈转储），实测会把
+     * 进程 CPU 从 ~30ms/s 抬到 ~300ms/s（LMili 实机测量），直接表现为周期性 tick 抖动与低 TPS。
+     * 因此对这些平台把首次安装的默认采样间隔放大到 {@value #SPARK_FALLBACK_INTERVAL_MS}ms，
+     * 同时保留 {@code backgroundProfiler: true} —— 采样功能可用，只是不再以牺牲 tick 稳定为代价。</p>
+     */
+    static void writeSparkSamplerDefaults(final Path pluginsDir, final boolean nativeSupported) {
+        try {
+            final Path configDir = pluginsDir.resolve("spark");
+            final Path configFile = configDir.resolve("config.json");
+            if (Files.exists(configFile)) {
+                return; // 服主已配置 —— 永远不覆盖
+            }
+
+            Files.createDirectories(configDir);
+            final String json;
+            if (nativeSupported) {
+                // 有原生采样库：保留 spark 自身默认（不写 interval，避免降低 profile 精度）
+                json = "{\n" +
+                        "  \"_header\": \"spark configuration file - https://spark.lucko.me/docs/Configuration\",\n" +
+                        "  \"backgroundProfiler\": true\n" +
+                        "}\n";
+            } else {
+                json = "{\n" +
+                        "  \"_header\": \"spark configuration file - https://spark.lucko.me/docs/Configuration\",\n" +
+                        "  \"backgroundProfiler\": true,\n" +
+                        "  \"backgroundProfilerInterval\": " + SPARK_FALLBACK_INTERVAL_MS + "\n" +
+                        "}\n";
+            }
+            Files.writeString(configFile, json);
+            LOGGER.info("[LMili][BundledPlugin] wrote spark defaults -> " + configFile.toAbsolutePath()
+                    + " (nativeSampler=" + nativeSupported
+                    + ", backgroundProfilerInterval="
+                    + (nativeSupported ? "default(10)" : SPARK_FALLBACK_INTERVAL_MS) + ")");
+        } catch (Throwable t) {
+            // 配置写入失败不影响插件本身可用
+            LOGGER.warning("[LMili][BundledPlugin] failed to write spark config defaults: " + t);
+        }
+    }
+
+    /**
+     * 判断当前平台是否带 spark 原生异步采样库。
+     *
+     * <p>抽成纯函数以便单测。口径与随包 {@code spark-lmili.jar} 的实际内容一致：
+     * shadowJar 只保留 {@code spark-native/linux/}（amd64 / aarch64），macOS 与
+     * Windows 一样没有原生库可用。</p>
+     */
+    static boolean isAsyncProfilerPlatformSupported(final String osName, final String osArch) {
+        if (osName == null || osArch == null) {
+            return false;
+        }
+        final String name = osName.toLowerCase(Locale.ROOT);
+        final String arch = osArch.toLowerCase(Locale.ROOT);
+        if (name.contains("linux")) {
+            return arch.equals("amd64") || arch.equals("x86_64") || arch.equals("aarch64") || arch.equals("arm64");
+        }
+        // 注意：随包 spark-lmili 的 shadowJar 明确排除了 spark-native/macos/**，
+        // 因此 macOS 同样会回退到 Java 采样引擎，必须走放宽间隔的分支。
+        return false;
     }
 
     /**

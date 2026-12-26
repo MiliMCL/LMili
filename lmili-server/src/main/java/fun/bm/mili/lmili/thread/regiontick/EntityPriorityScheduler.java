@@ -186,10 +186,15 @@ public final class EntityPriorityScheduler {
         // 计算每个 entity 到最近玩家的距离平方
         final int[] bucketsIdx = this.bucketsIdxBuffer;
         if (players.isEmpty()) {
-            // 无玩家：所有实体都视为"超远"（直接 skip）—— 安全策略
-            for (int i = 0; i < n; i++) {
-                bucketsIdx[i] = this.buckets;
-            }
+            // Mili start - fix(review): 无本地玩家时不做距离优先级 —— 保持实体
+            // ticking 列表原顺序全部执行。旧实现把全部实体划成"超远"skip，会使
+            // 无人 region 的实体永久零 tick（动物冻结/AI 停摆），代价远超收益。
+            final Entity[] sorted = new Entity[n];
+            System.arraycopy(allTicking, 0, sorted, 0, n);
+            this.sortedTicking = sorted;
+            this.skippedCount = 0;
+            return;
+            // Mili end
         } else {
             final double maxDistSq = (double) this.maxDistanceChunks * 16.0 * (double) this.maxDistanceChunks * 16.0;
             // perf round5: player grid with cell = max distance, so the

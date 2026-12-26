@@ -10,5 +10,5 @@ import fun.bm.mili.lmili.enums.EnumConfigCategory;
 public class RedStoneConfig implements IConfigModule {
     @ConfigInfo(name = "shears", comments = """
             剪刀能否作为红石元件的扳手使用""")
-    public static boolean shears = false;
+    public static boolean shears = true;
 }

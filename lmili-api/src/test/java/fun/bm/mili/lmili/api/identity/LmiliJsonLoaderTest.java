@@ -192,6 +192,101 @@ class LmiliJsonLoaderTest {
         // Mili end
     }
 
+    @Test
+    void parsesSingleMainClassDeclaration() {
+        final String json = """
+                {
+                  "id": "xucy.mili",
+                  "name": "Mili",
+                  "version": "1.0.0",
+                  "publisher": "xucy",
+                  "mainClass": "com.example.MyPlugin"
+                }
+                """;
+        final LmiliJsonLoader.Loaded loaded = LmiliJsonLoader.parse(json);
+        assertEquals(java.util.List.of("com.example.MyPlugin"), loaded.mainClasses());
+        assertFalse(loaded.checkAll(), "单个主类声明不是全量语义");
+    }
+
+    @Test
+    void parsesMainClassArrayDeclaration() {
+        final String json = """
+                {
+                  "id": "xucy.mili",
+                  "name": "Mili",
+                  "version": "1.0.0",
+                  "publisher": "xucy",
+                  "mainClass": ["com.example.MyPlugin", "com.example.Listener"]
+                }
+                """;
+        final LmiliJsonLoader.Loaded loaded = LmiliJsonLoader.parse(json);
+        assertEquals(java.util.List.of("com.example.MyPlugin", "com.example.Listener"),
+                loaded.mainClasses());
+        assertFalse(loaded.checkAll());
+    }
+
+    @Test
+    void parsesMainClassAllLiteral() {
+        final String single = """
+                {
+                  "id": "xucy.mili",
+                  "name": "Mili",
+                  "version": "1.0.0",
+                  "publisher": "xucy",
+                  "mainClass": "all"
+                }
+                """;
+        final LmiliJsonLoader.Loaded loaded = LmiliJsonLoader.parse(single);
+        assertTrue(loaded.checkAll(), "字面量 all 表示全量校验");
+        assertTrue(loaded.mainClasses().isEmpty(), "all 语义下不保留根类列表");
+
+        final String arrayForm = """
+                {
+                  "id": "xucy.mili",
+                  "name": "Mili",
+                  "version": "1.0.0",
+                  "publisher": "xucy",
+                  "mainClass": ["com.example.MyPlugin", "all"]
+                }
+                """;
+        assertTrue(LmiliJsonLoader.parse(arrayForm).checkAll(),
+                "数组中出现 all 也按全量语义处理");
+    }
+
+    @Test
+    void parsesConflictsAndProvidesDeclarations() {
+        final String json = """
+                {
+                  "id": "xucy.mili",
+                  "name": "Mili",
+                  "version": "1.0.0",
+                  "publisher": "xucy",
+                  "conflicts": ["xucy.worldedit"],
+                  "provides": ["custom-item-registry"]
+                }
+                """;
+        final LmiliJsonLoader.Loaded loaded = LmiliJsonLoader.parse(json);
+        assertEquals(java.util.List.of("xucy.worldedit"), loaded.conflicts());
+        assertEquals(java.util.List.of("custom-item-registry"), loaded.provides());
+    }
+
+    @Test
+    void absentMainClassFallsBackToEmptyRoots() {
+        final String json = """
+                {
+                  "id": "xucy.mili",
+                  "name": "Mili",
+                  "version": "1.0.0",
+                  "publisher": "xucy"
+                }
+                """;
+        final LmiliJsonLoader.Loaded loaded = LmiliJsonLoader.parse(json);
+        assertTrue(loaded.mainClasses().isEmpty(), "未声明时应由运行时回退 plugin.yml");
+        assertFalse(loaded.checkAll());
+        assertTrue(loaded.conflicts().isEmpty());
+        assertTrue(loaded.provides().isEmpty());
+    }
+
     private static final class ResourceOnlyClassLoader extends ClassLoader {
         private final java.util.Map<String, byte[]> resources;
 

@@ -11,5 +11,5 @@ public class POIRangeFixes implements IConfigModule {
             若 POI 未加载则不参与竞争。
             相关 issue：https://github.com/PaperMC/Folia/issues/292
             """)
-    public static boolean doNotCompetePOIIfUnloaded = false;
+    public static boolean doNotCompetePOIIfUnloaded = true;
 }

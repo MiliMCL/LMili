@@ -16,8 +16,8 @@ import java.util.List;
         包括智能补货、活动检测和 TPS 感知缩放。
         """)
 public class VillagerOptimizerConfig implements ConfigModule {
-    @ConfigInfo(name = "enabled", comments = "启用高级村民 AI 优化（默认禁用以保留原版生电特性）")
-    public static boolean enabled = false;
+    @ConfigInfo(name = "enabled", comments = "启用高级村民 AI 优化（默认开启）")
+    public static boolean enabled = true;
 
     @ConfigInfo(name = "check_interval", comments = "检查村民活动状态的间隔（游戏刻）")
     public static int checkInterval = 150;
@@ -32,7 +32,7 @@ public class VillagerOptimizerConfig implements ConfigModule {
     public static boolean onlyWithExperience = false;
 
     @ConfigInfo(name = "lobotomize_passengers", comments = "始终对交通工具（船/矿车）中的村民禁用 AI")
-    public static boolean lobotomizePassengers = false;
+    public static boolean lobotomizePassengers = true;
 
     @ConfigInfo(name = "check_roof", comments = "禁用 AI 前检查村民上方是否有遮挡")
     public static boolean checkRoof = true;

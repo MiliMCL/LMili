@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xucy10 <xucy0609@gmail.com>
+Date: Thu, 25 Dec 2026 22:20:00 +0800
+Subject: [PATCH] LMili: ownershipVerified tickChunk overload for slice executor
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
+index a42467f6203e3c878f7e404199d8dfa6392deb42..8cedb209287027f0013063a0e8322915607e521a 100644
+--- a/net/minecraft/server/level/ServerLevel.java
++++ b/net/minecraft/server/level/ServerLevel.java
+@@ -1338,14 +1338,25 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+     private static final long CHUNK_RANDOM_TICK_BUDGET_NANOS = 8_000_000L; // 8ms
+     // Mili end
+ 
+-    private void optimiseRandomTick(final LevelChunk chunk, final int tickSpeed) {
++private void optimiseRandomTick(final LevelChunk chunk, final int tickSpeed) {
++        optimiseRandomTick(chunk, tickSpeed, false);
++    }
++
++    // Mili start - perf: ownershipVerified overload, see below
++    public void optimiseRandomTick(final LevelChunk chunk, final int tickSpeed,
++                                   final boolean ownershipVerified) {
+         // Mili start - 非拥有者线程（如虚拟线程）跳过 randomTick，避免线程所有权检查异常
+         // 串行路径（mili$tickChunksSerial）在拥有者线程上执行，randomTick 正常处理
+         final ChunkPos cpos = chunk.getPos();
+-        if (!ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor((ServerLevel)(Object)this, cpos.x(), cpos.z())) {
++        // Mili start - perf: LMili slice executor verifies ownership once per slice
++        // (it runs on the owning tick thread) and sets this flag; skip the per-chunk
++        // moonrise lookup (~4% of tick at 5.8k chunks).
++        if (!ownershipVerified
++                && !fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher.ownsChunkMemoised((ServerLevel)(Object)this, cpos.x(), cpos.z())) {
+             return;
+         }
+         // Mili end
++        // Mili end
+ 
+         final LevelChunkSection[] sections = chunk.getSections();
+         final int minSection = ca.spottedleaf.moonrise.common.util.WorldUtil.getMinSection((ServerLevel)(Object)this);
+@@ -1416,7 +1427,13 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+     }
+     // Paper end - optimise random ticking
+ 
+-    public void tickChunk(final LevelChunk chunk, final int tickSpeed) {
++public void tickChunk(final LevelChunk chunk, final int tickSpeed) {
++tickChunk(chunk, tickSpeed, false);
++}
++
++// Mili start - perf: ownershipVerified overload for LMili slice executor
++public void tickChunk(final LevelChunk chunk, final int tickSpeed,
++                  final boolean ownershipVerified) {
+         final io.papermc.paper.threadedregions.util.SimpleThreadLocalRandomSource simpleRandom = this.simpleRandom; // Paper - optimise random ticking // Folia - region threading
+         ChunkPos chunkPos = chunk.getPos();
+         int minX = chunkPos.getMinBlockX();
+@@ -1434,7 +1451,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+ 
+         profiler.popPush("tickBlocks");
+         if (tickSpeed > 0) {
+-            this.optimiseRandomTick(chunk, tickSpeed); // Paper - optimise random ticking
++            this.optimiseRandomTick(chunk, tickSpeed, ownershipVerified); // Paper - optimise random ticking
+         }
+ 
+         profiler.pop();

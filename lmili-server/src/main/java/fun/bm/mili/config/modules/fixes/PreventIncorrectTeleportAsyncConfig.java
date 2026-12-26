@@ -10,7 +10,7 @@ public class PreventIncorrectTeleportAsyncConfig implements IConfigModule {
     @ConfigInfo(name = "enabled", comments = """
             启用后，服务器会拒绝移动事件中部分错误的 teleportAsync 调用。
             可减少插件（Residence 等）引发的崩溃，但请注意它可能与部分插件不兼容。""")
-    public static boolean enabled = false;
+    public static boolean enabled = true;
 
     @ConfigInfo(name = "throw_when_caught")
     public static boolean throwWhenCaught = true;

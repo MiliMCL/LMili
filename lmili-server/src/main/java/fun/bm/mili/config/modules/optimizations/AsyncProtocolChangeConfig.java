@@ -10,5 +10,5 @@ public class AsyncProtocolChangeConfig implements IConfigModule {
     @ConfigInfo(name = "enabled", comments = """
             为 MC 使用异步协议准备。
             警告：由于该优化改变了数据包顺序，可能与部分插件（ViaVersion 等）不兼容。""")
-    public static boolean enabled = false;
+    public static boolean enabled = true;
 }

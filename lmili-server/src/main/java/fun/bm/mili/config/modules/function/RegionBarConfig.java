@@ -19,7 +19,7 @@ import java.util.Set;
 public class RegionBarConfig implements IConfigModule {
     @TransformedConfig(name = "enabled", directory = {"misc", "regionbar"})
     @ConfigInfo(name = "enabled")
-    public static boolean regionbarEnabled = false;
+    public static boolean regionbarEnabled = true;
     @TransformedConfig(name = "format", directory = {"misc", "regionbar"})
     @ConfigInfo(name = "format")
     public static String regionBarFormat = "<gray>Util<yellow>:</yellow> <util> Chunks<yellow>:</yellow> <green><chunks></green> Players<yellow>:</yellow> <green><players></green> Entities<yellow>:</yellow> <green><entities></green>";

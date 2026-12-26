@@ -14,7 +14,7 @@ import java.util.Set;
 public class EntityDirtyTrackingConfig implements IConfigModule {
     @ConfigInfo(name = "enabled", comments = """
             启用实体脏标记系统，跳过未变化实体的 tick""")
-    public static boolean enabled = false;
+    public static boolean enabled = true;
 
     @ConfigInfo(name = "position-threshold", comments = """
             位置变化阈值（方块），低于此值视为未移动""")

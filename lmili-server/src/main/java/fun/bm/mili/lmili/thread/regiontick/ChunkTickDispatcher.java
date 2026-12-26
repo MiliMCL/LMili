@@ -2,7 +2,6 @@ package fun.bm.mili.lmili.thread.regiontick;
 
 import com.mojang.logging.LogUtils;
 import fun.bm.mili.config.modules.experiment.RegionTickPoolConfig;
-import fun.bm.mili.lmili.enums.EnumChunkParallelMode;
 import fun.bm.mili.lmili.thread.runtime.AdaptiveSlicer;
 import fun.bm.mili.lmili.thread.runtime.UnifiedRuntime;
 import fun.bm.mili.lmili.thread.runtime.UnifiedRuntimeHolder;
@@ -725,6 +724,8 @@ public final class ChunkTickDispatcher {
                                 + "running vanilla pass as fallback",
                         regionId, UNCOVERED_CLAIMS.get());
             }
+            return true;
+        }
             VANILLA_PASS_ALLOWED.put(regionId, Boolean.TRUE);
             return true;
         }
@@ -767,8 +768,13 @@ public final class ChunkTickDispatcher {
             return ca.spottedleaf.moonrise.common.util.TickThread
                     .isTickThreadFor(level, chunkX, chunkZ);
         }
-        final long sectionKey = ((long) (chunkX >> 5) << 32)
-                | ((chunkZ >> 5) & 0xffffffffL);
+        // Mili start - fix(review): 分区键改用 Folia 实际的 region 尺寸
+        // （gridExponent 默认 4 => 16 chunk；旧实现硬编码 >>5 隐含 32 chunk，
+        // 会把相邻 2x2 个 region 折进同一键，同 tick 内跨区 chunk 共享 verdict）。
+        final int sectionShift = io.papermc.paper.threadedregions.TickRegions.getRegionChunkShift();
+        final long sectionKey = ((long) (chunkX >> sectionShift) << 32)
+                | ((chunkZ >> sectionShift) & 0xffffffffL);
+        // Mili end
         final long regionKey = region.getData().id * 31L
                 + System.identityHashCode(level);
         final long tickStamp = region.getData().getCurrentTick();
@@ -931,6 +937,8 @@ public final class ChunkTickDispatcher {
         // Mili end
 
         long startNanos = System.nanoTime();
+        // region 内 chunk 并行恒开，无模式开关；modeLabel 只区分执行后端。
+        final String modeLabel = poolManager.isVirtualThreadMode() ? "virtual" : "platform";
         // 26.2 既有配置：serial 模式单 slice 执行（红石/时序敏感服），
         // 默认 parallel 真并行。每次 dispatch 读配置，热重载即时生效。
         final boolean serialMode =
@@ -942,8 +950,8 @@ public final class ChunkTickDispatcher {
         // 改为单 slice 串行，立即减少对全局 carrier 队列的压力。
         final boolean degraded = isDegraded(context.regionId);
         try {
-            if (serialMode || degraded || chunkCount < parallelismThreshold) {
-                if (degraded && !serialMode && chunkCount >= parallelismThreshold) {
+            if (degraded || chunkCount < parallelismThreshold) {
+                if (degraded && chunkCount >= parallelismThreshold) {
                     LOGGER.warn("[RegionTickPool] Region #{} degraded to single-slice "
                                     + "after consecutive zero-completion ticks", context.regionId);
                 }
@@ -1004,7 +1012,7 @@ public final class ChunkTickDispatcher {
             // Mili end
 
             // 诊断日志（按配置间隔输出，0 为禁用）
-            final int statsInterval = RegionTickPoolConfig.statsLogInterval;
+            final int statsInterval = RegionTickPoolConfig.getStatsLogInterval();
             if (statsInterval > 0) {
                 long total = diagnostics.getTotalTicksDispatched();
                 if (total % statsInterval == 0L) {
@@ -1515,8 +1523,6 @@ public final class ChunkTickDispatcher {
         int failures = 0;
         final int randomTickSpeed = Math.max(0,
                 level.getGameRules().get(net.minecraft.world.level.gamerules.GameRules.RANDOM_TICK_SPEED));
-        final boolean prevInSlice = enterSliceExecution();
-        try {
         for (final long chunkPosLong : chunkArray) {
             final int chunkX = net.minecraft.world.level.ChunkPos.getX(chunkPosLong);
             final int chunkZ = net.minecraft.world.level.ChunkPos.getZ(chunkPosLong);

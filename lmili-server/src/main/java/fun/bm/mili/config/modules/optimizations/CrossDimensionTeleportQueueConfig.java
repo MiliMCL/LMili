@@ -14,7 +14,7 @@ import java.util.Set;
 public class CrossDimensionTeleportQueueConfig implements IConfigModule {
     @ConfigInfo(name = "enabled", comments = """
             启用跨维度传送队列""")
-    public static boolean enabled = false;
+    public static boolean enabled = true;
 
     @ConfigInfo(name = "max-queue-size", comments = """
             队列最大容量""")

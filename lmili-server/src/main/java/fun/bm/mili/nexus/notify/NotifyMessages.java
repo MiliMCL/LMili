@@ -37,14 +37,14 @@ public final class NotifyMessages {
                                int durationMs, String requestId) {
 
         public byte[] encode() {
-            final ByteBuffer buffer = ByteBuffer.allocate(32 + 128 + 512 + 64 + 4 + 64);
-            WireIO.writeUtf(buffer, this.kind == null ? "" : this.kind, 32);
-            WireIO.writeUtf(buffer, this.title == null ? "" : this.title, 128);
-            WireIO.writeUtf(buffer, this.body == null ? "" : this.body, 512);
-            WireIO.writeUtf(buffer, this.icon == null ? "" : this.icon, 64);
-            buffer.putInt(Math.max(0, this.durationMs));
-            WireIO.writeUtf(buffer, this.requestId == null ? "" : this.requestId, 64);
-            return trim(buffer);
+            return encodeDynamic(out -> {
+                WireIO.writeUtf(out, this.kind == null ? "" : this.kind, 32);
+                WireIO.writeUtf(out, this.title == null ? "" : this.title, 128);
+                WireIO.writeUtf(out, this.body == null ? "" : this.body, 512);
+                WireIO.writeUtf(out, this.icon == null ? "" : this.icon, 64);
+                out.writeInt(Math.max(0, this.durationMs));
+                WireIO.writeUtf(out, this.requestId == null ? "" : this.requestId, 64);
+            });
         }
 
         public static ServerNotify decode(final byte[] raw) {
@@ -67,10 +67,10 @@ public final class NotifyMessages {
     public record NotifyAck(String requestId, int code) {
 
         public byte[] encode() {
-            final ByteBuffer buffer = ByteBuffer.allocate(64 + 4);
-            WireIO.writeUtf(buffer, this.requestId == null ? "" : this.requestId, 64);
-            buffer.putInt(this.code);
-            return trim(buffer);
+            return encodeDynamic(out -> {
+                WireIO.writeUtf(out, this.requestId == null ? "" : this.requestId, 64);
+                out.writeInt(this.code);
+            });
         }
 
         public static NotifyAck decode(final byte[] raw) {
@@ -84,9 +84,24 @@ public final class NotifyMessages {
         }
     }
 
-    private static byte[] trim(final ByteBuffer buffer) {
-        final byte[] bytes = new byte[buffer.position()];
-        System.arraycopy(buffer.array(), 0, bytes, 0, bytes.length);
-        return bytes;
+    /** 动态缓冲编码的写入回调。 */
+    @FunctionalInterface
+    private interface Encoder {
+        void write(java.io.DataOutputStream out) throws java.io.IOException;
+    }
+
+    /**
+     * 动态缓冲编码 —— 不预设固定容量（UTF-8 每字符至多 4 字节，定长估算容易溢出）。
+     * 仅在内存中写出，不会失败；IOException 视为内部错误。
+     */
+    private static byte[] encodeDynamic(final Encoder encoder) {
+        try (final java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream(64);
+             final java.io.DataOutputStream out = new java.io.DataOutputStream(bos)) {
+            encoder.write(out);
+            out.flush();
+            return bos.toByteArray();
+        } catch (final java.io.IOException e) {
+            throw new IllegalStateException("in-memory encode failed", e);
+        }
     }
 }
