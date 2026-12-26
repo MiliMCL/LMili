@@ -287,6 +287,62 @@ class LmiliJsonLoaderTest {
         assertTrue(loaded.provides().isEmpty());
     }
 
+    @Test
+    void explicitNullOptionalFieldsAreTreatedAsAbsent() {
+        // 生成器常见输出：可选字段写 null 不得让整个文件被判畸形
+        final String json = "{\"id\":\"xucy.mili\",\"name\":\"Mili\",\"version\":\"1.0.0\","
+                + "\"publisher\":\"xucy\",\"mainClass\":null,\"conflicts\":null,"
+                + "\"provides\":null,\"dependencies\":null,\"permissions\":null,"
+                + "\"type\":null,\"parent\":null,\"resourcePack\":null}";
+        final LmiliJsonLoader.Loaded loaded = LmiliJsonLoader.parse(json);
+        assertTrue(loaded.mainClasses().isEmpty());
+        assertTrue(loaded.conflicts().isEmpty());
+        assertFalse(loaded.resourcePack());
+    }
+
+    @Test
+    void wrongFieldTypesAreRejectedNotSilentlyDropped() {
+        // 类型错误静默降级会让互斥/作用域/权限声明整条丢失（fail-open），必须拒绝
+        final String base = "{\"id\":\"xucy.mili\",\"name\":\"Mili\",\"version\":\"1.0.0\","
+                + "\"publisher\":\"xucy\",";
+        assertThrows(InvalidPluginMetadataException.class,
+                () -> LmiliJsonLoader.parse(base + "\"conflicts\":\"xucy.a\"}"));
+        assertThrows(InvalidPluginMetadataException.class,
+                () -> LmiliJsonLoader.parse(base + "\"mainClass\":123}"));
+        assertThrows(InvalidPluginMetadataException.class,
+                () -> LmiliJsonLoader.parse(base + "\"permissions\":[42]}"));
+        assertThrows(InvalidPluginMetadataException.class,
+                () -> LmiliJsonLoader.parse(base + "\"schedulerDelegation\":123}"));
+        assertThrows(InvalidPluginMetadataException.class,
+                () -> LmiliJsonLoader.parse(base + "\"provides\":[\"  \"]}"));
+    }
+
+    @Test
+    void conflictsEntriesAreCaseInsensitivelyNormalized() {
+        final String json = "{\"id\":\"xucy.mili\",\"name\":\"Mili\",\"version\":\"1.0.0\","
+                + "\"publisher\":\"xucy\",\"conflicts\":[\"Xucy.WorldEdit\"]}";
+        assertEquals(java.util.List.of("xucy.worldedit"),
+                LmiliJsonLoader.parse(json).conflicts());
+        assertThrows(InvalidPluginMetadataException.class,
+                () -> LmiliJsonLoader.parse("{\"id\":\"xucy.mili\",\"name\":\"Mili\","
+                        + "\"version\":\"1.0.0\",\"publisher\":\"xucy\","
+                        + "\"conflicts\":[\"not a plugin id!\"]}"),
+                "无法规范化的 conflicts 条目属于畸形声明，不得静默丢弃");
+    }
+
+    @Test
+    void oversizedAndDeeplyNestedJsonAreRejected() {
+        final String huge = "{\"id\":\"xucy.mili\",\"name\":\"" + "x".repeat(300_000)
+                + "\",\"version\":\"1\",\"publisher\":\"xucy\"}";
+        assertThrows(InvalidPluginMetadataException.class, () -> LmiliJsonLoader.parse(huge));
+
+        final StringBuilder deep = new StringBuilder(
+                "{\"id\":\"xucy.mili\",\"name\":\"Mili\",\"version\":\"1\",\"publisher\":\"xucy\",\"x\":");
+        deep.append("[".repeat(64)).append("]".repeat(64)).append("}");
+        assertThrows(InvalidPluginMetadataException.class,
+                () -> LmiliJsonLoader.parse(deep.toString()));
+    }
+
     private static final class ResourceOnlyClassLoader extends ClassLoader {
         private final java.util.Map<String, byte[]> resources;
 

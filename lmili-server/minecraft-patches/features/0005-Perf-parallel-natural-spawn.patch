@@ -37,7 +37,7 @@ index 1e91958..6a744bb 100644
          final BlockPos pos = entity.blockPosition();
          final int sectionX = pos.getX() >> 4;
          final int sectionY = Mth.clamp(pos.getY() >> 4, WorldUtil.getMinSection(this.world), WorldUtil.getMaxSection(this.world));
-@@ -975,12 +989,68 @@ public abstract class EntityLookup implements LevelEntityGetter<Entity> {
+@@ -975,12 +989,77 @@ public abstract class EntityLookup implements LevelEntityGetter<Entity> {
  
          public final Entity entity;
  
@@ -83,7 +83,9 @@ index 1e91958..6a744bb 100644
 +                if (!this.mili$moveQueued.compareAndSet(false, true)) {
 +                    return; // already queued this phase
 +                }
-+                final boolean queued = fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.defer(() -> {
++                final boolean queued;
++                try {
++                    queued = fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.defer(() -> {
 +                    this.mili$moveQueued.set(false);
 +                    // Revalidate at drain: the entity may have been
 +                    // removed (callback replaced with the no-op) or
@@ -94,7 +96,14 @@ index 1e91958..6a744bb 100644
 +                    if (!entity.isRemoved() && entity.mili$levelCallback() == this) {
 +                        this.onMove();
 +                    }
-+                });
++                    });
++                } catch (final Throwable deferFailure) {
++                    // Mili fix: defer threw (OOM) after mili$moveQueued was
++                    // published; clear it or every later section move
++                    // dedupes against a never-queued op and is lost.
++                    this.mili$moveQueued.set(false);
++                    throw deferFailure;
++                }
 +                if (queued) {
 +                    return;
 +                }
@@ -106,7 +115,7 @@ index 1e91958..6a744bb 100644
              final Entity entity = this.entity;
              final Visibility oldVisibility = getEntityStatus(entity);
              final ChunkEntitySlices newSlices = EntityLookup.this.moveEntity(this.entity);
-@@ -996,6 +1066,17 @@ public abstract class EntityLookup implements LevelEntityGetter<Entity> {
+@@ -996,6 +1075,17 @@ public abstract class EntityLookup implements LevelEntityGetter<Entity> {
  
          @Override
          public void onRemove(final Entity.RemovalReason reason) {
@@ -520,7 +529,7 @@ diff --git a/net/minecraft/world/level/NaturalSpawner.java b/net/minecraft/world
 index 8cb3393..2830acd 100644
 --- a/net/minecraft/world/level/NaturalSpawner.java
 +++ b/net/minecraft/world/level/NaturalSpawner.java
-@@ -53,6 +53,179 @@ import org.jspecify.annotations.Nullable;
+@@ -53,6 +53,190 @@ import org.jspecify.annotations.Nullable;
  import org.slf4j.Logger;
  
  public final class NaturalSpawner {
@@ -603,19 +612,30 @@ index 8cb3393..2830acd 100644
 +            if (!this.counted && !this.afterSpawnRan) {
 +                return; // nothing was ever counted for this mob
 +            }
-+            this.state.sharedCounts.release(this.category);
-+            if (this.state.localMobCapCalculator != null && this.reservationChunkPos != null) {
-+                this.state.localMobCapCalculator.removeMob(this.reservationChunkPos, this.category);
-+            }
-+            if (this.charge != 0.0) {
-+                this.state.spawnPotential.removeCharge(this.chargePos, this.charge);
-+            }
 +            if (this.counted && !this.afterSpawnRan
 +                    && this.state.reservationCategory == this.category
 +                    && Objects.equals(this.state.reservationPos, this.chargePos)) {
-+                // afterSpawn never consumed the held reservation; clear it
-+                // so a later defensive release cannot return it twice.
++                // Mili fix: clear the held reservation BEFORE returning
++                // its components. Clearing afterwards meant an exception
++                // mid-release left it held, and the next defensive
++                // releaseReservation returned the same slot a second
++                // time, stealing another mob's count.
 +                this.state.clearReservation();
++            }
++            // Every component is attempted even if an earlier one throws,
++            // so a failure cannot strand the remaining counts.
++            try {
++                this.state.sharedCounts.release(this.category);
++            } finally {
++                try {
++                    if (this.state.localMobCapCalculator != null && this.reservationChunkPos != null) {
++                        this.state.localMobCapCalculator.removeMob(this.reservationChunkPos, this.category);
++                    }
++                } finally {
++                    if (this.charge != 0.0) {
++                        this.state.spawnPotential.removeCharge(this.chargePos, this.charge);
++                    }
++                }
 +            }
 +        }
 +    }
@@ -700,7 +720,7 @@ index 8cb3393..2830acd 100644
      private static final Logger LOGGER = LogUtils.getLogger();
      private static final int MIN_SPAWN_DISTANCE = 24;
      public static final int SPAWN_DISTANCE_CHUNK = 8;
-@@ -64,63 +237,285 @@ public final class NaturalSpawner {
+@@ -64,63 +248,292 @@ public final class NaturalSpawner {
      private NaturalSpawner() {
      }
  
@@ -756,6 +776,7 @@ index 8cb3393..2830acd 100644
 +        // mode: -Dlmili.natural-spawn.parallel=false (emergency kill
 +        // switch) keeps counting strictly serial.
 +        if (isParallelSpawnEnabled()
++                && io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegion() != null
 +                && fun.bm.mili.lmili.thread.regiontick.RegionTickDispatcher.getInstance() != null) {
 +            // No snapshot copy on the hot path: getLoadedEntities() is backed
 +            // by a ReferenceList whose raw array workers can read in place.
@@ -835,7 +856,8 @@ index 8cb3393..2830acd 100644
 +                                if (installContext && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker && region != null) {
 +                                    worker.currentTickingRegion = region;
 +                                    worker.currentTickingWorldRegionizedData = regionData;
-+                                    worker.setRegionOwnership(region.id, 1L);
++                                    worker.setRegionOwnership(region.id,
++                                            Math.max(1L, region.getData().getCurrentTick()));
 +                                }
 +                                fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.setCurrent(regionData);
 +                                for (int i = from; i < to; i++) {
@@ -850,7 +872,12 @@ index 8cb3393..2830acd 100644
 +                                try {
 +                                    fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.setCurrent(previousRegionData);
 +                                    if (installContext && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
-+                                        worker.clearRegionOwnership();
++                                        if (previousRegion != null) {
++                                            worker.setRegionOwnership(previousRegion.id,
++                                                    Math.max(1L, previousRegion.getData().getCurrentTick()));
++                                        } else {
++                                            worker.clearRegionOwnership();
++                                        }
 +                                        worker.currentTickingRegion = previousRegion;
 +                                        worker.currentTickingWorldRegionizedData = previousWorldData;
 +                                    }
@@ -1024,7 +1051,7 @@ index 8cb3393..2830acd 100644
      public static Biome getRoughBiome(final BlockPos pos, final ChunkAccess chunk) { // Mili - private -> public
          return chunk.getNoiseBiome(QuartPos.fromBlock(pos.getX()), QuartPos.fromBlock(pos.getY()), QuartPos.fromBlock(pos.getZ())).value();
      }
-@@ -161,7 +556,7 @@ public final class NaturalSpawner {
+@@ -161,7 +574,7 @@ public final class NaturalSpawner {
      ) {
          ProfilerFiller profiler = Profiler.get();
          profiler.push("spawner");
@@ -1033,7 +1060,7 @@ index 8cb3393..2830acd 100644
          for (MobCategory mobCategory : spawningCategories) {
              // Paper start - Optional per player mob spawns
              final boolean canSpawn;
-@@ -191,13 +586,49 @@ public final class NaturalSpawner {
+@@ -191,13 +604,49 @@ public final class NaturalSpawner {
                  canSpawn = state.canSpawnForCategoryLocal(mobCategory, chunk.getPos());
              }
              if (canSpawn) {
@@ -1086,7 +1113,7 @@ index 8cb3393..2830acd 100644
      }
  
      // Paper start - Add mobcaps commands
-@@ -238,7 +669,9 @@ public final class NaturalSpawner {
+@@ -238,7 +687,9 @@ public final class NaturalSpawner {
  
      @VisibleForDebug
      public static void spawnCategoryForPosition(final MobCategory mobCategory, final ServerLevel level, final BlockPos start) {
@@ -1097,7 +1124,7 @@ index 8cb3393..2830acd 100644
      }
  
      public static void spawnCategoryForPosition(
-@@ -314,9 +747,10 @@ public final class NaturalSpawner {
+@@ -314,9 +765,10 @@ public final class NaturalSpawner {
                              }
                              if (doSpawning == PreSpawnStatus.SUCCESS
                              // Paper end - PreCreatureSpawnEvent
@@ -1109,7 +1136,7 @@ index 8cb3393..2830acd 100644
                                      return;
                                  }
  
-@@ -327,18 +761,57 @@ public final class NaturalSpawner {
+@@ -327,18 +779,57 @@ public final class NaturalSpawner {
                                      );
                                      // CraftBukkit start
                                      // SPIGOT-7045: Give ocelot babies back their special spawn reason. Note: This is the only modification required as ocelots count as monsters which means they only spawn during normal chunk ticking and do not spawn during chunk generation as starter mobs.
@@ -1169,7 +1196,7 @@ index 8cb3393..2830acd 100644
                                      if (clusterSize >= maxSpawns || clusterSize >= mob.getMaxSpawnClusterSize()) { // Paper - Optional per player mob spawns
                                          return;
                                      }
-@@ -346,6 +819,10 @@ public final class NaturalSpawner {
+@@ -346,6 +837,10 @@ public final class NaturalSpawner {
                                      if (mob.isMaxGroupSizeReached(groupSize)) {
                                          break;
                                      }
@@ -1180,7 +1207,7 @@ index 8cb3393..2830acd 100644
                                  }
                              }
                          }
-@@ -391,6 +868,11 @@ public final class NaturalSpawner {
+@@ -391,6 +886,11 @@ public final class NaturalSpawner {
      ) {
          // Paper start - PreCreatureSpawnEvent
          EntityType<?> type = currentSpawnData.type();
@@ -1192,7 +1219,7 @@ index 8cb3393..2830acd 100644
          // Lmili start - Do not fire pre creature spawn event unless some plugin is listening it
          if (com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent.getHandlerList().getRegisteredListeners().length != 0) {
              com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent event = new com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent(
-@@ -607,94 +1089,393 @@ public final class NaturalSpawner {
+@@ -607,94 +1107,431 @@ public final class NaturalSpawner {
      @FunctionalInterface
      public interface AfterSpawnCallback {
          void run(final Mob mob, final ChunkAccess levelChunk);
@@ -1413,25 +1440,48 @@ index 8cb3393..2830acd 100644
 +                return false;
 +            }
 +            final MobCategory category = type.getCategory();
++            final ChunkPos chunkPos = ChunkPos.containing(testPos);
++            // Mili fix: unwind in reverse if a later reservation step
++            // throws; the reservation fields are not set yet, so without
++            // this the already-taken global/potential slots leak.
++            boolean globalReserved = false;
++            boolean localReserved = false;
++            try {
 +            if (!this.sharedCounts.tryReserve(category)) {
 +                if (charge != 0.0) {
 +                    this.spawnPotential.removeCharge(pos, charge);
 +                }
 +                return false;
 +            }
-+            final ChunkPos chunkPos = ChunkPos.containing(testPos);
++            globalReserved = true;
 +            if (this.localMobCapCalculator != null && !SharedConstants.DEBUG_IGNORE_LOCAL_MOB_CAP
 +                    && !this.localMobCapCalculator.tryReserve(chunkPos, category)) {
 +                this.sharedCounts.release(category);
++                globalReserved = false;
 +                if (charge != 0.0) {
 +                    this.spawnPotential.removeCharge(pos, charge);
 +                }
 +                return false;
              }
++            localReserved = this.localMobCapCalculator != null
++                    && !SharedConstants.DEBUG_IGNORE_LOCAL_MOB_CAP;
 +            if (this.localMobCapCalculator != null && SharedConstants.DEBUG_IGNORE_LOCAL_MOB_CAP) {
 +                // Cap check bypassed for debugging, but keep counts accurate
 +                // so release/rollback stay symmetric.
 +                this.localMobCapCalculator.addMob(chunkPos, category);
++                localReserved = true;
++            }
++            } catch (final Throwable reserveFailure) {
++                if (localReserved) {
++                    this.localMobCapCalculator.removeMob(chunkPos, category);
++                }
++                if (globalReserved) {
++                    this.sharedCounts.release(category);
++                }
++                if (charge != 0.0) {
++                    this.spawnPotential.removeCharge(pos, charge);
++                }
++                throw reserveFailure;
 +            }
 +            this.reservationCategory = category;
 +            this.reservationChunkPos = chunkPos;
@@ -1454,24 +1504,39 @@ index 8cb3393..2830acd 100644
 +            if (this.reservationCategory == null) {
 +                return;
 +            }
-+            this.sharedCounts.release(this.reservationCategory);
-+            if (this.localMobCapCalculator != null && this.reservationChunkPos != null) {
-+                this.localMobCapCalculator.removeMob(this.reservationChunkPos, this.reservationCategory);
-+            }
-+            if (this.reservationCharge != 0.0 && this.reservationPos != null) {
-+                this.spawnPotential.removeCharge(this.reservationPos, this.reservationCharge);
-+            }
++            // Mili fix: capture + clear BEFORE releasing components. The
++            // old order left the reservation held when a component threw,
++            // so the next defensive release (canSpawn entry) returned
++            // the global slot again and stole another mob's count.
++            final MobCategory category = this.reservationCategory;
++            final ChunkPos chunkPos = this.reservationChunkPos;
++            final BlockPos pos = this.reservationPos;
++            final double charge = this.reservationCharge;
 +            this.clearReservation();
++            try {
++                this.sharedCounts.release(category);
++            } finally {
++                try {
++                    if (this.localMobCapCalculator != null && chunkPos != null) {
++                        this.localMobCapCalculator.removeMob(chunkPos, category);
++                    }
++                } finally {
++                    if (charge != 0.0 && pos != null) {
++                        this.spawnPotential.removeCharge(pos, charge);
++                    }
++                }
++            }
 +        }
 +
-+        private double chargeFor(final Mob mob, final BlockPos pos) {
++        private double chargeFor(final Mob mob, final BlockPos pos, final ChunkAccess chunk) {
 +            if (pos.equals(this.lastCheckedPos) && mob.getType() == this.lastCheckedType) {
 +                return this.lastCharge;
 +            }
-+            // Mili start - fix(review): 26.2 等价写法 —— 取实体所在 chunk 的群系设置
++            // Mili fix: use the chunk the caller already holds (upstream
++            // afterSpawn did the same). mob.level().getChunkAt(pos) can
++            // synchronously load a chunk on a spawn worker.
 +            MobSpawnSettings naturalMobSpawns =
-+                    getRoughBiome(pos, mob.level().getChunkAt(pos)).getMobSettings();
-+            // Mili end
++                    getRoughBiome(pos, chunk).getMobSettings();
 +            MobSpawnSettings.MobSpawnCost mobSpawnCost = naturalMobSpawns.getMobSpawnCost(mob.getType());
 +            return mobSpawnCost != null ? mobSpawnCost.charge() : 0.0;
          }
@@ -1502,7 +1567,7 @@ index 8cb3393..2830acd 100644
 +            // reserved one): return any stale reservation, then take the
 +            // counts and charge now, as upstream does.
 +            this.releaseReservation();
-+            this.spawnPotential.addCharge(pos, this.chargeFor(mob, pos));
++            this.spawnPotential.addCharge(pos, this.chargeFor(mob, pos, chunk));
 +            this.sharedCounts.increment(category);
 +            if (this.localMobCapCalculator != null) {
 +                this.localMobCapCalculator.addMob(ChunkPos.containing(pos), category); // Paper - Optional per player mob spawns
@@ -1530,7 +1595,7 @@ index 8cb3393..2830acd 100644
 +            if (this.localMobCapCalculator != null) {
 +                this.localMobCapCalculator.removeMob(ChunkPos.containing(pos), category);
 +            }
-+            final double charge = this.chargeFor(mob, pos);
++            final double charge = this.chargeFor(mob, pos, chunk);
 +            if (charge != 0.0) {
 +                this.spawnPotential.removeCharge(pos, charge);
 +            }
@@ -1552,7 +1617,7 @@ index 8cb3393..2830acd 100644
 +            final BlockPos pos = mob.blockPosition();
 +            return new PendingSpawn(mob, reason, chunk, this, null,
 +                    mob.getType().getCategory(), ChunkPos.containing(pos), pos,
-+                    this.chargeFor(mob, pos), false);
++                    this.chargeFor(mob, pos, chunk), false);
 +        }
 +
 +        /**
@@ -1775,7 +1840,7 @@ index d02ea8f..681e764 100644
  
          private Callback(final T entity, final long currentSectionKey, final EntitySection<T> currentSection) {
              this.entity = entity;
-@@ -431,6 +442,36 @@ public class PersistentEntitySectionManager<T extends EntityAccess> implements A
+@@ -431,6 +442,44 @@ public class PersistentEntitySectionManager<T extends EntityAccess> implements A
  
          @Override
          public void onMove() {
@@ -1793,10 +1858,18 @@ index d02ea8f..681e764 100644
 +                // position vs currentSectionKey (no-op if it moved back).
 +                if (!this.mili$moveQueued) {
 +                    this.mili$moveQueued = true;
-+                    final boolean queued = fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.defer(() -> {
++                    final boolean queued;
++                    try {
++                        queued = fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.defer(() -> {
++                            this.mili$moveQueued = false;
++                            this.onMove();
++                        });
++                    } catch (final Throwable deferFailure) {
++                        // Mili fix: same publish-before-enqueue rollback
++                        // as the live EntityLookup callback.
 +                        this.mili$moveQueued = false;
-+                        this.onMove();
-+                    });
++                        throw deferFailure;
++                    }
 +                    if (!queued) {
 +                        // Queue vanished between check and defer: fall
 +                        // through and move synchronously rather than lose it.

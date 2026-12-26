@@ -42,10 +42,17 @@ class ChunkRegionIdTest {
     }
 
     @Test
-    void encodesMinusOneChunkPairAsAllOnes() {
-        // (-1, -1) → 0xFFFFFFFFFFFFFFFFL：防止调用方用 -1 当作「无区域」哨兵时
-        // 与真实编码冲突；该约定必须被显式固定下来。
-        assertEquals(-1L, PublicSchedulerAdapter.resolveChunkRegionId(-1, -1));
+    void sentinelCollidingChunksEscapeReservedLaneIds() {
+        // (-1,-1) 打包为 -1（全局车道）、(-2,-1) 打包为 -2（ASYNC 车道）：
+        // 真实区块任务绝不能落进保留车道（虚拟线程上读写世界），
+        // 必须逃逸重映射，且两个逃逸值互不相同、也不等于任一哨兵。
+        final long global = PublicSchedulerAdapter.resolveChunkRegionId(-1, -1);
+        final long async = PublicSchedulerAdapter.resolveChunkRegionId(-2, -1);
+        assertNotEquals(-1L, global, "chunk (-1,-1) 不得编码为全局车道 id");
+        assertNotEquals(-2L, async, "chunk (-2,-1) 不得编码为 ASYNC 车道 id");
+        assertNotEquals(global, async, "两个逃逸编码必须可区分");
+        // 相邻真实区块不受影响：(-3,-1) 打包为 0xFFFFFFFF_FFFFFFFD = -3
+        assertEquals(-3L, PublicSchedulerAdapter.resolveChunkRegionId(-3, -1));
     }
 
     @Test

@@ -35,7 +35,7 @@ public final class AutoUpdateHelper {
     private final Logger LOGGER = LogUtils.getClassLogger();
     private final Gson GSON = new Gson();
 
-    private final String GITHUB_API_BASE = "https://api.github.com/repos/MiliMC/Mili";
+    private final String GITHUB_API_BASE = "https://api.github.com/repos/MiliMCL/LMili";
     private final Path AUTO_UPDATE_DIR = Path.of("auto_update");
     private final Path CORE_PATH_FILE = AUTO_UPDATE_DIR.resolve("core.path");
     private final Path MILI_UPDATE_DIR = AUTO_UPDATE_DIR.resolve("mili");

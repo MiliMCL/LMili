@@ -62,6 +62,16 @@ public final class PluginIdCommand extends RootNode {
     private static final String PERM_BASE = "mili.admin.identity";
 
     /**
+     * 运行时插件加载（load / run / reload）的附加权限节点。
+     *
+     * <p>诊断类子命令（list / info / conflicts / tasks / status / scan 等只读操作）
+     * 只需 {@link #PERM_BASE}；而 load / run / reload 会在服务端运行时装载并启用
+     * 任意插件 jar，等同于代码执行，必须额外持有本节点，避免把只读诊断权限
+     * 委托给他人时连带给出运行时加载能力。默认 OP（见 {@link #register()}）。</p>
+     */
+    private static final String PERM_RUNTIME = PERM_BASE + ".runtime";
+
+    /**
      * 简写别名：{@code /pld} 与 {@code /pluginid} 等价。
      *
      * <p>由 {@link #aliases()} 声明，{@link RootNode#register()} 会为每个别名注册一棵
@@ -86,6 +96,14 @@ public final class PluginIdCommand extends RootNode {
                  new ReloadCommand()
                  // Mili end
         );
+    }
+
+    @Override
+    public void register() {
+        // RootNode 只注册 PERM_BASE 与 PERM_BASE.<子命令>；runtime 节点需单独注册，
+        // 否则权限插件里看不到它、也无法显式授予（未注册节点仅靠 OP 兜底）。
+        org.leavesmc.leaves.command.CommandUtils.registerPermissions(List.of(PERM_RUNTIME));
+        super.register();
     }
 
     @Override
@@ -123,6 +141,9 @@ public final class PluginIdCommand extends RootNode {
         // Mili start - fix: 运行时插件加载帮助行
         sender.sendMessage(Component.text("  /pluginid scan", NamedTextColor.GRAY)
                 .append(Component.text("               " + I18nManager.get("pluginid.help.scan"), NamedTextColor.WHITE)));
+        if (!sender.hasPermission(PERM_RUNTIME)) {
+            return;
+        }
         sender.sendMessage(Component.text("  /pluginid load <name>", NamedTextColor.GRAY)
                 .append(Component.text("       " + I18nManager.get("pluginid.help.load"), NamedTextColor.WHITE)));
         sender.sendMessage(Component.text("  /pluginid run <name>", NamedTextColor.GRAY)
@@ -870,7 +891,7 @@ public final class PluginIdCommand extends RootNode {
 
         @Override
         public boolean requires(@NotNull final io.papermc.paper.command.brigadier.CommandSourceStack source) {
-            return source.getSender().hasPermission(PERM_BASE);
+            return source.getSender().hasPermission(PERM_BASE) && source.getSender().hasPermission(PERM_RUNTIME);
         }
 
         @Override
@@ -929,7 +950,7 @@ public final class PluginIdCommand extends RootNode {
 
         @Override
         public boolean requires(@NotNull final io.papermc.paper.command.brigadier.CommandSourceStack source) {
-            return source.getSender().hasPermission(PERM_BASE);
+            return source.getSender().hasPermission(PERM_BASE) && source.getSender().hasPermission(PERM_RUNTIME);
         }
 
         @Override
@@ -984,7 +1005,7 @@ public final class PluginIdCommand extends RootNode {
 
         @Override
         public boolean requires(@NotNull final io.papermc.paper.command.brigadier.CommandSourceStack source) {
-            return source.getSender().hasPermission(PERM_BASE);
+            return source.getSender().hasPermission(PERM_BASE) && source.getSender().hasPermission(PERM_RUNTIME);
         }
 
         @Override

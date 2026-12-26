@@ -142,6 +142,19 @@ public final class PluginIdentityBootstrap implements Listener {
         final IdentityResolution resolution = resolveIdentity(bukkitPlugin, name);
         final PluginIdentity incoming = resolution.identity();
 
+        // Mili start - fix: lmili.json 存在但畸形（解析失败）与缺失是两回事。
+        // 畸形意味着插件声明了身份/互斥/作用域却写坏了，静默降级成 fallback 身份
+        // 会让这些声明全部失效（fail-open）；即使运维关掉了兼容性检查，也必须
+        // 禁用并指出文件畸形，而不是放行一个无声明身份。
+        if (resolution.malformed()) {
+            MiliLogger.LOGGER.error("{}plugin {} has a MALFORMED lmili.json; "
+                    + "refusing to fall back to an undeclared identity. Fix lmili.json and reload.",
+                    LOG_PREFIX, name);
+            enforceDisable(bukkitPlugin, "malformed lmili.json");
+            return;
+        }
+        // Mili end
+
         // §C LMili Required 严格策略（26.2+）：plugin 没有 lmili.json 或 delegation
         // 不是 LMILI_REQUIRED → 立即禁用 plugin 并拒绝加载。
         //
@@ -192,7 +205,15 @@ public final class PluginIdentityBootstrap implements Listener {
 
         if (!registered.id().equals(incoming.id())
                 || !registered.version().equals(incoming.version())) {
+            // Mili start - fix: 重复 id 不同版本此前只记日志就 return，后进入者
+            // 既不禁用也不注册，带着未登记身份继续运行（调度归因/配额全部落空）。
+            // 与声明互斥、同 id 同版本异实例的既有语义对齐：保留先运行者，
+            // 禁用后进入者。
             logConflict(name, incoming, manager);
+            enforceDisable(bukkitPlugin, "duplicate plugin id " + incoming.id().value()
+                    + "@" + incoming.version() + " (already registered as "
+                    + registered.id().value() + "@" + registered.version() + ")");
+            // Mili end
             return;
         }
 
@@ -218,6 +239,16 @@ public final class PluginIdentityBootstrap implements Listener {
                     LOG_PREFIX, name, e.getMessage());
             enforceDisable(bukkitPlugin, "invalid mainClass declaration: " + e.getMessage());
             return;
+        } catch (final LinkageError e) {
+            // Mili start - fix: 闭包反射的 LinkageError 此前逃逸出启用流程——
+            // 插件保持启用（fail-open），且 seenPluginNames 已标记导致后续
+            // enable 永远被早返回吞掉。按与声明校验失败相同的语义禁用；
+            // enforceDisable 会清理 seen 标记，修复后可重新加载。
+            MiliLogger.LOGGER.error("{}plugin {} declared mainClass scope failed linkage: {}",
+                    LOG_PREFIX, name, e.toString());
+            enforceDisable(bukkitPlugin, "mainClass scope linkage failure: " + e);
+            return;
+            // Mili end
         }
 
         // Mili start - fix：显式互斥声明（conflicts / provides）—— 保留先运行者，禁用后进入者。
@@ -397,7 +428,8 @@ public final class PluginIdentityBootstrap implements Listener {
     private String detectDeclaredConflict(@NotNull final PluginIdentity incoming,
                                           @NotNull final PluginIdentityManager manager) {
         for (final String raw : incoming.conflicts()) {
-            final PluginId other = PluginId.parseNullable(raw);
+            // 大小写不敏感：声明侧已在 loader 规范化，这里再兜一层程序化构造的身份
+            final PluginId other = PluginId.tryNormalize(raw);
             if (other == null || other.equals(incoming.id())) continue;
             final var found = manager.find(other);
             if (found.isPresent()) {
@@ -407,7 +439,7 @@ public final class PluginIdentityBootstrap implements Listener {
         for (final PluginIdentity existing : manager.getAll()) {
             if (existing.id().equals(incoming.id())) continue;
             for (final String raw : existing.conflicts()) {
-                final PluginId other = PluginId.parseNullable(raw);
+                final PluginId other = PluginId.tryNormalize(raw);
                 if (other != null && other.equals(incoming.id())) {
                     return displayName(existing);
                 }
@@ -516,24 +548,35 @@ public final class PluginIdentityBootstrap implements Listener {
     private IdentityResolution resolveIdentity(@NotNull final Plugin bukkitPlugin,
                                                @NotNull final String name) {
         LmiliJsonLoader.Loaded loaded = null;
+        boolean malformed = false;
         try {
-            loaded = LmiliJsonLoader.load(bukkitPlugin.getClass().getClassLoader());
+            final ClassLoader loader = bukkitPlugin.getClass().getClassLoader();
+            loaded = LmiliJsonLoader.load(loader);
+            if (loaded == null && loader != null) {
+                // Mili start - fix: 区分「没有 lmili.json」与「有但畸形」。
+                // load() 对两者都返回 null；文件存在却解析失败时标记 malformed，
+                // 由 handlePluginEnable 强制禁用（见该处注释）。
+                try (java.io.InputStream probe =
+                             loader.getResourceAsStream(LmiliJsonLoader.RESOURCE_PATH)) {
+                    malformed = probe != null;
+                }
+                // Mili end
+            }
         } catch (final Throwable t) {
             MiliLogger.LOGGER.warn("{}failed reading lmili.json from {}: {}",
                     LOG_PREFIX, name, t.toString());
         }
         if (loaded != null) {
-            // Mili start - fix: 保留原始 Loaded（含 resourcePack 声明）供调用方接线使用
-            return new IdentityResolution(PluginIdentity.of(
-                    loaded.id(),
-                    loaded.name(),
-                    loaded.version(),
-                    loaded.publisher(),
-                    loaded.type(),
-                    loaded.parentId(),
-                    "lmili.json",
-                    name,
-                    loaded.delegation()), loaded);
+            // Mili start - fix: 保留原始 Loaded（含 resourcePack 声明）供调用方接线使用。
+            // 身份构造本身也可能拒绝声明（如 addon parent 与 id 不一致）——
+            // 同样按畸形处理，绝不让异常逃逸启用流程留下 fail-open + seen 残留。
+            try {
+                return new IdentityResolution(identityOf(loaded, name), loaded, false);
+            } catch (final RuntimeException e) {
+                MiliLogger.LOGGER.warn("{}invalid lmili.json identity from {}: {}",
+                        LOG_PREFIX, name, e.toString());
+                malformed = true;
+            }
             // Mili end
         }
         // §C 26.2+: 没有 lmili.json → 不再走 PluginIdentityFallback。
@@ -543,17 +586,47 @@ public final class PluginIdentityBootstrap implements Listener {
         //
         // 兜底：返回 source = "auto-discovery (Bukkit)" 的 LEGACY 身份，让
         // handlePluginEnable 在下一行 enforceDisable。
-        return new IdentityResolution(PluginIdentityFallback.forBukkit(name, "0.0.0"), null);
+        return new IdentityResolution(PluginIdentityFallback.forBukkit(name, "0.0.0"), null, malformed);
     }
+
+    /**
+     * Mili start - fix: Loaded → PluginIdentity 的生产转换，必须传全字段。
+     *
+     * <p>改造前这里调用的是不带声明字段的旧重载，{@code mainClasses / checkAll /
+     * conflicts / provides} 被整组丢弃：互斥检测读到的恒为空集（死代码），
+     * 身份上也看不到主类声明。包级可见以便回归测试直接走生产转换路径，
+     * 而不是用完整重载手工构造身份绕过它。</p>
+     */
+    @NotNull
+    static PluginIdentity identityOf(@NotNull final LmiliJsonLoader.Loaded loaded,
+                                     @NotNull final String bukkitPluginName) {
+        return PluginIdentity.of(
+                loaded.id(),
+                loaded.name(),
+                loaded.version(),
+                loaded.publisher(),
+                loaded.type(),
+                loaded.parentId(),
+                "lmili.json",
+                bukkitPluginName,
+                loaded.delegation(),
+                loaded.mainClasses(),
+                loaded.checkAll(),
+                loaded.conflicts(),
+                loaded.provides());
+    }
+    // Mili end
 
     /**
      * Mili start - fix: 身份解析结果 + 原始 {@code lmili.json} 载荷。
      *
      * <p>此前 {@code resolveIdentity} 读出 {@code Loaded} 后只保留身份，声明字段被丢弃，
-     * 调用方无法知道插件是否申请了资源包通道。现在原样带出，供 enable/disable 接线使用。</p>
+     * 调用方无法知道插件是否申请了资源包通道。现在原样带出，供 enable/disable 接线使用。
+     * {@code malformed} 表示文件存在但解析失败（区别于缺失）。</p>
      */
     private record IdentityResolution(@NotNull PluginIdentity identity,
-                                      @Nullable LmiliJsonLoader.Loaded loaded) {
+                                      @Nullable LmiliJsonLoader.Loaded loaded,
+                                      boolean malformed) {
     }
     // Mili end
 }

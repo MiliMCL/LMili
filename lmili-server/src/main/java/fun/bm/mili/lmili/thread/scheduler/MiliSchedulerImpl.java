@@ -643,6 +643,17 @@ public final class MiliSchedulerImpl implements MiliScheduler {
          * （避免 api 包编译期依赖 NMS）；此处转换并按 C-10 的 chunk 编码解出坐标，
          * 供 carrier worker 在执行前重建 ticking region / worldData。</p>
          */
+        // Mili start - fix: 实体 chunk (-1,-1)/(-2,-1) 打包恰为全局/ASYNC 保留车道 id，
+        // 逃逸重映射到不可能出现的坐标打包值（与 PublicSchedulerAdapter.resolveChunkRegionId
+        // 同值），避免实体任务被路由到虚拟线程异步车道读写世界；真实坐标仍由
+        // entityRegionContext 从原始 regionId 解出，不受影响。
+        private static long escapeRegionId(final long regionId) {
+            if (regionId == -1L) return 0x7FFFFFFF_7FFFFFFFL;
+            if (regionId == RegionTask.ASYNC_REGION_ID) return 0x7FFFFFFF_7FFFFFFEL;
+            return regionId;
+        }
+        // Mili end
+
         private static RegionTask.RegionContext entityRegionContext(@NotNull final EntityScheduler.EntityRef ref) {
             if (!(ref.level() instanceof final net.minecraft.server.level.ServerLevel level)) {
                 return null;
@@ -665,7 +676,7 @@ public final class MiliSchedulerImpl implements MiliScheduler {
             };
             // C-10 修复：使用 entityRef.regionId() 而非 entityId()
             // regionId 从实体位置计算（chunkX, chunkZ），保证同一 region 的实体共享队列
-            return scheduler.submit(RegionTask.builder(entityRef.regionId())
+            return scheduler.submit(RegionTask.builder(escapeRegionId(entityRef.regionId()))
                     .task(taskAction)
                     .regionContext(entityRegionContext(entityRef))
                     .build());
@@ -685,7 +696,7 @@ public final class MiliSchedulerImpl implements MiliScheduler {
             };
             // C-10 修复：使用 entityRef.regionId() 而非 entityId()
             return scheduler.scheduleDelayed(
-                    RegionTask.builder(entityRef.regionId())
+                    RegionTask.builder(escapeRegionId(entityRef.regionId()))
                             .task(taskAction)
                             .regionContext(entityRegionContext(entityRef))
                             .build(),

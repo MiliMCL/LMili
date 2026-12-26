@@ -118,7 +118,18 @@ public final class PluginScopeRegistry {
     }
 
     private final ConcurrentMap<PluginId, ScopeView> scopes = new ConcurrentHashMap<>();
-    private final ConcurrentMap<String, PluginId> ownerByClassName = new ConcurrentHashMap<>();
+    // Mili start - fix: shade 同名类归属。改造前只有「类名 → 属主」索引且先到先得，
+    // 两个插件 shade 同一个库类时，后到插件的调用会被记到先到者头上
+    // （配额/违规/降级全部错位）。现在以定义类加载器为第一归属依据
+    // （每个 Bukkit 插件有独立 PluginClassLoader，同名类在不同加载器里是不同类），
+    // 类名索引只作兜底，且同名多属主时判为歧义、不再猜测。
+    private final ConcurrentMap<String, java.util.Set<PluginId>> ownersByClassName =
+            new ConcurrentHashMap<>();
+    private final ConcurrentMap<ClassLoader, PluginId> ownerByClassLoader =
+            new ConcurrentHashMap<>();
+    private final java.util.Set<ClassLoader> ambiguousClassLoaders =
+            ConcurrentHashMap.newKeySet();
+    // Mili end
     private final ConcurrentMap<PluginId, AtomicLong> violations = new ConcurrentHashMap<>();
 
     /** 已触发降级的属主：保证「达阈值 → 转 OBSERVE + 告警」只发生一次，不随每次违规刷屏。 */
@@ -144,10 +155,29 @@ public final class PluginScopeRegistry {
                 ? null
                 : scope.allowedClasses();
         this.scopes.put(id, new ScopeView(scope.checkAll(), scope.ownedClasses().size(), allowed));
-        // 类名索引用于把调用栈帧映射回属主；同名类（shade 冲突）先到先得
-        for (final String className : scope.ownedClasses()) {
-            this.ownerByClassName.putIfAbsent(className, id);
+        // Mili start - fix: 登记定义类加载器（与服务端自身加载器相同则跳过——
+        // 那是测试/内嵌场景，无法靠加载器区分，退回类名索引）。
+        // 同一加载器被两个 id 争用时标记歧义，归属退回类名索引，不猜测。
+        final ClassLoader pluginLoader = bukkitPlugin == null ? null
+                : bukkitPlugin.getClass().getClassLoader();
+        if (pluginLoader != null
+                && pluginLoader != PluginScopeRegistry.class.getClassLoader()
+                && !this.ambiguousClassLoaders.contains(pluginLoader)) {
+            final PluginId previous = this.ownerByClassLoader.putIfAbsent(pluginLoader, id);
+            if (previous != null && !previous.equals(id)) {
+                this.ownerByClassLoader.remove(pluginLoader, previous);
+                this.ambiguousClassLoaders.add(pluginLoader);
+                LOGGER.warn("[PluginScope] class loader shared by {} and {}; "
+                        + "falling back to class-name attribution", previous.value(), id.value());
+            }
         }
+        // 类名索引（兜底）：同名多属主保留全部，查询时歧义返回 null
+        for (final String className : scope.ownedClasses()) {
+            this.ownersByClassName
+                    .computeIfAbsent(className, k -> ConcurrentHashMap.newKeySet())
+                    .add(id);
+        }
+        // Mili end
         this.violations.computeIfAbsent(id, k -> new AtomicLong());
         LOGGER.debug("[PluginScope] registered scope for {} (checkAll={}, owned={}, allowed={})",
                 id.value(), scope.checkAll(), scope.ownedClasses().size(),
@@ -159,7 +189,13 @@ public final class PluginScopeRegistry {
         this.scopes.remove(id);
         this.violations.remove(id);
         this.degraded.remove(id);
-        this.ownerByClassName.entrySet().removeIf(e -> e.getValue().equals(id));
+        // Mili start - fix: 同步清理加载器索引与类名多属主集合
+        this.ownerByClassLoader.entrySet().removeIf(e -> e.getValue().equals(id));
+        this.ownersByClassName.entrySet().removeIf(e -> {
+            e.getValue().remove(id);
+            return e.getValue().isEmpty();
+        });
+        // Mili end
     }
 
     /** 测试/关闭时清空。 */
@@ -167,7 +203,9 @@ public final class PluginScopeRegistry {
         this.scopes.clear();
         this.violations.clear();
         this.degraded.clear();
-        this.ownerByClassName.clear();
+        this.ownersByClassName.clear();
+        this.ownerByClassLoader.clear();
+        this.ambiguousClassLoaders.clear();
         this.maskedTotal.set(0);
         this.outOfScopeTotal.set(0);
     }
@@ -178,9 +216,14 @@ public final class PluginScopeRegistry {
         return this.scopes.get(id);
     }
 
-    /** 类名 → 属主插件；未知类返回 {@code null}。 */
+    /**
+     * 类名 → 属主插件；未知类或同名多属主（shade 歧义）返回 {@code null}。
+     * 歧义时不猜测——调用栈归属应走定义类加载器（见 {@link #scanCaller}）。
+     */
     public @Nullable PluginId ownerOfClass(@Nullable final String className) {
-        return className == null ? null : this.ownerByClassName.get(className);
+        if (className == null) return null;
+        final java.util.Set<PluginId> owners = this.ownersByClassName.get(className);
+        return owners != null && owners.size() == 1 ? owners.iterator().next() : null;
     }
 
     public long violations(@NotNull final PluginId id) {
@@ -242,7 +285,9 @@ public final class PluginScopeRegistry {
         }
         final Set<String> allowed = scope.allowedClasses();
         assert allowed != null;
-        if (allowed.contains(caller.className())) {
+        if (allowed.contains(caller.className())
+                // lambda 合成类（Foo$$Lambda$...）按其宿主类判定
+                || allowed.contains(hostClassName(caller.className()))) {
             return Decision.OK;
         }
         return deny(Verdict.OUT_OF_SCOPE, caller,
@@ -314,24 +359,45 @@ public final class PluginScopeRegistry {
     /**
      * 栈上第一个属于已登记插件的帧。
      *
-     * <p>只做类名 → 属主的 O(1) 查表，不解析类加载器，避免引入类加载器层级误判。</p>
+     * <p>Mili start - fix: 先按帧的定义类加载器归属（shade 同名类在不同插件
+     * 加载器里是不同类，类名索引分不开）；加载器未登记/歧义时退回类名索引，
+     * 且类名多属主时不猜测、继续看下一帧。</p>
      */
     private @Nullable Caller scanCaller() {
         try {
-            final StackTraceElement[] stack = Thread.currentThread().getStackTrace();
-            final int limit = Math.min(stack.length, MAX_STACK_SCAN);
-            for (int i = 0; i < limit; i++) {
-                final String className = stack[i].getClassName();
-                final PluginId owner = this.ownerByClassName.get(className);
-                if (owner != null) {
-                    return new Caller(owner, className);
-                }
-            }
+            return StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE)
+                    .walk(frames -> frames
+                            .limit(MAX_STACK_SCAN)
+                            .map(this::callerOf)
+                            .filter(java.util.Objects::nonNull)
+                            .findFirst()
+                            .orElse(null));
         } catch (final Throwable ignored) {
             // 栈不可用时放行（fail-open，绝不因为诊断能力故障阻断调度）
         }
         return null;
     }
+
+    private @Nullable Caller callerOf(@NotNull final StackWalker.StackFrame frame) {
+        final Class<?> declaring = frame.getDeclaringClass();
+        final String className = declaring.getName();
+        final ClassLoader loader = declaring.getClassLoader();
+        if (loader != null) {
+            final PluginId byLoader = this.ownerByClassLoader.get(loader);
+            if (byLoader != null) {
+                return new Caller(byLoader, className);
+            }
+        }
+        final PluginId byName = this.ownerOfClass(className);
+        return byName == null ? null : new Caller(byName, className);
+    }
+
+    /** lambda/合成类名还原为宿主类名（{@code Foo$$Lambda$1} → {@code Foo}）。 */
+    private static @NotNull String hostClassName(@NotNull final String className) {
+        final int synthetic = className.indexOf("$$");
+        return synthetic < 0 ? className : className.substring(0, synthetic);
+    }
+    // Mili end
 
     private record Caller(@NotNull PluginId owner, @NotNull String className) {
     }

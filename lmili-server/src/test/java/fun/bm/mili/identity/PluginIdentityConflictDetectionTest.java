@@ -1,6 +1,7 @@
 package fun.bm.mili.identity;
 
 import fun.bm.mili.lmili.api.identity.DefaultPluginIdentityManager;
+import fun.bm.mili.lmili.api.identity.LmiliJsonLoader;
 import fun.bm.mili.lmili.api.identity.PluginId;
 import fun.bm.mili.lmili.api.identity.PluginIdentity;
 import fun.bm.mili.lmili.api.identity.PluginType;
@@ -92,6 +93,36 @@ class PluginIdentityConflictDetectionTest {
                 List.of("xucy.absent"), List.of());
 
         assertNull(invoke(incoming), "声明指向未注册插件时不得误判为冲突");
+    }
+
+    /**
+     * 生产路径回归：身份必须经 lmili.json 解析 + bootstrap 的 Loaded→identity
+     * 转换产生。改造前转换走不带声明字段的旧重载，conflicts/provides 恒为空，
+     * 本类其余用例用完整重载手工构造身份，恰好掩盖了该缺陷。
+     */
+    @Test
+    void productionConversionCarriesConflictsAndProvides() throws Exception {
+        final PluginIdentity existing = productionIdentity("Alpha",
+                "{\"id\":\"xucy.a\",\"name\":\"Alpha\",\"version\":\"1.0.0\",\"publisher\":\"xucy\","
+                        + "\"provides\":[\"Economy\"]}");
+        this.manager.register(existing);
+
+        final PluginIdentity incoming = productionIdentity("Beta",
+                "{\"id\":\"xucy.b\",\"name\":\"Beta\",\"version\":\"1.0.0\",\"publisher\":\"xucy\","
+                        + "\"mainClass\":\"com.example.Beta\",\"conflicts\":[\"Xucy.A\"]}");
+
+        assertEquals(List.of("xucy.a"), incoming.conflicts(),
+                "生产转换必须保留 conflicts（且大小写规范化）");
+        assertEquals(List.of("Economy"), existing.provides(),
+                "生产转换必须保留 provides");
+        assertEquals(List.of("com.example.Beta"), incoming.mainClasses(),
+                "生产转换必须保留 mainClass 声明");
+        assertEquals("Alpha", invoke(incoming),
+                "经生产路径产生的身份必须能被互斥检测命中");
+    }
+
+    private static PluginIdentity productionIdentity(final String bukkitName, final String json) {
+        return PluginIdentityBootstrap.identityOf(LmiliJsonLoader.parse(json), bukkitName);
     }
 
     private String invoke(final PluginIdentity incoming) throws Exception {

@@ -55,17 +55,7 @@ index 8cedb20..3081bd3 100644
      public static final record PendingTeleport(Entity.EntityTreeNode rootVehicle, Vec3 to) {}
      private final it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet<PendingTeleport> pendingTeleports = new it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet<>();
  
-@@ -1249,7 +1287,8 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
-             if (holder != null) {
-                 final net.minecraft.world.level.chunk.LevelChunk chunk = holder.moonrise$getFullChunk();
-                 if (chunk != null && chunk.moonrise$isPostProcessingDone()) {
--                    this.tickChunk(chunk, (int) tickRateManager.tickrate());
-+                    // Mili fix(perf): 随机刻速度取 gamerule（默认 3），原误传 tickrate（默认 20）
-+                    this.tickChunk(chunk, this.getGameRules().get(GameRules.RANDOM_TICK_SPEED));
-                 }
-             }
-         }
-@@ -1371,8 +1410,10 @@ private void optimiseRandomTick(final LevelChunk chunk, final int tickSpeed) {
+@@ -1371,8 +1409,10 @@ private void optimiseRandomTick(final LevelChunk chunk, final int tickSpeed) {
          // Mili end
  
          for (int sectionIndex = 0, sectionsLen = sections.length; sectionIndex < sectionsLen; sectionIndex++) {
@@ -78,7 +68,7 @@ index 8cedb20..3081bd3 100644
                  break;
              }
              // Mili end
-@@ -2154,6 +2195,15 @@ public void tickChunk(final LevelChunk chunk, final int tickSpeed,
+@@ -2154,6 +2194,15 @@ public void tickChunk(final LevelChunk chunk, final int tickSpeed,
      }
  
      private void addPlayer(final ServerPlayer player) {
@@ -94,7 +84,7 @@ index 8cedb20..3081bd3 100644
          Entity existing = this.getEntity(player.getUUID());
          if (existing != null) {
              LOGGER.warn("Force-added player with duplicate UUID {}", player.getUUID());
-@@ -2166,6 +2216,131 @@ public void tickChunk(final LevelChunk chunk, final int tickSpeed,
+@@ -2166,6 +2215,153 @@ public void tickChunk(final LevelChunk chunk, final int tickSpeed,
  
      // CraftBukkit start
      private boolean addEntity(final Entity entity, final org.bukkit.event.entity.CreatureSpawnEvent.@Nullable SpawnReason spawnReason) {
@@ -161,7 +151,15 @@ index 8cedb20..3081bd3 100644
 +                    // monitor, so a simultaneous tick-thread capture add
 +                    // remains a plain-ArrayList race -- still strictly
 +                    // better than deterministically skipping capture.
-+                    if (entity instanceof net.minecraft.world.entity.item.ItemEntity item) {
++                    // Mili fix: only the tick thread captures. A worker
++                    // reading captureDrops races the tick thread closing
++                    // the window (it neither takes the capture monitor
++                    // nor rechecks identity), so a worker add could land
++                    // in a list already being processed and the item is
++                    // lost; worker drops instead defer as a normal add
++                    // and spawn at drain (no loss, no ArrayList race).
++                    if (entity instanceof net.minecraft.world.entity.item.ItemEntity item
++                            && !fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.isParallelWorker()) {
 +                        final io.papermc.paper.threadedregions.RegionizedWorldData worldData = this.getCurrentWorldData();
 +                        final java.util.List<net.minecraft.world.entity.item.ItemEntity> capture =
 +                                worldData == null ? null : worldData.captureDrops;
@@ -197,7 +195,9 @@ index 8cedb20..3081bd3 100644
 +                }
 +                {
 +                    fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.PENDING_ADDS.get().add(entity);
-+                    final boolean queued = fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.defer(() -> {
++                    final boolean queued;
++                    try {
++                        queued = fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.defer(() -> {
 +                        // Leave the pending set before the real add: during
 +                        // the spawn event the sync path also has the entity
 +                        // in neither storage nor any lookup, and if this
@@ -211,7 +211,19 @@ index 8cedb20..3081bd3 100644
 +                            LOGGER.warn("Deferred add of {} was rejected at drain "
 +                                    + "(spawn event cancelled or entity removed during parallel tick)", entity);
 +                        }
-+                    });
++                        });
++                    } catch (final Throwable deferFailure) {
++                        // Mili fix: defer threw (OOM) after the pending-add
++                        // indexes were published; roll them back or the
++                        // entity stays pending-visible forever, repeat
++                        // adds dedupe to false success, and it never
++                        // reaches storage.
++                        fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.PENDING_ADDS.get().remove(entity);
++                        synchronized (this.mili$pendingDeferredAdds) {
++                            this.mili$removePendingDeferredAdd(entity, capturedUuid, pendingId);
++                        }
++                        throw deferFailure;
++                    }
 +                    if (!queued) {
 +                        synchronized (this.mili$pendingDeferredAdds) {
 +                            this.mili$removePendingDeferredAdd(entity, capturedUuid, pendingId);
@@ -226,7 +238,7 @@ index 8cedb20..3081bd3 100644
          org.spigotmc.AsyncCatcher.catchOp("entity add"); // Spigot
          entity.generation = false; // Paper - Don't fire sync event during generation; Reset flag if it was added during a ServerLevel generation process
          // Paper start - extra debug info
-@@ -2206,6 +2381,18 @@ public void tickChunk(final LevelChunk chunk, final int tickSpeed,
+@@ -2206,6 +2402,18 @@ public void tickChunk(final LevelChunk chunk, final int tickSpeed,
          if (entity.getSelfAndPassengers().map(Entity::getUUID).anyMatch(this.moonrise$getEntityLookup()::hasEntity)) { // Paper - rewrite chunk system
              return false;
          }
@@ -245,7 +257,7 @@ index 8cedb20..3081bd3 100644
  
          this.addFreshEntityWithPassengers(entity, reason); // CraftBukkit
          return true;
-@@ -2761,7 +2948,34 @@ public void tickChunk(final LevelChunk chunk, final int tickSpeed,
+@@ -2761,7 +2969,34 @@ public void tickChunk(final LevelChunk chunk, final int tickSpeed,
  
      @Override
      public @Nullable Entity getEntity(final int id) {

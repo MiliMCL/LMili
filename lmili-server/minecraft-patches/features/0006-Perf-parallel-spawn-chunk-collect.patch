@@ -20,7 +20,7 @@ index e9307ef..5ba0d3a 100644
  import net.minecraft.world.level.TicketStorage;
  import net.minecraft.world.level.chunk.ChunkAccess;
  import net.minecraft.world.level.chunk.ChunkGenerator;
-@@ -752,6 +755,134 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+@@ -752,6 +755,141 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
          final int size = tickingChunks.size();
  
          Objects.checkFromToIndex(0, size, raw.length);
@@ -32,6 +32,7 @@ index e9307ef..5ba0d3a 100644
 +        // checks themselves (system-property kill switch), so turning
 +        // parallel spawn off also turns this filter serial.
 +        if (size >= 2048 && fun.bm.mili.lmili.thread.regiontick.RegionTickDispatcher.getInstance() != null
++                && io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegion() != null
 +                && NaturalSpawner.isParallelSpawnEnabled()) {
 +            final int workers = fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher.SLICE_WORKERS + 1;
 +            final int range = (size + workers - 1) / workers;
@@ -76,7 +77,8 @@ index e9307ef..5ba0d3a 100644
 +                        if (installContext && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker && region != null) {
 +                            worker.currentTickingRegion = region;
 +                            worker.currentTickingWorldRegionizedData = regionData;
-+                            worker.setRegionOwnership(region.id, 1L);
++                            worker.setRegionOwnership(region.id,
++                                    Math.max(1L, region.getData().getCurrentTick()));
 +                        }
 +                        fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.setCurrent(regionData);
 +                        for (int i = from; i < to; i++) {
@@ -92,7 +94,12 @@ index e9307ef..5ba0d3a 100644
 +                        try {
 +                            fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.setCurrent(previousRegionData);
 +                            if (installContext && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
-+                                worker.clearRegionOwnership();
++                                if (previousRegion != null) {
++                                    worker.setRegionOwnership(previousRegion.id,
++                                            Math.max(1L, previousRegion.getData().getCurrentTick()));
++                                } else {
++                                    worker.clearRegionOwnership();
++                                }
 +                                worker.currentTickingRegion = previousRegion;
 +                                worker.currentTickingWorldRegionizedData = previousWorldData;
 +                            }
@@ -159,7 +166,7 @@ diff --git a/net/minecraft/server/level/ServerChunkCache.java b/net/minecraft/se
 index bcaa96c..c2b0570 100644
 --- a/net/minecraft/server/level/ServerChunkCache.java
 +++ b/net/minecraft/server/level/ServerChunkCache.java
-@@ -543,38 +543,60 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+@@ -543,38 +543,63 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
          if (!this.level.isDebug()) {
              ProfilerFiller profiler = Profiler.get();
              profiler.push("pollingChunks");
@@ -224,6 +231,9 @@ index bcaa96c..c2b0570 100644
 +                mili$spawnRegion.getData().id, "spawn")) {
 +    fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher.claimRandomTickPass(
 +            mili$spawnRegion.getData().id, !this.level.players().isEmpty());
++    // Mili fix: balance the naturalSpawnCount push above; returning
++    // without popping leaks a profiler level every fenced tick.
++    profiler.pop();
 +    return;
 +}
 +// Mili end

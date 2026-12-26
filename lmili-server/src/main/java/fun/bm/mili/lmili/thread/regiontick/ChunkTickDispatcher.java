@@ -26,9 +26,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  *   <li>virtual/platform 模式：slice 分发到 SLICE_POOL worker 真并行执行，
  *       tick 线程自己跑 slice 0，全部 join 后才返回</li>
  * </ul>
- * 连续零完成的 region 会临时降级为单 slice（内部安全回退）。
- * 26.2 保留既有 chunk-parallel-mode=serial 配置（单 slice 执行，
- * claim/fence 语义不变）；默认 parallel。
+ * 连续零完成的 region 会临时降级为单 slice（内部安全回退，不暴露配置）。
  *
  * <h3>Generation 保证</h3>
  * <ul>
@@ -724,8 +722,6 @@ public final class ChunkTickDispatcher {
                                 + "running vanilla pass as fallback",
                         regionId, UNCOVERED_CLAIMS.get());
             }
-            return true;
-        }
             VANILLA_PASS_ALLOWED.put(regionId, Boolean.TRUE);
             return true;
         }
@@ -939,12 +935,6 @@ public final class ChunkTickDispatcher {
         long startNanos = System.nanoTime();
         // region 内 chunk 并行恒开，无模式开关；modeLabel 只区分执行后端。
         final String modeLabel = poolManager.isVirtualThreadMode() ? "virtual" : "platform";
-        // 26.2 既有配置：serial 模式单 slice 执行（红石/时序敏感服），
-        // 默认 parallel 真并行。每次 dispatch 读配置，热重载即时生效。
-        final boolean serialMode =
-                RegionTickPoolConfig.chunkParallelMode == EnumChunkParallelMode.SERIAL;
-        final String modeLabel = serialMode ? "serial"
-                : poolManager.isVirtualThreadMode() ? "virtual" : "platform";
         boolean tickTimedOut = false;
         // Mili start - fix: 零完成降级 —— 连续多轮零完成的 region 不再走并行切片，
         // 改为单 slice 串行，立即减少对全局 carrier 队列的压力。
@@ -1152,6 +1142,15 @@ public final class ChunkTickDispatcher {
             return fallbackCompleted;
         }
 
+        // Mili fix: 无当前 region 上下文时不得并行派发（worker 会安装
+        // 空 region、slice 0 也不在 region tick 线程上）；降级单 slice，
+        // 其 executor/串行兜底自带 ownership 判定，claim 语义不变。
+        if (io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegion() == null) {
+            LOGGER.warn("[RegionTickPool] No current region for parallel dispatch in region #{}"
+                            + " — falling back to single-slice", regionId);
+            return fallbackSingleSlice(context, chunkArray, generationId, sliceCount);
+        }
+
         // Mili perf(P0-2): direct execute + done flags; completion is
         // already tracked by context latch (arriveSlice), CompletableFuture
         // + allOf only added allocation/wakeup overhead per tick.
@@ -1186,8 +1185,10 @@ public final class ChunkTickDispatcher {
                     firstSlice = slice;
                     firstChunks = chunksInSlice;
                 } else {
-                    final var region = io.papermc.paper.threadedregions.TickRegionScheduler
-                            .getCurrentRegion();
+                    // context.region 构造期非空且即本 dispatch 的 region；
+                    // 不取 getCurrentRegion()（提交线程上下文变化时可为
+                    // null 或别的 region，worker 会装错上下文）。
+                    final var region = context.region;
                     final Thread submitter = Thread.currentThread();
                     final Runnable sliceTask = () -> {
                         final Thread cur = Thread.currentThread();
@@ -1230,7 +1231,19 @@ public final class ChunkTickDispatcher {
                         } finally {
                             if (installContext
                                     && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
-                                worker.clearRegionOwnership();
+                                // ownership 同样 save/restore：嵌套 slice
+                                // 不得抹掉外层 ownership（prevRegion 为
+                                // 外层 region；无外层才 clear）。generation
+                                // 取外层 region 当前 tick（ownsRegion 只
+                                // 校验非 0 与 regionId，见 MiliTickThread；
+                                // 该类无 ownership getter，无法原样恢复
+                                // 外层 token generation）。
+                                if (prevRegion != null) {
+                                    worker.setRegionOwnership(prevRegion.id,
+                                            Math.max(1L, prevRegion.getData().getCurrentTick()));
+                                } else {
+                                    worker.clearRegionOwnership();
+                                }
                                 worker.currentTickingRegion = prevRegion;
                                 worker.currentTickingWorldRegionizedData = prevData;
                             }
@@ -1523,6 +1536,8 @@ public final class ChunkTickDispatcher {
         int failures = 0;
         final int randomTickSpeed = Math.max(0,
                 level.getGameRules().get(net.minecraft.world.level.gamerules.GameRules.RANDOM_TICK_SPEED));
+        final boolean prevInSlice = enterSliceExecution();
+        try {
         for (final long chunkPosLong : chunkArray) {
             final int chunkX = net.minecraft.world.level.ChunkPos.getX(chunkPosLong);
             final int chunkZ = net.minecraft.world.level.ChunkPos.getZ(chunkPosLong);

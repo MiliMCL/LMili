@@ -79,7 +79,8 @@ public final class DeclaredScopeResolver {
         // Mili start - fix: 允许 lmili.json 缺失（或解析失败被 lenient 路径吞掉）——
         // 此时没有可执法的声明范围，返回"未声明"语义而不是 NPE 中断启用流程。
         if (loaded == null) {
-            return new Scope(false, enumerateOwnedClasses(plugin), null);
+            final Set<String> ownedOrNull = enumerateOwnedClasses(plugin);
+            return new Scope(false, ownedOrNull == null ? Set.of() : ownedOrNull, null);
         }
         // Mili end
         final ClassLoader loader = plugin.getClass().getClassLoader();
@@ -90,6 +91,20 @@ public final class DeclaredScopeResolver {
         final Set<String> owned = enumerateOwnedClasses(plugin);
         final boolean declared = !loaded.mainClasses().isEmpty();
         final List<String> roots = rootsOf(plugin, loaded);
+
+        // Mili start - fix: 枚举失败（或枚举结果为空——插件主类必然在 jar 内，
+        // 空集只可能是枚举出了问题）时 fail-open 并警告。改造前枚举失败返回空集，
+        // 随后「主类不在 owned 中」把未声明 mainClass 的既有插件误杀禁用。
+        // 枚举是服务端侧的 IO 动作，它的失败不该归咎于插件；代价是本次不做
+        // 作用域限制（allowed=null），运行期归属索引同样为空、按既有策略放行。
+        if (owned == null || owned.isEmpty()) {
+            java.util.logging.Logger.getLogger(DeclaredScopeResolver.class.getName())
+                    .warning("[LMili] could not enumerate classes of plugin "
+                            + plugin.getName() + "; skipping declared-scope enforcement "
+                            + "for this plugin (fail-open)");
+            return new Scope(loaded.checkAll(), Set.of(), null);
+        }
+        // Mili end
 
         if (loaded.checkAll()) {
             // 全量语义：逐个链接 jar 内全部类（initialize=false，无副作用）。
@@ -204,22 +219,61 @@ public final class DeclaredScopeResolver {
                     "class '" + name + "' failed linkage during scope resolution: " + e, e);
         }
 
-        addType(refs, type.getSuperclass());
-        for (final Class<?> itf : type.getInterfaces()) addType(refs, itf);
-        for (final Class<?> nested : type.getDeclaredClasses()) addType(refs, nested);
-
-        for (final Field field : type.getDeclaredFields()) {
-            addGenericType(refs, field.getGenericType());
+        // Mili start - fix: 反射展开的 LinkageError 不得逃逸。改造前只有
+        // Class.forName 被包装，getSuperclass/getDeclaredFields 等抛出的
+        // LinkageError（父类/字段类型缺失）直接穿透 resolve() 与启用流程：
+        // 插件保持启用（fail-open）且 seen 标记残留。类型级引用（父类/接口）
+        // 链接失败是声明类本身不可用，按既有失败语义抛
+        // InvalidPluginMetadataException 由 bootstrap 禁用；成员级反射
+        // （字段/方法/构造器/内部类）失败只降级丢弃该成员的引用，
+        // 不丢弃整类已收集的引用。
+        try {
+            addType(refs, type.getSuperclass());
+            for (final Class<?> itf : type.getInterfaces()) addType(refs, itf);
+        } catch (final LinkageError e) {
+            throw new InvalidPluginMetadataException(source,
+                    "class '" + name + "' failed linkage of its supertypes: " + e, e);
         }
-        for (final Method method : type.getDeclaredMethods()) {
-            addGenericType(refs, method.getGenericReturnType());
-            for (final Type p : method.getGenericParameterTypes()) addGenericType(refs, p);
-            for (final Type e : method.getGenericExceptionTypes()) addGenericType(refs, e);
+        try {
+            for (final Class<?> nested : type.getDeclaredClasses()) addType(refs, nested);
+        } catch (final LinkageError | RuntimeException ignored) {
+            // 成员级降级：内部类枚举失败不影响其余引用
         }
-        for (final Constructor<?> ctor : type.getDeclaredConstructors()) {
-            for (final Type p : ctor.getGenericParameterTypes()) addGenericType(refs, p);
-            for (final Type e : ctor.getGenericExceptionTypes()) addGenericType(refs, e);
+        try {
+            for (final Field field : type.getDeclaredFields()) {
+                try {
+                    addGenericType(refs, field.getGenericType());
+                } catch (final LinkageError | RuntimeException ignored) {
+                    // 单个字段类型不可解析只丢该字段
+                }
+            }
+        } catch (final LinkageError | RuntimeException ignored) {
+            // 字段表整体不可读时退化为其余引用来源
         }
+        try {
+            for (final Method method : type.getDeclaredMethods()) {
+                try {
+                    addGenericType(refs, method.getGenericReturnType());
+                    for (final Type p : method.getGenericParameterTypes()) addGenericType(refs, p);
+                    for (final Type e : method.getGenericExceptionTypes()) addGenericType(refs, e);
+                } catch (final LinkageError | RuntimeException ignored) {
+                    // 单个方法签名不可解析只丢该方法
+                }
+            }
+        } catch (final LinkageError | RuntimeException ignored) {
+        }
+        try {
+            for (final Constructor<?> ctor : type.getDeclaredConstructors()) {
+                try {
+                    for (final Type p : ctor.getGenericParameterTypes()) addGenericType(refs, p);
+                    for (final Type e : ctor.getGenericExceptionTypes()) addGenericType(refs, e);
+                } catch (final LinkageError | RuntimeException ignored) {
+                    // 单个构造器签名不可解析只丢该构造器
+                }
+            }
+        } catch (final LinkageError | RuntimeException ignored) {
+        }
+        // Mili end
         // Mili start - fix(review): 补上「只出现在方法体内」的同插件类
         // （如 {@code new Helper()}、catch/局部变量类型）—— 反射签名看不到它们，
         // 运行期从这些类发起的提交会被误判越界并在累计后触发自动降级。
@@ -241,6 +295,7 @@ public final class DeclaredScopeResolver {
             }
             final org.objectweb.asm.ClassReader reader = new org.objectweb.asm.ClassReader(in);
             final Set<String> refs = new HashSet<>();
+            try {
             reader.accept(new org.objectweb.asm.ClassVisitor(org.objectweb.asm.Opcodes.ASM9) {
                 @Override
                 public void visit(final int version, final int access, final String visitedName,
@@ -256,7 +311,11 @@ public final class DeclaredScopeResolver {
                 public org.objectweb.asm.FieldVisitor visitField(final int access, final String fieldName,
                                                                  final String descriptor, final String signature,
                                                                  final Object value) {
-                    addDescriptor(refs, descriptor);
+                    // Mili start - fix: 字段描述符是类型描述符（如 Ljava/lang/String;），
+                    // 不能喂给只接受方法描述符的 getArgumentTypes——改造前任何带对象
+                    // 字段的类都会在此抛异常，被外层 catch 吞掉后整类字节码引用全丢。
+                    addFieldDescriptor(refs, descriptor);
+                    // Mili end
                     return null;
                 }
 
@@ -264,7 +323,7 @@ public final class DeclaredScopeResolver {
                 public org.objectweb.asm.MethodVisitor visitMethod(final int access, final String methodName,
                                                                    final String descriptor, final String signature,
                                                                    final String[] exceptions) {
-                    addDescriptor(refs, descriptor);
+                    addMethodDescriptor(refs, descriptor);
                     if (exceptions != null) {
                         for (final String ex : exceptions) addInternalName(refs, ex);
                     }
@@ -278,14 +337,14 @@ public final class DeclaredScopeResolver {
                         public void visitMethodInsn(final int opcode, final String owner, final String mName,
                                                     final String mDesc, final boolean isInterface) {
                             addInternalName(refs, owner);
-                            addDescriptor(refs, mDesc);
+                            addMethodDescriptor(refs, mDesc);
                         }
 
                         @Override
                         public void visitFieldInsn(final int opcode, final String owner, final String fName,
                                                    final String fDesc) {
                             addInternalName(refs, owner);
-                            addDescriptor(refs, fDesc);
+                            addFieldDescriptor(refs, fDesc);
                         }
 
                         @Override
@@ -297,11 +356,16 @@ public final class DeclaredScopeResolver {
 
                         @Override
                         public void visitMultiANewArrayInsn(final String arrayDesc, final int numDimensions) {
-                            addDescriptor(refs, arrayDesc);
+                            addFieldDescriptor(refs, arrayDesc);
                         }
                     };
                 }
             }, org.objectweb.asm.ClassReader.SKIP_FRAMES | org.objectweb.asm.ClassReader.SKIP_DEBUG);
+            } catch (final RuntimeException e) {
+                // Mili start - fix: 解析中途失败保留已收集的引用，不整类丢弃
+                return refs;
+                // Mili end
+            }
             return refs;
         } catch (final java.io.IOException | RuntimeException e) {
             return Set.of();
@@ -313,21 +377,45 @@ public final class DeclaredScopeResolver {
             return;
         }
         if (internalName.charAt(0) == '[') {
-            addDescriptor(out, internalName);
+            addFieldDescriptor(out, internalName);
             return;
         }
         out.add(internalName.replace('/', '.'));
     }
 
-    private static void addDescriptor(@NotNull final Set<String> out, @Nullable final String descriptor) {
-        if (descriptor == null) {
+    /**
+     * Mili start - fix: 字段/数组类型描述符用 {@code Type.getType} 解析；
+     * 方法描述符才用 getArgumentTypes/getReturnType。两者都按成员粒度降级：
+     * 单个畸形描述符只丢该成员，绝不让异常穿透 visitor 把整类引用丢弃
+     * （改造前外层 catch 返回空集，闭包随之缺类、运行期误判越界）。
+     */
+    private static void addFieldDescriptor(@NotNull final Set<String> out,
+                                           @Nullable final String descriptor) {
+        if (descriptor == null || descriptor.isEmpty()) {
             return;
         }
-        for (final org.objectweb.asm.Type type : org.objectweb.asm.Type.getArgumentTypes(descriptor)) {
-            addTypeObject(out, type);
+        try {
+            addTypeObject(out, org.objectweb.asm.Type.getType(descriptor));
+        } catch (final RuntimeException ignored) {
+            // 单个字段描述符畸形只丢该字段
         }
-        addTypeObject(out, org.objectweb.asm.Type.getReturnType(descriptor));
     }
+
+    private static void addMethodDescriptor(@NotNull final Set<String> out,
+                                            @Nullable final String descriptor) {
+        if (descriptor == null || descriptor.isEmpty()) {
+            return;
+        }
+        try {
+            for (final org.objectweb.asm.Type type : org.objectweb.asm.Type.getArgumentTypes(descriptor)) {
+                addTypeObject(out, type);
+            }
+            addTypeObject(out, org.objectweb.asm.Type.getReturnType(descriptor));
+        } catch (final RuntimeException ignored) {
+            // 单个方法描述符畸形只丢该方法
+        }
+    }
+    // Mili end
 
     private static void addTypeObject(@NotNull final Set<String> out, @NotNull final org.objectweb.asm.Type type) {
         if (type.getSort() == org.objectweb.asm.Type.OBJECT) {
@@ -364,21 +452,24 @@ public final class DeclaredScopeResolver {
 
     /**
      * 枚举插件自身的全部类名。代码来源是 jar 时遍历条目；是目录时递归 walk。
+     *
+     * <p>Mili start - fix: 枚举失败返回 {@code null}（与「成功枚举但为空」区分），
+     * 调用方据此 fail-open；改造前失败与空集同义，导致主类缺失误判禁用。</p>
      */
-    @NotNull
+    @Nullable
     private static Set<String> enumerateOwnedClasses(@NotNull final Plugin plugin) {
         final Set<String> out = new HashSet<>();
         try {
             final CodeSource codeSource = plugin.getClass().getProtectionDomain().getCodeSource();
             if (codeSource == null || codeSource.getLocation() == null) {
-                return out;
+                return null;
             }
             final URI uri = codeSource.getLocation().toURI();
             final Path path = Path.of(uri);
             if (Files.isRegularFile(path)) {
                 final String fileName = path.getFileName().toString().toLowerCase(java.util.Locale.ROOT);
                 if (!fileName.endsWith(".jar") && !fileName.endsWith(".zip")) {
-                    return out;
+                    return null;
                 }
                 try (JarFile jar = new JarFile(path.toFile())) {
                     final var entries = jar.entries();
@@ -389,6 +480,13 @@ public final class DeclaredScopeResolver {
                             // Mili start - fix: 模块/包描述符不是可链接的类，且多版本 JAR
                             // （如 spark-lmili 带 META-INF/versions/9/module-info.class）会
                             // 让 Class.forName 抛 ACC_MODULE 的 LinkageError，必须排除。
+                            // 多版本条目（META-INF/versions/<n>/...）是同名类的另一实现，
+                            // 拼出的 "META-INF.versions.9.com.foo.Bar" 是伪类名，
+                            // mainClass:"all" 时逐个 link 必失败——整棵 META-INF 下的
+                            // .class 都不是可按名加载的插件类，一律跳过。
+                            if (entryName.startsWith("META-INF/")) {
+                                continue;
+                            }
                             final String binaryName = entryName.substring(0, entryName.length() - ".class".length());
                             if (!binaryName.endsWith("module-info") && !binaryName.endsWith("package-info")) {
                                 out.add(binaryName.replace('/', '.'));
@@ -403,6 +501,11 @@ public final class DeclaredScopeResolver {
                             .filter(p -> p.toString().endsWith(".class"))
                             .forEach(p -> {
                                 final String relative = path.relativize(p).toString();
+                                // Mili start - fix: 同 jar 分支，跳过 META-INF 下的伪类名
+                                if (relative.replace(File.separatorChar, '/').startsWith("META-INF/")) {
+                                    return;
+                                }
+                                // Mili end
                                 final String binaryName = relative.substring(0, relative.length() - ".class".length());
                                 // Mili start - fix: 同 jar 分支，排除 module/package 描述符
                                 if (binaryName.endsWith("module-info") || binaryName.endsWith("package-info")) {
@@ -412,12 +515,16 @@ public final class DeclaredScopeResolver {
                                 out.add(binaryName.replace(File.separatorChar, '.'));
                             });
                 }
+            } else {
+                return null;
             }
         } catch (final Throwable t) {
-            // 枚举失败不阻断加载；运行期执法仍可用类名索引兜底
+            // Mili start - fix: 枚举失败返回 null，由调用方 fail-open 并警告
             java.util.logging.Logger.getLogger(DeclaredScopeResolver.class.getName())
                     .warning("[LMili] failed to enumerate classes of plugin "
                             + plugin.getName() + ": " + t);
+            return null;
+            // Mili end
         }
         return out;
     }

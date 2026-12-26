@@ -10,12 +10,12 @@ diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/
 index a42467f6203e3c878f7e404199d8dfa6392deb42..8cedb209287027f0013063a0e8322915607e521a 100644
 --- a/net/minecraft/server/level/ServerLevel.java
 +++ b/net/minecraft/server/level/ServerLevel.java
-@@ -1338,14 +1338,25 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1357,23 +1357,34 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
      private static final long CHUNK_RANDOM_TICK_BUDGET_NANOS = 8_000_000L; // 8ms
      // Mili end
  
 -    private void optimiseRandomTick(final LevelChunk chunk, final int tickSpeed) {
-+private void optimiseRandomTick(final LevelChunk chunk, final int tickSpeed) {
++    private void optimiseRandomTick(final LevelChunk chunk, final int tickSpeed) {
 +        optimiseRandomTick(chunk, tickSpeed, false);
 +    }
 +
@@ -26,15 +26,24 @@ index a42467f6203e3c878f7e404199d8dfa6392deb42..8cedb209287027f0013063a0e8322915
          // 串行路径（mili$tickChunksSerial）在拥有者线程上执行，randomTick 正常处理
          final ChunkPos cpos = chunk.getPos();
 -        if (!ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor((ServerLevel)(Object)this, cpos.x(), cpos.z())) {
-+        // Mili start - perf: LMili slice executor verifies ownership once per slice
-+        // (it runs on the owning tick thread) and sets this flag; skip the per-chunk
-+        // moonrise lookup (~4% of tick at 5.8k chunks).
++        // Mili start - perf: ownershipVerified 时跳过 per-chunk 查询（slice
++        // executor 已逐 chunk 验证，ownsChunkMemoised 与原 isTickThreadFor
++        // 同口径）；下方原版遍 claim 门控保留不变。
 +        if (!ownershipVerified
 +                && !fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher.ownsChunkMemoised((ServerLevel)(Object)this, cpos.x(), cpos.z())) {
              return;
          }
-         // Mili end
 +        // Mili end
+         // Mili start - 原版遍门控：LMili dispatch 已覆盖本 tick 时跳过
+         // 原版随机刻（防双跑）；slice 执行线程/已安装 ownership 的
+         // worker 永不被门控。无 region 上下文或无 claim 记录时放行。
+         final var mili$currentRegion = io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegion();
+         if (mili$currentRegion != null
+                 && fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher
+                         .shouldSkipVanillaRandomTick(mili$currentRegion.getData().id)) {
+             return;
+         }
+         // Mili end
  
          final LevelChunkSection[] sections = chunk.getSections();
          final int minSection = ca.spottedleaf.moonrise.common.util.WorldUtil.getMinSection((ServerLevel)(Object)this);
@@ -43,13 +52,13 @@ index a42467f6203e3c878f7e404199d8dfa6392deb42..8cedb209287027f0013063a0e8322915
      // Paper end - optimise random ticking
  
 -    public void tickChunk(final LevelChunk chunk, final int tickSpeed) {
-+public void tickChunk(final LevelChunk chunk, final int tickSpeed) {
-+tickChunk(chunk, tickSpeed, false);
-+}
++    public void tickChunk(final LevelChunk chunk, final int tickSpeed) {
++        tickChunk(chunk, tickSpeed, false);
++    }
 +
-+// Mili start - perf: ownershipVerified overload for LMili slice executor
-+public void tickChunk(final LevelChunk chunk, final int tickSpeed,
-+                  final boolean ownershipVerified) {
++    // Mili start - perf: ownershipVerified overload for LMili slice executor
++    public void tickChunk(final LevelChunk chunk, final int tickSpeed,
++                          final boolean ownershipVerified) {
          final io.papermc.paper.threadedregions.util.SimpleThreadLocalRandomSource simpleRandom = this.simpleRandom; // Paper - optimise random ticking // Folia - region threading
          ChunkPos chunkPos = chunk.getPos();
          int minX = chunkPos.getMinBlockX();

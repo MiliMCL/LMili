@@ -50,7 +50,10 @@ public class RegionTickPoolConfig implements IConfigModule {
                 if (!found.isEmpty()) {
                     found.append(", ");
                 }
-                found.append(key).append('=').append(String.valueOf(configInstance.get(fullKey)));
+                // Object 中转：get() 是泛型 <T> T，直接 String.valueOf(get()) 会被
+                // 重载解析选成 valueOf(char[])，运行时对 Boolean/String 等值抛 ClassCastException。
+                final Object legacyValue = configInstance.get(fullKey);
+                found.append(key).append('=').append(legacyValue);
             }
         }
         if (found.isEmpty() || !LEGACY_PARALLEL_WARNED.compareAndSet(false, true)) {

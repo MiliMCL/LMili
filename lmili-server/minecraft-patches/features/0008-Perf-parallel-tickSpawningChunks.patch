@@ -10,7 +10,7 @@ diff --git a/net/minecraft/server/level/ServerChunkCache.java b/net/minecraft/se
 index c2b0570..9e8d60c 100644
 --- a/net/minecraft/server/level/ServerChunkCache.java
 +++ b/net/minecraft/server/level/ServerChunkCache.java
-@@ -667,9 +667,239 @@ if (mili$spawnRegion != null
+@@ -667,9 +667,246 @@ if (mili$spawnRegion != null
  
              foliaProfiler.startTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.SPAWN_TICK); try { // Folia - profiler
              foliaProfiler.addCounter(ca.spottedleaf.leafprofiler.LProfilerRegistry.SPAWN_CHUNK_COUNT, (long)spawningChunks.size()); // Folia - profiler
@@ -20,6 +20,7 @@ index c2b0570..9e8d60c 100644
 +            // 分区在 slice worker 上跑，实体新增入队后在 tick 线程按范围顺序合并；
 +            // thunder 阶段保留在 tick 线程串行（可放置火焰/生成实体，不能与 worker 并行）。
 +            if (spawnCookie != null && !spawningCategories.isEmpty() && spawningChunks.size() >= 512
++                    && io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegion() != null
 +                    && NaturalSpawner.isParallelSpawnEnabled()
 +                    && fun.bm.mili.lmili.thread.regiontick.RegionTickDispatcher.getInstance() != null) {
 +                final var mili$region = io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegion();
@@ -73,7 +74,8 @@ index c2b0570..9e8d60c 100644
 +                                if (installContext && mili$region != null && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
 +                                    worker.currentTickingRegion = mili$region;
 +                                    worker.currentTickingWorldRegionizedData = regionizedWorldData;
-+                                    worker.setRegionOwnership(mili$region.id, 1L);
++                                    worker.setRegionOwnership(mili$region.id,
++                                            Math.max(1L, mili$region.getData().getCurrentTick()));
 +                                }
 +                                fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.setCurrent(regionizedWorldData);
 +                                NaturalSpawner.PENDING_ADDS.set(pending);
@@ -114,7 +116,12 @@ index c2b0570..9e8d60c 100644
 +                                    deferredAdds.addAll(previousDeferredAdds);
 +                                    fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.setCurrent(previousRegionData);
 +                                    if (installContext && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
-+                                        worker.clearRegionOwnership();
++                                        if (previousRegion != null) {
++                                            worker.setRegionOwnership(previousRegion.id,
++                                                    Math.max(1L, previousRegion.getData().getCurrentTick()));
++                                        } else {
++                                            worker.clearRegionOwnership();
++                                        }
 +                                        worker.currentTickingRegion = previousRegion;
 +                                        worker.currentTickingWorldRegionizedData = previousWorldData;
 +                                    }
@@ -252,7 +259,7 @@ index c2b0570..9e8d60c 100644
              } finally { foliaProfiler.stopTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.SPAWN_TICK); } // Folia - profiler
          } finally {
              spawningChunks.clear();
-@@ -687,12 +917,21 @@ if (mili$spawnRegion != null
+@@ -687,12 +924,21 @@ if (mili$spawnRegion != null
          profiler.pop();
      }
  

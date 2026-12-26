@@ -53,8 +53,25 @@ public final class ContentTickEngine implements ContentTickRegistry {
         return INSTANCE;
     }
 
+    // Mili start - fix: 周期/排期失败语义常量
+    /** tick 周期上限：7 天（以游戏刻计），超出钳制，防 periodTicks*50 溢出。 */
+    static final long MAX_PERIOD_TICKS = 20L * 60L * 60L * 24L * 7L;
+    /** 连续排期失败达到此次数后停用模板（取消并从索引移除），不再假死。 */
+    static final int MAX_CONSECUTIVE_SCHEDULE_FAILURES = 5;
+    // Mili end
+
     /** 已注册的 tick 模板（按内容 id）。 */
     private final ConcurrentHashMap<String, Template> templates = new ConcurrentHashMap<>();
+
+    // Mili start - fix: 已停用模板的累计计数。snapshot 只汇总存活模板的话，
+    // 模板因排期失败被停用后其 failureCount 随之消失，诊断上看不到发生过什么。
+    private final java.util.concurrent.atomic.AtomicLong retiredOrphans =
+            new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong retiredOverBudget =
+            new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong retiredFailures =
+            new java.util.concurrent.atomic.AtomicLong();
+    // Mili end
 
     private ContentTickEngine() {
     }
@@ -69,11 +86,36 @@ public final class ContentTickEngine implements ContentTickRegistry {
             throw new IllegalArgumentException("content '" + registration.contentId()
                     + "' is not registered in Mili.contentRegistry(); register it first");
         }
-
+        // Mili start - fix: 属主校验。改造前任何插件都能为他人登记的内容注册
+        // tick 模板并覆盖/取消对方模板（接管）。内容登记属主与模板属主都必须
+        // 是调用者本人；同属主重复注册仍是替换语义。
+        if (!ServerContentRegistry.getInstance().isOwnedBy(registration.contentId(), owner)) {
+            LOGGER.warn("[ContentTick] {} tried to register tick template for content '{}' "
+                    + "it does not own; rejected", owner.value(), registration.contentId());
+            throw new SecurityException("content '" + registration.contentId()
+                    + "' is not owned by plugin '" + owner.value()
+                    + "'; only the registering plugin may tick it");
+        }
         final Template template = new Template(owner, registration);
-        final Template previous = this.templates.put(registration.contentId(), template);
-        if (previous != null) {
-            previous.cancel();
+        final Template[] previous = new Template[1];
+        final Template[] rejected = new Template[1];
+        this.templates.compute(registration.contentId(), (key, existing) -> {
+            if (existing != null && !existing.owner().equals(owner)) {
+                rejected[0] = existing;
+                return existing;
+            }
+            previous[0] = existing;
+            return template;
+        });
+        if (rejected[0] != null) {
+            LOGGER.warn("[ContentTick] {} tried to take over tick template '{}' owned by {}; rejected",
+                    owner.value(), registration.contentId(), rejected[0].owner().value());
+            throw new SecurityException("tick template '" + registration.contentId()
+                    + "' is owned by plugin '" + rejected[0].owner().value() + "'");
+        }
+        // Mili end
+        if (previous[0] != null) {
+            previous[0].cancel();
         }
         template.start();
         LOGGER.info("[ContentTick] {} registered tick template '{}' (period={}t, budget={}ms)",
@@ -110,9 +152,9 @@ public final class ContentTickEngine implements ContentTickRegistry {
     /** 引擎整体诊断快照（含全部模板的追踪数与孤儿/超预算计数）。 */
     public @NotNull Stats snapshot() {
         long tracked = 0;
-        long orphans = 0;
-        long overBudget = 0;
-        long failures = 0;
+        long orphans = this.retiredOrphans.get();
+        long overBudget = this.retiredOverBudget.get();
+        long failures = this.retiredFailures.get();
         for (final Template t : this.templates.values()) {
             tracked += t.trackedCount();
             orphans += t.orphans();
@@ -147,6 +189,12 @@ public final class ContentTickEngine implements ContentTickRegistry {
 
         private volatile CancellableTask cycle;
         private volatile boolean cancelled;
+        // Mili start - fix: 连续排期失败计数（成功排期清零，达上限停用模板）
+        private final java.util.concurrent.atomic.AtomicInteger consecutiveScheduleFailures =
+                new java.util.concurrent.atomic.AtomicInteger();
+        private final java.util.concurrent.atomic.AtomicBoolean retireCounted =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        // Mili end
 
         private final java.util.concurrent.atomic.AtomicLong orphanCount =
                 new java.util.concurrent.atomic.AtomicLong();
@@ -163,8 +211,13 @@ public final class ContentTickEngine implements ContentTickRegistry {
         Template(@NotNull final PluginId owner, @NotNull final ContentTickRegistration registration) {
             this.owner = owner;
             this.contentId = registration.contentId();
-            // 游戏刻 → 毫秒（1 tick = 50ms）
-            this.periodMillis = Math.max(1L, registration.periodTicks() * 50L);
+            // Mili start - fix: 周期溢出钳制。periodTicks 是 long，
+            // periodTicks * 50 在极大值时溢出为负数，再被 Math.max(1, ...) 钳成
+            // 1ms——一个声明「几乎永不 tick」的模板反而变成每毫秒忙循环。
+            // 周期上限取 7 天（超出部分钳制并在注册日志中可见 effective period）。
+            final long clampedTicks = Math.min(registration.periodTicks(), MAX_PERIOD_TICKS);
+            this.periodMillis = Math.max(50L, clampedTicks * 50L);
+            // Mili end
             this.budgetMillis = registration.effectiveBudgetMillis();
             this.handler = registration.handler()::tick;
             this.matcher = registration::matches;
@@ -174,6 +227,16 @@ public final class ContentTickEngine implements ContentTickRegistry {
             scheduleNext(0L);
         }
 
+        /**
+         * Mili start - fix: 排期失败语义。改造前排期抛异常只记一行日志，
+         * 模板留在索引里却再无周期任务（假死），failureCount 也不计数；
+         * 且 runDelayedCancellable 被拒时返回已取消句柄而非抛异常，
+         * 同样被当成排期成功。现在：抛异常、返回已取消/已完成句柄、
+         * 或返回 NOOP 句柄都算排期失败——failureCount +1 并立即重试，
+         * 连续失败达 {@link #MAX_CONSECUTIVE_SCHEDULE_FAILURES} 次停用模板
+         * （取消 + 移出索引 + error 日志），插件可重新注册恢复。
+         * 成功排期清零连续失败计数。
+         */
         private void scheduleNext(final long delayMillis) {
             if (this.cancelled) return;
             // Mili start - fix(review): 本方法运行在 LMili 异步调度线程（虚拟线程），
@@ -181,19 +244,50 @@ public final class ContentTickEngine implements ContentTickRegistry {
             // lmili.system —— 插件被禁用后任务仍会继续（不入 TASKS_BY_OWNER、
             // 不受生命周期联锁）。提交前后临时绑定注册时的属主。
             fun.bm.mili.lmili.api.LMili.bindCurrentOwner(this.owner);
+            final CancellableTask scheduled;
             try {
                 final Scheduler scheduler = Mili.scheduler();
-                this.cycle = scheduler.runDelayedCancellable(this::runCycle,
+                scheduled = scheduler.runDelayedCancellable(this::runCycle,
                         Math.max(0L, delayMillis), TimeUnit.MILLISECONDS);
             } catch (final Throwable t) {
+                fun.bm.mili.lmili.api.LMili.clearCurrentOwner();
                 if (!this.cancelled) {
-                    LOGGER.warn("[ContentTick] failed to schedule cycle for '{}': {}",
-                            this.contentId, t.toString());
+                    onScheduleFailure(delayMillis, t.toString());
                 }
+                return;
             } finally {
                 fun.bm.mili.lmili.api.LMili.clearCurrentOwner();
             }
+            if (scheduled == null || scheduled == CancellableTask.NONE
+                    || scheduled.isCancelled() || scheduled.isDone()) {
+                if (!this.cancelled) {
+                    onScheduleFailure(delayMillis, "scheduler returned a dead handle");
+                }
+                return;
+            }
+            this.cycle = scheduled;
+            this.consecutiveScheduleFailures.set(0);
         }
+
+        private void onScheduleFailure(final long delayMillis, @NotNull final String reason) {
+            this.failureCount.incrementAndGet();
+            final int consecutive = this.consecutiveScheduleFailures.incrementAndGet();
+            if (consecutive >= MAX_CONSECUTIVE_SCHEDULE_FAILURES) {
+                LOGGER.error("[ContentTick] template '{}' of {} disabled after {} consecutive "
+                        + "schedule failures (last: {}); re-register to recover",
+                        this.contentId, this.owner.value(), consecutive, reason);
+                cancel();
+                return;
+            }
+            LOGGER.warn("[ContentTick] failed to schedule cycle for '{}' ({}/{}): {}; retrying",
+                    this.contentId, consecutive, MAX_CONSECUTIVE_SCHEDULE_FAILURES, reason);
+            // 退避重试：延迟翻倍封顶 60s。排期本身被拒时重试提交会再次走
+            // scheduleNext 并继续计数，递归深度被失败上限 bound 住。
+            final long backoff = Math.min(60_000L,
+                    Math.max(delayMillis, 1_000L) << Math.min(consecutive, 6));
+            scheduleNext(backoff);
+        }
+        // Mili end
 
         /**
          * 周期驱动：把当前追踪快照逐条投到各自区块所属区域执行，然后续期。
@@ -203,12 +297,28 @@ public final class ContentTickEngine implements ContentTickRegistry {
             if (this.cancelled) return;
             // Mili start - fix(review): 同 scheduleNext —— 提交需带插件属主，
             // 否则区块投递会被记成 system（预算/审计丢失，禁用后可继续提交）。
+            // Mili start - fix: 固定速率语义 + 异常不断链。改造前周期是
+            // 「本轮投递全部完成后固定延迟 periodMillis」（墙钟漂移随负载累积），
+            // 且投递循环外抛异常时 scheduleNext 永远到不了、模板假死。
+            // 现在以本轮开始时刻为基准续期（本轮耗时从周期中扣除，超期则
+            // 跳过错过的拍子、不追赶补发），且无论本轮成败都在 finally 续期。
+            final long cycleStartNanos = System.nanoTime();
             fun.bm.mili.lmili.api.LMili.bindCurrentOwner(this.owner);
             try {
-            runCycleLocked();
+                runCycleLocked();
+            } catch (final Throwable t) {
+                this.failureCount.incrementAndGet();
+                LOGGER.warn("[ContentTick] cycle for '{}' failed: {}",
+                        this.contentId, t.toString());
             } finally {
                 fun.bm.mili.lmili.api.LMili.clearCurrentOwner();
+                if (!this.cancelled) {
+                    final long elapsedMillis =
+                            (System.nanoTime() - cycleStartNanos) / 1_000_000L;
+                    scheduleNext(Math.max(0L, this.periodMillis - elapsedMillis));
+                }
             }
+            // Mili end
         }
 
         private void runCycleLocked() {
@@ -228,11 +338,12 @@ public final class ContentTickEngine implements ContentTickRegistry {
                     scheduler.forChunk(world, pos.chunkX(), pos.chunkZ())
                             .runAt(world, pos.chunkX(), pos.chunkZ(), ctx -> tickOne(pos, world));
                 } catch (final Throwable t) {
-                    // 提交被拒（属主被禁用/超配额等）：计入失败，等待下一轮重试
+                    // 提交被拒（属主被禁用/超配额等）：计入失败，等待下一轮重试。
+                    // BlockScheduler.runAt 按 API 契约传播 SecurityException，
+                    // 因此这里能真实计数（改造前异常被适配层吞掉，恒为 0）。
                     this.failureCount.incrementAndGet();
                 }
             }
-            scheduleNext(this.periodMillis);
         }
 
         /**
@@ -312,6 +423,13 @@ public final class ContentTickEngine implements ContentTickRegistry {
 
         @Override
         public boolean cancel() {
+            // Mili start - fix: 首次取消时把计数转入引擎累计（见 retired* 字段）
+            if (this.retireCounted.compareAndSet(false, true)) {
+                ContentTickEngine.this.retiredOrphans.addAndGet(this.orphanCount.get());
+                ContentTickEngine.this.retiredOverBudget.addAndGet(this.overBudgetCount.get());
+                ContentTickEngine.this.retiredFailures.addAndGet(this.failureCount.get());
+            }
+            // Mili end
             this.cancelled = true;
             // 从引擎索引中移除，避免已取消模板继续计入 registrationCount/snapshot；
             // 仅当映射仍指向本实例时才删除，防止误删同 id 的后续注册。

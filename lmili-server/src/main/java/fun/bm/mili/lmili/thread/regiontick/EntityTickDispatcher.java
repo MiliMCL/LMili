@@ -787,6 +787,12 @@ public final class EntityTickDispatcher {
                                        final java.util.function.Consumer<Entity> tickAction,
                                        final RegionizedWorldData regionData,
                                        final long regionId) {
+        // Mili fix: 无当前 region 上下文时不并行派发（worker 会安装空
+        // region + 无主 ownership）。此时尚未 tick 任何实体，返回 false
+        // 由调用方走串行路径，语义不变。
+        if (io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegion() == null) {
+            return false;
+        }
         // ---- 分类：cell 划分 + 逐实体串行判定 ----
         // 性能修正：旧实现含可交互实体/邻近玩家的 cell 整 cell 串行。
         // 刷怪场景中僵尸与玩家同 cell，整 cell 串行使实体并行实际
@@ -946,7 +952,11 @@ public final class EntityTickDispatcher {
                                 && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
                             worker.currentTickingRegion = region;
                             worker.currentTickingWorldRegionizedData = regionData;
-                            worker.setRegionOwnership(regionId, 1L);
+                            // generation 取 region 当前 tick，不再写死 1
+                            // （ownsRegion 校验非 0；与 chunk slice 的
+                            // generationId 同为「本 tick 代」语义）。
+                            worker.setRegionOwnership(regionId,
+                                    Math.max(1L, region.getData().getCurrentTick()));
                         }
                         RegionDataThreadLocal.setCurrent(regionData);
                         // worker 标记只在真 worker 线程安装：内联兜底跑回
@@ -994,7 +1004,17 @@ public final class EntityTickDispatcher {
                             RegionDataThreadLocal.setCurrent(prevRegionData);
                             if (installContext
                                     && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
-                                worker.clearRegionOwnership();
+                                // ownership save/restore（同
+                                // ChunkTickDispatcher）：嵌套不抹外层；
+                                // MiliTickThread 无 ownership getter，
+                                // 外层 generation 以其 region 当前 tick
+                                // 近似恢复（ownsRegion 只校验非 0）。
+                                if (prevRegion != null) {
+                                    worker.setRegionOwnership(prevRegion.id,
+                                            Math.max(1L, prevRegion.getData().getCurrentTick()));
+                                } else {
+                                    worker.clearRegionOwnership();
+                                }
                                 worker.currentTickingRegion = prevRegion;
                                 worker.currentTickingWorldRegionizedData = prevData;
                             }

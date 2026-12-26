@@ -124,7 +124,7 @@ index 341234d37a5d59bc17bae997ccaad4ca84c3f74e..717d51c64af2eeb71e1f0d5929dcc325
      }
  
      public void setPose(final Pose pose) {
-@@ -3385,6 +3461,65 @@ public abstract class Entity
+@@ -3385,6 +3461,78 @@ public abstract class Entity
      }
  
      public boolean startRiding(final Entity entityToRide, final boolean force, final boolean sendEventAndTriggers) {
@@ -157,7 +157,9 @@ index 341234d37a5d59bc17bae997ccaad4ca84c3f74e..717d51c64af2eeb71e1f0d5929dcc325
 +                synchronized (entityToRide.mili$pendingPassengers) {
 +                    entityToRide.mili$pendingPassengers.add(this);
 +                }
-+                final boolean queued = fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.defer(() -> {
++                final boolean queued;
++                try {
++                    queued = fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.defer(() -> {
 +                    if (this.mili$pendingVehicle != entityToRide) {
 +                        // Cancelled (stopRiding/eject) or superseded; make
 +                        // sure no stale pending-passenger registration leaks
@@ -176,7 +178,18 @@ index 341234d37a5d59bc17bae997ccaad4ca84c3f74e..717d51c64af2eeb71e1f0d5929dcc325
 +                                + "(mount event cancelled or state changed during parallel tick)",
 +                                this, entityToRide);
 +                    }
-+                });
++                    });
++                } catch (final Throwable deferFailure) {
++                    // Mili fix: defer itself threw (e.g. OOM allocating the
++                    // op / growing the queue) after pendingVehicle was
++                    // published above; roll it back or the mount stays
++                    // pending forever and repeat startRiding dedupes to a
++                    // false success that never applies at drain.
++                    if (this.mili$pendingVehicle == entityToRide) {
++                        this.mili$cancelPendingMount();
++                    }
++                    throw deferFailure;
++                }
 +                if (!queued) {
 +                    // Queue vanished between check and defer; do not claim success.
 +                    if (this.mili$pendingVehicle == entityToRide) {
@@ -190,7 +203,7 @@ index 341234d37a5d59bc17bae997ccaad4ca84c3f74e..717d51c64af2eeb71e1f0d5929dcc325
          if (entityToRide == this.vehicle || entityToRide.level != this.level) { // Paper - Ensure entity passenger world matches ridden entity (bad plugins)
              return false;
          }
-@@ -3451,7 +3586,44 @@ public abstract class Entity
+@@ -3451,7 +3599,44 @@ public abstract class Entity
          return !this.isShiftKeyDown() && this.boardingCooldown <= 0;
      }
  
@@ -235,7 +248,7 @@ index 341234d37a5d59bc17bae997ccaad4ca84c3f74e..717d51c64af2eeb71e1f0d5929dcc325
          for (int i = this.passengers.size() - 1; i >= 0; i--) {
              this.passengers.get(i).stopRiding();
          }
-@@ -3481,6 +3653,33 @@ public abstract class Entity
+@@ -3481,6 +3666,33 @@ public abstract class Entity
      }
  
      public void stopRiding(boolean suppressCancellation) {
@@ -269,7 +282,7 @@ index 341234d37a5d59bc17bae997ccaad4ca84c3f74e..717d51c64af2eeb71e1f0d5929dcc325
          this.removeVehicle(suppressCancellation);
          // Paper end - Force entity dismount during teleportation
      }
-@@ -6270,12 +6469,81 @@ public abstract class Entity
+@@ -6270,12 +6482,91 @@ public abstract class Entity
      }
      // Folia end - region threading
  
@@ -331,8 +344,18 @@ index 341234d37a5d59bc17bae997ccaad4ca84c3f74e..717d51c64af2eeb71e1f0d5929dcc325
 +                        // leashData still references the holder until drain,
 +                        // and dropLeash's item spawn then defers as an add)
 +                        // only run at drain.
-+                        final boolean queued = fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.defer(
-+                                this::mili$drainDeferredRemoval);
++                        final boolean queued;
++                        try {
++                            queued = fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.defer(
++                                    this::mili$drainDeferredRemoval);
++                        } catch (final Throwable deferFailure) {
++                            // Mili fix: defer threw (OOM) after the removal
++                            // mark was published; roll back or the entity
++                            // stays marked-but-in-storage forever (repeat
++                            // setRemoved merges into the never-queued op).
++                            this.unsetRemoved();
++                            throw deferFailure;
++                        }
 +                        if (!queued) {
 +                            // Queue vanished between check and defer: roll the
 +                            // mark back instead of leaving the entity
@@ -351,7 +374,7 @@ index 341234d37a5d59bc17bae997ccaad4ca84c3f74e..717d51c64af2eeb71e1f0d5929dcc325
          // Paper start - rewrite chunk system
          if (!((ca.spottedleaf.moonrise.patches.chunk_system.level.ChunkSystemLevel)this.level).moonrise$getEntityLookup().canRemoveEntity((Entity)(Object)this)) {
              LOGGER.warn("Entity " + this + " is currently prevented from being removed from the world since it is processing section status updates", new Throwable());
-@@ -6289,6 +6557,11 @@ public abstract class Entity
+@@ -6289,6 +6580,11 @@ public abstract class Entity
          // Folia end - region threading
          if (this.removalReason == null) {
              this.removalReason = reason;
@@ -363,7 +386,7 @@ index 341234d37a5d59bc17bae997ccaad4ca84c3f74e..717d51c64af2eeb71e1f0d5929dcc325
          }
  
          if (this.removalReason.shouldDestroy()) {
-@@ -6297,6 +6570,7 @@ public abstract class Entity
+@@ -6297,6 +6593,7 @@ public abstract class Entity
  
          if (this.removalReason != Entity.RemovalReason.UNLOADED_TO_CHUNK) { this.getPassengers().forEach(Entity::stopRiding); } // Paper - rewrite chunk system
          this.levelCallback.onRemove(reason);
@@ -371,7 +394,7 @@ index 341234d37a5d59bc17bae997ccaad4ca84c3f74e..717d51c64af2eeb71e1f0d5929dcc325
          this.onRemoval(reason);
          // Paper start - Folia schedulers
          if (!(this instanceof ServerPlayer) && reason != RemovalReason.CHANGED_DIMENSION && !alreadyRemoved) {
-@@ -6306,8 +6580,78 @@ public abstract class Entity
+@@ -6306,8 +6603,78 @@ public abstract class Entity
          // Paper end - Folia schedulers
      }
  

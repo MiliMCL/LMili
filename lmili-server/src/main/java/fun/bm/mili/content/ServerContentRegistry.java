@@ -51,7 +51,25 @@ public final class ServerContentRegistry implements ContentRegistry {
     public void register(@NotNull final ContentDescriptor descriptor) {
         Objects.requireNonNull(descriptor, "descriptor");
         final PluginId owner = requireOwner("content register");
-        this.entries.put(descriptor.id(), new Entry(descriptor, owner));
+        // Mili start - fix: 属主校验。改造前任何已注册插件都能覆盖他人登记的
+        // 内容 id（接管其下发定义），isOwnedBy 定义了却从未被调用。
+        // 同属主重复登记仍是覆盖（API 契约）；异属主覆盖拒绝并记录。
+        final Entry[] rejected = new Entry[1];
+        this.entries.compute(descriptor.id(), (key, existing) -> {
+            if (existing != null && !existing.owner().equals(owner)) {
+                rejected[0] = existing;
+                return existing;
+            }
+            return new Entry(descriptor, owner);
+        });
+        if (rejected[0] != null) {
+            LOGGER.warn("[ContentRegistry] {} tried to overwrite content '{}' owned by {}; rejected",
+                    owner.value(), descriptor.id(), rejected[0].owner().value());
+            throw new SecurityException("content '" + descriptor.id() + "' is owned by plugin '"
+                    + rejected[0].owner().value() + "'; plugin '" + owner.value()
+                    + "' cannot overwrite it");
+        }
+        // Mili end
         LOGGER.info("[ContentRegistry] {} registered content '{}' ({})",
                 owner.value(), descriptor.id(), descriptor.kind());
     }
@@ -59,7 +77,23 @@ public final class ServerContentRegistry implements ContentRegistry {
     @Override
     public boolean unregister(@NotNull final String id) {
         Objects.requireNonNull(id, "id");
-        return this.entries.remove(id) != null;
+        // Mili start - fix: 注销同样要属主校验——改造前任何调用者（甚至无属主）
+        // 都能删掉他人登记。条目不存在时返回 false 不抛异常；存在则必须
+        // 归属到属主本人。插件卸载清理走 onPluginUnloaded，不受此限。
+        final Entry existing = this.entries.get(id);
+        if (existing == null) {
+            return false;
+        }
+        final PluginId owner = requireOwner("content unregister");
+        if (!existing.owner().equals(owner)) {
+            LOGGER.warn("[ContentRegistry] {} tried to unregister content '{}' owned by {}; rejected",
+                    owner.value(), id, existing.owner().value());
+            throw new SecurityException("content '" + id + "' is owned by plugin '"
+                    + existing.owner().value() + "'; plugin '" + owner.value()
+                    + "' cannot unregister it");
+        }
+        return this.entries.remove(id, existing);
+        // Mili end
     }
 
     @Override

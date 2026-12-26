@@ -50,14 +50,28 @@ public final class LmiliJsonLoader {
     /** Resource path of the metadata file (JAR root, alongside {@code plugin.yml}). */
     public static final String RESOURCE_PATH = "lmili.json";
 
+    // Mili start - fix: 畸形 lmili.json 的资源上限。元数据文件正常只有几百字节；
+    // 无上限 readAllBytes + 无深度上限递归解析可被病态 jar 用来拖垮启动期。
+    /** {@code lmili.json} 最大字节数；超出按畸形元数据处理。 */
+    public static final int MAX_BYTES = 256 * 1024;
+    /** JSON 最大嵌套深度。 */
+    static final int MAX_DEPTH = 32;
+    /** 单个字符串字段 / 列表条目的最大长度。 */
+    static final int MAX_STRING_LENGTH = 4096;
+    /** 单个列表字段的最大条目数。 */
+    static final int MAX_LIST_ENTRIES = 1024;
+    // Mili end
+
     private LmiliJsonLoader() {}
 
     @Nullable
     public static Loaded load(@Nullable final InputStream stream) {
         if (stream == null) return null;
         try (InputStream in = stream) {
-            final byte[] bytes = in.readAllBytes();
-            if (bytes.length == 0) return null;
+            // Mili start - fix: 有界读取，超出上限直接按畸形处理，不整文件吞入内存
+            final byte[] bytes = in.readNBytes(MAX_BYTES + 1);
+            if (bytes.length == 0 || bytes.length > MAX_BYTES) return null;
+            // Mili end
             return parse(new String(bytes, StandardCharsets.UTF_8));
         } catch (final Exception ignored) {
             return null;
@@ -81,14 +95,28 @@ public final class LmiliJsonLoader {
      */
     @NotNull
     public static Loaded parse(@NotNull final String json) {
+        // Mili start - fix: 大小上限与已知字段的类型严格校验。改造前类型错误会被
+        // 静默降级（如 "conflicts": "xucy.a" 写成字符串时互斥声明整条丢失、
+        // "mainClass": 123 时作用域声明消失），插件带着被阉割的声明继续运行
+        // （fail-open）。现在已知字段类型错误一律抛 InvalidPluginMetadataException，
+        // 由 bootstrap 走与缺失 lmili.json 相同的 enforceDisable 路径。
+        // 未知字段仍忽略（向前兼容）；可选字段显式写 null 视为未声明
+        // （生成器常见输出，不误杀合法插件）。
+        if (json.length() > MAX_BYTES) {
+            throw new InvalidPluginMetadataException(RESOURCE_PATH,
+                    "lmili.json exceeds " + MAX_BYTES + " bytes");
+        }
         final MiniJson.Obj obj = MiniJson.parseObject(json);
         if (obj == null) throw new InvalidPluginMetadataException(RESOURCE_PATH, "malformed JSON");
+        validateKnownFieldTypes(obj);
+        // Mili end
 
         final String idStr = obj.string("id");
         final String name = obj.string("name");
         final String version = obj.string("version");
         final String publisher = obj.string("publisher");
-        if (idStr == null || name == null || version == null || publisher == null) {
+        if (idStr == null || name == null || version == null || publisher == null
+                || name.isBlank() || version.isBlank() || publisher.isBlank()) {
             throw new InvalidPluginMetadataException(RESOURCE_PATH,
                     "missing required field (id/name/version/publisher)");
         }
@@ -126,9 +154,9 @@ public final class LmiliJsonLoader {
             }
         }
 
-        final List<String> deps = obj.stringList("dependencies");
+        final List<String> deps = trimEntries(obj.stringList("dependencies"));
         // Mili start - fix: 解析细粒度权限声明（"permissions": ["action", ...]）
-        final List<String> permissions = obj.stringList("permissions");
+        final List<String> permissions = trimEntries(obj.stringList("permissions"));
         // Mili end
         final String trustStr = obj.string("trust");
         PluginTrustLevel trust = PluginTrustLevel.UNKNOWN;
@@ -178,8 +206,13 @@ public final class LmiliJsonLoader {
             mainClasses = List.of();
         }
 
-        final List<String> conflicts = obj.stringList("conflicts");
-        final List<String> provides = obj.stringList("provides");
+        // Mili start - fix: conflicts 条目大小写不敏感地规范化为 PluginId。
+        // 改造前检测侧用严格 parseNullable，"Xucy.WorldEdit" 这类写法解析失败被
+        // 静默跳过，互斥声明形同虚设。规范化后仍不是合法 id 的条目属于畸形声明，
+        // 直接拒绝（而不是悄悄丢弃一条互斥规则）。
+        final List<String> conflicts = normalizeConflictIds(obj.stringList("conflicts"));
+        final List<String> provides = trimEntries(obj.stringList("provides"));
+        // Mili end
         // Mili end
 
         return new Loaded(id, name, version, publisher, type, parent,
@@ -197,6 +230,77 @@ public final class LmiliJsonLoader {
         try { return parse(json); }
         catch (final RuntimeException ignored) { return null; }
     }
+
+    // Mili start - fix: 已知字段类型严格校验（见 parse 头部注释）。
+    // resourcePack 保持既有宽容语义（非布尔按未声明，已有回归测试固定该行为，
+    // 且它只影响专用线程通道、不涉及互斥/作用域/权限执法）；其余已知字段
+    // 类型错误一律拒绝。可选字段为 JSON null 时视为未声明。
+    private static void validateKnownFieldTypes(@NotNull final MiniJson.Obj obj) {
+        for (final String key : List.of("id", "name", "version", "publisher",
+                "type", "parent", "trust", "schedulerDelegation")) {
+            final Object v = obj.raw(key);
+            if (v != null && !(v instanceof String)) {
+                throw new InvalidPluginMetadataException(RESOURCE_PATH,
+                        "field '" + key + "' must be a string");
+            }
+            if (v instanceof String s && s.length() > MAX_STRING_LENGTH) {
+                throw new InvalidPluginMetadataException(RESOURCE_PATH,
+                        "field '" + key + "' exceeds " + MAX_STRING_LENGTH + " characters");
+            }
+        }
+        for (final String key : List.of("dependencies", "permissions", "conflicts", "provides")) {
+            validateStringList(obj, key);
+        }
+        final Object mainClass = obj.raw("mainClass");
+        if (mainClass != null && !(mainClass instanceof String)) {
+            validateStringList(obj, "mainClass");
+        } else if (mainClass instanceof String s && s.length() > MAX_STRING_LENGTH) {
+            throw new InvalidPluginMetadataException(RESOURCE_PATH,
+                    "field 'mainClass' exceeds " + MAX_STRING_LENGTH + " characters");
+        }
+    }
+
+    private static void validateStringList(@NotNull final MiniJson.Obj obj,
+                                           @NotNull final String key) {
+        final Object v = obj.raw(key);
+        if (v == null) return;
+        if (!(v instanceof List<?> list)) {
+            throw new InvalidPluginMetadataException(RESOURCE_PATH,
+                    "field '" + key + "' must be an array of strings");
+        }
+        if (list.size() > MAX_LIST_ENTRIES) {
+            throw new InvalidPluginMetadataException(RESOURCE_PATH,
+                    "field '" + key + "' exceeds " + MAX_LIST_ENTRIES + " entries");
+        }
+        for (final Object e : list) {
+            if (!(e instanceof String s) || s.isBlank() || s.length() > MAX_STRING_LENGTH) {
+                throw new InvalidPluginMetadataException(RESOURCE_PATH,
+                        "field '" + key + "' must contain only non-blank strings");
+            }
+        }
+    }
+
+    @Nullable
+    private static List<String> trimEntries(@Nullable final List<String> entries) {
+        if (entries == null) return null;
+        return entries.stream().map(String::trim).toList();
+    }
+
+    @Nullable
+    private static List<String> normalizeConflictIds(@Nullable final List<String> entries) {
+        if (entries == null) return null;
+        final java.util.List<String> out = new java.util.ArrayList<>(entries.size());
+        for (final String entry : entries) {
+            final PluginId normalized = PluginId.tryNormalize(entry);
+            if (normalized == null) {
+                throw new InvalidPluginMetadataException(RESOURCE_PATH,
+                        "conflicts entry '" + entry + "' is not a valid plugin id");
+            }
+            out.add(normalized.value());
+        }
+        return out;
+    }
+    // Mili end
 
     /**
      * Parsed {@code lmili.json} payload.
@@ -299,17 +403,30 @@ public final class LmiliJsonLoader {
 
     static final class MiniJson {
 
+        // Mili start - fix: JSON null 哨兵。改造前 readValue 对 null 返回 Java null，
+        // 与解析失败同义，任何字段写 null 都让整个文件被判畸形；现在 null 是合法值，
+        // 对可选字段等价于未声明（见 validateKnownFieldTypes）。
+        static final Object JSON_NULL = new Object();
+        // Mili end
+
         static Obj parseObject(@NotNull final String src) {
             final Parser p = new Parser(src);
             p.skipWhitespace();
             if (p.eof() || p.peek() != '{') return null;
-            final Obj obj = p.readObject();
+            final Obj obj = p.readObject(0);
             p.skipWhitespace();
             return p.eof() ? obj : null;
         }
 
         static final class Obj {
             private final java.util.LinkedHashMap<String, Object> map = new java.util.LinkedHashMap<>();
+
+            // Mili start - fix: 原始值访问（JSON null 与缺失都返回 null），供类型校验用
+            @Nullable Object raw(@NotNull final String key) {
+                final Object v = map.get(key);
+                return v == JSON_NULL ? null : v;
+            }
+            // Mili end
 
             @Nullable String string(@NotNull final String key) {
                 final Object v = map.get(key);
@@ -347,7 +464,10 @@ public final class LmiliJsonLoader {
                 while (!eof() && Character.isWhitespace(src.charAt(pos))) pos++;
             }
 
-            Obj readObject() {
+            Obj readObject(final int depth) {
+                // Mili start - fix: 嵌套深度上限，防病态 JSON 递归爆栈
+                if (depth > MAX_DEPTH) return null;
+                // Mili end
                 final Obj obj = new Obj();
                 pos++; // '{'
                 skipWhitespace();
@@ -360,7 +480,7 @@ public final class LmiliJsonLoader {
                     if (eof() || peek() != ':') return null;
                     pos++;
                     skipWhitespace();
-                    final Object value = readValue();
+                    final Object value = readValue(depth);
                     if (value == null) return null;
                     obj.map.put(key, value);
                     skipWhitespace();
@@ -373,25 +493,32 @@ public final class LmiliJsonLoader {
                 return null;
             }
 
-            private Object readValue() {
+            private Object readValue(final int depth) {
                 if (eof()) return null;
                 final char c = peek();
                 if (c == '"') return readString();
-                if (c == '{') return readObject();
-                if (c == '[') return readArray();
+                if (c == '{') return readObject(depth + 1);
+                if (c == '[') return readArray(depth + 1);
                 if (c == 't' || c == 'f') return readBool();
+                // Mili start - fix: 支持 JSON null 字面量
+                if (c == 'n' && src.startsWith("null", pos)) {
+                    pos += 4;
+                    return JSON_NULL;
+                }
+                // Mili end
                 if (c == '-' || (c >= '0' && c <= '9')) return readNumber();
                 return null;
             }
 
-            private java.util.List<Object> readArray() {
+            private java.util.List<Object> readArray(final int depth) {
+                if (depth > MAX_DEPTH) return null;
                 final java.util.List<Object> list = new java.util.ArrayList<>();
                 pos++; // '['
                 skipWhitespace();
                 if (!eof() && peek() == ']') { pos++; return list; }
                 while (!eof()) {
                     skipWhitespace();
-                    final Object v = readValue();
+                    final Object v = readValue(depth);
                     if (v == null) return null;
                     list.add(v);
                     skipWhitespace();

@@ -57,7 +57,8 @@ public interface BlockScheduler {
      * @param chunkX 区块 X
      * @param chunkZ 区块 Z
      * @param task   任务体；收到只读上下文
-     * @throws org.bukkit.SecurityException 身份不可调度、超配额或提交被守卫拒绝
+     * @throws SecurityException 身份不可调度、超配额或提交被守卫拒绝
+     * @throws IllegalStateException 目标世界未加载
      */
     void runAt(@NotNull World world, int chunkX, int chunkZ,
                @NotNull Consumer<BlockTaskContext> task);
