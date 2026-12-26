@@ -1,0 +1,277 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xucy10 <xucy0609@gmail.com>
+Date: Sat, 26 Dec 2026 16:00:00 +0800
+Subject: [PATCH] perf(P0): parallel natural-spawn checks for tickSpawningChunks (26.3 backport)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+diff --git a/net/minecraft/server/level/ServerChunkCache.java b/net/minecraft/server/level/ServerChunkCache.java
+index c2b0570..9e8d60c 100644
+--- a/net/minecraft/server/level/ServerChunkCache.java
++++ b/net/minecraft/server/level/ServerChunkCache.java
+@@ -667,9 +667,239 @@ if (mili$spawnRegion != null
+ 
+             foliaProfiler.startTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.SPAWN_TICK); try { // Folia - profiler
+             foliaProfiler.addCounter(ca.spottedleaf.leafprofiler.LProfilerRegistry.SPAWN_CHUNK_COUNT, (long)spawningChunks.size()); // Folia - profiler
+-            for (LevelChunk chunk : spawningChunks) {
+-                this.tickSpawningChunk(chunk, timeDiff, spawningCategories, spawnCookie);
++            // Mili start - perf(P0-4): 并行自然生成检查（按 26.2 结构重写）。
++            // 分区在 slice worker 上跑，实体新增入队后在 tick 线程按范围顺序合并；
++            // thunder 阶段保留在 tick 线程串行（可放置火焰/生成实体，不能与 worker 并行）。
++            if (spawnCookie != null && !spawningCategories.isEmpty() && spawningChunks.size() >= 512
++                    && NaturalSpawner.isParallelSpawnEnabled()
++                    && fun.bm.mili.lmili.thread.regiontick.RegionTickDispatcher.getInstance() != null) {
++                final var mili$region = io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegion();
++                final int mili$workers = fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher.SLICE_WORKERS;
++                final int mili$ranges = mili$workers * 4;
++                final int mili$rangeSize = Math.max(1, (spawningChunks.size() + mili$ranges - 1) / mili$ranges);
++                final int mili$tickRange = Math.max(1, mili$rangeSize / 4);
++                @SuppressWarnings("unchecked")
++                final java.util.List<NaturalSpawner.PendingSpawn>[] mili$pendingLists = new java.util.List[mili$ranges + 1];
++                @SuppressWarnings("unchecked")
++                final java.util.List<Runnable>[] mili$deferredLists = new java.util.List[mili$ranges + 1];
++                final java.util.concurrent.CountDownLatch mili$latch = new java.util.concurrent.CountDownLatch(mili$ranges);
++                final java.util.concurrent.atomic.AtomicReference<Throwable> mili$firstError =
++                        new java.util.concurrent.atomic.AtomicReference<>();
++                final java.util.concurrent.atomic.AtomicInteger mili$errors =
++                        new java.util.concurrent.atomic.AtomicInteger();
++                final Thread mili$submitter = Thread.currentThread();
++                spawnCookie.enableParallelReservations();
++                for (final LevelChunk mili$chunk : spawningChunks) {
++                    this.level.tickThunder(mili$chunk);
++                }
++                Throwable mili$primary = null;
++                int mili$slotsAccounted = 0;
++                try {
++                    for (int r = 0; r < mili$ranges; r++) {
++                        final int from = mili$tickRange + r * mili$rangeSize;
++                        final int to = Math.min(from + mili$rangeSize, spawningChunks.size());
++                        if (from >= to) { mili$latch.countDown(); mili$slotsAccounted++; continue; }
++                        final int mili$rangeIndex = r + 1;
++                        final NaturalSpawner.SpawnState workerState = spawnCookie.copyForWorker();
++                        final Runnable mili$task = () -> {
++                            final Thread cur = Thread.currentThread();
++                            final boolean installContext = cur != mili$submitter;
++                            final var previousRegionData =
++                                    fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.getCurrent();
++                            final var previousPending = NaturalSpawner.PENDING_ADDS.get();
++                            final var previousQueue =
++                                    fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.QUEUE.get();
++                            final java.util.List<Object> previousDeferredAdds = new java.util.ArrayList<>();
++                            final var previousRegion = installContext
++                                    && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread w0
++                                    ? w0.currentTickingRegion : null;
++                            final var previousWorldData = installContext
++                                    && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread w1
++                                    ? w1.currentTickingWorldRegionizedData : null;
++                            final java.util.List<NaturalSpawner.PendingSpawn> pending = new java.util.ArrayList<>();
++                            final java.util.List<Runnable> deferred = new java.util.ArrayList<>();
++                            Boolean previousWorker = null;
++                            boolean workerEntered = false;
++                            try {
++                                if (installContext && mili$region != null && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
++                                    worker.currentTickingRegion = mili$region;
++                                    worker.currentTickingWorldRegionizedData = regionizedWorldData;
++                                    worker.setRegionOwnership(mili$region.id, 1L);
++                                }
++                                fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.setCurrent(regionizedWorldData);
++                                NaturalSpawner.PENDING_ADDS.set(pending);
++                                previousWorker = fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.enterParallelWorker(installContext);
++                                workerEntered = true;
++                                fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.QUEUE.set(deferred);
++                                previousDeferredAdds.addAll(
++                                        fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.PENDING_ADDS.get());
++                                for (int i = from; i < to; i++) {
++                                    this.tickSpawningChunk(spawningChunks.get(i), timeDiff, spawningCategories, workerState, false);
++                                }
++                            } catch (Throwable t) {
++                                mili$errors.incrementAndGet();
++                                if (mili$firstError.compareAndSet(null, t)) {
++                                    LOGGER.error("[ServerChunkCache] Parallel spawn check failed in region #{}",
++                                            mili$region == null ? -1L : mili$region.id, t);
++                                }
++                            } finally {
++                                mili$pendingLists[mili$rangeIndex] = pending;
++                                mili$deferredLists[mili$rangeIndex] = deferred;
++                                try {
++                                    if (previousPending != null) {
++                                        NaturalSpawner.PENDING_ADDS.set(previousPending);
++                                    } else {
++                                        NaturalSpawner.PENDING_ADDS.remove();
++                                    }
++                                    if (workerEntered) {
++                                        fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.exitParallelWorker(previousWorker);
++                                    }
++                                    if (previousQueue != null) {
++                                        fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.QUEUE.set(previousQueue);
++                                    } else {
++                                        fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.QUEUE.remove();
++                                    }
++                                    final var deferredAdds =
++                                            fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.PENDING_ADDS.get();
++                                    deferredAdds.clear();
++                                    deferredAdds.addAll(previousDeferredAdds);
++                                    fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.setCurrent(previousRegionData);
++                                    if (installContext && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
++                                        worker.clearRegionOwnership();
++                                        worker.currentTickingRegion = previousRegion;
++                                        worker.currentTickingWorldRegionizedData = previousWorldData;
++                                    }
++                                } finally {
++                                    mili$latch.countDown();
++                                }
++                            }
++                        };
++                        try {
++                            fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher
++                                    .executeSlice(mili$region == null ? -1L : mili$region.id, mili$task);
++                            mili$slotsAccounted++;
++                        } catch (java.util.concurrent.RejectedExecutionException rejected) {
++                            LOGGER.error("[ServerChunkCache] Spawn slice submission rejected; running inline", rejected);
++                            mili$slotsAccounted++;
++                            mili$task.run();
++                        }
++                    }
++                    final java.util.List<NaturalSpawner.PendingSpawn> mili$tickPending = new java.util.ArrayList<>();
++                    final java.util.List<Runnable> mili$tickDeferred = new java.util.ArrayList<>();
++                    mili$pendingLists[0] = mili$tickPending;
++                    mili$deferredLists[0] = mili$tickDeferred;
++                    final var mili$previousPending = NaturalSpawner.PENDING_ADDS.get();
++                    final var mili$previousQueue =
++                            fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.QUEUE.get();
++                    final var mili$previousDeferredAdds = new java.util.ArrayList<>(
++                            fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.PENDING_ADDS.get());
++                    try {
++                        NaturalSpawner.PENDING_ADDS.set(mili$tickPending);
++                        fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.QUEUE.set(mili$tickDeferred);
++                        final int mili$firstTo = Math.min(mili$tickRange, spawningChunks.size());
++                        for (int i = 0; i < mili$firstTo; i++) {
++                            this.tickSpawningChunk(spawningChunks.get(i), timeDiff, spawningCategories, spawnCookie, false);
++                        }
++                    } finally {
++                        if (mili$previousPending != null) {
++                            NaturalSpawner.PENDING_ADDS.set(mili$previousPending);
++                        } else {
++                            NaturalSpawner.PENDING_ADDS.remove();
++                        }
++                        if (mili$previousQueue != null) {
++                            fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.QUEUE.set(mili$previousQueue);
++                        } else {
++                            fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.QUEUE.remove();
++                        }
++                        final var mili$deferredAdds =
++                                fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.PENDING_ADDS.get();
++                        mili$deferredAdds.clear();
++                        mili$deferredAdds.addAll(mili$previousDeferredAdds);
++                    }
++                } catch (Throwable t) {
++                    mili$primary = t;
++                    while (mili$slotsAccounted < mili$ranges) {
++                        mili$latch.countDown();
++                        mili$slotsAccounted++;
++                    }
++                } finally {
++                    fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher.awaitWorkers(
++                            mili$latch, "spawn-check", mili$region == null ? -1L : mili$region.id);
++                }
++                if (mili$errors.get() > 0) {
++                    LOGGER.error("[ServerChunkCache] {} parallel spawn check error(s) in region #{} "
++                            + "(first error logged above)",
++                            mili$errors.get(), mili$region == null ? -1L : mili$region.id);
++                }
++                int mili$addErrors = 0;
++                for (int rangeIndex = 0; rangeIndex < mili$pendingLists.length; rangeIndex++) {
++                    final var deferredList = mili$deferredLists[rangeIndex];
++                    if (deferredList != null) {
++                        for (final Runnable op : deferredList) {
++                            try {
++                                op.run();
++                            } catch (Throwable t) {
++                                mili$addErrors++;
++                                LOGGER.error("[ServerChunkCache] Deferred spawn entity op failed", t);
++                            }
++                        }
++                    }
++                    final var pendingList = mili$pendingLists[rangeIndex];
++                    if (pendingList == null) continue;
++                    for (final NaturalSpawner.PendingSpawn add : pendingList) {
++                        if (add.mob.isRemoved()) {
++                            try {
++                                add.rollback();
++                            } catch (Throwable t) {
++                                mili$addErrors++;
++                                LOGGER.error("[ServerChunkCache] Pending spawn rollback failed", t);
++                            }
++                            continue;
++                        }
++                        try {
++                            this.level.addFreshEntityWithPassengers(add.mob, add.reason);
++                            if (!add.mob.isRemoved()
++                                    && this.level.paperConfig().entities.spawning.perPlayerMobSpawns) {
++                                this.level.getChunkSource().chunkMap.updatePlayerMobTypeMap(add.mob);
++                            }
++                            if (add.mob.isRemoved()) {
++                                try {
++                                    add.rollback();
++                                } catch (Throwable t) {
++                                    mili$addErrors++;
++                                    LOGGER.error("[ServerChunkCache] Pending spawn rollback failed", t);
++                                }
++                            }
++                        } catch (Throwable t) {
++                            mili$addErrors++;
++                            try {
++                                add.rollback();
++                            } catch (Throwable rollbackFailure) {
++                                t.addSuppressed(rollbackFailure);
++                                LOGGER.error("[ServerChunkCache] Pending spawn rollback failed", rollbackFailure);
++                            }
++                            LOGGER.error("[ServerChunkCache] Deferred spawn add failed", t);
++                        }
++                    }
++                }
++                if (mili$addErrors > 0) {
++                    LOGGER.error("[ServerChunkCache] {} deferred spawn add error(s)", mili$addErrors);
++                }
++                if (mili$primary != null) {
++                    if (mili$primary instanceof RuntimeException runtime) {
++                        throw runtime;
++                    }
++                    if (mili$primary instanceof Error error) {
++                        throw error;
++                    }
++                    throw new IllegalStateException("Parallel spawn check failed", mili$primary);
++                }
++            } else {
++                for (LevelChunk chunk : spawningChunks) {
++                    this.tickSpawningChunk(chunk, timeDiff, spawningCategories, spawnCookie);
++                }
+             }
++            // Mili end
+             } finally { foliaProfiler.stopTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.SPAWN_TICK); } // Folia - profiler
+         } finally {
+             spawningChunks.clear();
+@@ -687,12 +917,21 @@ if (mili$spawnRegion != null
+         profiler.pop();
+     }
+ 
++    // Mili start - perf(P0-4): 并行自然生成路径需要把 thunder 阶段从 worker 中拆出
++    // （tickThunder 可放置火焰/生成实体，不能与其他 worker 并行）；保留 26.2 的 timeDiff。
+     private void tickSpawningChunk(
+         final LevelChunk chunk, final long timeDiff, final List<MobCategory> spawningCategories, final NaturalSpawner.SpawnState spawnCookie
++    ) {
++        this.tickSpawningChunk(chunk, timeDiff, spawningCategories, spawnCookie, true);
++    }
++
++    private void tickSpawningChunk(
++        final LevelChunk chunk, final long timeDiff, final List<MobCategory> spawningCategories,
++        final NaturalSpawner.SpawnState spawnCookie, final boolean includeThunder
+     ) {
+         ChunkPos chunkPos = chunk.getPos();
+         chunk.incrementInhabitedTime(timeDiff);
+-        if (true) { // Paper - rewrite chunk system
++        if (includeThunder) { // Paper - rewrite chunk system
+             this.level.tickThunder(chunk);
+         }
+ 

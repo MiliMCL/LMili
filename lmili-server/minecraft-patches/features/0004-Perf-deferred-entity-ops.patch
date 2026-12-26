@@ -1,0 +1,452 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xucy10 <xucy0609@gmail.com>
+Date: Sat, 26 Dec 2026 00:30:00 +0800
+Subject: [PATCH] perf(P0): deferred entity ops on mount/removal (26.3 backport)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity/Entity.java
+index 341234d37a5d59bc17bae997ccaad4ca84c3f74e..717d51c64af2eeb71e1f0d5929dcc32542c30956 100644
+--- a/net/minecraft/world/entity/Entity.java
++++ b/net/minecraft/world/entity/Entity.java
+@@ -267,6 +267,41 @@ public abstract class Entity
+     public ImmutableList<Entity> passengers = ImmutableList.of();
+     protected int boardingCooldown;
+     private @Nullable Entity vehicle;
++    // Mili: vehicle of a startRiding deferred from the parallel entity
++    // phase, not yet applied (vehicle/passengers mutate at drain on the
++    // tick thread). Lets a repeat startRiding(same vehicle) in the same
++    // phase dedupe instead of queueing a second mount that would fail at
++    // drain as "already riding". Volatile: stopRiding/ejectPassengers may
++    // cancel it from a different worker than the one that queued it.
++    // Same-entity op merging (cross-worker drain order is otherwise
++    // unspecified -- queues drain per worker, FIFO within a worker):
++    // a queued mount whose pendingVehicle was cleared/superseded before
++    // drain is skipped, so mount-then-dismount and mount-A-then-mount-B
++    // collapse to their final state without firing mount/dismount events
++    // for the intermediate state. A global sequence order would need
++    // DeferredEntityOps/the drain loop to merge and sort queues, which
++    // is outside this file.
++    private volatile @Nullable Entity mili$pendingVehicle;
++    // Mili: passengers whose deferred mount targets this entity, so
++    // ejectPassengers/unRide can cancel pending mounts (they are not in
++    // the real passengers list until drain). Identity set, guarded by
++    // its own monitor; only populated during the parallel phase.
++    private final java.util.Set<Entity> mili$pendingPassengers =
++            java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
++    // Mili: removal deferred from the parallel phase, merged across
++    // repeat setRemoved calls in the same phase (destroy reasons win
++    // over non-destroy; see setRemoved). Non-null only while the drain
++    // op is queued; the drain op reads these instead of capturing the
++    // first call's reason/cause so an upgrade is honoured.
++    private volatile Entity.@Nullable RemovalReason mili$pendingRemovalReason;
++    private volatile org.bukkit.event.entity.EntityRemoveEvent.@Nullable Cause mili$pendingRemovalCause;
++    // Mili: explicit "storage removal ran" marker for the drain side,
++    // set after levelCallback.onRemove returns in the synchronous path
++    // and cleared by unsetRemoved. Drain must not infer completion from
++    // isRemoved()/hasNullCallback(): moonrise replaces the callback with
++    // its NoOpCallback, not EntityInLevelCallback.NULL, so the null
++    // check never observes a completed moonrise removal.
++    private volatile boolean mili$storageRemovalDone;
+     private Level level;
+     public double xo;
+     public double yo;
+@@ -287,7 +322,10 @@ public abstract class Entity
+     public boolean minorHorizontalCollision;
+     public boolean hurtMarked;
+     protected Vec3 stuckSpeedMultiplier = Vec3.ZERO;
+-    private Entity.@Nullable RemovalReason removalReason;
++    // Mili: volatile -- a removal deferred from a worker marks this
++    // immediately and other workers/tick thread read isRemoved() for
++    // the rest of the phase.
++    private volatile Entity.@Nullable RemovalReason removalReason;
+     public static final float DEFAULT_BB_WIDTH = 0.6F;
+     public static final float DEFAULT_BB_HEIGHT = 1.8F;
+     public float moveDist;
+@@ -636,12 +674,41 @@ public abstract class Entity
+         return this.isAlive() && !this.isRemoved() && !this.isSpectator();
+     }
+ 
++    // Mili: cancel this entity's deferred mount, if any, unregistering
++    // it from the vehicle's pending-passenger set. The queued mount op
++    // observes pendingVehicle != its vehicle at drain and skips itself.
++    // @return the cancelled vehicle, or null if no mount was pending.
++    private @Nullable Entity mili$cancelPendingMount() {
++        // Synchronized on this entity: startRiding/stopRiding/setRemoved
++        // check-then-queue sequences for the same entity may run on
++        // different workers and must not interleave.
++        synchronized (this) {
++            final Entity pending = this.mili$pendingVehicle;
++            if (pending == null) {
++                return null;
++            }
++            this.mili$pendingVehicle = null;
++            synchronized (pending.mili$pendingPassengers) {
++                pending.mili$pendingPassengers.remove(this);
++            }
++            return pending;
++        }
++    }
++
++    private boolean mili$hasPendingPassengers() {
++        synchronized (this.mili$pendingPassengers) {
++            return !this.mili$pendingPassengers.isEmpty();
++        }
++    }
++
+     public final void unRide() {
+-        if (this.isVehicle()) {
++        // Mili: pending mounts are not in passengers/vehicle yet, but
++        // unRide must still cancel them or they apply at drain.
++        if (this.isVehicle() || this.mili$hasPendingPassengers()) {
+             this.ejectPassengers();
+         }
+ 
+-        if (this.isPassenger()) {
++        if (this.isPassenger() || this.mili$pendingVehicle != null) {
+             this.stopRiding();
+         }
+     }
+@@ -783,6 +850,15 @@ public abstract class Entity
+     }
+ 
+     public void onRemoval(final Entity.RemovalReason reason) {
++        // Mili residual (Mob/Leashable, outside this file): when removal
++        // is deferred from the parallel phase this runs at drain, not at
++        // the setRemoved call, so leash cleanup (dropLeash, holder
++        // bookkeeping, unleash event) lags the isRemoved() mark by the
++        // rest of the phase. tickLeash's canInteractWithLevel() check
++        // may also fire the unleash path on a worker before drain; both
++        // paths converge on dropLeash/removeLeash being idempotent once
++        // leashData is cleared, but event order vs the remove event is
++        // not guaranteed in that window.
+     }
+ 
+     public void setPose(final Pose pose) {
+@@ -3385,6 +3461,65 @@ public abstract class Entity
+     }
+ 
+     public boolean startRiding(final Entity entityToRide, final boolean force, final boolean sendEventAndTriggers) {
++        // Mili perf(P0-4): mount mutates passenger lists of two entities that
++        // may belong to different cell partitions; defer to tick thread.
++        // Return value stays as truthful as possible despite the delay:
++        // run every deterministic pre-check the synchronous path below runs
++        // (same conditions, no events, no mutation) and only report true
++        // when they pass and the mount is queued. True therefore means
++        // "accepted, applies at drain later this tick" -- getVehicle() /
++        // hasPassenger() do not reflect it until then, and a mount event
++        // cancelled at drain (or state changed meanwhile) can still veto
++        // it; that failure is logged at drain, not silently dropped.
++        // Mili: mounts defer even when a ServerPlayer is involved (the
++        // player ticks serially, but the other party may be on a worker);
++        // unlike player add/remove there is no synchronous sequence that
++        // depends on the mount having applied mid-phase.
++        if (fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.isDeferring()) {
++            synchronized (this) {
++                if (this.mili$pendingVehicle == entityToRide) {
++                    return true; // already queued this phase; dedupe
++                }
++                if (!this.mili$canStartRiding(entityToRide, force)) {
++                    return false;
++                }
++                // Supersede an earlier pending mount to a different vehicle:
++                // its queued op skips itself at drain (see mili$pendingVehicle).
++                this.mili$cancelPendingMount();
++                this.mili$pendingVehicle = entityToRide;
++                synchronized (entityToRide.mili$pendingPassengers) {
++                    entityToRide.mili$pendingPassengers.add(this);
++                }
++                final boolean queued = fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.defer(() -> {
++                    if (this.mili$pendingVehicle != entityToRide) {
++                        // Cancelled (stopRiding/eject) or superseded; make
++                        // sure no stale pending-passenger registration leaks
++                        // if a concurrent supersede raced the cancellation.
++                        synchronized (entityToRide.mili$pendingPassengers) {
++                            entityToRide.mili$pendingPassengers.remove(this);
++                        }
++                        return;
++                    }
++                    this.mili$pendingVehicle = null;
++                    synchronized (entityToRide.mili$pendingPassengers) {
++                        entityToRide.mili$pendingPassengers.remove(this);
++                    }
++                    if (!this.startRiding(entityToRide, force, sendEventAndTriggers)) {
++                        LOGGER.warn("Deferred startRiding of {} on {} was rejected at drain "
++                                + "(mount event cancelled or state changed during parallel tick)",
++                                this, entityToRide);
++                    }
++                });
++                if (!queued) {
++                    // Queue vanished between check and defer; do not claim success.
++                    if (this.mili$pendingVehicle == entityToRide) {
++                        this.mili$cancelPendingMount();
++                    }
++                    return false;
++                }
++                return true;
++            }
++        }
+         if (entityToRide == this.vehicle || entityToRide.level != this.level) { // Paper - Ensure entity passenger world matches ridden entity (bad plugins)
+             return false;
+         }
+@@ -3451,7 +3586,44 @@ public abstract class Entity
+         return !this.isShiftKeyDown() && this.boardingCooldown <= 0;
+     }
+ 
++    // Mili: deterministic subset of startRiding's checks, mirrored from the
++    // synchronous path (keep in sync with it): everything except the
++    // VehicleEnter/EntityMount events, which only fire at drain. Read-only.
++    private boolean mili$canStartRiding(final Entity entityToRide, final boolean force) {
++        if (entityToRide == this.vehicle || entityToRide.level != this.level) {
++            return false;
++        }
++        if (!entityToRide.couldAcceptPassenger()) {
++            return false;
++        }
++        if (!force && !this.level().isClientSide() && !entityToRide.type.canSerialize()) {
++            return false;
++        }
++        for (Entity vehicleEntity = entityToRide; vehicleEntity.vehicle != null; vehicleEntity = vehicleEntity.vehicle) {
++            if (vehicleEntity.vehicle == this) {
++                return false;
++            }
++        }
++        return force || this.canRide(entityToRide) && entityToRide.canAddPassenger(this);
++    }
++
+     public void ejectPassengers() {
++        // Mili: cancel deferred mounts targeting this entity first --
++        // pending passengers are not in the passengers list, so the loop
++        // below would miss them and they would mount at drain anyway.
++        final java.util.List<Entity> pending;
++        synchronized (this.mili$pendingPassengers) {
++            pending = new java.util.ArrayList<>(this.mili$pendingPassengers);
++        }
++        for (final Entity passenger : pending) {
++            if (passenger.mili$pendingVehicle == this) {
++                passenger.mili$cancelPendingMount();
++            } else {
++                synchronized (this.mili$pendingPassengers) {
++                    this.mili$pendingPassengers.remove(passenger); // stale
++                }
++            }
++        }
+         for (int i = this.passengers.size() - 1; i >= 0; i--) {
+             this.passengers.get(i).stopRiding();
+         }
+@@ -3481,6 +3653,33 @@ public abstract class Entity
+     }
+ 
+     public void stopRiding(boolean suppressCancellation) {
++        // Mili perf(P0-4): see startRiding. A pending mount from this
++        // phase is cancelled outright instead of mount-then-dismount at
++        // drain (final state identical; no mount/dismount events fire
++        // for a mount that never applied). If the entity is also riding
++        // a real vehicle, the dismount from that vehicle still queues.
++        if (fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.isDeferring()) {
++            synchronized (this) {
++                this.mili$cancelPendingMount();
++                if (this.vehicle == null) {
++                    // Nothing real to dismount; a queued mount (if any) was
++                    // just cancelled, so queueing a dismount would be a
++                    // no-op that could still fire events against a later mount.
++                    return;
++                }
++                if (!fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.defer(
++                        () -> this.stopRiding(suppressCancellation))) {
++                    // Queue vanished: fall through and dismount
++                    // synchronously rather than silently keeping the vehicle.
++                    this.removeVehicle(suppressCancellation);
++                }
++                return;
++            }
++        }
++        // Mili: a synchronous dismount (incl. at drain, e.g. from
++        // setRemoved) also cancels a still-queued mount, whose drain op
++        // then skips itself instead of remounting a dismounted entity.
++        this.mili$cancelPendingMount();
+         this.removeVehicle(suppressCancellation);
+         // Paper end - Force entity dismount during teleportation
+     }
+@@ -6270,12 +6469,81 @@ public abstract class Entity
+     }
+     // Folia end - region threading
+ 
++    // Mili: identity access to the current level callback, so a deferred
++    // section-move (moonrise EntityLookup.EntityCallback) can verify at
++    // drain that it is still the entity's callback -- removal replaces
++    // it with a no-op, re-adding installs a fresh one, and a stale
++    // callback must not move the entity. hasNullCallback() cannot
++    // express this (moonrise's no-op is not EntityInLevelCallback.NULL).
++    public final EntityInLevelCallback mili$levelCallback() {
++        return this.levelCallback;
++    }
+     public Entity.@Nullable RemovalReason getRemovalReason() {
+         return this.removalReason;
+     }
+ 
+     @Override
+     public final void setRemoved(final Entity.RemovalReason reason, org.bukkit.event.entity.EntityRemoveEvent.@Nullable Cause cause) { // CraftBukkit - add Bukkit remove cause
++        // Mili start - perf: parallel entity tick defers storage removal to tick thread
++        if (fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.isDeferring()) {
++            if (this instanceof net.minecraft.server.level.ServerPlayer) {
++                // Player structural ops are not deferred: teleport/respawn
++                // sequences (setRemoved -> unsetRemoved -> addDuringTeleport)
++                // require the removal to have applied synchronously, so
++                // queueing it would corrupt the re-add. On the tick thread
++                // (players tick serially there, queue installed) the sync
++                // path below is the correct thread; its storage mutation
++                // still races workers' read-only storage queries for the
++                // rest of the phase -- accepted, documented residual. On a
++                // worker there is no safe option, so hard-reject instead
++                // of mutating storage concurrently: callers must schedule
++                // player removal on the region tick thread.
++                if (fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.isParallelWorker()) {
++                    throw new IllegalStateException("Cannot remove ServerPlayer " + this
++                            + " from a parallel entity worker; schedule it on the region tick thread");
++                }
++            } else {
++                synchronized (this) {
++                    if (this.mili$pendingRemovalReason != null) {
++                        // Repeat removal in the same phase merges into the
++                        // queued op: a destroy reason upgrades a non-destroy
++                        // one (e.g. UNLOADED_TO_CHUNK then KILLED must not
++                        // save-and-keep the entity); otherwise first wins.
++                        if (!this.mili$pendingRemovalReason.shouldDestroy() && reason.shouldDestroy()) {
++                            this.mili$pendingRemovalReason = reason;
++                            this.mili$pendingRemovalCause = cause;
++                            this.removalReason = reason;
++                        }
++                        return;
++                    }
++                    if (this.removalReason == null) {
++                        this.removalReason = reason;
++                        this.mili$pendingRemovalReason = reason;
++                        this.mili$pendingRemovalCause = cause;
++                        // Queue only the first removal; the entity is marked
++                        // immediately, so isRemoved() is true for the rest of
++                        // the phase even though storage removal, events and
++                        // onRemoval (incl. Mob/Leashable leash cleanup --
++                        // leashData still references the holder until drain,
++                        // and dropLeash's item spawn then defers as an add)
++                        // only run at drain.
++                        final boolean queued = fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.defer(
++                                this::mili$drainDeferredRemoval);
++                        if (!queued) {
++                            // Queue vanished between check and defer: roll the
++                            // mark back instead of leaving the entity
++                            // marked-but-present with nothing queued.
++                            this.unsetRemoved();
++                        }
++                    }
++                    // removalReason != null with nothing pending: already
++                    // removed before the phase; repeat is a no-op here (the
++                    // sync path would re-fire onRemove on the no-op callback).
++                    return;
++                }
++            }
++        }
++        // Mili end
+         // Paper start - rewrite chunk system
+         if (!((ca.spottedleaf.moonrise.patches.chunk_system.level.ChunkSystemLevel)this.level).moonrise$getEntityLookup().canRemoveEntity((Entity)(Object)this)) {
+             LOGGER.warn("Entity " + this + " is currently prevented from being removed from the world since it is processing section status updates", new Throwable());
+@@ -6289,6 +6557,11 @@ public abstract class Entity
+         // Folia end - region threading
+         if (this.removalReason == null) {
+             this.removalReason = reason;
++        } else if (!this.removalReason.shouldDestroy() && reason.shouldDestroy()) {
++            // Mili: repeat removal merges destroy-over-non-destroy, same
++            // as the deferred path, so shouldBeSaved/stopRiding below
++            // observe the stronger reason.
++            this.removalReason = reason;
+         }
+ 
+         if (this.removalReason.shouldDestroy()) {
+@@ -6297,6 +6570,7 @@ public abstract class Entity
+ 
+         if (this.removalReason != Entity.RemovalReason.UNLOADED_TO_CHUNK) { this.getPassengers().forEach(Entity::stopRiding); } // Paper - rewrite chunk system
+         this.levelCallback.onRemove(reason);
++        this.mili$storageRemovalDone = true; // Mili: explicit completion marker, see field
+         this.onRemoval(reason);
+         // Paper start - Folia schedulers
+         if (!(this instanceof ServerPlayer) && reason != RemovalReason.CHANGED_DIMENSION && !alreadyRemoved) {
+@@ -6306,8 +6580,78 @@ public abstract class Entity
+         // Paper end - Folia schedulers
+     }
+ 
++    // Mili: drain side of a removal deferred from the parallel phase.
++    // The entity was marked removed on the worker; here the real removal
++    // runs. Failure must not leave it marked-but-still-in-storage (or
++    // unmarked-but-half-removed): either removal completes, or the mark is
++    // rolled back so the entity is consistently alive and a later tick /
++    // caller can retry, matching the synchronous path where a refused
++    // removal (canRemoveEntity false) returns without marking.
++    private void mili$drainDeferredRemoval() {
++        // Read the merged pending reason/cause (repeat setRemoved calls
++        // in the phase may have upgraded it), then clear the worker-side
++        // mark so the real setRemoved below runs its full path (events,
++        // callback, scheduler retire) exactly once. Completion is judged
++        // by the explicit mili$storageRemovalDone marker (and callback
++        // identity change), not isRemoved()/hasNullCallback().
++        final Entity.RemovalReason reason = this.mili$pendingRemovalReason;
++        final org.bukkit.event.entity.EntityRemoveEvent.@Nullable Cause cause = this.mili$pendingRemovalCause;
++        if (reason == null) {
++            return; // already drained or rolled back by unsetRemoved
++        }
++        final EntityInLevelCallback callbackBefore = this.levelCallback;
++        this.unsetRemoved();
++        try {
++            // canRemoveEntity refusal is transient (section status updates
++            // in flight); one immediate retry, then roll back (below) and
++            // let a later tick's removal attempt retry from clean state.
++            for (int attempt = 0; attempt < 2 && !this.mili$storageRemovalDone; attempt++) {
++                this.setRemoved(reason, cause);
++            }
++            if (!this.mili$storageRemovalDone && !this.isRemoved()) {
++                LOGGER.warn("Deferred removal of {} ({}) was refused at drain; "
++                        + "entity left alive and unmarked for a later retry", this, reason);
++            }
++        } catch (final Throwable t) {
++            LOGGER.error("Deferred removal of {} ({}) failed at drain", this, reason, t);
++            if (this.mili$storageRemovalDone || this.levelCallback != callbackBefore) {
++                // Storage removal already ran (marker set, or onRemove
++                // replaced the callback with its no-op before throwing
++                // later); a later step (onRemoval/scheduler retire)
++                // threw. State is consistently removed, nothing to undo.
++                this.mili$storageRemovalDone = true;
++            } else if (this.isRemoved()) {
++                // Marked but storage removal (levelCallback.onRemove) did
++                // not complete: finish that step so the entity does not
++                // stay marked while still present in section storage.
++                try {
++                    this.levelCallback.onRemove(reason);
++                    this.mili$storageRemovalDone = true;
++                } catch (final Throwable t2) {
++                    LOGGER.error("Completing storage removal of {} after failed deferred removal also failed; "
++                            + "rolling back removal mark", this, t2);
++                    this.unsetRemoved();
++                }
++            } else {
++                // Failed before marking (event/preRemove): entity is still
++                // in storage and unmarked, i.e. consistently alive; the
++                // next removal attempt retries from a clean state.
++                LOGGER.warn("Deferred removal of {} ({}) rolled back; entity left alive for a later retry",
++                        this, reason);
++            }
++        }
++    }
++
+     public void unsetRemoved() {
+         this.removalReason = null;
++        // Mili: entity is alive again (teleport re-add, drain rollback);
++        // any queued removal/mount from the parallel phase must not
++        // apply against the revived entity, and storage removal will
++        // have to run again for a future removal.
++        this.mili$pendingRemovalReason = null;
++        this.mili$pendingRemovalCause = null;
++        this.mili$storageRemovalDone = false;
++        this.mili$cancelPendingMount();
+     }
+ 
+     // Folia start - region threading

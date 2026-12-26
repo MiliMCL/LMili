@@ -13,7 +13,7 @@ public class VillagerTradeConfig implements IConfigModule {
             """
                     允许村民共享重大正面流言折扣。
                     启用后，治愈僵尸村民将为所有玩家提供折扣。""")
-    public static boolean sharedVillagerDiscounts = false;
+    public static boolean sharedVillagerDiscounts = true;
 
     @TransformedConfig(name = "force_void_trade", directory = {"function", "villager"}, transformComments = false)
     @ConfigInfo(name = "force-void-trade", comments =
@@ -21,14 +21,14 @@ public class VillagerTradeConfig implements IConfigModule {
                     强制虚空交易：允许通过末地传送门与村民交易。
                     当玩家在交易时通过末地传送门传送，
                     村民的交易不会被消耗。""")
-    public static boolean forceVoidTrade = false;
+    public static boolean forceVoidTrade = true;
 
     @TransformedConfig(name = "villager_infinite_discounts", directory = {"function", "villager"}, transformComments = false)
     @ConfigInfo(name = "villager-infinite-discounts", comments =
             """
                     使村民流言的 max 和 decayPerTransfer 字段变为非 final，
                     允许在运行时修改以实现无限折扣。""")
-    public static boolean villagerInfiniteDiscounts = false;
+    public static boolean villagerInfiniteDiscounts = true;
 
     @TransformedConfig(name = "spider_jockeys_drop_gapples", directory = {"function", "villager"}, transformComments = false)
     @ConfigInfo(name = "spider-jockeys-drop-gapples", comments =

@@ -41,15 +41,15 @@ public final class ComputeMessages {
     public record ComputeSubmit(String taskId, long worldVersion, boolean personal, byte[] input) {
 
         public byte[] encode() {
-            final ByteBuffer buffer = ByteBuffer.allocate(8 + 64 + 256 * 1024);
-            WireIO.writeUtf(buffer, this.taskId == null ? "" : this.taskId, 64);
-            buffer.putInt((int) Math.max(0L, Math.min(Integer.MAX_VALUE, this.worldVersion)));
-            buffer.put((byte) (this.personal ? 0 : 1));
-            buffer.putInt(this.input == null ? 0 : this.input.length);
-            if (this.input != null && this.input.length > 0) {
-                buffer.put(this.input);
-            }
-            return trim(buffer);
+            return WireIO.encodeDynamic(out -> {
+                WireIO.writeUtf(out, this.taskId == null ? "" : this.taskId, 64);
+                out.writeInt((int) Math.max(0L, Math.min(Integer.MAX_VALUE, this.worldVersion)));
+                out.writeByte(this.personal ? 0 : 1);
+                out.writeInt(this.input == null ? 0 : this.input.length);
+                if (this.input != null && this.input.length > 0) {
+                    out.write(this.input);
+                }
+            });
         }
 
         public static ComputeSubmit decode(final byte[] data, final int maxInputBytes) {
@@ -83,16 +83,16 @@ public final class ComputeMessages {
 
         public byte[] encode() {
             final int resultLength = this.result == null ? 0 : this.result.length;
-            final ByteBuffer buffer = ByteBuffer.allocate(10 + resultLength + 256);
-            buffer.putInt(this.status);
-            buffer.putInt(this.implVersion);
-            buffer.put((byte) (this.cached ? 1 : 0));
-            buffer.putInt(resultLength);
-            if (resultLength > 0) {
-                buffer.put(this.result);
-            }
-            WireIO.writeUtf(buffer, this.message == null ? "" : this.message, WireIO.MAX_STRING_CHARS);
-            return trim(buffer);
+            return WireIO.encodeDynamic(out -> {
+                out.writeInt(this.status);
+                out.writeInt(this.implVersion);
+                out.writeByte((byte) (this.cached ? 1 : 0));
+                out.writeInt(resultLength);
+                if (resultLength > 0) {
+                    out.write(this.result);
+                }
+                WireIO.writeUtf(out, this.message == null ? "" : this.message, WireIO.MAX_STRING_CHARS);
+            });
         }
 
         public static ComputeResult decode(final byte[] data) {
@@ -128,9 +128,4 @@ public final class ComputeMessages {
         }
     }
 
-    private static byte[] trim(final ByteBuffer buffer) {
-        final byte[] bytes = new byte[buffer.position()];
-        System.arraycopy(buffer.array(), 0, bytes, 0, bytes.length);
-        return bytes;
-    }
 }

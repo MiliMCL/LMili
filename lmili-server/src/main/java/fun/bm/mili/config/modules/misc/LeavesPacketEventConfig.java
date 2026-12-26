@@ -10,5 +10,5 @@ import fun.bm.mili.lmili.enums.EnumConfigCategory;
 public class LeavesPacketEventConfig implements IConfigModule {
     @ConfigInfo(name = "enabled", comments = """
             是否启用 Leaves 数据包事件""")
-    public static boolean enabled = false;
+    public static boolean enabled = true;
 }

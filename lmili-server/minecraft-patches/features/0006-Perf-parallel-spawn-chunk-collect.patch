@@ -1,0 +1,232 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xucy10 <xucy0609@gmail.com>
+Date: Sat, 26 Dec 2026 14:20:00 +0800
+Subject: [PATCH] perf(P0): parallel collectSpawningChunks + spawn straggler fence (26.3 backport)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index e9307ef..5ba0d3a 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -78,6 +78,9 @@ import net.minecraft.world.entity.ai.village.poi.PoiManager;
+ import net.minecraft.world.entity.boss.enderdragon.EnderDragonPart;
+ import net.minecraft.world.level.ChunkPos;
+ import net.minecraft.world.level.Level;
++// Mili start - perf(P0-3): parallel collectSpawningChunks gate uses NaturalSpawner#isParallelSpawnEnabled
++import net.minecraft.world.level.NaturalSpawner;
++// Mili end
+ import net.minecraft.world.level.TicketStorage;
+ import net.minecraft.world.level.chunk.ChunkAccess;
+ import net.minecraft.world.level.chunk.ChunkGenerator;
+@@ -752,6 +755,134 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+         final int size = tickingChunks.size();
+ 
+         Objects.checkFromToIndex(0, size, raw.length);
++        // Mili start - perf(P0-3): parallel filter, order preserved by
++        // concatenating per-range results in range order (shuffle after
++        // this uses level random; input order identical to serial).
++        // Parallel spawn is always on (no config switch); the only
++        // gate is the same isParallelSpawnEnabled() check as the spawn
++        // checks themselves (system-property kill switch), so turning
++        // parallel spawn off also turns this filter serial.
++        if (size >= 2048 && fun.bm.mili.lmili.thread.regiontick.RegionTickDispatcher.getInstance() != null
++                && NaturalSpawner.isParallelSpawnEnabled()) {
++            final int workers = fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher.SLICE_WORKERS + 1;
++            final int range = (size + workers - 1) / workers;
++            final java.util.List<LevelChunk>[] parts = new java.util.List[workers];
++            final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(workers - 1);
++            final var region = io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegion();
++            final var regionData = this.level.getCurrentWorldData();
++            // Mili fix(review-5): worker 异常收集 + 失败范围串行重做，
++            // 不再静默丢掉该范围的 spawning chunk；latch 不提前放行。
++            final boolean[] failed = new boolean[workers];
++            final java.util.concurrent.atomic.AtomicReference<Throwable> firstError =
++                    new java.util.concurrent.atomic.AtomicReference<>();
++            final Thread submitter = Thread.currentThread();
++            // Any failure after the first submission (submit loop, tick
++            // partition) still joins the workers before propagating.
++            Throwable primary = null;
++            int slotsAccounted = 0; // latch slots submitted or run inline
++            try {
++            for (int w = 0; w < workers; w++) {
++                parts[w] = new ArrayList<>();
++                final int from = w * range, to = Math.min(from + range, size);
++                final int wi = w;
++                if (w == 0) continue;
++                final Runnable task = () -> {
++                    final Thread cur = Thread.currentThread();
++                    final boolean installContext = cur != submitter;
++                    // Save outer ThreadLocal/context so an inline (rejected)
++                    // run on the submitter restores them instead of
++                    // clearing state it does not own.
++                    final var previousRegionData =
++                            fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.getCurrent();
++                    final var previousRegion = installContext
++                            && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread w0
++                            ? w0.currentTickingRegion : null;
++                    final var previousWorldData = installContext
++                            && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread w1
++                            ? w1.currentTickingWorldRegionizedData : null;
++                    // Install inside try: an install failure is caught
++                    // below (range redone serially) and finally always
++                    // restores + countDown; the latch can never hang.
++                    try {
++                        if (installContext && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker && region != null) {
++                            worker.currentTickingRegion = region;
++                            worker.currentTickingWorldRegionizedData = regionData;
++                            worker.setRegionOwnership(region.id, 1L);
++                        }
++                        fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.setCurrent(regionData);
++                        for (int i = from; i < to; i++) {
++                            final LevelChunk c = raw[i];
++                            if (this.isChunkNearPlayer((ChunkMap)(Object)this, c.getPos(), c)) parts[wi].add(c);
++                        }
++                    } catch (Throwable t) {
++                        failed[wi] = true;
++                        if (firstError.compareAndSet(null, t)) {
++                            LOGGER.error("[ChunkMap] Parallel collectSpawningChunks range failed", t);
++                        }
++                    } finally {
++                        try {
++                            fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.setCurrent(previousRegionData);
++                            if (installContext && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
++                                worker.clearRegionOwnership();
++                                worker.currentTickingRegion = previousRegion;
++                                worker.currentTickingWorldRegionizedData = previousWorldData;
++                            }
++                        } finally {
++                            latch.countDown();
++                        }
++                    }
++                };
++                try {
++                    fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher
++                            .executeSlice(region == null ? -1L : region.id, task);
++                    slotsAccounted++;
++                } catch (java.util.concurrent.RejectedExecutionException rejected) {
++                    LOGGER.error("[ChunkMap] collectSpawningChunks slice rejected; running inline",
++                            rejected);
++                    slotsAccounted++;
++                    task.run();
++                }
++            }
++            for (int i = 0; i < Math.min(range, size); i++) {
++                final LevelChunk c = raw[i];
++                if (this.isChunkNearPlayer((ChunkMap)(Object)this, c.getPos(), c)) parts[0].add(c);
++            }
++            } catch (Throwable t) {
++                primary = t;
++                // Release latch slots that were never submitted, or the join
++                // below would wait for tasks that do not exist.
++                while (slotsAccounted < workers - 1) {
++                    latch.countDown();
++                    slotsAccounted++;
++                }
++            } finally {
++                fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher.awaitWorkers(
++                        latch, "collect-spawning-chunks", region == null ? -1L : region.id);
++            }
++            if (primary != null) {
++                if (primary instanceof RuntimeException runtime) {
++                    throw runtime;
++                }
++                if (primary instanceof Error error) {
++                    throw error;
++                }
++                throw new IllegalStateException("Parallel collectSpawningChunks failed", primary);
++            }
++            for (int w = 1; w < workers; w++) {
++                if (!failed[w]) continue;
++                // 失败范围在 tick 线程串行重做（isChunkNearPlayer 只读）
++                LOGGER.warn("[ChunkMap] Redoing failed collectSpawningChunks range #{} serially", w);
++                parts[w].clear();
++                final int from = w * range, to = Math.min(from + range, size);
++                for (int i = from; i < to; i++) {
++                    final LevelChunk c = raw[i];
++                    if (this.isChunkNearPlayer((ChunkMap)(Object)this, c.getPos(), c)) parts[w].add(c);
++                }
++            }
++            for (final var part : parts) output.addAll(part);
++            return;
++        }
++        // Mili end
+         for (int i = 0; i < size; ++i) {
+             final LevelChunk levelChunk = raw[i];
+ 
+diff --git a/net/minecraft/server/level/ServerChunkCache.java b/net/minecraft/server/level/ServerChunkCache.java
+index bcaa96c..c2b0570 100644
+--- a/net/minecraft/server/level/ServerChunkCache.java
++++ b/net/minecraft/server/level/ServerChunkCache.java
+@@ -543,38 +543,60 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+         if (!this.level.isDebug()) {
+             ProfilerFiller profiler = Profiler.get();
+             profiler.push("pollingChunks");
++// Mili start - perf(P0-3): keep the pollingChunks profiler balanced on every exit path
++try {
+             if (this.level.tickRateManager().runsNormally() && this.level.paperConfig().unsupportedSettings.ticking.chunks) { // Paper - option to disable ticking
+-                profiler.push("tickingChunks");
+-                this.tickChunks(profiler, timeDiff);
+-                profiler.pop();
++profiler.push("tickingChunks");
++try {
++this.tickChunks(profiler, timeDiff);
++} finally {
++profiler.pop();
++}
+             }
+ 
+             foliaProfiler.startTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.BROADCAST_BLOCK_CHANGES); try { // Folia - profiler
+             this.broadcastChangedChunks(profiler);
+-            } finally { foliaProfiler.stopTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.BROADCAST_BLOCK_CHANGES); } // Folia - profiler
+-            profiler.pop();
++} finally { foliaProfiler.stopTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.BROADCAST_BLOCK_CHANGES); } // Folia - profiler
++// Mili end
++} finally {
++profiler.pop();
++}
+         }
+     }
+ 
+     private void broadcastChangedChunks(final ProfilerFiller profiler) {
+         io.papermc.paper.threadedregions.RegionizedWorldData regionizedWorldData = this.level.getCurrentWorldData(); // Folia - region threading
+         profiler.push("broadcast");
+-
+-        for (ChunkHolder chunkHolder : regionizedWorldData.chunkHoldersToBroadcast) { // Folia - region threading - note: do not need to thread check, as getChunkToSend is only non-null when the chunkholder is loaded
++try {
++for (ChunkHolder chunkHolder : regionizedWorldData.chunkHoldersToBroadcast) { // Folia - region threading - note: do not need to thread check, as getChunkToSend is only non-null when the chunkholder is loaded
+             LevelChunk chunk = chunkHolder.getChunkToSend(); // Paper - rewrite chunk system
+             if (chunk != null) {
+                 chunkHolder.broadcastChanges(chunk);
+             }
+         }
+ 
+-        regionizedWorldData.chunkHoldersToBroadcast.clear(); // Folia - region threading
+-        profiler.pop();
+-    }
++regionizedWorldData.chunkHoldersToBroadcast.clear(); // Folia - region threading
++} finally {
++profiler.pop();
++}
++}
+ 
+     private void tickChunks(final ProfilerFiller profiler, final long timeDiff) {
+         io.papermc.paper.threadedregions.RegionizedWorldData regionizedWorldData = this.level.getCurrentWorldData(); // Folia - region threading
+         final ca.spottedleaf.leafprofiler.RegionizedProfiler.Handle foliaProfiler = io.papermc.paper.threadedregions.TickRegionScheduler.getProfiler(); // Folia - profiler
+         profiler.push("naturalSpawnCount");
++// Mili start - perf(P0-3): straggler fence covers the spawn stage too — tickChunks runs
++// before chunk dispatch, so without this gate createState / collect / spawn checks
++// would race an unfinished slice from the timed-out generation.
++final var mili$spawnRegion = io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegion();
++if (mili$spawnRegion != null
++        && fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher.stragglerFenceBlocks(
++                mili$spawnRegion.getData().id, "spawn")) {
++    fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher.claimRandomTickPass(
++            mili$spawnRegion.getData().id, !this.level.players().isEmpty());
++    return;
++}
++// Mili end
+         int chunkCount = this.distanceManager.getNaturalSpawnChunkCount();
+         // Paper start - Optional per player mob spawns
+         NaturalSpawner.SpawnState spawnCookie;
