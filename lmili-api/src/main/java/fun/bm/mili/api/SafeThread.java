@@ -163,7 +163,14 @@ public final class SafeThread {
                 "Plugin " + owner.value() + " is not allowed to create thread groups. "
                 + "Use UnifiedSchedulerAPI for task scheduling instead.");
         }
-        return new ThreadGroup("PluginGroup-" + owner.value() + "-" + name);
+        final ThreadGroup group = new ThreadGroup("PluginGroup-" + owner.value() + "-" + name);
+        // 接入监控注册表（与 create() 注册线程同一口径）；监控未装配时
+        // 跳过——权限检查已通过，组本身合法，只是暂无扫描豁免记录。
+        final PluginThreadMonitor monitor = getMonitor();
+        if (monitor != null) {
+            monitor.registerAllowedThreadGroup(group.getName(), group);
+        }
+        return group;
     }
 
     /**

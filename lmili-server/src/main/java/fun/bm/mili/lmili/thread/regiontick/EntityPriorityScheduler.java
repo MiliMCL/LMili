@@ -173,6 +173,11 @@ public final class EntityPriorityScheduler {
         }
 
         if (n == 0) {
+            // Drop stale references from the previous recompute: the
+            // buffer is retained at peak capacity, so without clearing
+            // it would keep removed entities (and their chunk/world
+            // graphs) alive indefinitely.
+            java.util.Arrays.fill(allTicking, null);
             this.sortedTicking = EMPTY_ENTITY_ARRAY;
             this.skippedCount = 0;
             return;
@@ -250,12 +255,17 @@ public final class EntityPriorityScheduler {
         }
         this.sortedTicking = sorted;
         this.skippedCount = n - keepCount;
+        // Clear the buffer tail beyond this round's n (see n==0 case):
+        // sorted holds its own references, the buffer must not retain
+        // entities that left the ticking set.
+        java.util.Arrays.fill(allTicking, n, allTicking.length, null);
     }
 
     private static final Entity[] EMPTY_ENTITY_ARRAY = new Entity[0];
 
     /** 用于 {@link EntityTickDispatcher} 在 region 销毁时清理缓存 */
     public void clear() {
+        java.util.Arrays.fill(this.tickingBuffer, null);
         this.sortedTicking = EMPTY_ENTITY_ARRAY;
         this.skippedCount = 0;
         this.lastRecalcTickCounter = -1L;

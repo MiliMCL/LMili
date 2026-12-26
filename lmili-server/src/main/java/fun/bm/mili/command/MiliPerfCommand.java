@@ -5,6 +5,7 @@ import fun.bm.mili.chunk.MiliChunkSystem;
 import fun.bm.mili.config.modules.experiment.EmptyWorldStripperConfig;
 import fun.bm.mili.lmili.i18n.I18nManager;
 import fun.bm.mili.lmili.thread.regiontick.EmptyWorldStripper;
+import fun.bm.mili.lmili.thread.regiontick.RegionTickDispatcher;
 import fun.bm.mili.utils.performance.MemoryOptimizer;
 import fun.bm.mili.utils.misc.CrossRegionHelper;
 import fun.bm.mili.utils.entity.EntityDirtyTracker;
@@ -49,6 +50,8 @@ public class MiliPerfCommand extends RootNode {
 
         sendChunkStats(sender);
         sender.sendMessage(Component.empty());
+        sendRegionTickStats(sender);
+        sender.sendMessage(Component.empty());
         sendMemoryStats(sender);
         sender.sendMessage(Component.empty());
         sendCrossRegionStats(sender);
@@ -62,6 +65,19 @@ public class MiliPerfCommand extends RootNode {
     private static void sendChunkStats(CommandSender sender) {
         sender.sendMessage(Component.text(I18nManager.get("miperf.chunk.system"), NamedTextColor.YELLOW));
         printStats(sender, "", MiliChunkSystem.getStats());
+    }
+
+    // Region tick dispatch metrics: chunk slice timeouts/errors/pending,
+    // slice workers, uncovered random-tick claims, straggler fences, plus
+    // EntityTickDispatcher region metrics (merged by getStats()).
+    private static void sendRegionTickStats(CommandSender sender) {
+        sender.sendMessage(Component.text(I18nManager.get("miperf.region.system"), NamedTextColor.YELLOW));
+        final RegionTickDispatcher dispatcher = RegionTickDispatcher.getInstance();
+        if (dispatcher == null) {
+            sender.sendMessage(Component.text("  region_tick_dispatcher: unavailable", NamedTextColor.GRAY));
+            return;
+        }
+        printStats(sender, "", dispatcher.getStats());
     }
 
     private static void sendMemoryStats(CommandSender sender) {
@@ -97,17 +113,27 @@ public class MiliPerfCommand extends RootNode {
 
     private static void printStats(CommandSender sender, String prefix, Map<String, Object> stats) {
         if (stats.isEmpty()) return;
+        final String indent = prefix.isEmpty() ? "  " : "    ";
         if (!prefix.isEmpty()) {
             sender.sendMessage(Component.text("  [" + prefix + "]", NamedTextColor.AQUA));
-            for (Map.Entry<String, Object> entry : stats.entrySet()) {
-                sender.sendMessage(Component.text("    " + entry.getKey() + ": ", NamedTextColor.GRAY)
-                        .append(Component.text(String.valueOf(entry.getValue()), NamedTextColor.WHITE)));
+        }
+        for (Map.Entry<String, Object> entry : stats.entrySet()) {
+            printStatValue(sender, indent, entry.getKey(), entry.getValue());
+        }
+    }
+
+    // Nested maps (e.g. per-region entity metrics) print one level deep
+    // instead of a single unreadable Map.toString() line.
+    @SuppressWarnings("unchecked")
+    private static void printStatValue(CommandSender sender, String indent, String key, Object value) {
+        if (value instanceof Map<?, ?> nested && !nested.isEmpty()) {
+            sender.sendMessage(Component.text(indent + key + ":", NamedTextColor.GRAY));
+            for (Map.Entry<?, ?> entry : nested.entrySet()) {
+                printStatValue(sender, indent + "  ", String.valueOf(entry.getKey()), entry.getValue());
             }
         } else {
-            for (Map.Entry<String, Object> entry : stats.entrySet()) {
-                sender.sendMessage(Component.text("  " + entry.getKey() + ": ", NamedTextColor.GRAY)
-                        .append(Component.text(String.valueOf(entry.getValue()), NamedTextColor.WHITE)));
-            }
+            sender.sendMessage(Component.text(indent + key + ": ", NamedTextColor.GRAY)
+                    .append(Component.text(String.valueOf(value), NamedTextColor.WHITE)));
         }
     }
 }

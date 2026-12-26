@@ -438,6 +438,10 @@ public final class RegionTickDispatcher {
         }
         stats.put("pending_chunk_ticks", chunkDispatcher.getPendingChunkTickCount());
         stats.put("chunk_tick_timeouts", chunkDispatcher.getTotalTimeouts());
+        stats.put("chunk_tick_errors", chunkDispatcher.getTotalErrors());
+        stats.put("chunk_slice_workers", ChunkTickDispatcher.SLICE_WORKERS);
+        stats.put("uncovered_random_tick_claims", ChunkTickDispatcher.uncoveredClaimCount());
+        stats.put("straggler_fenced_regions", ChunkTickDispatcher.activeStragglerRegionCount());
         stats.put("async_catcher_refs", asyncCatcherManager.getRefCount());
         // Mili start - empty world stripper: 剥离决策/跳过计数（默认关闭时全为 0）
         stats.putAll(EmptyWorldStripper.getStats());

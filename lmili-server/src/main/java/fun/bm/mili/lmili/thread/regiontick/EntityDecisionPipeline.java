@@ -81,19 +81,24 @@ public final class EntityDecisionPipeline {
      * 简易滑动窗口计数器 —— 保证 §8.2 的 "skips 只计一次" 可被测试验证：
      * pipeline 每实体只回调一次 sink，因此任何基于 sink 的统计天然一致。
      */
+    /**
+     * Not thread-safe by design (same as the previous EnumMap version):
+     * one counters instance per ticking thread/region, or external
+     * synchronization. Primitive array avoids a boxed Long merge (and
+     * its allocation) on every recorded decision.
+     */
     public static final class DecisionCounters {
-        private final java.util.EnumMap<Decision, Long> counts =
-                new java.util.EnumMap<>(Decision.class);
+        private final long[] counts = new long[Decision.values().length];
         private long total;
 
         /** 记录一次决策（对应一个实体）。 */
         public void record(Decision d) {
             Objects.requireNonNull(d, "d");
-            counts.merge(d, 1L, Long::sum);
+            counts[d.ordinal()]++;
             total++;
         }
 
-        public long count(Decision d) { return counts.getOrDefault(d, 0L); }
+        public long count(Decision d) { return counts[d.ordinal()]; }
         public long total() { return total; }
 
         /**

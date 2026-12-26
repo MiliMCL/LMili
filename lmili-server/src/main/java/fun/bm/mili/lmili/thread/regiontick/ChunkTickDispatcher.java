@@ -3,9 +3,6 @@ package fun.bm.mili.lmili.thread.regiontick;
 import com.mojang.logging.LogUtils;
 import fun.bm.mili.config.modules.experiment.RegionTickPoolConfig;
 import fun.bm.mili.lmili.thread.runtime.AdaptiveSlicer;
-import fun.bm.mili.lmili.thread.runtime.RegionSliceTask;
-import fun.bm.mili.lmili.thread.runtime.RuntimeTask;
-import fun.bm.mili.lmili.thread.runtime.SliceCostCalculator;
 import fun.bm.mili.lmili.thread.runtime.UnifiedRuntime;
 import fun.bm.mili.lmili.thread.runtime.UnifiedRuntimeHolder;
 import fun.bm.mili.lmili.thread.runtime.generation.TickGeneration;
@@ -762,7 +759,10 @@ public final class ChunkTickDispatcher {
     private static final int ZERO_COMPLETE_DEGRADE_THRESHOLD = 2;
 
     /**
-     * Mili start - fix(P1): 超时后等待 straggler slice 终止的上限（<< 一个 tick 周期）。
+     * Mili start - fix(P1): 超时后有界等待 straggler slice 终止的上限。
+     * 150ms = 3 个名义 tick 周期（20 TPS），不是远小于一个 tick：这是
+     * 超时后给 straggler 收尾的宽限窗口，窗口内结束则本轮直接结清；
+     * 窗口后仍未结束则登记 straggler fence 挡住后续阶段（见下）。
      * cancel(true) 只是中断请求；若不等它真正结束就允许下一 generation 开始，
      * 旧 slice 会与新 generation 并发写同一批 chunk（跨代数据竞争）。
      */
@@ -1248,7 +1248,8 @@ public final class ChunkTickDispatcher {
     }
 
     // Mili start - fix(P1): straggler fence —— 有界等待被中断的 slice 真正终止。
-    // cancel(true) 只是中断请求；这里最多再等 STRAGGLER_FENCE_NS（远小于一个 tick 周期），
+    // cancel(true) 只是中断请求；这里最多再等 STRAGGLER_FENCE_NS（150ms，
+    // 即 3 个名义 tick 周期的收尾宽限），
     // 仍不终止则按 LATE_GENERATION 记录冲突，保证监控口径与 platform 路径一致。
     private void fenceStragglerSlices(final long regionId,
                                       final long generationId,
@@ -1274,175 +1275,19 @@ public final class ChunkTickDispatcher {
     // Mili end
 
     /**
-     * Platform Thread 并行模式 —— 将 slices 分配给 worker 队列。
+     * Platform 模式 —— 与 virtual 模式共用同一真并行执行体。
      *
-     * <p><b>稳定性保证</b>：
-     * <ul>
-     *   <li>超时后进入 DRAINING 状态</li>
-     *   <li>单个 slice 失败不影响其他 slice</li>
-     *   <li>旧 Generation 的迟到完成不会影响新 Generation</li>
-     * </ul>
-     *
-     * <h3>P1 Adaptive Slicing</h3>
-     * <p>根据 {@link AdaptiveSlicer} 动态计算 slice 大小，
-     * 目标约 2-4ms estimated work/slice。
+     * <p>旧实现硬编码 {@code inlineSlices = Boolean.TRUE} 在 tick 线程串行
+     * 执行各 slice（UnifiedRuntime / 贪心 worker 分支不可达），且先以
+     * generationId=0 构造一遍 slices 再丢弃重建（双倍构造）。现在直接
+     * 走 {@link #dispatchParallelVirtual} 的 SLICE_POOL 并行路径：worker
+     * 安装 region ownership、tick 线程跑 slice 0、join 后才返回、
+     * straggler fence 与随机刻 claim 语义完全一致。use-virtual-threads
+     * 只影响 WorkerPoolManager 的旧 worker 池，不再决定 chunk slice
+     * 是否并行。</p>
      */
     private boolean dispatchParallelPlatform(@NotNull final RegionTickContext context, final long[] chunkArray) {
-        RegionTickWorker[] workers = poolManager.getWorkers();
-        if (workers == null || workers.length == 0) {
-            LOGGER.warn("[RegionTickPool] No workers available for platform dispatch in region #{} — falling back to single-slice",
-                    context.regionId);
-            long deadline = System.nanoTime() + TICK_INTERVAL_NANOS;
-            TickGeneration gen = context.tryBeginTick(1, deadline);
-            if (gen != null) {
-                return fallbackSingleSlice(context, chunkArray, gen.generationId(), 1);
-            }
-            return false; // review2-2: not-run
-        }
-
-        final long regionId = context.regionId;
-        int total = chunkArray.length;
-
-        // P1: 使用 Adaptive Slicer 动态计算 slice 大小
-        int dynamicSliceSize = calculateDynamicSliceSize(regionId, total);
-        int actualSliceSize = Math.max(1, Math.min(sliceSize, dynamicSliceSize));
-
-        RegionTickSlice[] slices = RegionTickSlice.fromChunkArray(context, chunkArray, actualSliceSize, 0);
-        int sliceCount = slices.length;
-
-        long deadline = System.nanoTime() + TICK_INTERVAL_NANOS;
-        TickGeneration gen = context.tryBeginTick(sliceCount, deadline);
-        if (gen == null) {
-            LOGGER.debug("[RegionTickPool] Region #{} platform tick skipped — already ticking",
-                    context.regionId);
-            return false; // review2-2: not-run
-        }
-
-        final long generationId = gen.generationId();
-
-        // 使用正确的 generationId 重新创建 slices
-        slices = RegionTickSlice.fromChunkArray(context, chunkArray, actualSliceSize, generationId);
-
-        // P1 接入：UnifiedRuntime 在位时，slices 作为 RuntimeTask 走 work-stealing
-        // worker 池（region 亲和 + 最小队列选择 + 窃取），替代固定队列贪心分发。
-        // 未装配（use-unified-runtime=false）或已进入关闭序列时回退旧贪心路径。
-        UnifiedRuntime unified = RegionTickPoolConfig.useUnifiedRuntime
-                ? UnifiedRuntimeHolder.get() : null;
-        if (unified != null && !unified.isRunning()) {
-            // 修复：关闭竞争下 submit 会被立即 cancel（slice 永不 arrive），
-            // 造成该 region 每 tick 空等 4s —— 直接回退旧路径
-            unified = null;
-        }
-        // 捕获 region data（unified worker 线程同样需要 RegionDataThreadLocal 回退）。
-        // 在进入 try 之前完成 fallback 判定：fallbackSingleSlice 内部已 endTick，
-        // 若在 try 内 return，外层 finally 的 endTick 会二次触发（ERROR 日志噪音）。
-        final RegionizedWorldData regionData;
-        if (unified != null) {
-            regionData = captureRegionData(context);
-            if (regionData == null) {
-                LOGGER.warn("[RegionTickPool] No region data for unified platform dispatch in region #{} — falling back to single-slice",
-                        regionId);
-                return fallbackSingleSlice(context, chunkArray, generationId, sliceCount);
-            }
-        } else {
-            regionData = null;
-        }
-        RegionSliceTask[] unifiedTasks = unified != null ? new RegionSliceTask[slices.length] : null;
-        // Mili fix(review-4): platform 路径同样登记 straggler 栅栏。
-        final StragglerFence fence = new StragglerFence(regionId, generationId, sliceCount);
-        final boolean[] submitted = new boolean[sliceCount];
-
-        boolean completed = true;
-        try {
-            // Mili start - fix: 与 virtual 路径同因——真实区块刻只能在 region tick 线程执行，
-            // 而 UnifiedRuntime/work-stealing carrier 与 region tick 是同一批线程，提交后形成自锁。
-            // 统一改为在本 tick 线程串行执行各 slice；旧的分发实现保留在 else 分支备用。
-            final boolean inlineSlices = Boolean.TRUE;
-            if (inlineSlices) {
-                for (int i = 0; i < slices.length; i++) {
-                    RegionTickSlice slice = slices[i];
-                    submitted[slice.sliceIndex] = true;
-                    executeSliceOnCurrentThread(regionData, slice, slice.sliceIndex, slice.size(),
-                            regionId, context, generationId, fence);
-                }
-            } else if (unified != null) {
-                for (int i = 0; i < slices.length; i++) {
-                    final RegionTickSlice slice = slices[i];
-                    submitted[slice.sliceIndex] = true;
-                    RegionSliceTask task = new RegionSliceTask(
-                            regionId, generationId, deadline,
-                            RuntimeTask.TaskPriority.NORMAL,
-                            () -> executeSliceOnCurrentThread(regionData, slice,
-                                    slice.sliceIndex, slice.size(),
-                                    regionId, context, generationId, fence));
-                    unifiedTasks[i] = task;
-                    unified.submit(task);
-                }
-            } else {
-                // 贪心负载均衡分发给 workers
-                int actualWorkers = Math.min(sliceCount, workers.length);
-                int[] load = new int[actualWorkers];
-                for (RegionTickSlice slice : slices) {
-                    int minIdx = 0;
-                    for (int i = 1; i < actualWorkers; i++) {
-                        if (load[i] < load[minIdx]) minIdx = i;
-                    }
-                    workers[minIdx].submit(slice);
-                    load[minIdx]++;
-                }
-            }
-
-            // 等待所有 slice 完成
-            completed = context.awaitTickCompletion();
-
-            if (!completed) {
-                totalTimeouts.incrementAndGet();
-                LOGGER.warn("[RegionTickPool] Platform tick timed out for region #{} (completed={}/{})",
-                        regionId, context.getCompletedSlices(), context.getExpectedSlices());
-
-                // 标记超时
-                context.checkTimeout();
-
-                // P2 接入：超时意味着 DRAINING 后仍可能有工作在跑，下一 generation
-                // 存在与本轮重叠的风险 —— 记入冲突检测供运维/基准观察
-                fun.bm.mili.lmili.thread.runtime.conflict.ConflictDetectorHolder.get()
-                        .recordConflict(fun.bm.mili.lmili.thread.runtime.conflict.ParallelConflictDetector.ConflictType.LATE_GENERATION,
-                                regionId, generationId,
-                                "platform tick deadline exceeded (completed="
-                                        + context.getCompletedSlices() + "/" + context.getExpectedSlices() + ")");
-
-                // Mili fix(review-4): 未结束 slice 登记栅栏，下一 tick 不重入。
-                // 注：贪心 workers 分支（当前 inlineSlices 恒 true 不可达）未接
-                // fence 结算，若将来启用须先补齐，否则超时后栅栏不会自动清除
-                // （fail-safe 方向：宁可停 tick 也不并发写）。
-                registerStragglerFence(fence);
-                // unified 路径：取消仍在队列中排队的 slice（已开始的按契约视为请求）
-                if (unifiedTasks != null) {
-                    for (RegionSliceTask task : unifiedTasks) {
-                        if (task != null && task.state() != RuntimeTask.TaskState.COMPLETED) {
-                            task.cancel();
-                        }
-                    }
-                }
-            }
-
-            if (completed && (fence.failed.get() > 0
-                    || consumePartialMark(regionId, generationId))) {
-                completed = false; // review2-2: partial 不结清 claim
-            }
-        } catch (Throwable throwable) {
-            LOGGER.error("[RegionTickPool] Platform dispatch failed for region #{}", regionId, throwable);
-            totalErrors.incrementAndGet();
-            // Mili fix(review2-4): 同 virtual catch —— 结算未提交、
-            // 等待已提交 straggler 结束，后续阶段不与之并发。
-            fence.settleUnsubmitted(submitted);
-            registerStragglerFence(fence);
-            fence.awaitSettled("platform");
-            completed = false;
-        } finally {
-            context.endTick();
-        }
-        return completed;
+        return dispatchParallelVirtual(context, chunkArray);
     }
 
     /**
@@ -1749,6 +1594,25 @@ public final class ChunkTickDispatcher {
      */
     public int getTotalTimeouts() {
         return totalTimeouts.get();
+    }
+
+    /** 累计 dispatch/slice 错误次数（/miperf 指标）。 */
+    public int getTotalErrors() {
+        return totalErrors.get();
+    }
+
+    /** 当前被 straggler fence 挡住的 region 数（/miperf 指标）。 */
+    public static int activeStragglerRegionCount() {
+        int count = 0;
+        for (final java.util.Set<StragglerFence> fences : STRAGGLER_FENCES.values()) {
+            for (final StragglerFence fence : fences) {
+                if (fence.active()) {
+                    count++;
+                    break;
+                }
+            }
+        }
+        return count;
     }
 
     // ---- P1: Adaptive Slicing 支持 ----
