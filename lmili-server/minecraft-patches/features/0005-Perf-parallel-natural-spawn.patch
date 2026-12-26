@@ -1,0 +1,1814 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xucy10 <xucy0609@gmail.com>
+Date: Sat, 26 Dec 2026 13:40:00 +0800
+Subject: [PATCH] perf(P0): parallel natural spawn + SpawnState reservations (26.3 backport)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+diff --git a/ca/spottedleaf/moonrise/patches/chunk_system/level/entity/EntityLookup.java b/ca/spottedleaf/moonrise/patches/chunk_system/level/entity/EntityLookup.java
+index 1e91958..6a744bb 100644
+--- a/ca/spottedleaf/moonrise/patches/chunk_system/level/entity/EntityLookup.java
++++ b/ca/spottedleaf/moonrise/patches/chunk_system/level/entity/EntityLookup.java
+@@ -31,6 +31,7 @@ import java.util.NoSuchElementException;
+ import java.util.Objects;
+ import java.util.UUID;
+ import java.util.concurrent.ConcurrentHashMap;
++import java.util.concurrent.atomic.AtomicBoolean;
+ import java.util.function.Consumer;
+ import java.util.function.Predicate;
+ 
+@@ -406,6 +407,19 @@ public abstract class EntityLookup implements LevelEntityGetter<Entity> {
+     }
+ 
+     protected boolean addEntity(final Entity entity, final boolean fromDisk, final boolean event) {
++        // Mili: this is the live entity storage. During the parallel
++        // entity phase adds must arrive via ServerLevel.addEntity, which
++        // defers them to drain on the tick thread; a direct add from a
++        // worker would mutate slices/maps concurrently with other
++        // workers (checkThread is skipped for workers). Hard-reject.
++        // Tick thread during the phase (queue installed, no worker
++        // marker) keeps the synchronous path, e.g. player adds.
++        if (fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.isDeferring()
++                && fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.isParallelWorker()) {
++            LOGGER.warn("Refusing direct entity add of {} from a parallel entity worker; "
++                    + "route it through ServerLevel.addEntity so it defers to drain", entity);
++            return false;
++        }
+         final BlockPos pos = entity.blockPosition();
+         final int sectionX = pos.getX() >> 4;
+         final int sectionY = Mth.clamp(pos.getY() >> 4, WorldUtil.getMinSection(this.world), WorldUtil.getMaxSection(this.world));
+@@ -975,12 +989,68 @@ public abstract class EntityLookup implements LevelEntityGetter<Entity> {
+ 
+         public final Entity entity;
+ 
++        // Mili: true while a deferred onMove for this entity is already
++        // in the parallel-phase queue. Atomic: position updates (hence
++        // onMove) can arrive from a worker other than the one ticking
++        // this entity, e.g. being pushed across a cell boundary.
++        private final AtomicBoolean mili$moveQueued = new AtomicBoolean();
++
+         public EntityCallback(final Entity entity) {
+             this.entity = entity;
+         }
+ 
+         @Override
+         public void onMove() {
++            // Mili start - parallel entity tick defers the section move
++            // to drain on the tick thread. This callback is the live
++            // path (moonrise storage); without deferral, workers mutated
++            // chunk slices concurrently (checkThread is skipped for
++            // workers). Only queue when the section actually changes --
++            // onMove fires on any position update -- and dedupe to one
++            // queued op per entity per phase: at drain it recomputes
++            // from the entity's latest position vs its recorded section
++            // (no-op if it moved back). Spatial queries during the phase
++            // therefore see the entity in its pre-phase section.
++            if (fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.isDeferring()) {
++                final Entity entity = this.entity;
++                if (entity.isRemoved() || entity.mili$levelCallback() != this) {
++                    return; // stale callback / removal already queued
++                }
++                final BlockPos pos = entity.blockPosition();
++                final int newSectionX = pos.getX() >> 4;
++                final int newSectionY = Mth.clamp(pos.getY() >> 4,
++                        WorldUtil.getMinSection(EntityLookup.this.world),
++                        WorldUtil.getMaxSection(EntityLookup.this.world));
++                final int newSectionZ = pos.getZ() >> 4;
++                final ChunkSystemEntity chunkEntity = (ChunkSystemEntity) entity;
++                if (newSectionX == chunkEntity.moonrise$getSectionX()
++                        && newSectionY == chunkEntity.moonrise$getSectionY()
++                        && newSectionZ == chunkEntity.moonrise$getSectionZ()) {
++                    return; // no section change; moveEntity would no-op
++                }
++                if (!this.mili$moveQueued.compareAndSet(false, true)) {
++                    return; // already queued this phase
++                }
++                final boolean queued = fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.defer(() -> {
++                    this.mili$moveQueued.set(false);
++                    // Revalidate at drain: the entity may have been
++                    // removed (callback replaced with the no-op) or
++                    // removed-and-re-added (fresh callback) since enqueue;
++                    // a stale callback must not move it. If drain somehow
++                    // runs inside another deferring phase, onMove simply
++                    // re-queues (flag already cleared).
++                    if (!entity.isRemoved() && entity.mili$levelCallback() == this) {
++                        this.onMove();
++                    }
++                });
++                if (queued) {
++                    return;
++                }
++                // Queue vanished between check and defer: fall through
++                // and move synchronously rather than lose the move.
++                this.mili$moveQueued.set(false);
++            }
++            // Mili end
+             final Entity entity = this.entity;
+             final Visibility oldVisibility = getEntityStatus(entity);
+             final ChunkEntitySlices newSlices = EntityLookup.this.moveEntity(this.entity);
+@@ -996,6 +1066,17 @@ public abstract class EntityLookup implements LevelEntityGetter<Entity> {
+ 
+         @Override
+         public void onRemove(final Entity.RemovalReason reason) {
++            // Mili: removal reaches here synchronously only from
++            // Entity.setRemoved, which defers non-players to drain and
++            // hard-rejects players on workers. A direct onRemove from a
++            // worker would mutate storage concurrently and cannot be
++            // deferred safely on its own (the entity is not marked
++            // removed), so hard-reject it.
++            if (fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.isDeferring()
++                    && fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.isParallelWorker()) {
++                throw new IllegalStateException("Cannot remove entity " + this.entity
++                        + " from a parallel entity worker; use Entity.setRemoved so it defers to drain");
++            }
+             final Entity entity = this.entity;
+             EntityLookup.this.checkThread(entity, "Cannot remove entity off-main");
+             final Visibility tickingState = EntityLookup.getEntityStatus(entity);
+diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/MinecraftServer.java
+index 5eccd1c..4f17f85 100644
+--- a/net/minecraft/server/MinecraftServer.java
++++ b/net/minecraft/server/MinecraftServer.java
+@@ -444,6 +444,17 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+ 
+     @Override
+     public final void moonrise$executeMidTickTasks() {
++        // Mili start - parallel entity tick must not run chunk-system mid-tick
++        // tasks: guardEntityTick calls this after every entity, so entity
++        // workers would concurrently process chunk status changes with the
++        // region tick thread (double chunk unload / ReferenceList AIOOBE,
++        // region tick failure -> scheduler halt). Chunk tasks stay queued
++        // and are drained serially by the tick thread outside the parallel
++        // entity phase.
++        if (fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.isDeferring()) {
++            return;
++        }
++        // Mili end
+         io.papermc.paper.threadedregions.RegionizedWorldData worldData = io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegionizedWorldData(); // Folia - region threading
+         final long startTime = System.nanoTime();
+         if ((startTime - worldData.lastMidTickExecute) <= CHUNK_TASK_QUEUE_BACKOFF_MIN_TIME || (startTime - worldData.lastMidTickExecuteFailure) <= TASK_EXECUTION_FAILURE_BACKOFF) { // Folia - region threading
+diff --git a/net/minecraft/server/level/ServerChunkCache.java b/net/minecraft/server/level/ServerChunkCache.java
+index cf5b337..bcaa96c 100644
+--- a/net/minecraft/server/level/ServerChunkCache.java
++++ b/net/minecraft/server/level/ServerChunkCache.java
+@@ -594,13 +594,17 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+                 }
+                 // Paper end - per player mob spawning backoff
+             }
+-            spawnCookie = NaturalSpawner.createState(chunkCount, regionizedWorldData.getLoadedEntities(), this::getFullChunk, null, true); // Folia - region threading - note: function only cares about loaded entities, doesn't need all
++            // Mili start - fix(review): createState 现接收 ServerLevel（内部自取 worldData 的已加载实体）
++        spawnCookie = NaturalSpawner.createState(chunkCount, this.level, this::getFullChunk, null, true); // Folia - region threading
++        // Mili end
+         } else {
+             // Mili start - Global Entities Counter
+             if (fun.bm.mili.config.modules.experiment.GlobalEntitiesCounter.enabled) {
+                 spawnCookie = fun.bm.mili.utils.entity.EntitiesCounterUtil.runRemainingTasks(level, regionizedWorldData.getLoadedEntities(), this::getFullChunk, !this.level.paperConfig().entities.spawning.perPlayerMobSpawns ? new LocalMobCapCalculator(this.chunkMap) : null, false);
+             } else {
+-            spawnCookie = NaturalSpawner.createState(chunkCount, regionizedWorldData.getLoadedEntities(), this::getFullChunk, !this.level.paperConfig().entities.spawning.perPlayerMobSpawns ? new LocalMobCapCalculator(this.chunkMap) : null, false); // Folia - region threading - note: function only cares about loaded entities, doesn't need all
++            // Mili start - fix(review): 同上 —— 传 level
++            spawnCookie = NaturalSpawner.createState(chunkCount, this.level, this::getFullChunk, !this.level.paperConfig().entities.spawning.perPlayerMobSpawns ? new LocalMobCapCalculator(this.chunkMap) : null, false); // Folia - region threading
++            // Mili end
+             }
+             // Mili end - Global Entities Counter
+         }
+diff --git a/net/minecraft/world/attribute/EnvironmentAttributeSystem.java b/net/minecraft/world/attribute/EnvironmentAttributeSystem.java
+index aadb05f..6507f1d 100644
+--- a/net/minecraft/world/attribute/EnvironmentAttributeSystem.java
++++ b/net/minecraft/world/attribute/EnvironmentAttributeSystem.java
+@@ -10,6 +10,10 @@ import java.util.Map;
+ import java.util.Objects;
+ import java.util.stream.Stream;
+ import net.minecraft.SharedConstants;
++// Mili start - fix(review): LMili 新增的采样代码使用 Mth.floor（26.3 基线已有此 import，
++// 移植时随补丁正文一并带入调用点但丢了 import 行）。
++import net.minecraft.util.Mth;
++// Mili end
+ import net.minecraft.core.Holder;
+ import net.minecraft.core.HolderLookup;
+ import net.minecraft.core.RegistryAccess;
+@@ -243,8 +247,21 @@ public class EnvironmentAttributeSystem implements EnvironmentAttributeReader {
+         private final Value baseValue;
+         private final List<EnvironmentAttributeLayer<Value>> layers;
+         private final boolean isAffectedByPosition;
+-        private @Nullable Value cachedTickValue;
+-        private int cacheTickId;
++        // Mili: volatile + tick-id validation -- samplers are shared
++        // per-region, so slice/entity workers read and write this
++        // concurrently with the tick thread's invalidateTickCache.
++        // A cached value is only honoured when the id it was computed
++        // under still equals cacheTickId; writers snapshot the id before
++        // computing and only publish if it is unchanged afterwards, so
++        // a value computed across a mid-tick invalidation is returned to
++        // its caller but never cached under the new tick.
++        private volatile @Nullable Value cachedTickValue;
++        private volatile int cachedTickValueId = -1;
++        // Mili: volatile -- invalidateTickCache bumps this on the tick
++        // thread (incl. mid-tick clock/weather changes) while slice workers
++        // read it to validate their ThreadLocal positional entries below;
++        // without volatile a worker could keep matching stale entries.
++        private volatile int cacheTickId;
+ 
+         // Folia start - region threading
+         public ValueSampler<Value> copy() {
+@@ -270,31 +287,111 @@ public class EnvironmentAttributeSystem implements EnvironmentAttributeReader {
+         }
+ 
+         public void invalidateTickCache() {
+-            this.cachedTickValue = null;
++            // Bump first: concurrent readers validating against the new
++            // id reject the stale value even before it is nulled, and a
++            // writer that snapshotted the old id will not publish.
+             this.cacheTickId++;
++            this.cachedTickValue = null;
+         }
+ 
+         public Value getDimensionValue() {
+-            if (this.cachedTickValue != null) {
+-                return this.cachedTickValue;
++            final int tickId = this.cacheTickId;
++            if (this.cachedTickValueId == tickId) {
++                final Value cached = this.cachedTickValue;
++                if (cached != null && this.cacheTickId == tickId) {
++                    return cached;
++                }
+             }
+ 
+-            Value result = this.computeValueNotPositional();
+-            this.cachedTickValue = result;
++            final Value result = this.computeValueNotPositional(tickId);
++            if (this.cacheTickId == tickId) {
++                // Publish value before its id: a reader that observes the
++                // new id (volatile read) is guaranteed to observe the
++                // value written before it (volatile write).
++                this.cachedTickValue = result;
++                this.cachedTickValueId = tickId;
++            }
+             return result;
+         }
+ 
++        // Mili start - perf(P0): tick-scoped positional memoization.
++        // Spawn checks query the same block position repeatedly within one
++        // tick (per category / per attempt); positional layers are pure
++        // functions of (pos, tick) when no interpolator is involved, so a
++        // ThreadLocal direct-mapped cache keyed by block pos + cacheTickId
++        // is exact within the tick and race-free across slice workers
++        // (samplers themselves are shared per-region). Time/weather layers
++        // still invalidate via cacheTickId (invalidateTickCache per tick).
++        // Mid-tick invalidation (clock set / weather change calling
++        // invalidateTickCache during a tick) bumps cacheTickId, so entries
++        // stamped with the old id stop matching on each thread's next query;
++        // other threads' ThreadLocal entries are not proactively cleared
++        // (impossible), they just become unreachable. A query already in
++        // flight when the bump lands may still return the pre-change value
++        // once -- same semantics as the cachedTickValue dimension cache.
++        // Memory bound: per thread per sampler copy, 512 slots of
++        // long+int+ref (~10 KiB); sampler copies exist per attribute per
++        // region (plus one global set), and only attributes actually
++        // queried positionally on a thread allocate theirs.
++        private static final int POS_CACHE_SIZE = 2048;
++        // perf round3: one ThreadLocal holder instead of three
++        // (ThreadLocal.get x3 per query was measurable in spawn checks).
++        private static final class PosCache {
++            final long[] keys = new long[POS_CACHE_SIZE];
++            final Object[] values = new Object[POS_CACHE_SIZE];
++            final int[] ticks = new int[POS_CACHE_SIZE];
++        }
++        private final ThreadLocal<PosCache> posCache = ThreadLocal.withInitial(PosCache::new);
++
+         public Value getValue(final Vec3 pos, final @Nullable SpatialAttributeInterpolator biomeInterpolator) {
+-            return !this.isAffectedByPosition ? this.getDimensionValue() : this.computeValuePositional(pos, biomeInterpolator);
++            if (!this.isAffectedByPosition) {
++                return this.getDimensionValue();
++            }
++            // Snapshot the tick id before computing: layers observe this
++            // id, and the cache entry is stamped with it -- never with a
++            // newer id read after the compute, which would keep a
++            // pre-invalidation value alive into the new tick.
++            final int tickId = this.cacheTickId;
++            if (biomeInterpolator != null || this.attribute.isSpatiallyInterpolated()) {
++                return this.computeValuePositional(pos, biomeInterpolator, tickId);
++            }
++            final int bx = Mth.floor(pos.x), by = Mth.floor(pos.y), bz = Mth.floor(pos.z);
++            // Mili: the packed key is 26+26+12 bits; outside these ranges
++            // it would wrap and alias another position's entry, so bypass
++            // the cache instead of caching under a wrapped key.
++            if (bx < -(1 << 25) || bx >= (1 << 25)
++                    || bz < -(1 << 25) || bz >= (1 << 25)
++                    || by < -(1 << 11) || by >= (1 << 11)) {
++                return this.computeValuePositional(pos, null, tickId);
++            }
++            final long key = ((long) (bx & 0x3FFFFFF) << 38) | ((long) (bz & 0x3FFFFFF) << 12) | (by & 0xFFF);
++            final int slot = (int) ((key ^ (key >>> 33)) & (POS_CACHE_SIZE - 1));
++            final PosCache cache = this.posCache.get();
++            final long[] keys = cache.keys;
++            final int[] ticks = cache.ticks;
++            if (ticks[slot] == tickId && keys[slot] == key) {
++                @SuppressWarnings("unchecked") final Value cached = (Value) cache.values[slot];
++                if (cached != null) {
++                    return cached;
++                }
++            }
++            final Value result = this.computeValuePositional(pos, null, tickId);
++            if (this.cacheTickId == tickId) {
++                keys[slot] = key;
++                ticks[slot] = tickId;
++                cache.values[slot] = result;
++            }
++            return result;
+         }
++        // Mili end
+ 
+-        private Value computeValuePositional(final Vec3 pos, final @Nullable SpatialAttributeInterpolator biomeInterpolator) {
++        private Value computeValuePositional(final Vec3 pos, final @Nullable SpatialAttributeInterpolator biomeInterpolator, final int tickId) {
+             Value result = this.baseValue;
+ 
+             for (EnvironmentAttributeLayer<Value> layer : this.layers) {
+                 result = (Value)(switch (layer) {
+                     case EnvironmentAttributeLayer.Constant<Value> constantLayer -> constantLayer.applyConstant(result);
+-                    case EnvironmentAttributeLayer.TimeBased<Value> timeBasedLayer -> timeBasedLayer.applyTimeBased(result, this.cacheTickId);
++                    case EnvironmentAttributeLayer.TimeBased<Value> timeBasedLayer -> timeBasedLayer.applyTimeBased(result, tickId);
+                     case EnvironmentAttributeLayer.Positional<Value> positionalLayer -> positionalLayer.applyPositional(
+                         result, Objects.requireNonNull(pos), biomeInterpolator
+                     );
+@@ -305,13 +402,13 @@ public class EnvironmentAttributeSystem implements EnvironmentAttributeReader {
+             return this.attribute.sanitizeValue(result);
+         }
+ 
+-        private Value computeValueNotPositional() {
++        private Value computeValueNotPositional(final int tickId) {
+             Value result = this.baseValue;
+ 
+             for (EnvironmentAttributeLayer<Value> layer : this.layers) {
+                 result = (Value)(switch (layer) {
+                     case EnvironmentAttributeLayer.Constant<Value> constantLayer -> constantLayer.applyConstant(result);
+-                    case EnvironmentAttributeLayer.TimeBased<Value> timeBasedLayer -> timeBasedLayer.applyTimeBased(result, this.cacheTickId);
++                    case EnvironmentAttributeLayer.TimeBased<Value> timeBasedLayer -> timeBasedLayer.applyTimeBased(result, tickId);
+                     case EnvironmentAttributeLayer.Positional<Value> ignored -> result;
+                     default -> throw new MatchException(null, null);
+                 });
+diff --git a/net/minecraft/world/level/LocalMobCapCalculator.java b/net/minecraft/world/level/LocalMobCapCalculator.java
+index 5b3808e..19fb53f 100644
+--- a/net/minecraft/world/level/LocalMobCapCalculator.java
++++ b/net/minecraft/world/level/LocalMobCapCalculator.java
+@@ -11,7 +11,18 @@ import net.minecraft.server.level.ChunkMap;
+ import net.minecraft.server.level.ServerPlayer;
+ import net.minecraft.world.entity.MobCategory;
+ 
++// Mili start - fix: one calculator is shared by every parallel spawn worker
++// (SpawnState.copyForWorker shares it), so all entry points are synchronized
++// on a read/write lock (perf round3: canSpawn is called per chunk per
++// category from 4 threads; a plain monitor serialised spawn checks).
++// canSpawn reads must not race addMob writes (fastutil/HashMap
++// structures are not safe for concurrent read/write), and tryReserve makes
++// the local-cap check + increment atomic so workers cannot jointly overshoot
++// a player's local cap. Contention is bounded: critical sections are a few
++// map operations (getPlayersCloseForSpawning only runs on cache miss).
+ public class LocalMobCapCalculator {
++    private final java.util.concurrent.locks.ReentrantReadWriteLock mili$lock =
++            new java.util.concurrent.locks.ReentrantReadWriteLock();
+     private final Long2ObjectMap<List<ServerPlayer>> playersNearChunk = new Long2ObjectOpenHashMap<>();
+     private final Map<ServerPlayer, LocalMobCapCalculator.MobCounts> playerMobCounts = Maps.newHashMap();
+     private final ChunkMap chunkMap;
+@@ -20,17 +31,104 @@ public class LocalMobCapCalculator {
+         this.chunkMap = chunkMap;
+     }
+ 
++    // Caller must hold the monitor on `this`.
+     private List<ServerPlayer> getPlayersNear(final ChunkPos pos) {
+         return this.playersNearChunk.computeIfAbsent(pos.pack(), key -> this.chunkMap.getPlayersCloseForSpawning(pos));
+     }
+ 
+-    public void addMob(final ChunkPos pos, final MobCategory category) {
++    // Caller must hold the monitor on `this`.
++    private void addMobLocked(final ChunkPos pos, final MobCategory category) {
+         for (ServerPlayer player : this.getPlayersNear(pos)) {
+             this.playerMobCounts.computeIfAbsent(player, key -> new LocalMobCapCalculator.MobCounts()).add(category);
+         }
+     }
+ 
+-    public boolean canSpawn(final MobCategory mobCategory, final ChunkPos pos) {
++    public void addMob(final ChunkPos pos, final MobCategory category) {
++        this.mili$lock.writeLock().lock();
++        try {
++            this.addMobLocked(pos, category);
++        } finally {
++            this.mili$lock.writeLock().unlock();
++        }
++    }
++
++    // Mili fix: undo one addMob (cancelled-spawn rollback). Floors at zero so
++    // a double rollback cannot drive counts negative.
++    public void removeMob(final ChunkPos pos, final MobCategory category) {
++        this.mili$lock.writeLock().lock();
++        try {
++            for (ServerPlayer player : this.getPlayersNear(pos)) {
++                final LocalMobCapCalculator.MobCounts counts = this.playerMobCounts.get(player);
++                if (counts != null) {
++                    counts.remove(category);
++                }
++            }
++        } finally {
++            this.mili$lock.writeLock().unlock();
++        }
++    }
++
++    // Mili fix: atomic local-cap check + reservation. Succeeds (and counts
++    // the mob against every nearby player, exactly like addMob) only if at
++    // least one nearby player is still under the category cap -- the same
++    // predicate canSpawn exposes. On failure nothing is counted. A held
++    // reservation is released with removeMob if the spawn does not happen.
++    public boolean tryReserve(final ChunkPos pos, final MobCategory category) {
++        this.mili$lock.writeLock().lock();
++        try {
++            return this.tryReserveLocked(pos, category);
++        } finally {
++            this.mili$lock.writeLock().unlock();
++        }
++    }
++
++    private boolean tryReserveLocked(final ChunkPos pos, final MobCategory category) {
++        // No nearby player means no local cap to enforce (the spawn attempt
++        // may have wandered into a neighbouring chunk); succeed without
++        // counting, symmetric with addMob/removeMob being no-ops there.
++        // This deliberately differs from canSpawn, whose empty-player
++        // result is false and gates whole chunks in spawnForChunk.
++        if (this.getPlayersNear(pos).isEmpty()) {
++            return true;
++        }
++        if (!this.canSpawnLocked(category, pos)) {
++            return false;
++        }
++        this.addMobLocked(pos, category);
++        return true;
++    }
++
++    // Mili perf(P0-3): merge worker-local counts; integer sums are exact.
++    // Called on the tick thread after the createState latch join, when the
++    // worker-local calculators are quiescent; the nested lock on `other`
++    // only guards against a stray concurrent writer. Merges never run
++    // concurrently with each other, so lock ordering cannot deadlock.
++    public void mergeFrom(final LocalMobCapCalculator other) {
++        this.mili$lock.writeLock().lock();
++        other.mili$lock.writeLock().lock();
++        try {
++            // Merge the nearby-player cache too (putIfAbsent semantics):
++            // worker partitions already resolved these chunk -> players
++            // lists, and the merged calculator is the one spawn checks use,
++            // so dropping them would just recompute the same lists. An
++            // existing entry wins; the lists are read-only once computed.
++            other.playersNearChunk.forEach((chunkKey, players) -> {
++                if (!this.playersNearChunk.containsKey(chunkKey)) {
++                    this.playersNearChunk.put(chunkKey, players);
++                }
++            });
++            other.playerMobCounts.forEach((player, counts) -> {
++                final MobCounts mine = this.playerMobCounts.computeIfAbsent(player, key -> new MobCounts());
++                counts.counts.forEach((category, count) -> mine.counts.put(category, mine.counts.getOrDefault(category, 0) + count));
++            });
++        } finally {
++            other.mili$lock.writeLock().unlock();
++            this.mili$lock.writeLock().unlock();
++        }
++    }
++
++    // Caller must hold the monitor on `this`.
++    private boolean canSpawnLocked(final MobCategory mobCategory, final ChunkPos pos) {
+         for (ServerPlayer serverPlayer : this.getPlayersNear(pos)) {
+             LocalMobCapCalculator.MobCounts mobCounts = this.playerMobCounts.get(serverPlayer);
+             if (mobCounts == null || mobCounts.canSpawn(mobCategory)) {
+@@ -41,6 +139,26 @@ public class LocalMobCapCalculator {
+         return false;
+     }
+ 
++    public boolean canSpawn(final MobCategory mobCategory, final ChunkPos pos) {
++        // Fast path: nearby-player list already resolved -> pure read
++        // under the read lock, parallel across spawn workers. Cache
++        // miss mutates playersNearChunk, so it takes the write lock.
++        this.mili$lock.readLock().lock();
++        try {
++            if (this.playersNearChunk.containsKey(pos.pack())) {
++                return this.canSpawnLocked(mobCategory, pos);
++            }
++        } finally {
++            this.mili$lock.readLock().unlock();
++        }
++        this.mili$lock.writeLock().lock();
++        try {
++            return this.canSpawnLocked(mobCategory, pos);
++        } finally {
++            this.mili$lock.writeLock().unlock();
++        }
++    }
++
+     private static class MobCounts {
+         private final Object2IntMap<MobCategory> counts = new Object2IntOpenHashMap<>(MobCategory.values().length);
+ 
+@@ -48,8 +166,13 @@ public class LocalMobCapCalculator {
+             this.counts.computeInt(category, (k, count) -> count == null ? 1 : count + 1);
+         }
+ 
++        public void remove(final MobCategory category) {
++            this.counts.computeInt(category, (k, count) -> count == null || count <= 1 ? 0 : count - 1);
++        }
++
+         public boolean canSpawn(final MobCategory category) {
+             return this.counts.getOrDefault(category, 0) < category.getMaxInstancesPerChunk();
+         }
+     }
+ }
++// Mili end
+diff --git a/net/minecraft/world/level/NaturalSpawner.java b/net/minecraft/world/level/NaturalSpawner.java
+index 8cb3393..2830acd 100644
+--- a/net/minecraft/world/level/NaturalSpawner.java
++++ b/net/minecraft/world/level/NaturalSpawner.java
+@@ -53,6 +53,179 @@ import org.jspecify.annotations.Nullable;
+ import org.slf4j.Logger;
+ 
+ public final class NaturalSpawner {
++    // Mili start - perf: parallel spawn checks queue entity additions back to
++    // the tick thread (entity storage is not safe to mutate concurrently).
++    public static final ThreadLocal<java.util.List<PendingSpawn>> PENDING_ADDS = new ThreadLocal<>();
++
++    /**
++     * One natural spawn whose entity addition is deferred to the tick
++     * thread (parallel spawn checks, including the tick thread's own
++     * range). Captures the exact accounting taken for this mob at
++     * reservation time -- category, reserved local-cap chunk, potential
++     * charge position/value, and whether {@code afterSpawn} ran -- so a
++     * rollback at merge time (CreatureSpawnEvent cancelled / add failed)
++     * returns precisely what was counted, instead of recomputing from the
++     * mob's (possibly moved) position or the worker copy's last-checked
++     * fields, which by then describe a different attempt.
++     */
++    public static final class PendingSpawn {
++        public final Mob mob;
++        public final org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason reason;
++        public final long chunkKey;
++        /** Index within the owning range's list; merge order is range order. */
++        public int sequence;
++        private final @Nullable SpawnState state;
++        private final @Nullable Runnable genericRollback;
++        private final MobCategory category;
++        private final @Nullable ChunkPos reservationChunkPos;
++        private final BlockPos chargePos;
++        private final double charge;
++        /** True when canSpawn already counted global/local/potential. */
++        private final boolean counted;
++        private boolean afterSpawnRan;
++        private boolean rolledBack;
++
++        private PendingSpawn(final Mob mob,
++                final org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason reason,
++                final ChunkAccess chunk, final @Nullable SpawnState state,
++                final @Nullable Runnable genericRollback, final MobCategory category,
++                final @Nullable ChunkPos reservationChunkPos, final BlockPos chargePos,
++                final double charge, final boolean counted) {
++            this.mob = mob;
++            this.reason = reason;
++            this.chunkKey = chunk.getPos().pack();
++            this.state = state;
++            this.genericRollback = genericRollback;
++            this.category = category;
++            this.reservationChunkPos = reservationChunkPos;
++            this.chargePos = chargePos;
++            this.charge = charge;
++            this.counted = counted;
++        }
++
++        public void markAfterSpawnRan() {
++            this.afterSpawnRan = true;
++        }
++
++        public boolean afterSpawnRan() {
++            return this.afterSpawnRan;
++        }
++
++        /**
++         * Undo this spawn's accounting exactly once. Safe on the tick
++         * thread after workers have joined (all state it touches is the
++         * shared, internally synchronized originals).
++         */
++        public void rollback() {
++            if (this.rolledBack) {
++                return;
++            }
++            this.rolledBack = true;
++            if (this.state == null) {
++                // Generic callback: its rollback undoes run(), so only
++                // invoke it when run() actually happened.
++                if (this.afterSpawnRan && this.genericRollback != null) {
++                    this.genericRollback.run();
++                }
++                return;
++            }
++            if (!this.counted && !this.afterSpawnRan) {
++                return; // nothing was ever counted for this mob
++            }
++            this.state.sharedCounts.release(this.category);
++            if (this.state.localMobCapCalculator != null && this.reservationChunkPos != null) {
++                this.state.localMobCapCalculator.removeMob(this.reservationChunkPos, this.category);
++            }
++            if (this.charge != 0.0) {
++                this.state.spawnPotential.removeCharge(this.chargePos, this.charge);
++            }
++            if (this.counted && !this.afterSpawnRan
++                    && this.state.reservationCategory == this.category
++                    && Objects.equals(this.state.reservationPos, this.chargePos)) {
++                // afterSpawn never consumed the held reservation; clear it
++                // so a later defensive release cannot return it twice.
++                this.state.clearReservation();
++            }
++        }
++    }
++
++    /**
++     * Whether natural-spawn work may run on slice workers at all.
++     *
++     * <p>Parallel spawn is always on: there is no config switch for
++     * it, matching the always-on parallel chunk / entity ticking.
++     * Intra-region ordering is therefore not Folia-identical, and
++     * parallel spawn checks / createState counting are part of that
++     * contract rather than an opt-in. Callers still apply their own
++     * size / per-player safety fallbacks before dispatching.
++     *
++     * <p>The only kill switch is the emergency system property
++     * {@code -Dlmili.natural-spawn.parallel=false}, kept for
++     * diagnosing spawn-path problems; it is not a supported
++     * operating mode and needs a restart to change.
++     *
++     * <p>Callers that dispatch parallel spawn work outside this class
++     * (ServerChunkCache spawn partitioning / pending-add merge) must gate on
++     * this too; createState below already does.
++     *
++     * <p>Plugin-event threading while this is on: the spawn checks run
++     * concurrently on slice workers (plus the tick thread's own range), so
++     * {@code PreCreatureSpawnEvent} fires concurrently from those threads,
++     * in no deterministic order. Listeners must be thread-safe and
++     * Folia-region-safe; a listener that assumes the region/main thread
++     * must disable parallel spawn with the emergency kill switch
++     * {@code -Dlmili.natural-spawn.parallel=false} (restart required;
++     * there is no config switch), which restores fully
++     * serial, vanilla-ordered spawning. The deferred entity additions
++     * themselves (and therefore {@code CreatureSpawnEvent} for the spawned
++     * mob and for anything {@code finalizeSpawn} adds) are merged back on
++     * the tick thread in range order.
++     */
++    public static boolean isParallelSpawnEnabled() {
++        if ("false".equalsIgnoreCase(System.getProperty("lmili.natural-spawn.parallel"))) {
++            return false;
++        }
++        // Parallel spawn is always on; only the emergency system
++        // property checked above can turn it off. Callers still apply
++        // their own size / per-player safety fallbacks.
++        return true;
++    }
++
++    /**
++     * Wait for slice workers to finish, however long that takes.
++     *
++     * <p>Never releases the caller while workers may still be touching
++     * shared spawn state: a timed-out or interrupted await that proceeds
++     * anyway would race the merge / next tick phase against live workers.
++     * Instead this waits in bounded slices, warns periodically so a wedged
++     * worker is visible in the log, and restores the interrupt flag only
++     * after the latch has actually drained.
++     */
++    private static void awaitWorkers(final java.util.concurrent.CountDownLatch latch, final String what) {
++        boolean interrupted = false;
++        long waitedMs = 0L;
++        try {
++            while (true) {
++                try {
++                    if (latch.await(5L, java.util.concurrent.TimeUnit.SECONDS)) {
++                        return;
++                    }
++                    waitedMs += 5000L;
++                    LOGGER.warn("[LMili] Still waiting for {} workers after {}ms ({} remaining); "
++                            + "not proceeding until they finish", what, waitedMs, latch.getCount());
++                } catch (InterruptedException e) {
++                    // Do not abandon live workers: remember and keep waiting.
++                    interrupted = true;
++                    LOGGER.warn("[LMili] Interrupted while waiting for {} workers; continuing to wait", what);
++                }
++            }
++        } finally {
++            if (interrupted) {
++                Thread.currentThread().interrupt();
++            }
++        }
++    }
++    // Mili end
+     private static final Logger LOGGER = LogUtils.getLogger();
+     private static final int MIN_SPAWN_DISTANCE = 24;
+     public static final int SPAWN_DISTANCE_CHUNK = 8;
+@@ -64,63 +237,285 @@ public final class NaturalSpawner {
+     private NaturalSpawner() {
+     }
+ 
++    // Mili start - fix(review): 26.3 的签名用 ServerLevel 取代 Iterable<Entity>，
++    // 实体集在内部取（level.getCurrentWorldData()），供并行计数使用 worldData。
+     public static NaturalSpawner.SpawnState createState(
+-        final int spawnableChunkCount,
+-        final Iterable<Entity> entities,
+-        final NaturalSpawner.ChunkGetter chunkGetter,
+-        final LocalMobCapCalculator localMobCapCalculator
++            final int spawnableChunkCount,
++            final ServerLevel level,
++            final NaturalSpawner.ChunkGetter chunkGetter,
++            final LocalMobCapCalculator localMobCapCalculator
+     ) {
+         // Paper start - Optional per player mob spawns
+-        return createState(spawnableChunkCount, entities, chunkGetter, localMobCapCalculator, false);
++        return createState(spawnableChunkCount, level, chunkGetter, localMobCapCalculator, false);
+     }
+ 
+     public static NaturalSpawner.SpawnState createState(
+-        final int spawnableChunkCount,
+-        final Iterable<Entity> entities,
+-        final NaturalSpawner.ChunkGetter chunkGetter,
+-        final LocalMobCapCalculator localMobCapCalculator,
+-        final boolean countMobs
++            final int spawnableChunkCount,
++            final ServerLevel level,
++            final NaturalSpawner.ChunkGetter chunkGetter,
++            final LocalMobCapCalculator localMobCapCalculator,
++            final boolean countMobs
+     ) {
++        final Iterable<Entity> entities = level.getCurrentWorldData().getLoadedEntities(); // Folia - region threading
++        // Mili end
+         // Paper end - Optional per player mob spawns
+-        PotentialCalculator spawnPotential = new PotentialCalculator();
+-        Object2IntOpenHashMap<MobCategory> mobCounts = new Object2IntOpenHashMap<>();
+-
+-        for (Entity entity : entities) {
+-            if (!(entity instanceof Mob mob && (mob.isPersistenceRequired() || mob.requiresCustomPersistence()))) {
+-                MobCategory category = entity.getType().getCategory();
+-                if (category != MobCategory.MISC) {
+-                    // Paper start - Only count natural spawns
+-                    if (!fun.bm.mili.config.modules.function.TechnicalSurvivalModeConfig.enabled && !entity.level().paperConfig().entities.spawning.countAllMobsForSpawning && // Mili - mc technical survival mode
+-                        !(entity.spawnReason == org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.NATURAL ||
+-                            entity.spawnReason == org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.CHUNK_GEN)) {
+-                        continue;
++        // Mili start - perf(P0-3): parallel reduction of createState.
++        // Counts are integer-exact; charges merge in partition order (only
++        // floating-point summation order in getPotentialEnergyChange can
++        // differ in last ulps). Per-player mob type map updates are
++        // collected per partition and applied serially after the join.
++        // mode: -Dlmili.natural-spawn.parallel=false (emergency kill
++        // switch) keeps counting strictly serial.
++        if (isParallelSpawnEnabled()
++                && fun.bm.mili.lmili.thread.regiontick.RegionTickDispatcher.getInstance() != null) {
++            // No snapshot copy on the hot path: getLoadedEntities() is backed
++            // by a ReferenceList whose raw array workers can read in place.
++            // That is safe here because only this region's tick thread mutates
++            // loadedEntities and it is either counting partition 0 or blocked
++            // in awaitWorkers below; workers never add/remove entities.
++            // The size check also happens before any copying, so small
++            // regions pay nothing. Non-ReferenceList sources (none today)
++            // fall back to an array copy.
++            final Entity[] entityArray;
++            final int entityCount;
++            if (entities instanceof ca.spottedleaf.moonrise.common.list.ReferenceList) {
++                @SuppressWarnings("unchecked")
++                final ca.spottedleaf.moonrise.common.list.ReferenceList<Entity> refList =
++                        (ca.spottedleaf.moonrise.common.list.ReferenceList<Entity>) entities;
++                entityArray = refList.getRawDataUnchecked();
++                entityCount = refList.size();
++            } else if (entities instanceof java.util.Collection) {
++                @SuppressWarnings("unchecked")
++                final java.util.Collection<Entity> collection = (java.util.Collection<Entity>) entities;
++                entityArray = collection.toArray(new Entity[0]);
++                entityCount = entityArray.length;
++            } else {
++                entityArray = null;
++                entityCount = -1;
++            }
++            if (entityCount >= 2048) {
++                final int workers = fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher.SLICE_WORKERS + 1;
++                final int range = (entityCount + workers - 1) / workers;
++                final PotentialCalculator[] potentials = new PotentialCalculator[workers];
++                @SuppressWarnings("unchecked")
++                final Object2IntOpenHashMap<MobCategory>[] counts = new Object2IntOpenHashMap[workers];
++                final LocalMobCapCalculator[] localCalcs = new LocalMobCapCalculator[workers];
++                // Worker failures are collected, never silently dropped: a
++                // lost partition would undercount mobs and overspawn.
++                final Throwable[] workerErrors = new Throwable[workers];
++                @SuppressWarnings("unchecked")
++                final java.util.List<Entity>[] trackLists = new java.util.List[workers];
++                final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(workers - 1);
++                final var region = io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegion();
++                final var regionData = level.getCurrentWorldData();
++                final Thread submitter = Thread.currentThread();
++                // Any failure after the first partition is submitted (submit
++                // loop, tick partition) must still join the workers before
++                // propagating: they read shared level state until they
++                // finish, and proceeding would race the next tick phase.
++                Throwable submitFailure = null;
++                int slotsAccounted = 0; // latch slots submitted or run inline
++                try {
++                for (int w = 0; w < workers; w++) {
++                    potentials[w] = new PotentialCalculator();
++                    counts[w] = new Object2IntOpenHashMap<>();
++                    localCalcs[w] = localMobCapCalculator == null ? null
++                            : new LocalMobCapCalculator(level.getChunkSource().chunkMap);
++                    trackLists[w] = countMobs ? new java.util.ArrayList<>() : null;
++                    final int from = w * range, to = Math.min(from + range, entityCount);
++                    final int wi = w;
++                    if (w == 0) continue;
++                    final Runnable task = () -> {
++                            final Thread cur = Thread.currentThread();
++                            // Inline fallback runs on the submitter: do not
++                            // overwrite (then clear) its region context or
++                            // ownership, and restore its ThreadLocal after.
++                            final boolean installContext = cur != submitter;
++                            final var previousRegionData =
++                                    fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.getCurrent();
++                            final var previousRegion = installContext
++                                    && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread w0
++                                    ? w0.currentTickingRegion : null;
++                            final var previousWorldData = installContext
++                                    && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread w1
++                                    ? w1.currentTickingWorldRegionizedData : null;
++                            // Install inside try: an install failure is
++                            // recorded in workerErrors below and finally
++                            // always restores + countDown; latch never hangs.
++                            try {
++                                if (installContext && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker && region != null) {
++                                    worker.currentTickingRegion = region;
++                                    worker.currentTickingWorldRegionizedData = regionData;
++                                    worker.setRegionOwnership(region.id, 1L);
++                                }
++                                fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.setCurrent(regionData);
++                                for (int i = from; i < to; i++) {
++                                    final Entity entity = entityArray[i];
++                                    if (entity != null) {
++                                        countEntity(entity, level, chunkGetter, potentials[wi], counts[wi], localCalcs[wi], trackLists[wi]);
++                                    }
++                                }
++                            } catch (Throwable t) {
++                                workerErrors[wi] = t;
++                            } finally {
++                                try {
++                                    fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.setCurrent(previousRegionData);
++                                    if (installContext && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
++                                        worker.clearRegionOwnership();
++                                        worker.currentTickingRegion = previousRegion;
++                                        worker.currentTickingWorldRegionizedData = previousWorldData;
++                                    }
++                                } finally {
++                                    latch.countDown();
++                                }
++                            }
++                    };
++                    try {
++                        fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher.SLICE_POOL.execute(task);
++                        slotsAccounted++;
++                    } catch (java.util.concurrent.RejectedExecutionException rejected) {
++                        // Pool rejected the partition: run it inline on the
++                        // submitter instead of failing the whole spawn tick.
++                        // The task restores the submitter's ThreadLocal /
++                        // region context (see installContext above) and
++                        // counts its own latch slot down.
++                        LOGGER.error("[LMili] createState partition {} rejected; running inline", wi, rejected);
++                        slotsAccounted++;
++                        task.run();
+                     }
+-                    // Paper end - Only count natural spawns
+-                    BlockPos pos = entity.blockPosition();
+-                    chunkGetter.query(ChunkPos.pack(pos), chunk -> {
+-                        MobSpawnSettings.MobSpawnCost mobSpawnCost = getRoughBiome(pos, chunk).getMobSettings().getMobSpawnCost(entity.getType());
+-                        if (mobSpawnCost != null) {
+-                            spawnPotential.addCharge(entity.blockPosition(), mobSpawnCost.charge());
++                }
++                try {
++                    for (int i = 0; i < Math.min(range, entityCount); i++) {
++                        final Entity entity = entityArray[i];
++                        if (entity != null) {
++                            countEntity(entity, level, chunkGetter, potentials[0], counts[0], localCalcs[0], trackLists[0]);
+                         }
+-
+-                        if (localMobCapCalculator != null && entity instanceof Mob) { // Paper - Optional per player mob spawns
+-                            localMobCapCalculator.addMob(chunk.getPos(), category);
++                    }
++                } catch (Throwable t) {
++                    workerErrors[0] = t;
++                }
++                } catch (Throwable t) {
++                    submitFailure = t;
++                    // Release latch slots that were never submitted, or the
++                    // join below would wait for tasks that do not exist.
++                    while (slotsAccounted < workers - 1) {
++                        latch.countDown();
++                        slotsAccounted++;
++                    }
++                } finally {
++                    // Always join before merging or propagating, even if
++                    // submission or the tick thread's own partition failed:
++                    // workers write worker-local state and read shared level
++                    // state until they finish.
++                    awaitWorkers(latch, "createState");
++                }
++                if (submitFailure != null) {
++                    if (submitFailure instanceof RuntimeException runtime) {
++                        throw runtime;
++                    }
++                    if (submitFailure instanceof Error error) {
++                        throw error;
++                    }
++                    throw new IllegalStateException("Parallel createState submission failed", submitFailure);
++                }
++                Throwable firstError = null;
++                for (int w = 0; w < workers; w++) {
++                    if (workerErrors[w] != null) {
++                        LOGGER.error("[LMili] createState partition {} failed; spawn counts would be "
++                                + "incomplete, aborting spawn state creation", w, workerErrors[w]);
++                        if (firstError == null) {
++                            firstError = workerErrors[w];
++                        } else if (workerErrors[w] != firstError) {
++                            firstError.addSuppressed(workerErrors[w]);
+                         }
+-
+-                        mobCounts.addTo(category, 1);
+-                        // Paper start - Optional per player mob spawns
+-                        if (countMobs) {
+-                            ((ServerLevel) chunk.getLevel()).getChunkSource().chunkMap.updatePlayerMobTypeMap(entity);
++                    }
++                }
++                if (firstError != null) {
++                    throw new IllegalStateException("Parallel createState failed; refusing to spawn "
++                            + "from incomplete mob counts", firstError);
++                }
++                final PotentialCalculator mergedPotential = potentials[0];
++                final Object2IntOpenHashMap<MobCategory> mergedCounts = counts[0];
++                for (int w = 1; w < workers; w++) {
++                    mergedPotential.mergeFrom(potentials[w]);
++                    counts[w].forEach((cat, c) -> mergedCounts.addTo(cat, c));
++                }
++                if (localMobCapCalculator != null) {
++                    for (int w = 0; w < workers; w++) {
++                        if (localCalcs[w] != null) {
++                            localMobCapCalculator.mergeFrom(localCalcs[w]);
+                         }
+-                        // Paper end - Optional per player mob spawns
+-                    });
++                    }
+                 }
++                // Per-player mob type map: serial on tick thread, partition order.
++                for (int w = 0; w < workers; w++) {
++                    if (trackLists[w] != null) {
++                        for (final Entity tracked : trackLists[w]) {
++                            level.getChunkSource().chunkMap.updatePlayerMobTypeMap(tracked);
++                        }
++                    }
++                }
++                return new NaturalSpawner.SpawnState(spawnableChunkCount, mergedCounts, mergedPotential, localMobCapCalculator);
+             }
+         }
++        // Mili end
++        PotentialCalculator spawnPotential = new PotentialCalculator();
++        Object2IntOpenHashMap<MobCategory> mobCounts = new Object2IntOpenHashMap<>();
++
++        for (Entity entity : entities) {
++            countEntity(entity, level, chunkGetter, spawnPotential, mobCounts, localMobCapCalculator, countMobs ? TRACK_DIRECT : null);
++        }
+ 
+         return new NaturalSpawner.SpawnState(spawnableChunkCount, mobCounts, spawnPotential, localMobCapCalculator);
+     }
+ 
++
++    // Sentinel trackList: update per-player mob map immediately (serial path).
++    private static final java.util.List<Entity> TRACK_DIRECT = java.util.List.of();
++
++    // Mili perf(P0-3): extracted from createState for parallel reduction.
++    // Threading: in the parallel path this runs concurrently on slice
++    // workers, so chunkGetter.query must be safe for concurrent calls (see
++    // ChunkGetter) and everything the query callback touches here must be
++    // worker-local -- potentials/counts/localCalcs are per-partition, and
++    // countMobs (which would update shared per-player maps) is gated serial.
++    private static void countEntity(final Entity entity, final ServerLevel level,
++            final NaturalSpawner.ChunkGetter chunkGetter, final PotentialCalculator spawnPotential,
++            final Object2IntOpenHashMap<MobCategory> mobCounts,
++            final LocalMobCapCalculator localMobCapCalculator,
++            final java.util.List<Entity> trackList) {
++        if (!(entity instanceof Mob mob && (mob.isPersistenceRequired() || mob.requiresCustomPersistence()))) {
++            MobCategory category = entity.getType().getCategory();
++            if (category != MobCategory.MISC) {
++                if (!fun.bm.mili.config.modules.function.TechnicalSurvivalModeConfig.enabled && !entity.level().paperConfig().entities.spawning.countAllMobsForSpawning &&
++                    !(entity.spawnReason == org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.NATURAL ||
++                        entity.spawnReason == org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.CHUNK_GEN)) {
++                    return;
++                }
++                BlockPos pos = entity.blockPosition();
++                chunkGetter.query(ChunkPos.pack(pos), chunk -> {
++                    // Mili start - fix(review): 26.2 无 environmentAttributes()；
++                    // 等价于按位置取群系后拿其 MobSpawnSettings。
++                    MobSpawnSettings naturalMobSpawns = getRoughBiome(pos, chunk).getMobSettings();
++                    // Mili end
++                    MobSpawnSettings.MobSpawnCost mobSpawnCost = naturalMobSpawns.getMobSpawnCost(entity.getType());
++                    if (mobSpawnCost != null) {
++                        spawnPotential.addCharge(entity.blockPosition(), mobSpawnCost.charge());
++                    }
++                    if (localMobCapCalculator != null && entity instanceof Mob) {
++                        localMobCapCalculator.addMob(chunk.getPos(), category);
++                    }
++                    mobCounts.addTo(category, 1);
++                    if (trackList == TRACK_DIRECT) {
++                        ((ServerLevel) chunk.getLevel()).getChunkSource().chunkMap.updatePlayerMobTypeMap(entity);
++                    } else if (trackList != null) {
++                        trackList.add(entity);
++                    }
++                });
++            }
++        }
++    }
++
+     public static Biome getRoughBiome(final BlockPos pos, final ChunkAccess chunk) { // Mili - private -> public
+         return chunk.getNoiseBiome(QuartPos.fromBlock(pos.getX()), QuartPos.fromBlock(pos.getY()), QuartPos.fromBlock(pos.getZ())).value();
+     }
+@@ -161,7 +556,7 @@ public final class NaturalSpawner {
+     ) {
+         ProfilerFiller profiler = Profiler.get();
+         profiler.push("spawner");
+-
++        try {
+         for (MobCategory mobCategory : spawningCategories) {
+             // Paper start - Optional per player mob spawns
+             final boolean canSpawn;
+@@ -191,13 +586,49 @@ public final class NaturalSpawner {
+                 canSpawn = state.canSpawnForCategoryLocal(mobCategory, chunk.getPos());
+             }
+             if (canSpawn) {
+-                spawnCategoryForChunk(mobCategory, level, chunk, state::canSpawn, state::afterSpawn,
++                // Mili start - fix: explicit predicate/callback (not method
++                // refs) so reservation release on failed attempts and
++                // rollback of event-cancelled spawns reach this SpawnState.
++                // state is the per-worker copy when spawning in parallel;
++                // its counts/potential/local-cap are the shared ones.
++                final NaturalSpawner.SpawnPredicate miliPredicate = new NaturalSpawner.SpawnPredicate() {
++                    @Override
++                    public boolean test(final EntityType<?> type, final ServerLevel lvl, final BlockPos pos, final ChunkAccess chk) {
++                        return state.canSpawn(type, lvl, pos, chk);
++                    }
++
++                    @Override
++                    public void releaseReservation() {
++                        state.releaseReservation();
++                    }
++                };
++                final NaturalSpawner.AfterSpawnCallback miliCallback = new NaturalSpawner.AfterSpawnCallback() {
++                    @Override
++                    public void run(final Mob mob, final ChunkAccess chk) {
++                        state.afterSpawn(mob, chk);
++                    }
++
++                    @Override
++                    public void rollback(final Mob mob, final ChunkAccess chk) {
++                        state.rollbackSpawn(mob, chk);
++                    }
++
++                    @Override
++                    public PendingSpawn capturePending(final Mob mob,
++                            final org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason reason,
++                            final ChunkAccess chk) {
++                        return state.capturePending(mob, reason, chk);
++                    }
++                };
++                spawnCategoryForChunk(mobCategory, level, chunk, miliPredicate, miliCallback,
+                     maxSpawns, level.paperConfig().entities.spawning.perPlayerMobSpawns ? level.getChunkSource().chunkMap::updatePlayerMobTypeMap : null);
++                // Mili end
+                 // Paper end - Optional per player mob spawns
+             }
+         }
+-
+-        profiler.pop();
++        } finally {
++            profiler.pop();
++        }
+     }
+ 
+     // Paper start - Add mobcaps commands
+@@ -238,7 +669,9 @@ public final class NaturalSpawner {
+ 
+     @VisibleForDebug
+     public static void spawnCategoryForPosition(final MobCategory mobCategory, final ServerLevel level, final BlockPos start) {
+-        spawnCategoryForPosition(mobCategory, level, level.getChunk(start), start, (type, chunk, pos) -> true, (mob, chunk) -> {});
++        // Mili start - fix(review): 26.2 调用点按 4 参接口传入 level
++        spawnCategoryForPosition(mobCategory, level, level.getChunk(start), start, (type, lvl, pos, chunk) -> true, (mob, chunk) -> {});
++        // Mili end
+     }
+ 
+     public static void spawnCategoryForPosition(
+@@ -314,9 +747,10 @@ public final class NaturalSpawner {
+                             }
+                             if (doSpawning == PreSpawnStatus.SUCCESS
+                             // Paper end - PreCreatureSpawnEvent
+-                                && extraTest.test(currentSpawnData.type(), pos, chunk)) {
++                                && extraTest.test(currentSpawnData.type(), level, pos, chunk)) {
+                                 Mob mob = getMobForSpawn(level, currentSpawnData.type());
+                                 if (mob == null) {
++                                    extraTest.releaseReservation(); // Mili - fix: failed attempt must not hold cap
+                                     return;
+                                 }
+ 
+@@ -327,18 +761,57 @@ public final class NaturalSpawner {
+                                     );
+                                     // CraftBukkit start
+                                     // SPIGOT-7045: Give ocelot babies back their special spawn reason. Note: This is the only modification required as ocelots count as monsters which means they only spawn during normal chunk ticking and do not spawn during chunk generation as starter mobs.
+-                                    level.addFreshEntityWithPassengers(mob, (mob instanceof net.minecraft.world.entity.animal.feline.Ocelot && !((org.bukkit.entity.Ageable) mob.getBukkitEntity()).isAdult()) ? org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.OCELOT_BABY : org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.NATURAL);
++                                    // Mili start - perf: queue add for tick thread when parallel spawning
++                                    final org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason mili$reason = (mob instanceof net.minecraft.world.entity.animal.feline.Ocelot && !((org.bukkit.entity.Ageable) mob.getBukkitEntity()).isAdult()) ? org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.OCELOT_BABY : org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.NATURAL;
++                                    final java.util.List<PendingSpawn> mili$pending = PENDING_ADDS.get();
++                                    // Capture the exact reservation accounting
++                                    // before afterSpawn consumes it; the entry
++                                    // is queued for the tick-thread merger,
++                                    // which applies adds in range order and
++                                    // rolls this entry back if the deferred
++                                    // add is cancelled/removed/fails.
++                                    final PendingSpawn mili$pendingEntry = mili$pending != null
++                                            ? spawnCallback.capturePending(mob, mili$reason, chunk) : null;
++                                    if (mili$pendingEntry != null) {
++                                        mili$pendingEntry.sequence = mili$pending.size();
++                                        mili$pending.add(mili$pendingEntry);
++                                    } else {
++                                        level.addFreshEntityWithPassengers(mob, mili$reason);
++                                        if (mob.isRemoved()) {
++                                            // CreatureSpawnEvent cancelled (or a
++                                            // plugin removed it): afterSpawn will
++                                            // not run, so return the cap reserved
++                                            // by extraTest right away. The pending
++                                            // path cannot know yet; it defers to
++                                            // the entry's captured rollback.
++                                            extraTest.releaseReservation();
++                                        }
++                                    }
++                                    // Mili end
+                                     if (!mob.isRemoved()) {
+                                         clusterSize++;
+                                         groupSize++;
+                                         spawnCallback.run(mob, chunk);
++                                        if (mili$pendingEntry != null) {
++                                            mili$pendingEntry.markAfterSpawnRan();
++                                        }
+                                         // Paper start - Optional per player mob spawns
+-                                        if (trackEntity != null) {
++                                        if (trackEntity != null && mili$pendingEntry == null) {
++                                            // Pending path: merger tracks on tick thread.
+                                             trackEntity.accept(mob);
+                                         }
+                                         // Paper end - Optional per player mob spawns
+                                     }
+                                     // CraftBukkit end
++                                    if (mob.isRemoved() && mili$pendingEntry != null) {
++                                        // Removed before afterSpawn ran (not
++                                        // expected on the pending path, where
++                                        // the add has not happened yet): do
++                                        // not queue a dead mob for the merger;
++                                        // return its captured reservation now.
++                                        mili$pending.remove(mili$pendingEntry);
++                                        mili$pendingEntry.rollback();
++                                    }
+                                     if (clusterSize >= maxSpawns || clusterSize >= mob.getMaxSpawnClusterSize()) { // Paper - Optional per player mob spawns
+                                         return;
+                                     }
+@@ -346,6 +819,10 @@ public final class NaturalSpawner {
+                                     if (mob.isMaxGroupSizeReached(groupSize)) {
+                                         break;
+                                     }
++                                } else {
++                                    // Mili - fix: extraTest reserved cap for
++                                    // this attempt; the mob will not spawn.
++                                    extraTest.releaseReservation();
+                                 }
+                             }
+                         }
+@@ -391,6 +868,11 @@ public final class NaturalSpawner {
+     ) {
+         // Paper start - PreCreatureSpawnEvent
+         EntityType<?> type = currentSpawnData.type();
++        // Mili: with parallel spawn enabled this event fires concurrently
++        // on slice workers (and the tick thread's range), unordered.
++        // Listeners must be thread-safe / Folia-region-safe; see
++        // isParallelSpawnEnabled() for how to disable parallel spawn and
++        // restore serial event firing.
+         // Lmili start - Do not fire pre creature spawn event unless some plugin is listening it
+         if (com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent.getHandlerList().getRegisteredListeners().length != 0) {
+             com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent event = new com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent(
+@@ -607,94 +1089,393 @@ public final class NaturalSpawner {
+     @FunctionalInterface
+     public interface AfterSpawnCallback {
+         void run(final Mob mob, final ChunkAccess levelChunk);
++
++        // Mili start - fix: undo run()'s accounting for a spawn that was
++        // counted but whose entity addition was cancelled/removed. Default
++        // no-op for callers that do no accounting.
++        default void rollback(final Mob mob, final ChunkAccess levelChunk) {
++        }
++
++        // Mili: snapshot this spawn for the deferred-add merger, capturing
++        // whatever accounting must be returned if the add is cancelled.
++        // The SpawnState-backed callback overrides this with the exact
++        // reserved chunk/charge; the default only knows how to undo run().
++        default PendingSpawn capturePending(final Mob mob,
++                final org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason reason,
++                final ChunkAccess levelChunk) {
++            return new PendingSpawn(mob, reason, levelChunk, null,
++                    () -> this.rollback(mob, levelChunk), mob.getType().getCategory(),
++                    ChunkPos.containing(mob.blockPosition()), mob.blockPosition(), 0.0, false);
++        }
++        // Mili end
+     }
+ 
+     @FunctionalInterface
+     public interface ChunkGetter {
++        // Mili start - fix: threading contract. Parallel createState calls
++        // query() concurrently from slice workers (and the tick thread), so
++        // implementations must be safe for concurrent invocation and must not
++        // mutate shared state; `output` runs on the calling thread and may
++        // only touch that caller's worker-local state.
++        // ServerChunkCache::getFullChunk satisfies this: it is a read-only
++        // get on a concurrent long-keyed map (fullChunks).
++        // Mili end
+         void query(final long chunkKey, Consumer<LevelChunk> output);
+     }
+ 
+     @FunctionalInterface
+     public interface SpawnPredicate {
+-        boolean test(final EntityType<?> type, final BlockPos blockPos, final ChunkAccess levelChunk);
++        boolean test(final EntityType<?> type, final ServerLevel level, final BlockPos blockPos, final ChunkAccess levelChunk);
++
++        // Mili start - fix: a successful test() may reserve mob-cap budget
++        // (SpawnState.canSpawn does). If the spawn attempt then fails before
++        // AfterSpawnCallback.run, the caller invokes this to return the
++        // reservation. Default no-op for predicates that reserve nothing.
++        default void releaseReservation() {
++        }
++        // Mili end
+     }
+ 
+     public static class SpawnState {
++        // Mili start - fix: global mob counts are shared by the tick thread
++        // and every worker copy and updated by atomic reservation, instead
++        // of each worker copying mobCategoryCounts and enforcing the cap
++        // against its own stale snapshot (which let N workers jointly spawn
++        // up to N times the remaining headroom).
++        //
++        // Protocol (parallel spawn phase only): canSpawnForCategoryGlobal
++        // (tick thread, category filter) records the category's global
++        // limit; once the parallel phase is actually dispatched
++        // (enableParallelReservations / copyForWorker), each individual
++        // spawn attempt CAS-reserves one slot in canSpawn before the mob is
++        // created, together with the local-cap slot and the potential
++        // charge. The reservation IS the count: afterSpawn consumes it
++        // without incrementing or charging again, failed attempts release
++        // it via releaseReservation, and event-cancelled deferred adds
++        // return it via PendingSpawn.rollback. A reservation leaked by an
++        // exception between canSpawn and afterSpawn only under-spawns for
++        // the rest of the tick (this state is discarded and entities are
++        // recounted next tick); the count can never exceed a recorded
++        // limit.
++        //
++        // Serial spawning (kill switch off, per-player mob
++        // spawns, or too few chunks to dispatch) never enables enforcement
++        // and keeps vanilla semantics exactly: canSpawn only checks the
++        // potential energy, and afterSpawn is where counts and charge are
++        // taken -- including vanilla's within-tick overshoot past the
++        // once-per-tick global/local gates.
++        private static final class SharedCounts {
++            private final java.util.concurrent.atomic.AtomicIntegerArray counts =
++                    new java.util.concurrent.atomic.AtomicIntegerArray(MobCategory.values().length);
++            // Per-category global cap; -1 = no limit recorded (category not
++            // passed through the global filter, e.g. per-player mob spawns
++            // or debug spawn paths): reservations then only count.
++            private final java.util.concurrent.atomic.AtomicIntegerArray limits =
++                    new java.util.concurrent.atomic.AtomicIntegerArray(MobCategory.values().length);
++            // Set when the parallel spawn phase is dispatched; until then
++            // reservations are not enforced (serial = vanilla semantics).
++            private volatile boolean reservationEnforced;
++
++            private SharedCounts(final Object2IntOpenHashMap<MobCategory> initial) {
++                for (int i = 0; i < this.limits.length(); i++) {
++                    this.limits.set(i, -1);
++                }
++                initial.forEach((category, count) -> this.counts.set(category.ordinal(), count));
++            }
++
++            private void setLimit(final MobCategory category, final int limit) {
++                this.limits.set(category.ordinal(), limit);
++            }
++
++            private int get(final MobCategory category) {
++                return this.counts.get(category.ordinal());
++            }
++
++            // Atomic check-and-increment: fails without counting when the
++            // recorded limit is already reached.
++            private boolean tryReserve(final MobCategory category) {
++                final int index = category.ordinal();
++                final int limit = this.limits.get(index);
++                while (true) {
++                    final int current = this.counts.get(index);
++                    if (limit >= 0 && current >= limit) {
++                        return false;
++                    }
++                    if (this.counts.compareAndSet(index, current, current + 1)) {
++                        return true;
++                    }
++                }
++            }
++
++            private void increment(final MobCategory category) {
++                this.counts.incrementAndGet(category.ordinal());
++            }
++
++            // Decrement, floored at zero so a double release/rollback cannot
++            // manufacture headroom.
++            private void release(final MobCategory category) {
++                final int index = category.ordinal();
++                while (true) {
++                    final int current = this.counts.get(index);
++                    if (current <= 0 || this.counts.compareAndSet(index, current, current - 1)) {
++                        return;
++                    }
++                }
++            }
++        }
++
+         private final int spawnableChunkCount;
+-        private final Object2IntOpenHashMap<MobCategory> mobCategoryCounts;
++        private final SharedCounts sharedCounts;
+         private final PotentialCalculator spawnPotential;
+-        private final Object2IntMap<MobCategory> unmodifiableMobCategoryCounts;
+         private final LocalMobCapCalculator localMobCapCalculator;
++        // Per-copy (per-worker) attempt state; deliberately not shared.
+         private @Nullable BlockPos lastCheckedPos;
+         private @Nullable EntityType<?> lastCheckedType;
+         private double lastCharge;
++        private @Nullable MobCategory reservationCategory;
++        private @Nullable ChunkPos reservationChunkPos;
++        private @Nullable BlockPos reservationPos;
++        private double reservationCharge;
+ 
+         public SpawnState( // Mili - private -> public
+             final int spawnableChunkCount,
+             final Object2IntOpenHashMap<MobCategory> mobCategoryCounts,
+             final PotentialCalculator spawnPotential,
+             final LocalMobCapCalculator localMobCapCalculator
++        ) {
++            this(spawnableChunkCount, new SharedCounts(mobCategoryCounts), spawnPotential, localMobCapCalculator);
++        }
++
++        private SpawnState(
++            final int spawnableChunkCount,
++            final SharedCounts sharedCounts,
++            final PotentialCalculator spawnPotential,
++            final LocalMobCapCalculator localMobCapCalculator
+         ) {
+             this.spawnableChunkCount = spawnableChunkCount;
+-            this.mobCategoryCounts = mobCategoryCounts;
++            this.sharedCounts = sharedCounts;
+             this.spawnPotential = spawnPotential;
+             this.localMobCapCalculator = localMobCapCalculator;
+-            this.unmodifiableMobCategoryCounts = Object2IntMaps.unmodifiable(mobCategoryCounts);
+         }
+ 
+-        private boolean canSpawn(final EntityType<?> type, final BlockPos testPos, final ChunkAccess chunk) {
+-            this.lastCheckedPos = testPos;
++        private boolean canSpawn(final EntityType<?> type, final Level level, final BlockPos testPos, final ChunkAccess chunk) {
++            // A previous reservation should have been consumed by afterSpawn
++            // or released by the failure paths; release defensively so a
++            // missed path cannot stack reservations on this copy.
++            this.releaseReservation();
++            this.lastCheckedPos = testPos.immutable(); // caller may reuse a MutableBlockPos
+             this.lastCheckedType = type;
+-            MobSpawnSettings.MobSpawnCost mobSpawnCost = NaturalSpawner.getRoughBiome(testPos, chunk).getMobSettings().getMobSpawnCost(type);
+-            if (mobSpawnCost == null) {
+-                this.lastCharge = 0.0;
+-                return true;
+-            } else {
+-                double charge = mobSpawnCost.charge();
+-                this.lastCharge = charge;
+-                double energyChange = this.spawnPotential.getPotentialEnergyChange(testPos, charge);
+-                return energyChange <= mobSpawnCost.energyBudget();
++            // Mili start - fix(review): 同上 —— 用 26.2 的群系查询代替上游环境属性 API
++            MobSpawnSettings naturalMobSpawns = getRoughBiome(testPos, chunk).getMobSettings();
++            // Mili end
++            MobSpawnSettings.MobSpawnCost mobSpawnCost = naturalMobSpawns.getMobSpawnCost(type);
++            final double charge = mobSpawnCost != null ? mobSpawnCost.charge() : 0.0;
++            this.lastCharge = charge;
++            if (!this.sharedCounts.reservationEnforced) {
++                // Serial spawning: vanilla semantics. Only the potential
++                // energy is checked here; counts and charge are taken in
++                // afterSpawn, and the global/local caps are the once-per-
++                // tick / per-chunk gates, exactly as upstream.
++                return mobSpawnCost == null
++                        || this.spawnPotential.getPotentialEnergyChange(testPos, charge) <= mobSpawnCost.energyBudget();
++            }
++            // Parallel phase: reserve everything up front, atomically per
++            // component, so concurrent workers see this attempt in the
++            // potential energy, the global count and the local cap before
++            // the mob exists. Potential first (its failure holds nothing),
++            // then global, then local; unwind in reverse on failure.
++            final BlockPos pos = testPos.immutable();
++            if (mobSpawnCost != null
++                    && !this.spawnPotential.tryReserveCharge(pos, charge, mobSpawnCost.energyBudget())) {
++                return false;
++            }
++            final MobCategory category = type.getCategory();
++            if (!this.sharedCounts.tryReserve(category)) {
++                if (charge != 0.0) {
++                    this.spawnPotential.removeCharge(pos, charge);
++                }
++                return false;
++            }
++            final ChunkPos chunkPos = ChunkPos.containing(testPos);
++            if (this.localMobCapCalculator != null && !SharedConstants.DEBUG_IGNORE_LOCAL_MOB_CAP
++                    && !this.localMobCapCalculator.tryReserve(chunkPos, category)) {
++                this.sharedCounts.release(category);
++                if (charge != 0.0) {
++                    this.spawnPotential.removeCharge(pos, charge);
++                }
++                return false;
+             }
++            if (this.localMobCapCalculator != null && SharedConstants.DEBUG_IGNORE_LOCAL_MOB_CAP) {
++                // Cap check bypassed for debugging, but keep counts accurate
++                // so release/rollback stay symmetric.
++                this.localMobCapCalculator.addMob(chunkPos, category);
++            }
++            this.reservationCategory = category;
++            this.reservationChunkPos = chunkPos;
++            this.reservationPos = pos;
++            this.reservationCharge = charge;
++            return true;
++        }
++
++        private void clearReservation() {
++            this.reservationCategory = null;
++            this.reservationChunkPos = null;
++            this.reservationPos = null;
++            this.reservationCharge = 0.0;
++        }
++
++        // Return a held reservation without spawning (failed attempt):
++        // global slot, local-cap slot and potential charge, all at the
++        // exact values captured when the reservation was taken.
++        private void releaseReservation() {
++            if (this.reservationCategory == null) {
++                return;
++            }
++            this.sharedCounts.release(this.reservationCategory);
++            if (this.localMobCapCalculator != null && this.reservationChunkPos != null) {
++                this.localMobCapCalculator.removeMob(this.reservationChunkPos, this.reservationCategory);
++            }
++            if (this.reservationCharge != 0.0 && this.reservationPos != null) {
++                this.spawnPotential.removeCharge(this.reservationPos, this.reservationCharge);
++            }
++            this.clearReservation();
++        }
++
++        private double chargeFor(final Mob mob, final BlockPos pos) {
++            if (pos.equals(this.lastCheckedPos) && mob.getType() == this.lastCheckedType) {
++                return this.lastCharge;
++            }
++            // Mili start - fix(review): 26.2 等价写法 —— 取实体所在 chunk 的群系设置
++            MobSpawnSettings naturalMobSpawns =
++                    getRoughBiome(pos, mob.level().getChunkAt(pos)).getMobSettings();
++            // Mili end
++            MobSpawnSettings.MobSpawnCost mobSpawnCost = naturalMobSpawns.getMobSpawnCost(mob.getType());
++            return mobSpawnCost != null ? mobSpawnCost.charge() : 0.0;
+         }
+ 
+         private void afterSpawn(final Mob mob, final ChunkAccess chunk) {
+             EntityType<?> type = mob.getType();
+             BlockPos pos = mob.blockPosition();
+-            double charge;
+-            if (pos.equals(this.lastCheckedPos) && type == this.lastCheckedType) {
+-                charge = this.lastCharge;
+-            } else {
+-                MobSpawnSettings.MobSpawnCost mobSpawnCost = NaturalSpawner.getRoughBiome(pos, chunk).getMobSettings().getMobSpawnCost(type);
+-                if (mobSpawnCost != null) {
+-                    charge = mobSpawnCost.charge();
+-                } else {
+-                    charge = 0.0;
+-                }
++            MobCategory category = type.getCategory();
++            if (this.reservationCategory == category) {
++                // Parallel reservation already counted global + local and
++                // already added the potential charge in canSpawn; consume
++                // it without counting or charging a second time.
++                this.clearReservation();
++                return;
++            }
++            // No matching reservation (serial vanilla path, direct
++            // afterSpawn caller, or the spawned category differs from the
++            // reserved one): return any stale reservation, then take the
++            // counts and charge now, as upstream does.
++            this.releaseReservation();
++            this.spawnPotential.addCharge(pos, this.chargeFor(mob, pos));
++            this.sharedCounts.increment(category);
++            if (this.localMobCapCalculator != null) {
++                this.localMobCapCalculator.addMob(ChunkPos.containing(pos), category); // Paper - Optional per player mob spawns
+             }
++        }
+ 
+-            this.spawnPotential.addCharge(pos, charge);
+-            MobCategory category = type.getCategory();
+-            this.mobCategoryCounts.addTo(category, 1);
+-            if (this.localMobCapCalculator != null) this.localMobCapCalculator.addMob(ChunkPos.containing(pos), category); // Paper - Optional per player mob spawns
++        // Undo afterSpawn/reservation accounting for a mob that was counted
++        // but whose entity addition was cancelled. The deferred-add path
++        // uses PendingSpawn.rollback (exact captured values); this remains
++        // for direct callback users. When the reservation is still held it
++        // is returned at its captured values; otherwise the afterSpawn
++        // accounting is recomputed from the mob.
++        private void rollbackSpawn(final Mob mob, final ChunkAccess chunk) {
++            if (this.reservationCategory == mob.getType().getCategory()) {
++                this.releaseReservation();
++                return;
++            }
++            final BlockPos pos = mob.blockPosition();
++            final MobCategory category = mob.getType().getCategory();
++            this.sharedCounts.release(category);
++            if (this.localMobCapCalculator != null) {
++                this.localMobCapCalculator.removeMob(ChunkPos.containing(pos), category);
++            }
++            final double charge = this.chargeFor(mob, pos);
++            if (charge != 0.0) {
++                this.spawnPotential.removeCharge(pos, charge);
++            }
+         }
+ 
++        // Snapshot the held reservation (or, when none is held, the
++        // afterSpawn accounting about to be taken) for the deferred-add
++        // merger. Must be called before afterSpawn consumes the
++        // reservation, on the thread that made it.
++        private PendingSpawn capturePending(final Mob mob,
++                final org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason reason,
++                final ChunkAccess chunk) {
++            if (this.reservationCategory != null) {
++                return new PendingSpawn(mob, reason, chunk, this, null,
++                        this.reservationCategory, this.reservationChunkPos,
++                        this.reservationPos != null ? this.reservationPos : mob.blockPosition(),
++                        this.reservationCharge, true);
++            }
++            final BlockPos pos = mob.blockPosition();
++            return new PendingSpawn(mob, reason, chunk, this, null,
++                    mob.getType().getCategory(), ChunkPos.containing(pos), pos,
++                    this.chargeFor(mob, pos), false);
++        }
++
++        /**
++         * Mark the parallel spawn phase as dispatched: from here canSpawn
++         * enforces atomic global/local/potential reservations on every
++         * copy sharing this state (workers and the tick thread's range).
++         * Serial spawning never calls this and keeps vanilla semantics.
++         */
++        public void enableParallelReservations() {
++            this.sharedCounts.reservationEnforced = true;
++        }
++
++        // Mili start - perf: per-worker copy for parallel spawn checks.
++        // Only the per-attempt fields (lastChecked*, reservation) are
++        // per-worker; counts, spawn potential and the local mob cap are the
++        // shared, internally synchronized originals, so the global cap is
++        // enforced across all workers combined.
++        public SpawnState copyForWorker() {
++            // A worker copy only exists for the parallel phase.
++            this.enableParallelReservations();
++            return new SpawnState(this.spawnableChunkCount,
++                    this.sharedCounts,
++                    this.spawnPotential, this.localMobCapCalculator);
++        }
++        // Mili end
++
+         public int getSpawnableChunkCount() {
+             return this.spawnableChunkCount;
+         }
+ 
+         public Object2IntMap<MobCategory> getMobCategoryCounts() {
+-            return this.unmodifiableMobCategoryCounts;
++            // Snapshot of the shared atomic counts (categories at zero are
++            // omitted, matching the old map's contents).
++            final Object2IntOpenHashMap<MobCategory> snapshot = new Object2IntOpenHashMap<>();
++            for (MobCategory category : MobCategory.values()) {
++                final int count = this.sharedCounts.get(category);
++                if (count != 0) {
++                    snapshot.put(category, count);
++                }
++            }
++            return Object2IntMaps.unmodifiable(snapshot);
+         }
+ 
+         // CraftBukkit start
+         private boolean canSpawnForCategoryGlobal(final MobCategory mobCategory, final int limit) {
+             int maxMobCount = limit * this.spawnableChunkCount / NaturalSpawner.MAGIC_NUMBER;
+             // CraftBukkit end
+-            return this.mobCategoryCounts.getInt(mobCategory) < maxMobCount;
++            // Mili fix: record the limit so every later per-mob reservation
++            // (canSpawn, on any worker) enforces it atomically; this filter
++            // check itself is only the coarse gate. Called on the tick
++            // thread before workers start, and idempotent if repeated.
++            this.sharedCounts.setLimit(mobCategory, maxMobCount);
++            return this.sharedCounts.get(mobCategory) < maxMobCount;
+         }
+ 
+         private boolean canSpawnForCategoryLocal(final MobCategory mobCategory, final ChunkPos chunkPos) {
++            // LocalMobCapCalculator.canSpawn is synchronized; the atomic
++            // enforcement is the tryReserve in canSpawn above.
+             return this.localMobCapCalculator.canSpawn(mobCategory, chunkPos) || SharedConstants.DEBUG_IGNORE_LOCAL_MOB_CAP;
+         }
++        // Mili end
+     }
+ }
+diff --git a/net/minecraft/world/level/PotentialCalculator.java b/net/minecraft/world/level/PotentialCalculator.java
+index 9c1a668..4d982fb 100644
+--- a/net/minecraft/world/level/PotentialCalculator.java
++++ b/net/minecraft/world/level/PotentialCalculator.java
+@@ -6,10 +6,99 @@ import net.minecraft.core.BlockPos;
+ 
+ public class PotentialCalculator {
+     private final List<PotentialCalculator.PointCharge> charges = Lists.newArrayList();
++    // Bumped on every mutation (under the monitor); lets tryReserveCharge
++    // compute energy from a snapshot outside the lock and only fall back
++    // to an in-lock recompute when another worker changed the charges
++    // meanwhile.
++    private long version;
+ 
+-    public void addCharge(final BlockPos pos, final double charge) {
++    // Mili start - fix: spawnPotential is shared by all parallel spawn workers
++    // (SpawnState.copyForWorker). addCharge (write) and getPotentialEnergyChange
++    // (read) must be mutually exclusive or readers can observe the backing
++    // ArrayList mid-resize / mid-add (CME, torn reads, missed charges).
++    // Reads take a snapshot copy under the lock (a single arraycopy) and run
++    // the O(n) sqrt loop outside it, so workers still compute in parallel and
++    // writers only ever wait for the copy, never for a full energy sum.
++    public synchronized void addCharge(final BlockPos pos, final double charge) {
+         if (charge != 0.0) {
+-            this.charges.add(new PotentialCalculator.PointCharge(pos, charge));
++            // immutable(): callers may pass a MutableBlockPos they keep reusing.
++            this.charges.add(new PotentialCalculator.PointCharge(pos.immutable(), charge));
++            this.version++;
++        }
++    }
++
++    /**
++     * Atomically check the potential energy at {@code pos} against
++     * {@code energyBudget} and, if within budget, add the charge as a
++     * reservation. Parallel spawn workers reserve in canSpawn so their
++     * attempts are visible to each other's energy checks before the mob
++     * exists; a plain check-then-add would let every worker pass against
++     * the same stale snapshot. The energy sum normally runs on a snapshot
++     * outside the lock (version-checked); only a concurrent mutation
++     * forces the sum to be redone under the lock. Release with
++     * {@link #removeCharge} at the same pos/charge.
++     *
++     * @return true if the charge was reserved
++     */
++    public boolean tryReserveCharge(final BlockPos pos, final double charge, final double energyBudget) {
++        if (charge == 0.0) {
++            return true;
++        }
++        final PotentialCalculator.PointCharge[] snapshot;
++        final long snapshotVersion;
++        synchronized (this) {
++            snapshot = this.charges.toArray(new PotentialCalculator.PointCharge[this.charges.size()]);
++            snapshotVersion = this.version;
++        }
++        double potentialChange = 0.0;
++        for (PotentialCalculator.PointCharge point : snapshot) {
++            potentialChange += point.getPotentialChange(pos);
++        }
++        synchronized (this) {
++            if (this.version != snapshotVersion) {
++                // Charges changed while summing: recompute exactly.
++                potentialChange = 0.0;
++                for (PotentialCalculator.PointCharge point : this.charges) {
++                    potentialChange += point.getPotentialChange(pos);
++                }
++            }
++            if (potentialChange * charge > energyBudget) {
++                return false;
++            }
++            this.charges.add(new PotentialCalculator.PointCharge(pos.immutable(), charge));
++            this.version++;
++            return true;
++        }
++    }
++
++    // Mili perf(P0-3): merge worker-local charges (partition order preserved).
++    // Called on the tick thread after the createState latch join; the nested
++    // lock on `other` only guards against a stray concurrent writer, merges
++    // never run concurrently with each other so lock ordering cannot deadlock.
++    public synchronized void mergeFrom(final PotentialCalculator other) {
++        synchronized (other) {
++            if (!other.charges.isEmpty()) {
++                this.charges.addAll(other.charges);
++                this.version++;
++            }
++        }
++    }
++
++    // Mili fix: remove one previously added charge. Used to roll back a spawn
++    // whose CreatureSpawnEvent was cancelled when the queued entity addition
++    // was applied on the tick thread. No-op if no matching charge exists
++    // (e.g. charge was 0 and never stored, or rollback called twice).
++    public synchronized void removeCharge(final BlockPos pos, final double charge) {
++        if (charge == 0.0) {
++            return;
++        }
++        for (int i = this.charges.size() - 1; i >= 0; i--) {
++            final PotentialCalculator.PointCharge point = this.charges.get(i);
++            if (point.charge == charge && point.pos.equals(pos)) {
++                this.charges.remove(i);
++                this.version++;
++                return;
++            }
+         }
+     }
+ 
+@@ -18,14 +107,20 @@ public class PotentialCalculator {
+             return 0.0;
+         }
+ 
++        final PotentialCalculator.PointCharge[] snapshot;
++        synchronized (this) {
++            snapshot = this.charges.toArray(new PotentialCalculator.PointCharge[this.charges.size()]);
++        }
++
+         double potentialChange = 0.0;
+ 
+-        for (PotentialCalculator.PointCharge point : this.charges) {
++        for (PotentialCalculator.PointCharge point : snapshot) {
+             potentialChange += point.getPotentialChange(pos);
+         }
+ 
+         return potentialChange * charge;
+     }
++    // Mili end
+ 
+     private static class PointCharge {
+         private final BlockPos pos;
+diff --git a/net/minecraft/world/level/entity/PersistentEntitySectionManager.java b/net/minecraft/world/level/entity/PersistentEntitySectionManager.java
+index d02ea8f..681e764 100644
+--- a/net/minecraft/world/level/entity/PersistentEntitySectionManager.java
++++ b/net/minecraft/world/level/entity/PersistentEntitySectionManager.java
+@@ -29,6 +29,12 @@ import net.minecraft.world.entity.Entity;
+ import net.minecraft.world.level.ChunkPos;
+ import org.slf4j.Logger;
+ 
++// Mili: DEAD CODE in this build -- moonrise entity storage
++// (ca.spottedleaf.moonrise...EntityLookup) replaces this class and
++// nothing instantiates it. The DeferredEntityOps handling in
++// Callback.onMove below is therefore NOT the live section-move
++// deferral; the live one is moonrise EntityLookup.EntityCallback.onMove.
++// Kept only because the class is part of the upstream source tree.
+ public class PersistentEntitySectionManager<T extends EntityAccess> implements AutoCloseable {
+     private static final Logger LOGGER = LogUtils.getLogger();
+     private final Set<UUID> knownUuids = Sets.newHashSet();
+@@ -422,6 +428,11 @@ public class PersistentEntitySectionManager<T extends EntityAccess> implements A
+         private final T entity;
+         private long currentSectionKey;
+         private EntitySection<T> currentSection;
++        // Mili: true while a deferred onMove for this entity is already in
++        // the parallel-phase queue. Written by the worker ticking this
++        // entity, cleared by the tick thread at drain (workers joined
++        // first, so the join orders the accesses).
++        private boolean mili$moveQueued;
+ 
+         private Callback(final T entity, final long currentSectionKey, final EntitySection<T> currentSection) {
+             this.entity = entity;
+@@ -431,6 +442,36 @@ public class PersistentEntitySectionManager<T extends EntityAccess> implements A
+ 
+         @Override
+         public void onMove() {
++            // Mili: dead code, see class comment -- live deferral is in
++            // moonrise EntityLookup.EntityCallback.onMove.
++            // Mili start - perf: parallel entity tick defers section move to tick thread.
++            // Only defer when the section actually changes; onMove fires on any
++            // position update, and queueing no-ops would flood the drain list.
++            if (fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.isDeferring()
++                    && SectionPos.asLong(this.entity.blockPosition()) != this.currentSectionKey) {
++                // Mili: dedupe -- onMove fires per position update, and an
++                // entity crossing sections repeatedly in one parallel phase
++                // would enqueue one op per crossing. One queued op is
++                // enough: at drain it recomputes from the entity's latest
++                // position vs currentSectionKey (no-op if it moved back).
++                if (!this.mili$moveQueued) {
++                    this.mili$moveQueued = true;
++                    final boolean queued = fun.bm.mili.lmili.thread.regiontick.DeferredEntityOps.defer(() -> {
++                        this.mili$moveQueued = false;
++                        this.onMove();
++                    });
++                    if (!queued) {
++                        // Queue vanished between check and defer: fall
++                        // through and move synchronously rather than lose it.
++                        this.mili$moveQueued = false;
++                    } else {
++                        return;
++                    }
++                } else {
++                    return;
++                }
++            }
++            // Mili end
+             BlockPos pos = this.entity.blockPosition();
+             long newSectionPos = SectionPos.asLong(pos);
+             if (newSectionPos != this.currentSectionKey) {

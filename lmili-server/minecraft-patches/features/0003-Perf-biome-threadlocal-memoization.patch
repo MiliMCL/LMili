@@ -1,0 +1,107 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xucy10 <xucy0609@gmail.com>
+Date: Fri, 25 Dec 2026 23:40:00 +0800
+Subject: [PATCH] perf(P0): BiomeManager ThreadLocal biome memoization (26.3 backport)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+diff --git a/net/minecraft/world/level/biome/BiomeManager.java b/net/minecraft/world/level/biome/BiomeManager.java
+index 0d1a7230275ea8ea5e88aacbb6aaba726171e3e1..25f6f71b7b2fed60ad74765177ddd7da57e37c85 100644
+--- a/net/minecraft/world/level/biome/BiomeManager.java
++++ b/net/minecraft/world/level/biome/BiomeManager.java
+@@ -29,11 +29,90 @@ public class BiomeManager {
+         return new BiomeManager(biomeSource, this.biomeZoomSeed);
+     }
+ 
++    // Mili start - perf(P0): ThreadLocal biome memoization. Chunk biome
++    // (quart) data is immutable after generation except /fillbiome, and the
++    // zoomed getBiome is a pure function of block pos + seed; spawn checks
++    // re-query the same positions many times per tick. Direct-mapped cache
++    // per thread (race-free across slice workers), wholesale expiry after
++    // 1s wall time bounds /fillbiome staleness: an entry lives at most ~1s
++    // plus until this thread's next getBiome call after expiry (expiry is
++    // only checked on query), so a /fillbiome change is visible to a given
++    // thread within ~1s of its next query, not instantly. Key includes
++    // manager identity via per-instance ThreadLocal storage.
++    // Memory bound: per thread per BiomeManager instance, 4096 slots of
++    // long keys (32 KiB) + Holder refs (~16-32 KiB); managers are per-level
++    // (a handful), so worst case is that bound x levels x querying threads.
++    // Values of a discarded manager (withDifferentSource) stay in pooled
++    // threads' ThreadLocal maps until expunged on later ThreadLocal access.
++    private static final int BIOME_CACHE_SIZE = 8192;
++    // perf round3: single holder + query-counter expiry check
++    // (was 3 ThreadLocal.get + nanoTime per query).
++    private static final class BiomeCache {
++        final long[] keys = new long[BIOME_CACHE_SIZE];
++        @SuppressWarnings("unchecked")
++        final Holder<Biome>[] values = new Holder[BIOME_CACHE_SIZE];
++        long stamp = System.nanoTime() - 2_000_000_000L;
++        int queries;
++    }
++    private final ThreadLocal<BiomeCache> biomeCache = ThreadLocal.withInitial(BiomeCache::new);
++    // Stamp starts already-expired (see BiomeCache): nanoTime's origin
++    // is arbitrary and may be negative, so a zero stamp could suppress
++    // the first expiry (and the staleness bound above) indefinitely.
++
++    private static long packPos(final int x, final int y, final int z) {
++        return ((long) (x & 0x3FFFFFF) << 38) | ((long) (z & 0x3FFFFFF) << 12) | (y & 0xFFF);
++    }
++
++    // Mili: packPos is 26+26+12 bits; coordinates outside the representable
++    // ranges below would wrap and alias a different position's cache entry
++    // (returning its biome). Such positions bypass the cache entirely
++    // instead of being cached under a wrapped key. Vanilla world border
++    // (+/-30M) is inside the x/z range; y is the tight one for datapack
++    // dimensions taller than 4096 blocks.
++    private static boolean packablePos(final int x, final int y, final int z) {
++        return x >= -(1 << 25) && x < (1 << 25)
++            && z >= -(1 << 25) && z < (1 << 25)
++            && y >= -(1 << 11) && y < (1 << 11);
++    }
++
+     public Holder<Biome> getBiome(final BlockPos pos) {
+-        // Leaf start - Carpet-Fixes - Optimized getBiome method
+-        int xMinus2 = pos.getX() - 2;
+-        int yMinus2 = pos.getY() - 2;
+-        int zMinus2 = pos.getZ() - 2;
++        return this.getBiome(pos.getX(), pos.getY(), pos.getZ());
++    }
++    // Mili start - perf(P0): cached entry, see biomeCacheKeys.
++    public Holder<Biome> getBiome(final int blockX, final int blockY, final int blockZ) {
++        if (!packablePos(blockX, blockY, blockZ)) {
++            return this.getBiomeUncached(blockX, blockY, blockZ);
++        }
++        final long key = packPos(blockX, blockY, blockZ);
++        final int slot = (int) ((key ^ (key >>> 33)) & (BIOME_CACHE_SIZE - 1));
++        final BiomeCache cache = this.biomeCache.get();
++        final Holder<Biome>[] values = cache.values;
++        if ((++cache.queries & 1023) == 0) {
++            final long now = System.nanoTime();
++            if (now - cache.stamp > 1_000_000_000L) {
++                java.util.Arrays.fill(values, null);
++                cache.stamp = now;
++            }
++        }
++        final long[] keys = cache.keys;
++        if (keys[slot] == key) {
++            final Holder<Biome> cached = values[slot];
++            if (cached != null) {
++                return cached;
++            }
++        }
++        final Holder<Biome> result = this.getBiomeUncached(blockX, blockY, blockZ);
++        keys[slot] = key;
++        values[slot] = result;
++        return result;
++    }
++    // Mili end
++
++    // Leaf start - Carpet-Fixes - Optimized getBiome method
++    private Holder<Biome> getBiomeUncached(final int blockX, final int blockY, final int blockZ) {
++        int xMinus2 = blockX - 2;
++        int yMinus2 = blockY - 2;
++        int zMinus2 = blockZ - 2;
+         int x = xMinus2 >> 2; // BlockPos to BiomePos
+         int y = yMinus2 >> 2;
+         int z = zMinus2 >> 2;
