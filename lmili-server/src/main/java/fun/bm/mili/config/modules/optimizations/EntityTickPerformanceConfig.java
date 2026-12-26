@@ -6,8 +6,8 @@ import fun.bm.mili.lmili.config.flags.ConfigClassInfo;
 import fun.bm.mili.lmili.config.flags.ConfigInfo;
 import fun.bm.mili.lmili.config.flags.DoNotLoad;
 import fun.bm.mili.lmili.thread.regiontick.PlayerChunkPreloadListener;
+import fun.bm.mili.lmili.utils.NullPlugin;
 import fun.bm.mili.lmili.enums.EnumConfigCategory;
-import org.bukkit.Bukkit;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.Set;
@@ -341,18 +341,12 @@ public class EntityTickPerformanceConfig implements IConfigModule {
             if (cachedMiliPlugin != null) {
                 playerQuitListener.register(cachedMiliPlugin);
             } else {
-                // 回退：尝试任意已启用的 plugin（极端情况：MiliOptimizations.init 未调用）
-                final org.bukkit.plugin.Plugin miliPlugin = Bukkit.getPluginManager().getPlugin("Mili");
-                if (miliPlugin != null) {
-                    playerQuitListener.register(miliPlugin);
-                } else {
-                    for (final org.bukkit.plugin.Plugin p : Bukkit.getPluginManager().getPlugins()) {
-                        if (p.isEnabled()) {
-                            playerQuitListener.register(p);
-                            break;
-                        }
-                    }
-                }
+                // Mili start - fix: 自举期 onLoaded 时尚无插件启用，旧回退
+                // （getPlugin("Mili") / 任意已启用插件）必然落空，listener
+                // 永不注册、玩家下线缓存清理静默失效。用 NullPlugin 作宿主
+                // （与 PortalLinkListener / ResourcePackBootstrap 同一模式）。
+                playerQuitListener.register(NullPlugin.INSTANCE);
+                // Mili end
             }
         }
     }
