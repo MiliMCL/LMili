@@ -10,8 +10,8 @@ import org.leavesmc.leaves.command.RootNode;
  *
  * <p><strong>D-03 铁律</strong>：命令类零 Controller 引用 —— 本包<strong>不 import
  * {@code runtime.control} 的任何类</strong>；命令只构造 {@code PolicyCommand} 提交给
- * {@link PolicyController}（唯一受控通道）。本类仅在命令树注册时取得一次
- * PolicyController 接口引用（§6.1 规则 1：仅一次，不重复 get()）。
+ * {@link PolicyController}（唯一受控通道）。PolicyController 接口引用
+ * 每次调用时从 {@link MiliRuntimeHolder} 取最新装配（见 {@link #policy()}）。
  *
  * <p>权限模型（§6.1）：读 = {@code lmili.control.read}；写 = {@code lmili.control.write}；
  * degrade/restore/rollback 额外要求 {@code minecraft.command.op}（PolicyController 服务端
@@ -23,12 +23,8 @@ public class ControlCommand extends RootNode {
     public static final String PERM_WRITE = "lmili.control.write";
     public static final String PERM_OP = "minecraft.command.op";
 
-    private final PolicyController policyController;
-
     public ControlCommand() {
         super("control", PERM_READ);
-        // 命令树注册时取得一次接口引用（§6.1 规则 1）；runtime 未装配 → null（fail-closed 提示）
-        this.policyController = MiliRuntimeHolder.get() != null ? MiliRuntimeHolder.get().policy() : null;
         children(
                 new StatusSubcommand(this),
                 new ComponentsSubcommand(this),
@@ -43,13 +39,20 @@ public class ControlCommand extends RootNode {
         );
     }
 
-    /** 受控通道引用（可为 null = 运行期未装配；命令层据此 fail-closed） */
+    /**
+     * 受控通道引用（可为 null = 运行期未装配；命令层据此 fail-closed）。
+     *
+     * <p>每次取最新装配：命令树可能在 runtime 装配之前注册，构造时抓一次
+     * 会把 null（或旧 runtime 的引用）永久钉死，runtime 起来后命令仍
+     * fail-closed。holder 读取是 volatile 字段读，命令频率下开销可忽略。</p>
+     */
     public PolicyController policy() {
-        return policyController;
+        final var runtime = MiliRuntimeHolder.get();
+        return runtime != null ? runtime.policy() : null;
     }
 
     public boolean isRuntimeAvailable() {
-        return policyController != null;
+        return policy() != null;
     }
 
     @Override

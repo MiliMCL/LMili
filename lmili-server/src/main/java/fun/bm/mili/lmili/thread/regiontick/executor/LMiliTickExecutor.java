@@ -72,10 +72,24 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
                     .allowBukkitApi(true)
                     .allowNmsAccess(false)
                     .interruptSensitive(false)
-                    .description("chunk-tick")
+                .description("chunk-tick")
+                .build();
+    // SyncTask 包装 per-slice（同 26.3）：per-chunk 包装每 chunk 一层
+    // lambda + ActiveSyncTask + 全局 CHM put/remove，纯记账开销；且准入
+    // 失败时旧实现只打 debug，整 chunk 随机刻静默丢失。per-slice 包装
+    // 统一调度准入/审计语义不变，准入失败且任务体未运行时降级直调。
+    private static final fun.bm.mili.api.SyncTaskConstraints SLICE_TICK_CONSTRAINTS =
+            fun.bm.mili.api.SyncTaskConstraints.builder()
+                    .timeout(50, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    .allowNestedSync(false)
+                    .allowBukkitApi(true)
+                    .allowNmsAccess(false)
+                    .interruptSensitive(false)
+                    .description("chunk-tick-slice")
                     .build();
     // Mili end
 
+    /** 历史字段：随机刻速度已改取 gamerule randomTickSpeed，仅保留 API 兼容。 */
     private volatile int tickSpeed;
     private volatile long slowChunkTickMs = SLOW_CHUNK_TICK_MS;
     private volatile long sliceTimeBudgetMs = SLICE_TIME_BUDGET_MS;
@@ -90,10 +104,16 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
     private final java.util.concurrent.atomic.AtomicLong totalSliceTimeouts =
             new java.util.concurrent.atomic.AtomicLong();
 
-    /** Mili start - fix: 慢 chunk 告警节流时间戳（0 = 从未输出） */
-    private final java.util.concurrent.atomic.AtomicLong lastSlowChunkWarnNs =
+    // Mili start - fix: ownership skip / SyncTask fallback 计数
+    /** 非 owner 跳过的 chunk 累计数。 */
+    private final java.util.concurrent.atomic.AtomicLong totalOwnershipSkips =
+            new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong lastOwnershipSkipLogNs =
             new java.util.concurrent.atomic.AtomicLong(0L);
-    private static final long SLOW_CHUNK_WARN_INTERVAL_NS = 5_000_000_000L;
+    private static final long OWNERSHIP_SKIP_LOG_INTERVAL_NS = 30_000_000_000L;
+    /** SyncTask 准入失败降级直调累计次数。 */
+    private final java.util.concurrent.atomic.AtomicLong totalSyncTaskFallbacks =
+            new java.util.concurrent.atomic.AtomicLong();
     // Mili end
 
     /**
@@ -116,55 +136,148 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
     public void executeSlice(@NotNull RegionTickWorker worker,
                              @NotNull RegionTickSlice slice,
                              @NotNull RegionTickContext context) {
+        // per-slice SyncTask 包装（见 SLICE_TICK_CONSTRAINTS 注释）。
+        final java.util.concurrent.atomic.AtomicBoolean ran =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        fun.bm.mili.api.SyncTaskResult<Void> result = fun.bm.mili.api.SyncTaskExecutor.getInstance().execute(
+                SYSTEM_OWNER,
+                () -> {
+                    ran.set(true);
+                    executeSliceInner(worker, slice, context);
+                    return null;
+                },
+                SLICE_TICK_CONSTRAINTS
+        );
+        if (result.isFailure()) {
+            if (!ran.get()) {
+                // 准入失败（嵌套/过载拒绝，任务体根本没跑）降级直调：
+                // 旧 per-chunk 实现只打 debug，随机刻静默丢失且 claim
+                // 已结清。直调仍在 tick 线程/已安装上下文的 worker 上，
+                // 所有权语义不变；已运行后失败/超时不重跑（防双 tick）。
+                totalSyncTaskFallbacks.incrementAndGet();
+                LOGGER.warn("[LMiliTickExecutor] SyncTask admission failed in region #{} "
+                                + "({}); running slice directly",
+                        context.regionId, result.failureReason());
+                executeSliceInner(worker, slice, context);
+            } else {
+                LOGGER.warn("[LMiliTickExecutor] Slice tick {} in region #{}: {}",
+                        result.isTimeout() ? "timed out" : "failed",
+                        context.regionId, result.failureReason());
+                fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher
+                        .markRandomTickPartial(context.regionId, slice.getGenerationId(),
+                                result.isTimeout() ? "sync-task timeout" : "sync-task failure",
+                                slice.size());
+            }
+        }
+    }
+
+    private void executeSliceInner(@NotNull RegionTickWorker worker,
+                                   @NotNull RegionTickSlice slice,
+                                   @NotNull RegionTickContext context) {
         int sliceSize = slice.size();
         if (sliceSize == 0) return;
 
         ServerLevel level = getServerLevel(context);
         if (level == null) {
             LOGGER.warn("[LMiliTickExecutor] Region #{} has no ServerLevel", context.regionId);
+            // not-run 不结清 claim，下一 tick 原版遍补跑。
+            fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher
+                    .markRandomTickPartial(context.regionId, slice.getGenerationId(),
+                            "no ServerLevel", sliceSize);
             return;
         }
 
         long sliceStart = System.nanoTime();
         int chunksExecuted = 0;
-
-        for (int i = 0; i < sliceSize; i++) {
-            long chunkPosLong = slice.getChunkPos(i);
-            int chunkX = net.minecraft.world.level.ChunkPos.getX(chunkPosLong);
-            int chunkZ = net.minecraft.world.level.ChunkPos.getZ(chunkPosLong);
-            LevelChunk chunk = level.getChunkSource().getChunk(chunkX, chunkZ, false);
-            if (chunk == null) continue;
-
-            long chunkStart = System.nanoTime();
-            try {
-                // 执行 chunk tick
-                tickChunk(worker, chunk, level, context);
-                chunksExecuted++;
-            } catch (OutOfMemoryError oom) {
-                // OOM 是严重问题，需要立即记录
-                LOGGER.error("[LMiliTickExecutor] OOM ticking chunk [{}, {}] in region #{}",
-                        chunk.getPos().x(), chunk.getPos().z(), context.regionId, oom);
-                // 尝试释放一些内存
-                System.gc();
-            } catch (Throwable t) {
-                LOGGER.error("[LMiliTickExecutor] Error ticking chunk [{}, {}] in region #{}",
-                        chunk.getPos().x(), chunk.getPos().z(), context.regionId, t);
-            } finally {
-                long chunkElapsedMs = (System.nanoTime() - chunkStart) / 1_000_000;
-                if (chunkElapsedMs > slowChunkTickMs) {
-                    totalSlowChunks.incrementAndGet();
-                    if (chunkElapsedMs > SEVERE_SLOW_CHUNK_TICK_MS) {
-                        LOGGER.warn("[LMiliTickExecutor] SEVERE slow chunk tick [{}, {}] in region #{} took {}ms",
-                                chunk.getPos().x(), chunk.getPos().z(), context.regionId, chunkElapsedMs);
-                    } else if (LOGGER.isDebugEnabled()) {
-                        LOGGER.debug("[LMiliTickExecutor] Slow chunk tick [{}, {}] in region #{} took {}ms",
-                                chunk.getPos().x(), chunk.getPos().z(), context.regionId, chunkElapsedMs);
+        int chunkFailures = 0;
+        boolean interruptedSlice = false;
+        // 随机刻速度取 gamerule RANDOM_TICK_SPEED（默认 3），与原版
+        // iterateTickingChunksFaster 一致。旧实现误传
+        // tickRateManager.tickrate()（默认 20），随机刻量约为原版
+        // 6.7 倍；且原版遍未门控时与 LMili 遍双跑。现原版遍由
+        // ChunkTickDispatcher claim 账本门控，本遍为唯一执行者。
+        final int randomTickSpeed = Math.max(0,
+                level.getGameRules().get(net.minecraft.world.level.gamerules.GameRules.RANDOM_TICK_SPEED));
+        // 逐 chunk 验证所有权（32x32 section 内 memo 一次）：slice 是
+        // entityTickingChunks 的连续段而非空间连续段，region 边界
+        // 迁移/列表陈旧时非 owner chunk 必须跳过（其随机刻由真正
+        // owner 执行），不得整段放行。worker 已安装 region 上下文，
+        // isTickThreadFor 对本 region chunk 返回 true。
+        final it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap sectionOwnership =
+                new it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap();
+        // 标记 slice 执行线程：optimiseRandomTick 门控据此区分 LMili
+        // 遍与原版遍（见 ChunkTickDispatcher.shouldSkipVanillaRandomTick）。
+        final boolean prevInSlice = fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher
+                .enterSliceExecution();
+        try {
+            for (int i = 0; i < sliceSize; i++) {
+                int chunkX = 0;
+                int chunkZ = 0;
+                long chunkStart = (i & 63) == 0 ? System.nanoTime() : 0L;
+                try {
+                    long chunkPosLong = slice.getChunkPos(i);
+                    chunkX = net.minecraft.world.level.ChunkPos.getX(chunkPosLong);
+                    chunkZ = net.minecraft.world.level.ChunkPos.getZ(chunkPosLong);
+                    final long sectionKey = ((long) (chunkX >> 5) << 32)
+                            | ((chunkZ >> 5) & 0xffffffffL);
+                    final boolean owned;
+                    if (sectionOwnership.containsKey(sectionKey)) {
+                        owned = sectionOwnership.get(sectionKey);
+                    } else {
+                        owned = ca.spottedleaf.moonrise.common.util.TickThread
+                                .isTickThreadFor(level, chunkX, chunkZ);
+                        sectionOwnership.put(sectionKey, owned);
+                    }
+                    if (!owned) {
+                        totalOwnershipSkips.incrementAndGet();
+                        logOwnershipSkipThrottled(context, chunkX, chunkZ);
+                        continue;
+                    }
+                    LevelChunk chunk = level.getChunkSource().getChunk(chunkX, chunkZ, false);
+                    if (chunk == null) continue;
+                    level.tickChunk(chunk, randomTickSpeed);
+                    chunksExecuted++;
+                } catch (OutOfMemoryError oom) {
+                    // OOM 中断整 slice，不再逐 chunk 继续分配放大压力；
+                    // 剩余 chunk 记 partial 下 tick 补跑。
+                    LOGGER.error("[LMiliTickExecutor] OOM ticking chunk [{}, {}] in region #{}; "
+                                    + "interrupting slice ({}/{} visited)",
+                            chunkX, chunkZ, context.regionId, i + 1, sliceSize, oom);
+                    chunkFailures++;
+                    fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher
+                            .markRandomTickPartial(context.regionId, slice.getGenerationId(),
+                                    "OOM", sliceSize - i);
+                    interruptedSlice = true;
+                    break;
+                } catch (Throwable t) {
+                    LOGGER.error("[LMiliTickExecutor] Error ticking chunk [{}, {}] in region #{}",
+                            chunkX, chunkZ, context.regionId, t);
+                    chunkFailures++;
+                } finally {
+                    long chunkElapsedMs = chunkStart == 0L ? 0L
+                            : (System.nanoTime() - chunkStart) / 1_000_000;
+                    if (chunkElapsedMs > slowChunkTickMs) {
+                        totalSlowChunks.incrementAndGet();
+                        if (chunkElapsedMs > SEVERE_SLOW_CHUNK_TICK_MS) {
+                            LOGGER.warn("[LMiliTickExecutor] SEVERE slow chunk tick [{}, {}] in region #{} took {}ms",
+                                    chunkX, chunkZ, context.regionId, chunkElapsedMs);
+                        } else if (LOGGER.isDebugEnabled()) {
+                            LOGGER.debug("[LMiliTickExecutor] Slow chunk tick [{}, {}] in region #{} took {}ms",
+                                    chunkX, chunkZ, context.regionId, chunkElapsedMs);
+                        }
                     }
                 }
             }
+        } finally {
+            fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher
+                    .exitSliceExecution(prevInSlice);
+        }
+        if (chunkFailures > 0 && !interruptedSlice) {
+            fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher
+                    .markRandomTickPartial(context.regionId, slice.getGenerationId(),
+                            "chunk errors", chunkFailures);
         }
 
-        // slice 级统计
         long sliceElapsedMs = (System.nanoTime() - sliceStart) / 1_000_000;
         totalSlicesExecuted.incrementAndGet();
         totalChunksExecuted.addAndGet(chunksExecuted);
@@ -184,101 +297,18 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
         }
     }
 
-    /**
-     * 执行单个 chunk tick。
-     *
-     * <p>使用 LMili 的同步任务执行器确保安全和性能。
-     */
-    private void tickChunk(@NotNull RegionTickWorker worker,
-                           @NotNull LevelChunk chunk,
-                           @NotNull ServerLevel level,
-                           @NotNull RegionTickContext context) {
-        // 检查 chunk 是否仍然有效
-        if (!chunk.getLevel().isLoaded(chunk.getPos().getWorldPosition())) {
-            return;
-        }
-
-        // 使用 LMili 的 SyncTaskExecutor 确保安全的同步执行
-        fun.bm.mili.api.SyncTaskResult<Void> result = fun.bm.mili.api.SyncTaskExecutor.getInstance().execute(
-                SYSTEM_OWNER,
-                () -> {
-                    // 执行实际的 chunk tick 逻辑
-                    executeChunkTick(worker, chunk, level, context);
-                    return null;
-                },
-                // Mili start - fix: 使用不可中断的 chunk 专用约束（见 CHUNK_TICK_CONSTRAINTS）
-                CHUNK_TICK_CONSTRAINTS
-                // Mili end
-        );
-
-        // 检查结果
-        if (result.isTimeout()) {
-            // Mili start - fix: 慢 chunk 在低配机器上可能每 tick 出现数百条，逐条 warn 会
-            // 形成日志风暴（IO 阻塞 region 线程）。改为节流输出：先累加计数，每 5s 汇报一次。
-            totalSlowChunks.incrementAndGet();
-            logSlowChunkThrottled(chunk, context);
-            // Mili end
-        } else if (result.isFailure() && !result.isTimeout()) {
-            LOGGER.debug("[LMiliTickExecutor] Chunk tick failed [{}, {}]: {}",
-                    chunk.getPos().x(), chunk.getPos().z(), result.failureReason());
-        }
-    }
-
-    // Mili start - fix: 慢 chunk 节流告警（首次立即输出，之后每 5s 至多一次）
-    private void logSlowChunkThrottled(@NotNull final LevelChunk chunk,
-                                       @NotNull final RegionTickContext context) {
+    private void logOwnershipSkipThrottled(@NotNull final RegionTickContext context,
+                                           final int chunkX,
+                                           final int chunkZ) {
         final long now = System.nanoTime();
-        final long last = lastSlowChunkWarnNs.get();
-        if (now - last < SLOW_CHUNK_WARN_INTERVAL_NS
-                || !lastSlowChunkWarnNs.compareAndSet(last, now)) {
+        final long last = lastOwnershipSkipLogNs.get();
+        if (now - last < OWNERSHIP_SKIP_LOG_INTERVAL_NS
+                || !lastOwnershipSkipLogNs.compareAndSet(last, now)) {
             return;
         }
-        LOGGER.warn("[LMiliTickExecutor] slow chunk tick [{}, {}] in region #{} "
-                        + "(slow chunks so far: {}, threshold {}ms)",
-                chunk.getPos().x(), chunk.getPos().z(), context.regionId,
-                totalSlowChunks.get(), CHUNK_TICK_CONSTRAINTS.timeoutMs());
-    }
-    // Mili end
-
-    /**
-     * 执行实际的 chunk tick 逻辑。
-     *
-     * <p><b>语义修复（P0-3 接入配套）</b>：旧实现为
-     * {@code for (i = 0; i < tickSpeed; i++) level.tickChunk(chunk, 1)} —— 把
-     * {@code tickSpeed} 当作<b>重复次数</b>（默认 3 → 每 tick 随机刻 3 倍），
-     * 与上游 serial 路径语义不一致。现对齐
-     * {@code ServerLevel.mili$tickChunksSerial} 的原生语义：
-     * <b>单次</b>调用 {@code tickChunk(chunk, tickRate)}，随机刻速度取
-     * {@code tickRateManager.tickrate()}；仅在无法获取 tick rate 时回退到
-     * {@code tickSpeed} 字段（其 setter API 保留，含义改为「回退用随机刻速度」）。</p>
-     */
-    private void executeChunkTick(@NotNull RegionTickWorker worker,
-                                  @NotNull LevelChunk chunk,
-                                  @NotNull ServerLevel level,
-                                  @NotNull RegionTickContext context) {
-        // 检查 chunk 是否仍然有效
-        if (!chunk.getLevel().isLoaded(chunk.getPos().getWorldPosition())) {
-            return;
-        }
-
-        // 与上游 serial 路径一致：单次 tickChunk，随机刻速度 = tickRateManager.tickrate()
-        // Mili start - fix: 原代码在 try/catch 两条路径给 final 变量赋值，javac 的明确赋值
-        // 分析会判定 "可能已分配"（try 内赋值后仍存在进入 catch 的异常路径）而拒绝编译。
-        // 改为单一非 final 局部变量，两条路径各赋值一次即可。
-        int tickRate;
-        try {
-            tickRate = Math.max(1, (int) level.tickRateManager().tickrate());
-        } catch (Throwable t) {
-            // 无法获取 tick rate（极端情况）—— 回退到字段值（默认 3，与原版 randomTickSpeed 一致）
-            // 回退行为本身正确，但完全静默会让 tickrate 读取故障不可见；留 debug 痕迹。
-            LOGGER.debug("[LMiliTickExecutor] tickRateManager unavailable, fallback to configured tickSpeed", t);
-            tickRate = Math.max(1, this.tickSpeed);
-        }
-        // Mili end
-
-        // 直接执行 —— 外层 tickChunk 已有 SyncTaskExecutor 包装，这里不得再包一层
-        // （否则 SyncTaskExecutor 的嵌套检测 allowNestedSync=false 会直接拒绝任务）
-        level.tickChunk(chunk, tickRate);
+        LOGGER.warn("[LMiliTickExecutor] Skipping non-owned chunk [{}, {}] in region #{} "
+                        + "(skipped so far: {})",
+                chunkX, chunkZ, context.regionId, totalOwnershipSkips.get());
     }
 
     /**
@@ -311,6 +341,10 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
 
     public long getTotalSliceTimeouts() { return totalSliceTimeouts.get(); }
 
+    public long getTotalOwnershipSkips() { return totalOwnershipSkips.get(); }
+
+    public long getTotalSyncTaskFallbacks() { return totalSyncTaskFallbacks.get(); }
+
     /**
      * 获取统计信息。
      *
@@ -322,6 +356,8 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
         stats.put("totalChunksExecuted", totalChunksExecuted.get());
         stats.put("totalSlowChunks", totalSlowChunks.get());
         stats.put("totalSliceTimeouts", totalSliceTimeouts.get());
+        stats.put("totalOwnershipSkips", totalOwnershipSkips.get());
+        stats.put("totalSyncTaskFallbacks", totalSyncTaskFallbacks.get());
         stats.put("tickSpeed", tickSpeed);
         stats.put("slowChunkTickMs", slowChunkTickMs);
         stats.put("sliceTimeBudgetMs", sliceTimeBudgetMs);
