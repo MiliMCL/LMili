@@ -356,6 +356,16 @@ tasks.withType<JavaCompile>().configureEach {
 // files with the same name (e.g. mili.properties); let the later source set win
 tasks.withType<ProcessResources>().configureEach {
     duplicatesStrategy = DuplicatesStrategy.INCLUDE
+    // Mili start - fix: 展开 mili.properties 的 bstats_plugin_id 占位符。
+    // 此前从未配置 expand，占位符原样进 jar，运行时只能按未配置禁用并
+    // 打印一行非数字提示。值来自 gradle.properties 的 bstats_plugin_id
+    // （默认 0 = 禁用），仅作用于 mili.properties，不影响其它资源。
+    val bstatsPluginId = project.findProperty("bstats_plugin_id")?.toString() ?: "0"
+    inputs.property("bstats_plugin_id", bstatsPluginId)
+    filesMatching("mili.properties") {
+        expand("bstats_plugin_id" to bstatsPluginId)
+    }
+    // Mili end
 }
 
 val scanJarForBadCalls by tasks.registering(io.papermc.paperweight.tasks.ScanJarForBadCalls::class) {
