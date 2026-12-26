@@ -19,7 +19,7 @@ import java.util.Set;
 public class TpsBarConfig implements IConfigModule {
     @TransformedConfig(name = "enabled", directory = {"misc", "tpsbar"})
     @ConfigInfo(name = "enabled")
-    public static boolean tpsbarEnabled = false;
+    public static boolean tpsbarEnabled = true;
     @TransformedConfig(name = "format", directory = {"misc", "tpsbar"})
     @ConfigInfo(name = "format")
     public static String tpsBarFormat = "<gray>TPS<yellow>:</yellow> <tps> MSPT<yellow>:</yellow> <mspt> Ping<yellow>:</yellow> <ping>ms ChunkHot<yellow>:</yellow> <chunkhot>";

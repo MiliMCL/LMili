@@ -5,5 +5,6 @@
   "publisher": "lucko",
   "type": "plugin",
   "dependencies": [],
-  "schedulerDelegation": "LMILI_REQUIRED"
+  "schedulerDelegation": "LMILI_REQUIRED",
+  "mainClass": "all"
 }

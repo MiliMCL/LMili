@@ -185,13 +185,25 @@ public final class LMiliTaskScheduler implements SparkTaskScheduler {
         this.plugin.getLogger().warning("spark: " + message);
     }
 
-    private void track(CancellableTask handle) {
+    void track(CancellableTask handle) {
         if (handle == null || handle == CancellableTask.NONE) {
             return;
         }
         this.tracked.add(handle);
+        // Mili start - fix(perf): 原实现用 isCancelled 过滤，但正常完成的句柄 state=COMPLETED，
+        // isCancelled() 恒为 false —— 集合只增不减。>=64 之后每次 add 都会触发一次
+        // CopyOnWriteArraySet.removeIf 的全量数组复制，高频提交场景（如本调度器驱动的
+        // spark 采样链，默认每 10ms 一轮）下开销随存活时间线性累积，表现为持续的
+        // CPU 抬升与偶发 tick 抖动。改用 isDone（含 COMPLETED/FAILED/CANCELLED），
+        // 完成即被清理，集合规模稳定在“在途任务数”。
         if (this.tracked.size() >= 64) {
-            this.tracked.removeIf(CancellableTask::isCancelled);
+            this.tracked.removeIf(CancellableTask::isDone);
         }
+        // Mili end
+    }
+
+    /** 当前被跟踪的在途任务句柄数（包级可见，供单测守护上面这个清理逻辑）。 */
+    int trackedCount() {
+        return this.tracked.size();
     }
 }

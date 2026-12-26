@@ -23,7 +23,7 @@ import java.util.Set;
 )
 public class AutoUpdateConfig implements IConfigModule {
     @ConfigInfo(name = "enabled", comments = "Mili 是否自动检查更新。")
-    public static boolean enabled = false;
+    public static boolean enabled = true;
 
     @ConfigInfo(name = "check_times", comments = "每日检查时间列表（HH:mm），基于服务器本地时区。")
     public static List<String> checkTimes = List.of("06:00");
