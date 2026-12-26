@@ -32,13 +32,13 @@ public final class PassthroughMessages {
                 throw new ProtocolException("passthrough payload too large: " + length
                         + " > " + MAX_PAYLOAD_BYTES);
             }
-            final ByteBuffer buffer = ByteBuffer.allocate(64 + 4 + length);
-            WireIO.writeUtf(buffer, this.channel == null ? "" : this.channel, 64);
-            buffer.putInt(length);
-            if (length > 0) {
-                buffer.put(this.payload);
-            }
-            return trim(buffer);
+            return WireIO.encodeDynamic(out -> {
+                WireIO.writeUtf(out, this.channel == null ? "" : this.channel, 64);
+                out.writeInt(length);
+                if (length > 0) {
+                    out.write(this.payload);
+                }
+            });
         }
 
         public static Passthrough decode(final byte[] raw) {
@@ -56,9 +56,4 @@ public final class PassthroughMessages {
         }
     }
 
-    private static byte[] trim(final ByteBuffer buffer) {
-        final byte[] bytes = new byte[buffer.position()];
-        System.arraycopy(buffer.array(), 0, bytes, 0, bytes.length);
-        return bytes;
-    }
 }

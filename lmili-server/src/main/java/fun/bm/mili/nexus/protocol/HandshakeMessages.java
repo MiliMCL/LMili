@@ -59,16 +59,16 @@ public final class HandshakeMessages {
                         int maxMessageBytes, long clientNonce) {
 
         public byte[] encode() {
-            final ByteBuffer buffer = ByteBuffer.allocate(28 + 256 + 256);
-            buffer.putShort((short) this.major);
-            buffer.putShort((short) this.minor);
-            buffer.putLong(this.capabilities);
-            WireIO.writeUtf(buffer, this.clientModVersion == null ? "" : this.clientModVersion,
-                    WireIO.MAX_STRING_CHARS);
-            buffer.putShort((short) this.serviceMask);
-            buffer.putInt(Math.max(0, this.maxMessageBytes));
-            buffer.putLong(this.clientNonce);
-            return trim(buffer);
+            return encodeDynamic(out -> {
+                out.writeShort((short) this.major);
+                out.writeShort((short) this.minor);
+                out.writeLong(this.capabilities);
+                WireIO.writeUtf(out, this.clientModVersion == null ? "" : this.clientModVersion,
+                        WireIO.MAX_STRING_CHARS);
+                out.writeShort((short) this.serviceMask);
+                out.writeInt(Math.max(0, this.maxMessageBytes));
+                out.writeLong(this.clientNonce);
+            });
         }
 
         public static Hello decode(final byte[] data) {
@@ -113,19 +113,19 @@ public final class HandshakeMessages {
         }
 
         public byte[] encode() {
-            final ByteBuffer buffer = ByteBuffer.allocate(31 + 2 * 256);
-            buffer.put((byte) this.status);
-            buffer.putShort((short) this.major);
-            buffer.putShort((short) this.minor);
-            buffer.putLong(this.capabilities);
-            WireIO.writeUtf(buffer, this.serverVersion == null ? "" : this.serverVersion,
-                    WireIO.MAX_STRING_CHARS);
-            buffer.putShort((short) this.serviceMask);
-            WireIO.writeUtf(buffer, this.message == null ? "" : this.message,
-                    WireIO.MAX_STRING_CHARS);
-            buffer.putInt(Math.max(0, this.serverMaxMessageBytes));
-            buffer.putLong(this.sessionId);
-            return trim(buffer);
+            return encodeDynamic(out -> {
+                out.writeByte((byte) this.status);
+                out.writeShort((short) this.major);
+                out.writeShort((short) this.minor);
+                out.writeLong(this.capabilities);
+                WireIO.writeUtf(out, this.serverVersion == null ? "" : this.serverVersion,
+                        WireIO.MAX_STRING_CHARS);
+                out.writeShort((short) this.serviceMask);
+                WireIO.writeUtf(out, this.message == null ? "" : this.message,
+                        WireIO.MAX_STRING_CHARS);
+                out.writeInt(Math.max(0, this.serverMaxMessageBytes));
+                out.writeLong(this.sessionId);
+            });
         }
 
         public static Welcome decode(final byte[] data) {
@@ -153,11 +153,11 @@ public final class HandshakeMessages {
     public record ErrorEnvelope(int code, String message) {
 
         public byte[] encode() {
-            final ByteBuffer buffer = ByteBuffer.allocate(4 + 256);
-            buffer.putInt(this.code);
-            WireIO.writeUtf(buffer, this.message == null ? "" : this.message,
-                    WireIO.MAX_STRING_CHARS);
-            return trim(buffer);
+            return encodeDynamic(out -> {
+                out.writeInt(this.code);
+                WireIO.writeUtf(out, this.message == null ? "" : this.message,
+                        WireIO.MAX_STRING_CHARS);
+            });
         }
 
         public static ErrorEnvelope decode(final byte[] data) {
@@ -176,9 +176,24 @@ public final class HandshakeMessages {
         }
     }
 
-    private static byte[] trim(final ByteBuffer buffer) {
-        final byte[] bytes = new byte[buffer.position()];
-        System.arraycopy(buffer.array(), 0, bytes, 0, bytes.length);
-        return bytes;
+    /** 动态缓冲编码的写入回调。 */
+    @FunctionalInterface
+    private interface Encoder {
+        void write(java.io.DataOutputStream out) throws java.io.IOException;
+    }
+
+    /**
+     * 动态缓冲编码 —— 不预设固定容量（UTF-8 每字符至多 4 字节，定长估算容易溢出）。
+     * 仅在内存中写出，不会失败；IOException 视为内部错误。
+     */
+    private static byte[] encodeDynamic(final Encoder encoder) {
+        try (final java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream(64);
+             final java.io.DataOutputStream out = new java.io.DataOutputStream(bos)) {
+            encoder.write(out);
+            out.flush();
+            return bos.toByteArray();
+        } catch (final java.io.IOException e) {
+            throw new IllegalStateException("in-memory encode failed", e);
+        }
     }
 }

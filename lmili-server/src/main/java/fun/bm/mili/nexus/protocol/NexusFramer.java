@@ -112,12 +112,40 @@ public final class NexusFramer {
      * @throws ProtocolException 载荷超出可分片上限
      */
     public List<byte[]> encode(final WireType type, final int sequenceId, final byte[] payload) {
+        return encode(type, sequenceId, payload, Integer.MAX_VALUE, true);
+    }
+
+    /**
+     * Mili start - fix(review): 带会话约束的编码。
+     *
+     * <ul>
+     *   <li>{@code maxMessageBytes}：对端声明的重组上限；超出则拒绝发送
+     *       （继续发只会让对端重组失败或丢帧）。</li>
+     *   <li>{@code allowFragmentation}：未双方声明 {@link CapabilitySet#FRAGMENTATION}
+     *       时不得使用多分片；载荷超过单帧容量同样拒绝。</li>
+     * </ul>
+     *
+     * @throws ProtocolException 超出上述任一约束
+     */
+    public List<byte[]> encode(final WireType type, final int sequenceId, final byte[] payload,
+                               final int maxMessageBytes, final boolean allowFragmentation) {
         if (type == null) {
             throw new ProtocolException("wire type is null");
         }
         if (payload == null) {
             throw new ProtocolException("payload is null");
         }
+        // Mili start - fix(review): 对端重组上限优先于分片能力 —— 超限帧必然在
+        // 客户端重组阶段失败，直接拒发并计 dropped。
+        if (maxMessageBytes > 0 && payload.length > maxMessageBytes) {
+            throw new ProtocolException("payload exceeds peer limit: " + payload.length
+                    + " > " + maxMessageBytes);
+        }
+        if (!allowFragmentation && payload.length > this.maxFramePayload) {
+            throw new ProtocolException("fragmentation not negotiated; payload " + payload.length
+                    + " > single frame " + this.maxFramePayload);
+        }
+        // Mili end
         final int total = Math.max(1, (payload.length + this.maxFramePayload - 1) / this.maxFramePayload);
         if (total > this.maxFragments) {
             throw new ProtocolException("payload requires " + total + " fragments (limit " + this.maxFragments + ")");

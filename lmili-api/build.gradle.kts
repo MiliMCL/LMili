@@ -87,7 +87,10 @@ dependencies {
     // 消费者需自行声明对应的服务端 API 依赖。
     compileOnly("io.papermc.paper:paper-api:$paperApiVersion")
     testCompileOnly("io.papermc.paper:paper-api:$paperApiVersion")
-    // LMili end
+    // Mili start - fix: 自有 API 的测试会实例化引用 org.bukkit.World 的 content 类型，
+    // compileOnly 不进测试运行期 classpath，运行时会 NoClassDefFoundError；补运行期依赖。
+    testRuntimeOnly("io.papermc.paper:paper-api:$paperApiVersion")
+    // Mili end
 
     // Annotations - Slowly migrate to jspecify
     val annotations = "org.jetbrains:annotations:$annotationsVersion"
