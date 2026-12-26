@@ -327,6 +327,9 @@ public final class RegionTickDispatcher {
         // entity tick（及栅栏未清期间每 tick 的 entity tick）整段跳过，
         // 不与未结束 slice 并发写同一批 chunk/实体。调用方以
         // dispatcher 非 null 判定已接管，不会回退串行 entity tick。
+        // straggler 栅栏扩到 entity 阶段（同 26.3）：chunk 阶段超时后
+        // entity tick 整段跳过，不与未结束 slice 并发写同一批 chunk/实体。
+        // 调用方以 dispatcher 非 null 判定已接管，不会回退串行 entity tick。
         if (ChunkTickDispatcher.stragglerFenceBlocks(regionId, "entity")) return;
         entityDispatcher.dispatch(regionId, context, level, regionizedWorldData);
     }
@@ -438,6 +441,10 @@ public final class RegionTickDispatcher {
         }
         stats.put("pending_chunk_ticks", chunkDispatcher.getPendingChunkTickCount());
         stats.put("chunk_tick_timeouts", chunkDispatcher.getTotalTimeouts());
+        stats.put("chunk_tick_errors", chunkDispatcher.getTotalErrors());
+        stats.put("chunk_slice_workers", ChunkTickDispatcher.SLICE_WORKERS);
+        stats.put("uncovered_random_tick_claims", ChunkTickDispatcher.uncoveredClaimCount());
+        stats.put("straggler_fenced_regions", ChunkTickDispatcher.activeStragglerRegionCount());
         stats.put("async_catcher_refs", asyncCatcherManager.getRefCount());
         // Mili start - empty world stripper: 剥离决策/跳过计数（默认关闭时全为 0）
         stats.putAll(EmptyWorldStripper.getStats());

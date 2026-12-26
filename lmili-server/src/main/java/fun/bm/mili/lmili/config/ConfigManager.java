@@ -13,7 +13,14 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ConcurrentMap;
 
 public class ConfigManager {
-    private static boolean initialized = false;
+    // volatile: written on the config-load thread, read from registration
+    // callers on other threads; without it a stale false could re-queue
+    // work that will never run (or drop work that should run).
+    private static volatile boolean initialized = false;
+    /** Guards the registration/final-load handoff so no task is lost. */
+    private static final Object INIT_LOCK = new Object();
+    private static boolean finalLoadDrained = false; // guarded by INIT_LOCK
+    private static boolean transformedAccepted = false; // guarded by INIT_LOCK
     // Mili start - fix: use ConcurrentHashMap instead of HashMap for thread safety
     private static final ConcurrentMap<String, ConfigsInstance> configfiles = new ConcurrentHashMap<>();
     private static final Collection<Runnable> runnableBeforeFinalLoad = new ConcurrentLinkedQueue<>();
@@ -87,13 +94,30 @@ public class ConfigManager {
     }
 
     public static void registerRunnableBeforeFinalLoad(Runnable runnable) {
-        if (initialized) return;
-        runnableBeforeFinalLoad.add(runnable);
+        synchronized (INIT_LOCK) {
+            if (!finalLoadDrained) {
+                runnableBeforeFinalLoad.add(runnable);
+                return;
+            }
+        }
+        // Final load already drained the queue: run immediately instead of
+        // silently dropping the task (the old check-then-add could also lose
+        // a task registered concurrently with the drain).
+        runnable.run();
     }
 
     public static void registerTransformedConfig(@NotNull String origin, @NotNull String target, @NotNull String originKey, @NotNull String targetKey, TransformedConfig transformedConfig) {
-        if (initialized) return;
-        needTransformedConfigs.put(transformedConfig, new String[]{origin, target, originKey, targetKey});
+        synchronized (INIT_LOCK) {
+            if (!transformedAccepted && !initialized) {
+                needTransformedConfigs.put(transformedConfig, new String[]{origin, target, originKey, targetKey});
+                return;
+            }
+        }
+        // Too late to apply (acceptTransformedConfigs already ran): warn
+        // instead of silently dropping the registration.
+        com.mojang.logging.LogUtils.getLogger().warn(
+                "[ConfigManager] Transformed config {} registered after config load; ignored",
+                transformedConfig.name());
     }
 
     public static ConfigsInstance getConfigs(String name) {
@@ -101,13 +125,36 @@ public class ConfigManager {
     }
 
     private static void runTaskBeforeFinalLoad() {
-        runnableBeforeFinalLoad.forEach(Runnable::run);
-        runnableBeforeFinalLoad.clear();
+        // Poll-drain instead of forEach+clear: tasks registered while the
+        // drain runs are either picked up by this loop or (once drained is
+        // marked under the same lock) run immediately by the registrant.
+        // Nothing is cleared without running. A throwing task propagates
+        // and leaves the rest queued for a later call, as before.
+        while (true) {
+            final Runnable task;
+            synchronized (INIT_LOCK) {
+                task = ((ConcurrentLinkedQueue<Runnable>) runnableBeforeFinalLoad).poll();
+                if (task == null) {
+                    finalLoadDrained = true;
+                    return;
+                }
+            }
+            task.run();
+        }
     }
 
     private static void acceptTransformedConfigs() {
+        // Snapshot + mark accepted under the lock so a concurrent
+        // registration is either in the snapshot or warned-and-ignored,
+        // never added after iteration and then cleared unprocessed.
+        final List<Map.Entry<TransformedConfig, String[]>> pending;
+        synchronized (INIT_LOCK) {
+            transformedAccepted = true;
+            pending = new ArrayList<>(needTransformedConfigs.entrySet());
+            needTransformedConfigs.clear();
+        }
         Set<ConfigsInstance> toReload = new HashSet<>();
-        for (Map.Entry<TransformedConfig, String[]> entry : needTransformedConfigs.entrySet()) {
+        for (Map.Entry<TransformedConfig, String[]> entry : pending) {
             String[] config = entry.getValue();
             TransformedConfig transformedConfig = entry.getKey();
             ConfigsInstance origin = getConfigs(config[0]);
@@ -143,6 +190,5 @@ public class ConfigManager {
             toReload.add(origin);
         }
         toReload.forEach(ConfigsInstance::saveConfigs);
-        needTransformedConfigs.clear(); // free space when all done
     }
 }

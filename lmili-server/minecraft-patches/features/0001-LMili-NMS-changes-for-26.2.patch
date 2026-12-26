@@ -3783,7 +3783,7 @@ index 35ab432..a42467f 100644
              profiler.popPush("blockEntities");
              foliaProfiler.startTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.TILE_ENTITY); try { // Folia - profiler
              this.tickBlockEntities();
-@@ -967,6 +1032,230 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -967,6 +1032,249 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
          profiler.pop();
      }
  
@@ -3844,9 +3844,27 @@ index 35ab432..a42467f 100644
 +        }
 +
 +        profiler.popPush("chunkSource");
++        // Mili start - 随机刻覆盖账本 + spawn 栅栏（同 26.3 语义）：
++        // chunkSource.tick 内的原版随机刻遍与下方 LMili dispatch 二选一，
++        // 不再双跑。每 tick 先 claim，dispatch 完整执行后结清；上一 tick
++        // 未结清（timeout/partial/not-run）时原版遍补跑（门控在
++        // optimiseRandomTick）。straggler 栅栏未清时整段跳过
++        // chunkSource.tick（spawn 检查/原版随机刻/自定义生成器不与未结束
++        // slice 并发），claim 同步结清防补跑重入。
++        final boolean mili$chunkSourceFenced =
++                fun.bm.mili.lmili.thread.regiontick.RegionTickDispatcher.getInstance() != null
++                && fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher
++                        .stragglerFenceBlocks(region.id, "spawn");
++        if (fun.bm.mili.lmili.thread.regiontick.RegionTickDispatcher.getInstance() != null) {
++            fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher.claimRandomTickPass(
++                    region.id, !this.players().isEmpty());
++        }
++        if (!mili$chunkSourceFenced) {
 +        foliaProfiler.startTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.CHUNK_PROVIDER_TICK); try {
 +        this.getChunkSource().tick(() -> false, true);
 +        } finally { foliaProfiler.stopTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.CHUNK_PROVIDER_TICK); }
++        }
++        // Mili end
 +        profiler.popPush("blockEvents");
 +        if (runs) {
 +            foliaProfiler.startTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.BLOCK_EVENT_TICK); try {
@@ -4004,7 +4022,8 @@ index 35ab432..a42467f 100644
 +            if (holder != null) {
 +                final net.minecraft.world.level.chunk.LevelChunk chunk = holder.moonrise$getFullChunk();
 +                if (chunk != null && chunk.moonrise$isPostProcessingDone()) {
-+                    this.tickChunk(chunk, (int) tickRateManager.tickrate());
++                    // Mili fix: 随机刻速度取 gamerule（默认 3），原误传 tickrate（默认 20）
++                    this.tickChunk(chunk, this.getGameRules().get(net.minecraft.world.level.gamerules.GameRules.RANDOM_TICK_SPEED));
 +                }
 +            }
 +        }
@@ -4014,7 +4033,7 @@ index 35ab432..a42467f 100644
      // Folia start - region threading
      public void tickSleep() {
          int percentage = this.getGameRules().get(GameRules.PLAYERS_SLEEPING_PERCENTAGE);
-@@ -1044,17 +1333,39 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1044,17 +1352,48 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
      // Paper start - optimise random ticking
      private final io.papermc.paper.threadedregions.util.SimpleThreadLocalRandomSource simpleRandom = io.papermc.paper.threadedregions.util.SimpleThreadLocalRandomSource.INSTANCE; // Folia - region threading
  
@@ -4028,6 +4047,15 @@ index 35ab432..a42467f 100644
 +        // 串行路径（mili$tickChunksSerial）在拥有者线程上执行，randomTick 正常处理
 +        final ChunkPos cpos = chunk.getPos();
 +        if (!ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor((ServerLevel)(Object)this, cpos.x(), cpos.z())) {
++            return;
++        }
++        // Mili start - 原版遍门控：LMili dispatch 已覆盖本 tick 时跳过
++        // 原版随机刻（防双跑）；slice 执行线程/已安装 ownership 的
++        // worker 永不被门控。无 region 上下文或无 claim 记录时放行。
++        final var mili$currentRegion = io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegion();
++        if (mili$currentRegion != null
++                && fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher
++                        .shouldSkipVanillaRandomTick(mili$currentRegion.getData().id)) {
 +            return;
 +        }
 +        // Mili end
@@ -4055,7 +4083,7 @@ index 35ab432..a42467f 100644
              final int offsetY = (sectionIndex + minSection) << 4;
              final LevelChunkSection section = sections[sectionIndex];
              final net.minecraft.world.level.chunk.PalettedContainer<net.minecraft.world.level.block.state.BlockState> states = section.getStates();
-@@ -1065,6 +1376,12 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1065,6 +1404,12 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
              final ca.spottedleaf.moonrise.common.list.ShortList tickList = ((ca.spottedleaf.moonrise.patches.block_counting.BlockCountingChunkSection)section).moonrise$getTickingBlockList();
  
              for (int i = 0; i < tickSpeed; ++i) {
@@ -4068,7 +4096,7 @@ index 35ab432..a42467f 100644
                  final int tickingBlocks = tickList.size();
                  final int index = simpleRandom.nextInt() & ((16 * 16 * 16) - 1);
  
-@@ -1087,6 +1404,12 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1087,6 +1432,12 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
                      }
                  }
              }
@@ -4081,7 +4109,7 @@ index 35ab432..a42467f 100644
          }
  
          return;
-@@ -1475,7 +1798,13 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1475,7 +1826,13 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
  
      public void tickNonPassenger(final Entity entity) {
          // Paper start - log detailed entity tick information
@@ -4096,7 +4124,7 @@ index 35ab432..a42467f 100644
          try {
              // Folia - region threading
              // Paper end - log detailed entity tick information
-@@ -1492,18 +1821,68 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1492,18 +1849,68 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
          foliaProfiler.startTimer(timerId);
          try {
          // Folia end - profiler
@@ -4165,7 +4193,7 @@ index 35ab432..a42467f 100644
          } else {entity.inactiveTick();} // Paper - EAR 2
          profiler.pop();
          } finally { foliaProfiler.stopTimer(timerId); } // Folia - profiler
-@@ -1515,6 +1894,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1515,6 +1922,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
          } finally {
              // Folia - region threading
          }
@@ -4173,7 +4201,7 @@ index 35ab432..a42467f 100644
          // Paper end - log detailed entity tick information
      }
  
-@@ -1526,6 +1906,8 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1526,6 +1934,8 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
              final int timerId = isActive ? entity.getType().tickTimerId : entity.getType().inactiveTickTimerId;
              final ca.spottedleaf.leafprofiler.RegionizedProfiler.Handle foliaProfiler = io.papermc.paper.threadedregions.TickRegionScheduler.getProfiler();
              foliaProfiler.startTimer(timerId);
@@ -4182,7 +4210,7 @@ index 35ab432..a42467f 100644
              try {
                  // Folia end - profiler
              entity.setOldPosAndRot();
-@@ -1542,8 +1924,15 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1542,8 +1952,15 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
                  // removed from region while ticking
                  return;
              }
@@ -4198,7 +4226,7 @@ index 35ab432..a42467f 100644
                  return;
              }
              // Folia end - region threading
-@@ -1560,6 +1949,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1560,6 +1977,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
                  this.tickPassenger(entity, passenger, isActive); // Paper - EAR 2
              }
              } finally { foliaProfiler.stopTimer(timerId); } // Folia - profiler
@@ -4206,7 +4234,7 @@ index 35ab432..a42467f 100644
          }
      }
  
-@@ -1845,6 +2235,15 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1845,6 +2263,15 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
  
      @Override
      public void destroyBlockProgress(final int id, final BlockPos blockPos, final int progress) {
@@ -4222,7 +4250,7 @@ index 35ab432..a42467f 100644
          // CraftBukkit start
          Player breakerPlayer = null;
          Entity entity = this.getEntity(id);
-@@ -1861,7 +2260,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1861,7 +2288,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
                  .callEvent();
          }
          // Paper end - Add BlockBreakProgressUpdateEvent
@@ -4231,7 +4259,7 @@ index 35ab432..a42467f 100644
              if (player.level() == this && player.getId() != id) {
                  double xd = blockPos.getX() - player.getX();
                  double yd = blockPos.getY() - player.getY();
-@@ -1872,7 +2271,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1872,7 +2299,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
                          continue;
                      }
                      // CraftBukkit end
@@ -4240,7 +4268,7 @@ index 35ab432..a42467f 100644
                  }
              }
          }
-@@ -2541,11 +2940,12 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -2541,11 +2968,12 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
          Optional<Holder<PoiType>> newType = PoiTypes.forState(newState);
          if (!Objects.equals(oldType, newType)) {
              BlockPos immutable = pos.immutable();
@@ -4255,7 +4283,7 @@ index 35ab432..a42467f 100644
                  // Paper start - Remove stale POIs
                  if (oldType.isEmpty() && this.getPoiManager().exists(immutable, _ -> true)) {
                      this.getPoiManager().remove(immutable);
-@@ -3008,6 +3408,11 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -3008,6 +3436,11 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
              // ServerLevel.this.getChunkSource().addEntity(entity); // Paper - ignore and warn about illegal addEntity calls instead of crashing server; moved down below valid=true
              if (entity instanceof ServerPlayer player) {
                  ServerLevel.this.players.add(player);
@@ -4267,7 +4295,7 @@ index 35ab432..a42467f 100644
                  if (player.isReceivingWaypoints()) {
                      ServerLevel.this.getWaypointManager().addPlayer(player);
                  }
-@@ -3089,6 +3494,11 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -3089,6 +3522,11 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
              ServerLevel.this.getChunkSource().removeEntity(entity);
              if (entity instanceof ServerPlayer player) {
                  ServerLevel.this.players.remove(player);
@@ -4279,7 +4307,7 @@ index 35ab432..a42467f 100644
                  ServerLevel.this.getWaypointManager().removePlayer(player);
                  ServerLevel.this.updateSleepingPlayerList();
              }
-@@ -3114,10 +3524,18 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -3114,10 +3552,18 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
              ServerLevel.this.debugSynchronizers.dropEntity(entity);
              // CraftBukkit start
              entity.valid = false;

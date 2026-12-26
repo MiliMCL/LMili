@@ -17,8 +17,10 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.slf4j.Logger;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -58,6 +60,15 @@ public final class PluginSchedulerBridge {
      */
     private static final Set<PluginId> PROVISIONAL_NOTED = ConcurrentHashMap.newKeySet();
 
+    // Mili start - fix: 自举期就绪监听。配置 onLoaded 在 DedicatedServer 初始化期
+    // 执行（ConfigManager.loadConfigFiles），而 bridge 要到 TickRegions.start()
+    // 才 init；此前这段时间里想排周期任务的内部组件（region/tps/mem bar）提交
+    // 直接被拒且链终止、永不恢复。内部组件改走 addReadyListener 延迟到就绪后
+    // 再排期，插件提交语义不变（仍抛 IllegalStateException）。
+    private static final Object READY_LOCK = new Object();
+    private static final List<Runnable> READY_LISTENERS = new ArrayList<>();
+    // Mili end
+
     private PluginSchedulerBridge() {}
 
     // ---- lifecycle -------------------------------------------------------
@@ -67,9 +78,24 @@ public final class PluginSchedulerBridge {
      * subsequent calls are silently ignored.
      */
     public static void init(@NotNull final MiliScheduler scheduler) {
-        if (SCHEDULER != null) return;
-        SCHEDULER = scheduler;
+        final List<Runnable> listeners;
+        synchronized (READY_LOCK) {
+            if (SCHEDULER != null) return;
+            SCHEDULER = scheduler;
+            listeners = new ArrayList<>(READY_LISTENERS);
+            READY_LISTENERS.clear();
+        }
         LOGGER.info("[PluginSchedulerBridge] Initialised");
+
+        // Mili start - fix: 派发自举期积压的就绪监听（锁外执行，单个失败不阻断其余）
+        for (final Runnable listener : listeners) {
+            try {
+                listener.run();
+            } catch (final Throwable t) {
+                LOGGER.warn("[PluginSchedulerBridge] ready listener failed", t);
+            }
+        }
+        // Mili end
 
         // Mili start - fix: 统一调度就绪 —— 派发启动期积压的插件指令注册。
         // 在此之前 enable 的插件其命令注册只排队不执行（见 CommandRegistrationDispatcher），
@@ -95,6 +121,23 @@ public final class PluginSchedulerBridge {
     public static boolean isReady() {
         return SCHEDULER != null;
     }
+
+    /**
+     * Mili start - fix: 注册「bridge 就绪」回调，供自举期（配置 onLoaded 等
+     * 早于 {@link #init} 的阶段）需要排期的内部组件延迟执行。
+     * 已就绪时立即在调用线程执行；未就绪时排队，{@link #init} 时按注册
+     * 顺序派发。回调异常由派发方捕获记录，不会阻断启动。
+     */
+    public static void addReadyListener(@NotNull final Runnable listener) {
+        synchronized (READY_LOCK) {
+            if (SCHEDULER == null) {
+                READY_LISTENERS.add(listener);
+                return;
+            }
+        }
+        listener.run();
+    }
+    // Mili end
 
     // ---- task submission -------------------------------------------------
 

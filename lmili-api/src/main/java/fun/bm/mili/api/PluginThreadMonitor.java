@@ -118,6 +118,18 @@ public final class PluginThreadMonitor {
     }
 
     /**
+     * 注册一个允许的线程组（SafeThread.createThreadGroup 使用）。
+     * 此前 createThreadGroup 只做权限检查就返回新组，从未接入监控，
+     * 组内线程会被扫描当作未注册线程。委托给 security manager 的
+     * 既有组注册表，与 startMonitoring 注册框架组同一机制。
+     */
+    public void registerAllowedThreadGroup(@NotNull String name, @NotNull ThreadGroup group) {
+        securityManager.registerAllowedThreadGroup(
+                Objects.requireNonNull(name, "name"),
+                Objects.requireNonNull(group, "group"));
+    }
+
+    /**
      * 注销一个线程。
      *
      * @param threadId 线程 ID

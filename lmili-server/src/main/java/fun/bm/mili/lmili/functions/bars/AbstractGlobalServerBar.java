@@ -4,6 +4,7 @@ import com.google.common.collect.Maps;
 import com.mojang.logging.LogUtils;
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
 import java.util.concurrent.ConcurrentHashMap;
+import fun.bm.mili.lmili.thread.scheduler.PluginSchedulerBridge;
 import fun.bm.mili.lmili.utils.NullPlugin;
 import net.kyori.adventure.bossbar.BossBar;
 import org.bukkit.Bukkit;
@@ -30,6 +31,14 @@ public abstract class AbstractGlobalServerBar {
     protected ScheduledTask scannerTask = null;
     protected boolean disabled = true;
 
+    // Mili start - fix: 自举期延迟 init。配置 onLoaded 早于 PluginSchedulerBridge
+    // 初始化（TickRegions.start）执行，此时 runAtFixedRate 的首轮排期会被拒、
+    // 周期链直接终止且永不恢复（bar 永远不刷新）。未就绪时先记下待启动的
+    // 间隔，就绪回调里再真正排期；期间被 cancel/卸载则清掉待启动状态。
+    private int pendingInitInterval = -1;
+    private boolean readyListenerRegistered = false;
+    // Mili end
+
     public abstract void init();
 
     public void init(int updateInterval) {
@@ -37,19 +46,48 @@ public abstract class AbstractGlobalServerBar {
             disabled = false;
             cancelBarUpdateTask();
 
-            this.scannerTask = Bukkit.getGlobalRegionScheduler().runAtFixedRate(NULL_PLUGIN, unused -> {
-                try {
-                    update();
-                    cleanUp();
-                } catch (Exception e) {
-                    logger.error(e.getLocalizedMessage());
+            if (!PluginSchedulerBridge.isReady()) {
+                pendingInitInterval = updateInterval;
+                if (!readyListenerRegistered) {
+                    readyListenerRegistered = true;
+                    PluginSchedulerBridge.addReadyListener(this::startPendingScanner);
                 }
-            }, 1, updateInterval);
+                return;
+            }
+            startScanner(updateInterval);
         }
     }
 
+    // Mili start - fix: bridge 就绪回调（见 pendingInitInterval 说明）
+    private void startPendingScanner() {
+        synchronized (this) {
+            readyListenerRegistered = false;
+            final int interval = pendingInitInterval;
+            pendingInitInterval = -1;
+            if (interval < 0 || disabled) {
+                return;
+            }
+            cancelBarUpdateTask();
+            startScanner(interval);
+        }
+    }
+
+    private void startScanner(int updateInterval) {
+        this.scannerTask = Bukkit.getGlobalRegionScheduler().runAtFixedRate(NULL_PLUGIN, unused -> {
+            try {
+                update();
+                cleanUp();
+            } catch (Exception e) {
+                logger.error(e.getLocalizedMessage());
+            }
+        }, 1, updateInterval);
+    }
+    // Mili end
+
     public void cancelBarUpdateTask() {
         synchronized (this) {
+            // Mili - fix: 取消同时清掉自举期待启动状态，避免就绪后误启动
+            pendingInitInterval = -1;
             if (this.scannerTask == null || this.scannerTask.isCancelled()) {
                 return;
             }
@@ -70,6 +108,9 @@ public abstract class AbstractGlobalServerBar {
 
     public void runUnloadTask() {
         this.disabled = true;
+        synchronized (this) {
+            pendingInitInterval = -1;
+        }
         for (Player player : Bukkit.getOnlinePlayers()) {
             checkAndRemove(player);
         }
