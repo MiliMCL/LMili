@@ -244,6 +244,58 @@ public final class ChunkTickDispatcher {
             return inline;
         }
 
+        /**
+         * Mili perf(load-balance): 调用方（region tick 线程）帮跑本
+         * region 队列里排队的一个任务。
+         *
+         * <p>背景：slice 固定分区 + 屏障下，tick 线程只跑 slice 0，
+         * 跑完就进 await 干等 worker（spark：tick 线程约四成时间在
+         * 等待、worker 约 55% 忙）。队列里还排着本 region 的 slice
+         * 时，tick 线程与其干等不如自己帮跑一个。</p>
+         *
+         * <p>被 poll 的任务原本只排队、未计入 {@code running}，在
+         * 调用方线程执行不占 pool 槽位，无需 pump —— 槽位释放仍由
+         * 在飞任务的完成回调驱动。帮跑只用 tick 线程自己的核，不
+         * 挤占其它 region 的轮转份额，反而减少本 region 排队量，
+         * 公平性不受影响。执行在 lock 外（同 {@link #runInline}
+         * 口径，review2-8）：任务可能反过来提交/等待本执行器，持锁
+         * 执行会堵住其它 region 的提交与完成回调。异常只记录不
+         * 抛出，结算仍由任务自身的 fence/latch 路径完成。</p>
+         *
+         * @return true 表示帮跑了一个排队任务；队列不存在/为空
+         *         （残留条目已清理）返回 false
+         */
+        boolean helpRunQueued(final long regionId) {
+            final Runnable task;
+            synchronized (lock) {
+                final java.util.ArrayDeque<Runnable> queue = queues.get(regionId);
+                if (queue == null) {
+                    return false;
+                }
+                if (queue.isEmpty()) {
+                    // 残留清理（与 pumpLocked 一致）：空队列摘除，
+                    // rotation 不留空 region —— 否则 pump 空转一轮
+                    // 才清理，且 queues.isEmpty() 快速路径被残留
+                    // 条目挡住。
+                    queues.remove(regionId);
+                    rotation.remove(regionId);
+                    return false;
+                }
+                task = queue.pollFirst();
+                if (queue.isEmpty()) {
+                    queues.remove(regionId);
+                    rotation.remove(regionId);
+                }
+            }
+            try {
+                task.run();
+            } catch (Throwable t) {
+                LOGGER.error("[RegionTickPool] Helped queued task failed for region #{}",
+                        regionId, t);
+            }
+            return true;
+        }
+
         int pendingCount() {
             synchronized (lock) {
                 int pending = running;
@@ -1233,6 +1285,24 @@ public final class ChunkTickDispatcher {
                         fence.sliceFailed(0);
                     }
                 }
+            }
+
+            // Mili perf(load-balance): slice 0 跑完后 tick 线程不再
+            // 直接进 awaitTickCompletion 干等 —— 帮跑本 region 仍在
+            // FairSliceExecutor 队列里排队的 slice，直到队列空或本代
+            // slice 全部结算（fence 不再 active）。固定 slice 0 份额
+            // 跑完就等是屏障浪费的主要来源（spark：tick 线程约四成
+            // 时间在等待）。安全性：被帮跑的 slice task 自带
+            // installContext = cur != submitter 判断，在 tick 线程
+            // （即 submitter）执行时不覆盖自身 region 上下文，
+            // ownership 本就在 tick 线程 —— 与上方「提交被拒内联
+            // 执行」是同一条已验证路径。fence/claim/超时语义不变：
+            // 帮跑的 slice 照常经 wireSliceCompletion 结算 fence，
+            // awaitTickCompletion 的 deadline 不变，帮跑只是把等待
+            // 时间换成执行时间。
+            while (fence.active()
+                    && ((FairSliceExecutor) SLICE_POOL).helpRunQueued(regionId)) {
+                // 帮跑了一个排队 slice；队列空或全部结算后退出进等待
             }
 
             // 等待所有 slice 完成（带超时，context latch 驱动）

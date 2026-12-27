@@ -865,22 +865,23 @@ public final class EntityTickDispatcher {
         final int workers = ChunkTickDispatcher.SLICE_WORKERS + 1; // + tick thread
         // 收紧后可并行部分太少则整体回退串行 rollout（预算语义不变）
         if (parallelCells.size() < workers || parallelCount < 256) return false;
-        final java.util.List<java.util.List<Entity>> partitions = new ArrayList<>();
-        for (int i = 0; i < workers; i++) partitions.add(new ArrayList<>());
+        // Mili perf(load-balance): 动态拉取替代固定 partitions +
+        // loads 半份额静态分配。parallelCells 按 size 降序后，参与者
+        // （worker 1..workers-1 + tick 线程参与者 0）通过共享 cursor
+        // 拉取下一个 cell tick，直到拉完。静态分配按实体数估负载，
+        // 但单实体 tick 成本差异大，分错的尾巴被屏障放大（spark：
+        // worker 约 45% 时间 park、tick 线程在 awaitWorkers 等待）。
+        // 动态拉取让先跑完的参与者继续拿 cell，尾巴只剩最后一个
+        // cell；大 cell 先被拉走（降序），小 cell 填尾。tick 线程
+        // 先提交 worker、后加入拉取，且它还付了分类 + 串行集 +
+        // drain，自然拉得少，不再需要半份额权重。
+        // 安全性：cell 仍是原有并行单位 —— 同 cell 实体由同一
+        // 参与者 tick，与旧分区语义一致，只是分配时机从静态改为
+        // 动态；deferred ops 仍按参与者队列 + 全局序号合并
+        // （drainMerged），执行顺序语义不变。
         parallelCells.sort((a, b) -> Integer.compare(b.size(), a.size()));
-        // perf round2: the tick thread (partition 0) also pays the serial
-        // set, classification and deferred drain, so it takes a half
-        // share; workers absorb the rest instead of the tick thread
-        // becoming the straggler everyone waits on.
-        final double[] loads = new double[workers];
-        for (final java.util.List<Entity> cell : parallelCells) {
-            int smallest = 0;
-            for (int i = 1; i < workers; i++) {
-                if (loads[i] < loads[smallest]) smallest = i;
-            }
-            partitions.get(smallest).addAll(cell);
-            loads[smallest] += cell.size() * (smallest == 0 ? 2.0 : 1.0);
-        }
+        final java.util.concurrent.atomic.AtomicInteger cellCursor =
+                new java.util.concurrent.atomic.AtomicInteger();
 
         // ---- Phase 1：串行集在 tick 线程独占 tick（worker 尚未提交） ----
         // 不安装 DeferredEntityOps：无并发，remove/add/section-move 走原版路径。
@@ -901,9 +902,9 @@ public final class EntityTickDispatcher {
 
         // ---- Phase 2：worker 并行 tick 其余 cell ----
         final var region = io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegion();
-        // 队列按 partition 下标预分配（review2-15）；drain 时跨队列
+        // 队列按参与者下标预分配（review2-15）；drain 时跨队列
         // 按 defer 全局序号合并排序（DeferredEntityOps.drainMerged），
-        // 执行顺序 = op 实际发生顺序，不再是 partition 序。
+        // 执行顺序 = op 实际发生顺序，不再是参与者序。
         @SuppressWarnings("unchecked")
         final java.util.List<Runnable>[] deferredQueues = new java.util.List[workers];
         for (int i = 0; i < workers; i++) {
@@ -918,18 +919,18 @@ public final class EntityTickDispatcher {
         final Thread submitter = Thread.currentThread();
         final boolean[] submitted = new boolean[workers];
         submitted[0] = true;
-        // Mili fix(review2-4): 提交循环 + partition 0 全部在 try 内，
+        // Mili fix(review2-4): 提交循环 + 参与者 0 全部在 try 内，
         // finally 必 awaitWorkers + drain。旧实现提交中途异常
         // （如 OOM/拒绝内联抛错）直接穿透，已提交 worker 与后续
         // tick 阶段并发、deferred ops 永不 drain。
         try {
             for (int i = 1; i < workers; i++) {
-                final int partitionIndex = i;
-                final java.util.List<Entity> partition = partitions.get(i);
-                if (partition.isEmpty()) { submitted[i] = true; latch.countDown(); continue; }
+                final int participantIndex = i;
+                // 动态拉取：总是提交，拉不到 cell 就直接结束
+                // countDown（不再有 partition 为空的提前结算分支）。
                 final Runnable task = () -> {
                     final Thread cur = Thread.currentThread();
-                    final java.util.List<Runnable> queue = deferredQueues[partitionIndex];
+                    final java.util.List<Runnable> queue = deferredQueues[participantIndex];
                     // 内联兜底在 tick 线程执行时不得覆盖/清除其 region 上下文
                     final boolean installContext = cur != submitter;
                     // Mili fix(review2-7): save/restore 而非无条件 clear。
@@ -966,21 +967,28 @@ public final class EntityTickDispatcher {
                         workerEntered = true;
                         DeferredEntityOps.QUEUE.set(queue);
                         DeferredEntityOps.PENDING_ADDS.remove();
-                        for (final Entity e : partition) {
-                            try { tickAction.accept(e); }
-                            catch (OutOfMemoryError oom) {
-                                // Mili fix(review2-18): OOM 中断本 partition，
-                                // 不再逐实体继续分配。
-                                workerErrors.incrementAndGet();
-                                LOGGER.error("[EntityTickDispatcher] OOM in parallel entity tick "
-                                        + "region #{} partition {}; interrupting partition",
-                                        regionId, partitionIndex, oom);
-                                break;
-                            }
-                            catch (Throwable t) {
-                                workerErrors.incrementAndGet();
-                                if (firstWorkerError.compareAndSet(null, t)) {
-                                    LOGGER.error("[EntityTickDispatcher] parallel entity tick failed for {} in region #{}", e, regionId, t);
+                        // 动态拉取 cell（降序，大 cell 先走）；拉完即
+                        // 结束。OOM 中断本参与者 = 停止拉取（review2-18）。
+                        pullLoop:
+                        for (int cellIndex = cellCursor.getAndIncrement();
+                             cellIndex < parallelCells.size();
+                             cellIndex = cellCursor.getAndIncrement()) {
+                            for (final Entity e : parallelCells.get(cellIndex)) {
+                                try { tickAction.accept(e); }
+                                catch (OutOfMemoryError oom) {
+                                    // Mili fix(review2-18): OOM 中断本参与者，
+                                    // 不再逐实体继续分配、不再拉新 cell。
+                                    workerErrors.incrementAndGet();
+                                    LOGGER.error("[EntityTickDispatcher] OOM in parallel entity tick "
+                                            + "region #{} participant {}; interrupting participant",
+                                            regionId, participantIndex, oom);
+                                    break pullLoop;
+                                }
+                                catch (Throwable t) {
+                                    workerErrors.incrementAndGet();
+                                    if (firstWorkerError.compareAndSet(null, t)) {
+                                        LOGGER.error("[EntityTickDispatcher] parallel entity tick failed for {} in region #{}", e, regionId, t);
+                                    }
                                 }
                             }
                         }
@@ -990,8 +998,8 @@ public final class EntityTickDispatcher {
                         workerErrors.incrementAndGet();
                         if (firstWorkerError.compareAndSet(null, t)) {
                             LOGGER.error("[EntityTickDispatcher] parallel entity worker "
-                                            + "install failed in region #{} partition {}",
-                                    regionId, partitionIndex, t);
+                                            + "install failed in region #{} participant {}",
+                                    regionId, participantIndex, t);
                         }
                     } finally {
                         // 恢复抛错也不得吞掉 countDown：嵌套 finally 必结算。
@@ -1033,7 +1041,9 @@ public final class EntityTickDispatcher {
                     task.run();
                 }
             }
-            // tick thread: partition 0, also deferring storage ops.
+            // tick thread: participant 0, also deferring storage ops.
+            // worker 已先提交，tick 线程后加入动态拉取（它还付了
+            // 分类 + 串行集 + drain，自然拉得少，无需半份额权重）。
             // 安装同样在 try 内：安装抛错也走 finally 恢复，不把队列
             // 泄漏在 tick 线程上（外层 finally 仍 join + drain）。
             final java.util.List<Runnable> prevQueue = DeferredEntityOps.QUEUE.get();
@@ -1041,19 +1051,24 @@ public final class EntityTickDispatcher {
             try {
                 DeferredEntityOps.QUEUE.set(deferredQueues[0]);
                 DeferredEntityOps.PENDING_ADDS.remove();
-                for (final Entity e : partitions.get(0)) {
-                    try { tickAction.accept(e); }
-                    catch (OutOfMemoryError oom) {
-                        workerErrors.incrementAndGet();
-                        LOGGER.error("[EntityTickDispatcher] OOM in parallel entity tick "
-                                + "region #{} partition 0; interrupting partition",
-                                regionId, oom);
-                        break;
-                    }
-                    catch (Throwable t) {
-                        workerErrors.incrementAndGet();
-                        if (firstWorkerError.compareAndSet(null, t)) {
-                            LOGGER.error("[EntityTickDispatcher] parallel entity tick failed for {} in region #{}", e, regionId, t);
+                pullLoop:
+                for (int cellIndex = cellCursor.getAndIncrement();
+                     cellIndex < parallelCells.size();
+                     cellIndex = cellCursor.getAndIncrement()) {
+                    for (final Entity e : parallelCells.get(cellIndex)) {
+                        try { tickAction.accept(e); }
+                        catch (OutOfMemoryError oom) {
+                            workerErrors.incrementAndGet();
+                            LOGGER.error("[EntityTickDispatcher] OOM in parallel entity tick "
+                                    + "region #{} participant 0; interrupting participant",
+                                    regionId, oom);
+                            break pullLoop;
+                        }
+                        catch (Throwable t) {
+                            workerErrors.incrementAndGet();
+                            if (firstWorkerError.compareAndSet(null, t)) {
+                                LOGGER.error("[EntityTickDispatcher] parallel entity tick failed for {} in region #{}", e, regionId, t);
+                            }
                         }
                     }
                 }
@@ -1062,7 +1077,7 @@ public final class EntityTickDispatcher {
                 DeferredEntityOps.restorePendingAdds(prevPending);
             }
         } finally {
-            // review2-4: 未提交 partition 先结算 latch，再等已提交
+            // review2-4: 未提交参与者先结算 latch，再等已提交
             // worker 全结束，最后合并 drain —— 异常路径同样执行。
             for (int i = 1; i < workers; i++) {
                 if (!submitted[i]) {
