@@ -929,7 +929,7 @@ index 656fab48..cf7308fa 100644
                  }
              }
          }
-@@ -1346,13 +1467,34 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1346,15 +1467,36 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
      // Mili end
  
      private void optimiseRandomTick(final LevelChunk chunk, final int tickSpeed) {
@@ -965,6 +965,8 @@ index 656fab48..cf7308fa 100644
 +        long mili$randomBits = 0L;
 +        int mili$randomBitsLeft = 0;
 +        // Mili end
+         final io.papermc.paper.threadedregions.util.SimpleThreadLocalRandomSource simpleRandom = this.simpleRandom; // Folia - region threading
+         final boolean doubleTickFluids = !ca.spottedleaf.moonrise.common.PlatformHooks.get().configFixMC224294();
 @@ -1367,8 +1509,10 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
          // Mili end
  
@@ -978,7 +980,7 @@ index 656fab48..cf7308fa 100644
                  break;
              }
              // Mili end
-@@ -1390,4 +1534,12 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1390,5 +1534,13 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
                  // Mili end
  
                  final int tickingBlocks = tickList.size();
@@ -992,6 +994,7 @@ index 656fab48..cf7308fa 100644
 +                mili$randomBits >>>= 12;
 +                mili$randomBitsLeft -= 12;
 +                // Mili end
+ 
 @@ -1424,6 +1576,12 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
      // Paper end - optimise random ticking
  
