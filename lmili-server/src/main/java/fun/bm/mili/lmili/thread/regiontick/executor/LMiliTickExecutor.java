@@ -262,10 +262,19 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
         // construction, so interior chunks (the overwhelming majority)
         // skip the getChunk lookup chain entirely; only frontier
         // neighbours outside the slice hit the memoised lookup.
+        // perf round6: bitset grid over the slice bounding box instead
+        // of a hash set -- 8 hash lookups per chunk was ~2% of worker
+        // wall time in spark; grid membership is two bounds checks and
+        // an array read. Slices whose chunks are scattered over a huge
+        // bounding box keep the hash set (grid would waste memory).
+        final SliceGrid sliceGrid = SliceGrid.of(slice, sliceSize);
         final it.unimi.dsi.fastutil.longs.LongOpenHashSet sliceChunks =
-                new it.unimi.dsi.fastutil.longs.LongOpenHashSet(sliceSize);
-        for (int j = 0; j < sliceSize; j++) {
-            sliceChunks.add(slice.getChunkPos(j));
+                sliceGrid != null ? null
+                        : new it.unimi.dsi.fastutil.longs.LongOpenHashSet(sliceSize);
+        if (sliceChunks != null) {
+            for (int j = 0; j < sliceSize; j++) {
+                sliceChunks.add(slice.getChunkPos(j));
+            }
         }
         int visited = 0;
         int chunkFailures = 0;
@@ -330,7 +339,7 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
                 // Mili start - fix(perf): frontier 守卫 —— 邻居未 FULL 加载时跳过该 chunk 的随机刻，
                 // 避免 SpreadingSnowyBlock 等方块行为经 getBlockState→syncLoad 在区域线程上同步加载区块。
                 if (ChunkTickFrontierGuardConfig.frontierGuardEnabled
-                        && !neighborsLoaded(level, chunkX, chunkZ, neighbourPresence, sliceChunks)) {
+                        && !neighborsLoaded(level, chunkX, chunkZ, neighbourPresence, sliceGrid, sliceChunks)) {
                     totalFrontierSkips.incrementAndGet();
                     logFrontierSkipThrottled(context, chunkX, chunkZ);
                     continue;
@@ -436,17 +445,87 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
                 chunkX, chunkZ, checkDiagonal);
     }
 
+    // perf round6: slice membership as a bitset over the slice
+    // bounding box (see executeSliceInner). Null when the box is too
+    // sparse for a grid to be worthwhile.
+    private static final class SliceGrid {
+        private final int minX;
+        private final int minZ;
+        private final int width;
+        private final int height;
+        private final long[] bits;
+
+        private SliceGrid(final int minX, final int minZ, final int width, final int height) {
+            this.minX = minX;
+            this.minZ = minZ;
+            this.width = width;
+            this.height = height;
+            this.bits = new long[(int) (((long) width * height + 63) >>> 6)];
+        }
+
+        static @org.jetbrains.annotations.Nullable SliceGrid of(
+                final RegionTickSlice slice, final int sliceSize) {
+            int minX = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE;
+            int minZ = Integer.MAX_VALUE, maxZ = Integer.MIN_VALUE;
+            for (int j = 0; j < sliceSize; j++) {
+                final long pos = slice.getChunkPos(j);
+                final int x = net.minecraft.world.level.ChunkPos.getX(pos);
+                final int z = net.minecraft.world.level.ChunkPos.getZ(pos);
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+                if (z < minZ) minZ = z;
+                if (z > maxZ) maxZ = z;
+            }
+            final long width = (long) maxX - minX + 1;
+            final long height = (long) maxZ - minZ + 1;
+            final long area = width * height;
+            // Grid only when reasonably dense and bounded (<= 32 KiB of
+            // bits); scattered slices keep the hash set.
+            if (area > 262_144L || area > (long) sliceSize * 8 + 4096) {
+                return null;
+            }
+            final SliceGrid grid = new SliceGrid(minX, minZ, (int) width, (int) height);
+            for (int j = 0; j < sliceSize; j++) {
+                final long pos = slice.getChunkPos(j);
+                final int x = net.minecraft.world.level.ChunkPos.getX(pos) - minX;
+                final int z = net.minecraft.world.level.ChunkPos.getZ(pos) - minZ;
+                final int idx = z * grid.width + x;
+                grid.bits[idx >>> 6] |= 1L << (idx & 63);
+            }
+            return grid;
+        }
+
+        boolean contains(final int chunkX, final int chunkZ) {
+            final int x = chunkX - this.minX;
+            final int z = chunkZ - this.minZ;
+            if (x < 0 || x >= this.width || z < 0 || z >= this.height) {
+                return false;
+            }
+            final int idx = z * this.width + x;
+            return (this.bits[idx >>> 6] & (1L << (idx & 63))) != 0;
+        }
+    }
+
     // perf round3: slice-local memoised variant (see executeSliceInner).
     private static boolean neighborsLoaded(final ServerLevel level, final int chunkX, final int chunkZ,
                                            final it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap presence,
+                                           final @org.jetbrains.annotations.Nullable SliceGrid sliceGrid,
                                            final it.unimi.dsi.fastutil.longs.LongOpenHashSet sliceChunks) {
         final boolean checkDiagonal = ChunkTickFrontierGuardConfig.frontierGuardCheckDiagonal;
         return neighborsLoaded((x, z) -> {
+            if (sliceGrid != null) {
+                if (sliceGrid.contains(x, z)) {
+                    return true;
+                }
+            } else {
+                // ChunkPos pack layout (inverse of ChunkPos.getX/getZ(long)):
+                final long key = (x & 0xffffffffL) | ((z & 0xffffffffL) << 32);
+                if (sliceChunks.contains(key)) {
+                    return true;
+                }
+            }
             // ChunkPos pack layout (inverse of ChunkPos.getX/getZ(long)):
             final long key = (x & 0xffffffffL) | ((z & 0xffffffffL) << 32);
-            if (sliceChunks.contains(key)) {
-                return true;
-            }
             if (presence.containsKey(key)) {
                 return presence.get(key);
             }

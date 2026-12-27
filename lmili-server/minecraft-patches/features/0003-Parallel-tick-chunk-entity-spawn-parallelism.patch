@@ -910,6 +910,20 @@ index 656fab48..cf7308fa 100644
  
          final LevelChunkSection[] sections = chunk.getSections();
          final int minSection = ca.spottedleaf.moonrise.common.util.WorldUtil.getMinSection((ServerLevel)(Object)this);
+@@ -1359,3 +1460,13 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+         final LevelChunkSection[] sections = chunk.getSections();
+         final int minSection = ca.spottedleaf.moonrise.common.util.WorldUtil.getMinSection((ServerLevel)(Object)this);
++        // Mili start - perf round6: random-index bit reservoir. Each
++        // random-tick index needs 12 bits; SimpleThreadLocalRandomSource
++        // .nextInt() pays a ThreadLocalRandom.current() per index
++        // (~2.6% of slice-worker wall time in spark at 100 bots).
++        // Slicing one nextInt into 12-bit indices (with carry) cuts
++        // that to one call per ~2.7 indices; distribution unchanged
++        // (disjoint bit fields of a uniform int are uniform).
++        long mili$randomBits = 0L;
++        int mili$randomBitsLeft = 0;
++        // Mili end
+         final io.papermc.paper.threadedregions.util.SimpleThreadLocalRandomSource simpleRandom = this.simpleRandom; // Folia - region threading
 @@ -1367,8 +1467,10 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
          // Mili end
  
@@ -923,6 +937,20 @@ index 656fab48..cf7308fa 100644
                  break;
              }
              // Mili end
+@@ -1400,4 +1510,12 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+                 // Mili end
+ 
+                 final int tickingBlocks = tickList.size();
+-                final int index = simpleRandom.nextInt() & ((16 * 16 * 16) - 1);
++                // Mili start - perf round6: 12-bit index from reservoir
++                if (mili$randomBitsLeft < 12) {
++                    mili$randomBits |= (long) simpleRandom.nextInt() << mili$randomBitsLeft;
++                    mili$randomBitsLeft += 32;
++                }
++                final int index = (int) (mili$randomBits & ((16 * 16 * 16) - 1));
++                mili$randomBits >>>= 12;
++                mili$randomBitsLeft -= 12;
++                // Mili end
 @@ -1424,6 +1526,12 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
      // Paper end - optimise random ticking
  
@@ -1198,7 +1226,7 @@ index 8a02c4e4..78a4872a 100644
  
          // Folia start - region threading
          public ValueSampler<Value> copy() {
-@@ -291,31 +304,114 @@ public class EnvironmentAttributeSystem implements EnvironmentAttributeReader {
+@@ -291,31 +304,142 @@ public class EnvironmentAttributeSystem implements EnvironmentAttributeReader {
          }
  
          public void invalidateTickCache() {
@@ -1265,6 +1293,11 @@ index 8a02c4e4..78a4872a 100644
 +            final int[] ticks = new int[POS_CACHE_SIZE];
 +        }
 +        private final ThreadLocal<PosCache> posCache = ThreadLocal.withInitial(PosCache::new);
++        // perf round6: 0=unknown, 1=no TimeBased layer, 2=has one.
++        // Samplers without a time layer are pure functions of position
++        // (plus biome data), so their positional entries may live
++        // across ticks; see getValue below.
++        private volatile int mili$timeLayerState;
 +
          public Value getValue(final Vec3 pos, final @Nullable SpatialAttributeInterpolator biomeInterpolator) {
 -            return !this.isAffectedByPosition ? this.getDimensionValue() : this.computeValuePositional(pos, biomeInterpolator);
@@ -1293,7 +1326,30 @@ index 8a02c4e4..78a4872a 100644
 +            final PosCache cache = this.posCache.get();
 +            final long[] keys = cache.keys;
 +            final int[] ticks = cache.ticks;
-+            if (ticks[slot] == tickId && keys[slot] == key) {
++            // perf round6: exact-position entries almost never repeat
++            // within one tick (spawn positions are random per attempt),
++            // so the tick-scoped cache mostly missed while the biome
++            // lookup behind it is ~7% of slice-worker wall time. When
++            // this sampler has no TimeBased layer its value cannot
++            // change with clock/weather invalidation; accept entries
++            // up to 20 ticks old (bounded /fillbiome staleness, same
++            // trade as the 1s biome cache). Time-layer samplers keep
++            // exact tick matching.
++            int timeLayerState = this.mili$timeLayerState;
++            if (timeLayerState == 0) {
++                timeLayerState = 1;
++                for (final EnvironmentAttributeLayer<Value> layer : this.layers) {
++                    if (layer instanceof EnvironmentAttributeLayer.TimeBased) {
++                        timeLayerState = 2;
++                        break;
++                    }
++                }
++                this.mili$timeLayerState = timeLayerState;
++            }
++            final int entryAge = tickId - ticks[slot];
++            if (keys[slot] == key
++                    && (timeLayerState == 1 ? entryAge >= 0 && entryAge <= 20
++                                            : entryAge == 0)) {
 +                @SuppressWarnings("unchecked") final Value cached = (Value) cache.values[slot];
 +                if (cached != null) {
 +                    return cached;
