@@ -322,7 +322,7 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
                 // Mili start - fix(review): 复用统一属主判定（内含 region id + world
                 // identity + region tick 世代戳），不再使用本地 sectionKey 记忆。
                 // 旧实现的键是 chunkX>>5/chunkZ>>5（隐含 32x32 chunk 分区），
-                // 而 Folia 默认 gridExponent=4（16 chunk）：同 slice 内跨区 chunk
+                // 而 region section 只有 2^gridExponent chunk（LMili 默认 3 => 8 chunk）：同 slice 内跨区 chunk
                 // 会共享 verdict，非属主线程可能被放行（或漏 tick）。
                 final boolean ownershipVerified =
                         fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher

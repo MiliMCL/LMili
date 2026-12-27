@@ -1062,10 +1062,33 @@ diff --git a/io/papermc/paper/threadedregions/TickRegions.java b/io/papermc/pape
 index a6ab9cb01f4f49f5f44b6ed324fa6d51139aabb6..86c1fbfb3a8d116b05ca28297ecba7169a377b7a 100644
 --- a/io/papermc/paper/threadedregions/TickRegions.java
 +++ b/io/papermc/paper/threadedregions/TickRegions.java
-@@ -70,19 +70,58 @@ public final class TickRegions implements ThreadedRegionizer.RegionCallbacks<Tic
+@@ -60,29 +60,81 @@ public final class TickRegions implements ThreadedRegionizer.RegionCallbacks<Tic
+     public static void init(final GlobalConfiguration.ThreadedRegions config) {
+         final int tickThreads = getTickThreads(config);
+         if (initialised) {
+             if (started) {
+                 scheduler.setThreads(tickThreads);
++            } else {
++                // LMili start - 修复 grid-exponent 被冻结：首次 init 可能以默认值
++                // 跑过 postProcess，真实配置的 postProcess 随后到达时旧守卫直接
++                // return，regionShift 永远停在默认值，改 paper-global.yml 无效。
++                // 启动前允许用真实配置更新 regionShift（regionizer 尚未按旧值
++                // 建区）；已启动后仍只更新线程数，不动 shift。
++                int updatedGridExponent = config.gridExponent;
++                updatedGridExponent = Math.max(0, updatedGridExponent);
++                updatedGridExponent = Math.min(31, updatedGridExponent);
++                regionShift = updatedGridExponent;
++                LOGGER.info("[LMili] Region grid exponent updated before start: regionShift=" + regionShift + " (section=" + (1 << regionShift) + " chunks)");
++                // LMili end
+             }
+             return;
+         }
+         initialised = true;
+         int gridExponent = config.gridExponent;
          gridExponent = Math.max(0, gridExponent);
          gridExponent = Math.min(31, gridExponent);
          regionShift = gridExponent;
++        LOGGER.info("[LMili] Region grid exponent: regionShift=" + regionShift + " (section=" + (1 << regionShift) + " chunks)"); // LMili - 启动日志打印实际 regionShift
 -        scheduler = new TickRegionScheduler(config.scheduler, tickThreads);
 -        LOGGER.info("Initialised " + config.scheduler + " Folia scheduler with initial " + tickThreads + " target thread(s)");
 +        // Mili start - use new MiliTickRegionScheduler instead of Folia's scheduler
@@ -1124,7 +1147,7 @@ index a6ab9cb01f4f49f5f44b6ed324fa6d51139aabb6..86c1fbfb3a8d116b05ca28297ecba716
      @Override
      public TickRegionData createNewData(final ThreadedRegionizer.ThreadedRegion<TickRegionData, TickRegionSectionData> region) {
          return new TickRegionData(region);
-@@ -102,10 +141,36 @@ public final class TickRegions implements ThreadedRegionizer.RegionCallbacks<Tic
+@@ -102,10 +164,36 @@ public final class TickRegions implements ThreadedRegionizer.RegionCallbacks<Tic
  
      @Override
      public void onRegionDestroy(final ThreadedRegionizer.ThreadedRegion<TickRegionData, TickRegionSectionData> region) {
@@ -1163,7 +1186,7 @@ index a6ab9cb01f4f49f5f44b6ed324fa6d51139aabb6..86c1fbfb3a8d116b05ca28297ecba716
          }
          // Folia end - profiler
      }
-@@ -156,6 +221,7 @@ public final class TickRegions implements ThreadedRegionizer.RegionCallbacks<Tic
+@@ -156,6 +244,7 @@ public final class TickRegions implements ThreadedRegionizer.RegionCallbacks<Tic
          private final AtomicInteger entityCount = new AtomicInteger();
          private final AtomicInteger playerCount = new AtomicInteger();
          private final AtomicInteger chunkCount = new AtomicInteger();
@@ -1171,7 +1194,7 @@ index a6ab9cb01f4f49f5f44b6ed324fa6d51139aabb6..86c1fbfb3a8d116b05ca28297ecba716
  
          public int getEntityCount() {
              return this.entityCount.get();
-@@ -205,8 +271,10 @@ public final class TickRegions implements ThreadedRegionizer.RegionCallbacks<Tic
+@@ -205,8 +294,10 @@ public final class TickRegions implements ThreadedRegionizer.RegionCallbacks<Tic
          private final RegionStats regionStats;
  
          private final AtomicBoolean hasPackets = new AtomicBoolean(false);
@@ -1182,7 +1205,7 @@ index a6ab9cb01f4f49f5f44b6ed324fa6d51139aabb6..86c1fbfb3a8d116b05ca28297ecba716
  
          private TickRegionData(final ThreadedRegionizer.ThreadedRegion<TickRegionData, TickRegionSectionData> region) {
              this.region = region;
-@@ -241,8 +309,17 @@ public final class TickRegions implements ThreadedRegionizer.RegionCallbacks<Tic
+@@ -241,8 +332,17 @@ public final class TickRegions implements ThreadedRegionizer.RegionCallbacks<Tic
                  if (!TickThread.isTickThreadFor(player)) {
                      continue;
                  }
@@ -1202,7 +1225,7 @@ index a6ab9cb01f4f49f5f44b6ed324fa6d51139aabb6..86c1fbfb3a8d116b05ca28297ecba716
                  }
              }
  
-@@ -300,6 +377,17 @@ public final class TickRegions implements ThreadedRegionizer.RegionCallbacks<Tic
+@@ -300,6 +400,17 @@ public final class TickRegions implements ThreadedRegionizer.RegionCallbacks<Tic
              return ret;
          }
  
@@ -1220,7 +1243,7 @@ index a6ab9cb01f4f49f5f44b6ed324fa6d51139aabb6..86c1fbfb3a8d116b05ca28297ecba716
          @Override
          public void split(final ThreadedRegionizer<TickRegionData, TickRegionSectionData> regioniser,
                            final Long2ReferenceOpenHashMap<ThreadedRegionizer.ThreadedRegion<TickRegionData, TickRegionSectionData>> into,
-@@ -482,7 +570,11 @@ public final class TickRegions implements ThreadedRegionizer.RegionCallbacks<Tic
+@@ -482,7 +593,11 @@ public final class TickRegions implements ThreadedRegionizer.RegionCallbacks<Tic
          protected void tickRegion(final long tickCount, final long startTime, final long scheduledEnd) {
              final ca.spottedleaf.leafprofiler.RegionizedProfiler.Handle profiler = io.papermc.paper.threadedregions.TickRegionScheduler.getProfiler(); // Folia - profiler
              profiler.startTick(); try { // Folia - profiler

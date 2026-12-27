@@ -775,7 +775,7 @@ public final class ChunkTickDispatcher {
                     .isTickThreadFor(level, chunkX, chunkZ);
         }
         // Mili start - fix(review): 分区键改用 Folia 实际的 region 尺寸
-        // （gridExponent 默认 4 => 16 chunk；旧实现硬编码 >>5 隐含 32 chunk，
+        // （gridExponent 默认 3 => 8 chunk；旧实现硬编码 >>5 隐含 32 chunk，
         // 会把相邻 2x2 个 region 折进同一键，同 tick 内跨区 chunk 共享 verdict）。
         final int sectionShift = io.papermc.paper.threadedregions.TickRegions.getRegionChunkShift();
         final long sectionKey = ((long) (chunkX >> sectionShift) << 32)
