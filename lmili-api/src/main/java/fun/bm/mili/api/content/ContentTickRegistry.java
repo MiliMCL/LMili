@@ -25,9 +25,12 @@ public interface ContentTickRegistry {
     };
 
     /**
-     * 注册一个内容 tick 模板。
-         *
-     * @throws org.bukkit.SecurityException 身份不可调度或功能未启用
+     * 注册一个内容 tick 模板。只能为自己登记的内容注册；
+     * 同属主重复注册同一内容 id 视为替换旧模板。
+     *
+     * @throws SecurityException 身份不可调度、内容不属于调用者，
+     *                           或该内容的模板已由其他插件持有
+     * @throws IllegalArgumentException 内容尚未在 {@link ContentRegistry} 登记
      */
     @NotNull
     ContentTickHandle register(@NotNull ContentTickRegistration registration);

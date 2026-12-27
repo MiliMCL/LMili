@@ -1,5 +1,10 @@
 package fun.bm.mili.content;
 
+import fun.bm.mili.api.CancellableTask;
+import fun.bm.mili.api.EntityScheduler;
+import fun.bm.mili.api.EntityTaskContext;
+import fun.bm.mili.api.Mili;
+import fun.bm.mili.api.Scheduler;
 import fun.bm.mili.api.content.ContentDescriptor;
 import fun.bm.mili.api.content.ContentKind;
 import fun.bm.mili.api.content.ContentOrphanedException;
@@ -38,6 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ContentTickEngineTest {
 
     private static final PluginId OWNER = PluginId.parse("xucy.content");
+    private static final PluginId OTHER = PluginId.parse("xucy.other");
     private static final String CONTENT_ID = "xucy:bellflower";
 
     private final ServerContentRegistry registry = ServerContentRegistry.getInstance();
@@ -51,6 +57,11 @@ class ContentTickEngineTest {
         LMili.clearCurrentOwner();
         this.registry.onPluginUnloaded(OWNER);
         this.engine.onPluginUnloaded(OWNER);
+        this.registry.onPluginUnloaded(OTHER);
+        this.engine.onPluginUnloaded(OTHER);
+        // 引擎排期走 Mili.scheduler()；测试环境默认是 Noop（返回 NONE 句柄，
+        // 按排期失败处理），注入一个返回存活句柄的假调度器。
+        Mili.registerScheduler(new FakeScheduler(false));
     }
 
     @AfterEach
@@ -58,7 +69,11 @@ class ContentTickEngineTest {
         LMili.clearCurrentOwner();
         this.engine.onPluginUnloaded(OWNER);
         this.registry.onPluginUnloaded(OWNER);
+        this.engine.onPluginUnloaded(OTHER);
+        this.registry.onPluginUnloaded(OTHER);
         PluginRuntimeContext.unregisterForPluginId(OWNER);
+        PluginRuntimeContext.unregisterForPluginId(OTHER);
+        Mili.resetScheduler();
         LMili.resetForTests();
     }
 
@@ -165,17 +180,129 @@ class ContentTickEngineTest {
         assertTrue(exception.getMessage().contains("CHUNK_UNLOADED"));
     }
 
+    @Test
+    void nonOwnerCannotOverwriteOrUnregisterContent() {
+        registerActiveContext(OWNER);
+        registerActiveContext(OTHER);
+        LMili.bindCurrentOwner(OWNER);
+        this.registry.register(descriptor());
+        LMili.bindCurrentOwner(OTHER);
+        try {
+            assertThrows(SecurityException.class, () -> this.registry.register(
+                    new ContentDescriptor(ContentKind.BLOCK, CONTENT_ID, "Hijacked")),
+                    "异属主覆盖他人内容登记必须被拒绝");
+            assertEquals(ContentKind.ITEM, this.registry.findById(CONTENT_ID).kind(),
+                    "被拒的覆盖不得改变原登记");
+            assertThrows(SecurityException.class, () -> this.registry.unregister(CONTENT_ID),
+                    "异属主注销他人内容登记必须被拒绝");
+            assertNotNull(this.registry.findById(CONTENT_ID));
+        } finally {
+            LMili.clearCurrentOwner();
+        }
+    }
+
+    @Test
+    void nonOwnerCannotTickOrTakeOverTemplate() {
+        registerActiveContext(OWNER);
+        registerActiveContext(OTHER);
+        LMili.bindCurrentOwner(OWNER);
+        this.registry.register(descriptor());
+        final var handle = this.engine.register(new ContentTickRegistration(
+                CONTENT_ID, 20, 0, ctx -> { }));
+        LMili.bindCurrentOwner(OTHER);
+        try {
+            assertThrows(SecurityException.class, () -> this.engine.register(
+                    new ContentTickRegistration(CONTENT_ID, 1, 0, ctx -> { })),
+                    "异属主为他人内容注册/接管 tick 模板必须被拒绝");
+            assertFalse(handle.isCancelled(), "原模板不得被接管尝试取消");
+            assertEquals(1, this.engine.registrationCount());
+        } finally {
+            LMili.clearCurrentOwner();
+            handle.cancel();
+        }
+    }
+
+    @Test
+    void scheduleFailureDisablesTemplateInsteadOfFakeDeath() {
+        registerActiveContext(OWNER);
+        Mili.registerScheduler(new FakeScheduler(true));
+        LMili.bindCurrentOwner(OWNER);
+        try {
+            this.registry.register(descriptor());
+            final var handle = this.engine.register(new ContentTickRegistration(
+                    CONTENT_ID, 20, 0, ctx -> { }));
+            assertTrue(handle.isCancelled(),
+                    "连续排期失败达上限后模板必须停用，而不是留在索引里假死");
+            assertEquals(0, this.engine.registrationCount());
+            assertTrue(this.engine.snapshot().failed() >= ContentTickEngine.MAX_CONSECUTIVE_SCHEDULE_FAILURES,
+                    "排期失败必须计入 failureCount");
+        } finally {
+            LMili.clearCurrentOwner();
+        }
+    }
+
     private ContentDescriptor descriptor() {
         return new ContentDescriptor(ContentKind.ITEM, CONTENT_ID, "Bellflower");
     }
 
     private void registerActiveContext() {
+        registerActiveContext(OWNER);
+    }
+
+    private void registerActiveContext(final PluginId owner) {
         final PluginIdentity identity = PluginIdentity.of(
-                OWNER, OWNER.value(), "1.0.0", OWNER.publisher(), PluginType.PLUGIN,
+                owner, owner.value(), "1.0.0", owner.publisher(), PluginType.PLUGIN,
                 Optional.empty(), "lmili.json", null);
         this.manager.register(identity);
-        this.manager.setStatus(OWNER, PluginStatus.ACTIVE);
-        final PluginIdentity effective = this.manager.find(OWNER).orElseThrow();
-        PluginRuntimeContext.registerForPluginId(OWNER, PluginRuntimeContext.forIdentity(effective));
+        this.manager.setStatus(owner, PluginStatus.ACTIVE);
+        final PluginIdentity effective = this.manager.find(owner).orElseThrow();
+        PluginRuntimeContext.registerForPluginId(owner, PluginRuntimeContext.forIdentity(effective));
+    }
+
+    /** 只实现延迟排期的假调度器；reject=true 时模拟提交被拒（已取消句柄）。 */
+    private record FakeScheduler(boolean reject) implements Scheduler {
+        @Override
+        public EntityScheduler forEntity(final org.bukkit.entity.Entity entity) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public void runAt(final org.bukkit.Location location,
+                          final java.util.function.Consumer<EntityTaskContext> task) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public void runAsync(final Runnable task) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public void runDelayed(final Runnable task, final long delay,
+                               final java.util.concurrent.TimeUnit unit) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public CancellableTask runDelayedCancellable(final Runnable task, final long delay,
+                                                     final java.util.concurrent.TimeUnit unit) {
+            if (this.reject) {
+                return new CancellableTask() {
+                    @Override public boolean cancel() { return false; }
+                    @Override public boolean isCancelled() { return true; }
+                    @Override public boolean isDone() { return true; }
+                };
+            }
+            return new CancellableTask() {
+                @Override public boolean cancel() { return true; }
+                @Override public boolean isCancelled() { return false; }
+                @Override public boolean isDone() { return false; }
+            };
+        }
+
+        @Override
+        public String version() {
+            return "test";
+        }
     }
 }

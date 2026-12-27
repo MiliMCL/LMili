@@ -61,6 +61,8 @@ class DeclaredScopeResolverTest {
         copyFixture("DeclaredScopeResolverTest$Root.class");
         copyFixture("DeclaredScopeResolverTest$Deeper.class");
         copyFixture("DeclaredScopeResolverTest$Unrelated.class");
+        copyFixture("DeclaredScopeResolverTest$BodyRoot.class");
+        copyFixture("DeclaredScopeResolverTest$BodyHelper.class");
 
         this.loader = isolatedLoader(new URL[]{this.fixtureDir.toUri().toURL()});
         final Class<?> clazz = Class.forName(
@@ -213,6 +215,63 @@ class DeclaredScopeResolverTest {
      * 测试类本身，{@code enumerateOwnedClasses} 就会把整个测试目录当作插件内容，
      * 目录分支与 jar 分支的枚举语义都将失去验证意义。</p>
      */
+    @Test
+    void closureIncludesMethodBodyOnlyReferencesDespiteObjectFields() {
+        final LmiliJsonLoader.Loaded loaded = parse(BASE.substring(0, BASE.length() - 2)
+                + ",\n  \"mainClass\": \"fun.bm.mili.identity.scope.DeclaredScopeResolverTest$BodyRoot\"\n}");
+
+        final DeclaredScopeResolver.Scope scope = DeclaredScopeResolver.resolve(this.plugin, loaded);
+
+        assertTrue(scope.allowedClasses().contains(
+                "fun.bm.mili.identity.scope.DeclaredScopeResolverTest$BodyHelper"),
+                "只出现在方法体内的同插件类必须进入闭包（字段描述符解析不得丢弃整类引用）");
+    }
+
+    @Test
+    void checkAllSkipsMultiReleaseJarEntries() throws Exception {
+        final Path jar = Files.createTempFile("lmili-scope-mr-", ".jar");
+        final URLClassLoader jarLoader = isolatedLoader(new URL[]{jar.toUri().toURL()});
+        try {
+            try (JarOutputStream out = new JarOutputStream(Files.newOutputStream(jar))) {
+                for (final String fixture : List.of(
+                        "DeclaredScopeResolverTest$FixturePlugin.class",
+                        "DeclaredScopeResolverTest$Root.class",
+                        "DeclaredScopeResolverTest$Deeper.class")) {
+                    out.putNextEntry(new JarEntry("fun/bm/mili/identity/scope/" + fixture));
+                    try (InputStream in = getClass().getClassLoader().getResourceAsStream(
+                            "fun/bm/mili/identity/scope/" + fixture)) {
+                        assertNotNull(in);
+                        in.transferTo(out);
+                    }
+                    out.closeEntry();
+                }
+                // 多版本条目：伪类名 META-INF.versions.9... 不得被当作插件类 link
+                out.putNextEntry(new JarEntry(
+                        "META-INF/versions/9/fun/bm/mili/identity/scope/DeclaredScopeResolverTest$Root.class"));
+                out.write(new byte[]{0x00, 0x01, 0x02});
+                out.closeEntry();
+                out.putNextEntry(new JarEntry("META-INF/versions/9/module-info.class"));
+                out.write(new byte[]{0x00, 0x01, 0x02});
+                out.closeEntry();
+            }
+            final Class<?> clazz = Class.forName(
+                    "fun.bm.mili.identity.scope.DeclaredScopeResolverTest$FixturePlugin",
+                    true, jarLoader);
+            final Plugin jarPlugin = (Plugin) clazz.getDeclaredConstructor().newInstance();
+            final LmiliJsonLoader.Loaded loaded = parse(BASE.substring(0, BASE.length() - 2)
+                    + ",\n  \"mainClass\": \"all\"\n}");
+
+            final DeclaredScopeResolver.Scope scope = DeclaredScopeResolver.resolve(jarPlugin, loaded);
+
+            assertTrue(scope.checkAll());
+            assertTrue(scope.ownedClasses().stream().noneMatch(n -> n.startsWith("META-INF")),
+                    "多版本 jar 条目不得进入 owned 集合");
+        } finally {
+            jarLoader.close();
+            Files.deleteIfExists(jar);
+        }
+    }
+
     private URLClassLoader isolatedLoader(final URL[] urls) {
         return new URLClassLoader(urls, new FixtureHidingParent(getClass().getClassLoader()));
     }
@@ -305,5 +364,22 @@ class DeclaredScopeResolverTest {
 
     /** 同 jar 内但不在声明闭包中。 */
     public static class Unrelated {
+    }
+
+    /**
+     * 字段是对象类型（触发字段描述符解析）且只在方法体内引用 BodyHelper
+     * （签名里看不到）。改造前字段描述符被喂给方法描述符 API 抛异常，
+     * 整类字节码引用被吞，BodyHelper 进不了闭包。
+     */
+    public static class BodyRoot {
+        String label;
+
+        Object make() {
+            return new BodyHelper();
+        }
+    }
+
+    /** 只被 BodyRoot 方法体引用的同插件类。 */
+    public static class BodyHelper {
     }
 }

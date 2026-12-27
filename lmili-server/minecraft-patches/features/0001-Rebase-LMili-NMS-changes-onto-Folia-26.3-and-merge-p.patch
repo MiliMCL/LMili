@@ -3544,7 +3544,7 @@ index 0c3993cabba01bc84333d250b221f55aaf36832a..656fab48ca0eb5e6f4f19d307f8761e0
 +            if (holder != null) {
 +                final net.minecraft.world.level.chunk.LevelChunk chunk = holder.moonrise$getFullChunk();
 +                if (chunk != null && chunk.moonrise$isPostProcessingDone()) {
-+                    this.tickChunk(chunk, (int) tickRateManager.tickrate());
++                    this.tickChunk(chunk, this.getGameRules().get(net.minecraft.world.level.gamerules.GameRules.RANDOM_TICK_SPEED)); // Mili - random tick speed from gamerule, not tickrate
 +                }
 +            }
 +        }

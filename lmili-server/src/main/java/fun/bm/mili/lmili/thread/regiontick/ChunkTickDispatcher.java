@@ -653,6 +653,12 @@ public final class ChunkTickDispatcher {
     /**
      * 原版随机刻遍的门控判定（每 region 每 tick 调用一次，DAG dispatch 之前）。
      *
+     * <p>26.3 门控落点在 ServerChunkCache.tickChunks：本方法返回 true
+     * 才整遍跑 iterateTickingChunksFaster，slice 执行体不经逐 chunk
+     * 门控，故不需要 26.2 的 VANILLA_PASS_ALLOWED / IN_SLICE_EXECUTION
+     * 标记（那是 26.2 在 optimiseRandomTick 逐 chunk 门控的配套机制，
+     * 勿移植到 26.3）。</p>
+     *
      * @return true 表示 DAG 上一 tick 未覆盖、本 tick 应补跑原版遍
      */
     public static boolean claimRandomTickPass(final long regionId,
@@ -693,7 +699,7 @@ public final class ChunkTickDispatcher {
     // perf round4: per-thread section ownership memo for the vanilla
     // random-tick pass. isTickThreadFor per chunk cost ~7.7ms/tick on
     // the tick thread at 22k chunks (spark NXEg2DGK3c); ownership is a
-    // property of the 32x32 section + current region for one tick, and
+    // property of the region section + current region for one tick, and
     // region merge/split happens between ticks, so memoising the last
     // section per thread keeps the full check semantics. Key includes
     // region id + world identity hash so a thread switching region or
@@ -716,8 +722,13 @@ public final class ChunkTickDispatcher {
             return ca.spottedleaf.moonrise.common.util.TickThread
                     .isTickThreadFor(level, chunkX, chunkZ);
         }
-        final long sectionKey = ((long) (chunkX >> 5) << 32)
-                | ((chunkZ >> 5) & 0xffffffffL);
+        // Mili start - fix(review): 分区键改用 Folia 实际的 region 尺寸
+        // （gridExponent 默认 4 => 16 chunk；旧实现硬编码 >>5 隐含 32 chunk，
+        // 会把相邻 2x2 个 region 折进同一键，同 tick 内跨区 chunk 共享 verdict）。
+        final int sectionShift = io.papermc.paper.threadedregions.TickRegions.getRegionChunkShift();
+        final long sectionKey = ((long) (chunkX >> sectionShift) << 32)
+                | ((chunkZ >> sectionShift) & 0xffffffffL);
+        // Mili end
         final long regionKey = region.getData().id * 31L
                 + System.identityHashCode(level);
         final long tickStamp = region.getData().getCurrentTick();
@@ -1089,6 +1100,15 @@ public final class ChunkTickDispatcher {
             return fallbackCompleted;
         }
 
+        // Mili fix: 无当前 region 上下文时不得并行派发（worker 会安装
+        // 空 region、slice 0 也不在 region tick 线程上）；降级单 slice，
+        // 其 executor/串行兜底自带 ownership 判定，claim 语义不变。
+        if (io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegion() == null) {
+            LOGGER.warn("[RegionTickPool] No current region for parallel dispatch in region #{}"
+                            + " — falling back to single-slice", regionId);
+            return fallbackSingleSlice(context, chunkArray, generationId, sliceCount);
+        }
+
         // Mili perf(P0-2): direct execute + done flags; completion is
         // already tracked by context latch (arriveSlice), CompletableFuture
         // + allOf only added allocation/wakeup overhead per tick.
@@ -1123,8 +1143,10 @@ public final class ChunkTickDispatcher {
                     firstSlice = slice;
                     firstChunks = chunksInSlice;
                 } else {
-                    final var region = io.papermc.paper.threadedregions.TickRegionScheduler
-                            .getCurrentRegion();
+                    // context.region 构造期非空且即本 dispatch 的 region；
+                    // 不取 getCurrentRegion()（提交线程上下文变化时可为
+                    // null 或别的 region，worker 会装错上下文）。
+                    final var region = context.region;
                     final Thread submitter = Thread.currentThread();
                     final Runnable sliceTask = () -> {
                         final Thread cur = Thread.currentThread();
@@ -1167,7 +1189,19 @@ public final class ChunkTickDispatcher {
                         } finally {
                             if (installContext
                                     && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
-                                worker.clearRegionOwnership();
+                                // ownership 同样 save/restore：嵌套 slice
+                                // 不得抹掉外层 ownership（prevRegion 为
+                                // 外层 region；无外层才 clear）。generation
+                                // 取外层 region 当前 tick（ownsRegion 只
+                                // 校验非 0 与 regionId，见 MiliTickThread；
+                                // 该类无 ownership getter，无法原样恢复
+                                // 外层 token generation）。
+                                if (prevRegion != null) {
+                                    worker.setRegionOwnership(prevRegion.id,
+                                            Math.max(1L, prevRegion.getData().getCurrentTick()));
+                                } else {
+                                    worker.clearRegionOwnership();
+                                }
                                 worker.currentTickingRegion = prevRegion;
                                 worker.currentTickingWorldRegionizedData = prevData;
                             }
@@ -1460,6 +1494,8 @@ public final class ChunkTickDispatcher {
         int failures = 0;
         final int randomTickSpeed = Math.max(0,
                 level.getGameRules().get(net.minecraft.world.level.gamerules.GameRules.RANDOM_TICK_SPEED));
+        // 26.3 无 slice 执行标记：原版遍门控在 tickChunks 整遍层，
+        // 本兜底逐 chunk 经 isTickThreadFor 判定，不会被门控跳过。
         for (final long chunkPosLong : chunkArray) {
             final int chunkX = net.minecraft.world.level.ChunkPos.getX(chunkPosLong);
             final int chunkZ = net.minecraft.world.level.ChunkPos.getZ(chunkPosLong);

@@ -36,16 +36,19 @@ public interface ContentRegistry {
     };
 
     /**
-     * 登记一条内容。同一 id 重复登记视为覆盖并计审计，不抛异常。
+     * 登记一条内容。同一属主重复登记同一 id 视为覆盖并计审计；
+     * 异属主覆盖他人登记会被拒绝。
      *
-     * @throws org.bukkit.SecurityException 当前调用者无法归属到可调度的插件身份
+     * @throws SecurityException 当前调用者无法归属到可调度的插件身份，
+     *                           或该 id 已由其他插件登记
      */
     void register(@NotNull ContentDescriptor descriptor);
 
     /**
-     * 注销指定 id 的内容条目。
+     * 注销指定 id 的内容条目。只能注销自己登记的条目。
      *
-     * @return 是否确实移除了一条既有条目
+     * @return 是否确实移除了一条既有条目（条目不存在时为 {@code false}）
+     * @throws SecurityException 条目存在但属主不是当前调用者
      */
     boolean unregister(@NotNull String id);
 

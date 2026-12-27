@@ -249,14 +249,12 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
                         k -> new java.util.concurrent.atomic.AtomicInteger());
         final int startOffset = Math.floorMod(offsetRef.get(), sliceSize);
         // perf round3: per-slice memos. Ownership is a property of the
-        // 32x32-chunk section for the duration of one tick (region
+        // region section for the duration of one tick (region
         // merge/split happens between ticks), so verifying each section
         // once per slice keeps review-7's full verification while
         // removing a getCurrentRegion() call per chunk (44s/5min in
         // spark). Frontier neighbour presence is likewise memoised
         // per slice: 8 getChunk lookups per chunk -> map hits.
-        final it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap sectionOwnership =
-                new it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap();
         final it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap neighbourPresence =
                 new it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap();
         // perf round5: slice chunk set for the frontier guard. A
@@ -312,15 +310,15 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
                 long chunkPosLong = slice.getChunkPos(i);
                 chunkX = net.minecraft.world.level.ChunkPos.getX(chunkPosLong);
                 chunkZ = net.minecraft.world.level.ChunkPos.getZ(chunkPosLong);
-                final long sectionKey = ((long) (chunkX >> 5) << 32) | ((chunkZ >> 5) & 0xffffffffL);
-                final boolean ownershipVerified;
-                if (sectionOwnership.containsKey(sectionKey)) {
-                    ownershipVerified = sectionOwnership.get(sectionKey);
-                } else {
-                    ownershipVerified = ca.spottedleaf.moonrise.common.util.TickThread
-                            .isTickThreadFor(level, chunkX, chunkZ);
-                    sectionOwnership.put(sectionKey, ownershipVerified);
-                }
+                // Mili start - fix(review): 复用统一属主判定（内含 region id + world
+                // identity + region tick 世代戳），不再使用本地 sectionKey 记忆。
+                // 旧实现的键是 chunkX>>5/chunkZ>>5（隐含 32x32 chunk 分区），
+                // 而 Folia 默认 gridExponent=4（16 chunk）：同 slice 内跨区 chunk
+                // 会共享 verdict，非属主线程可能被放行（或漏 tick）。
+                final boolean ownershipVerified =
+                        fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher
+                                .ownsChunkMemoised(level, chunkX, chunkZ);
+                // Mili end
                 if (!ownershipVerified) {
                     totalOwnershipSkips.incrementAndGet();
                     logOwnershipSkipThrottled(context, chunkX, chunkZ);
@@ -578,6 +576,7 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
         stats.put("totalFrontierSkips", totalFrontierSkips.get());
         stats.put("totalBudgetStops", totalBudgetStops.get());
         stats.put("totalOwnershipSkips", totalOwnershipSkips.get());
+        stats.put("totalSyncTaskFallbacks", totalSyncTaskFallbacks.get());
         stats.put("tickSpeed", tickSpeed);
         stats.put("slowChunkTickMs", slowChunkTickMs);
         stats.put("sliceTimeBudgetMs", sliceTimeBudgetMs);
