@@ -245,6 +245,16 @@ public final class CompiledDag {
         default @Nullable fun.bm.mili.lmili.thread.regiontick.RegionTickSliceExecution execution() {
             return null;
         }
+
+        /**
+         * 本次 DAG 执行携带的运行时附件（Mili 扩展）。
+         *
+         * <p>phase DAG 用它把本次 region tick 的三个 phase body 传给节点；
+         * slice DAG 不使用（为 null）。</p>
+         */
+        default @Nullable Object attachment() {
+            return null;
+        }
     }
 
     /**

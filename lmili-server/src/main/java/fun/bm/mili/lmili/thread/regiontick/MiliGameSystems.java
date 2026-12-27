@@ -33,19 +33,26 @@ public final class MiliGameSystems {
             .reads(ResourceType.ENTITY_POSITION, ResourceType.ENTITY_CHUNK_LOCATION)
             .writes(ResourceType.ENTITY_POSITION, ResourceType.ENTITY_MOTION, ResourceType.ENTITY_AI_STATE,
                     ResourceType.ENTITY_VITALS, ResourceType.ENTITY_INVENTORY, ResourceType.ENTITY_RIDING)
-            .priority(10)
+            // phase 顺序 chunk_random_tick(30) -> entity_tick(20) ->
+            // block_entity_tick(10)：优先级决定冲突边方向，必须与
+            // mili$tickRegion 的串行 phase 顺序一致，否则显式边与冲突边成环。
+            .priority(20)
+            .dynamicRegion(true)
             .build();
 
     /**
      * 方块实体 tick 系统。
      *
      * <p>读写方块实体数据和方块状态。
-     * 与 {@link #ENTITY_TICK} 资源类型完全不同，因此即使同一 chunk 也可与实体 tick 并行。
+     * 与 {@link #ENTITY_TICK} 资源类型不同，但 phase DAG 用显式边
+     * entity_tick -> block_entity_tick 保持与旧串行屏障相同的顺序，
+     * 不借接线做 phase 重叠（方块实体 tick 本体仍串行）。
      */
     public static final SystemProfile BLOCK_ENTITY_TICK = SystemProfile.builder("block_entity_tick")
             .reads(ResourceType.TILE_ENTITY_DATA, ResourceType.BLOCK_STATE)
             .writes(ResourceType.TILE_ENTITY_DATA, ResourceType.BLOCK_STATE)
-            .priority(5)
+            .priority(10)
+            .dynamicRegion(true)
             .build();
 
     /**
@@ -55,8 +62,8 @@ public final class MiliGameSystems {
      * {@code registerSliceExecutionSystem} 把真实的 slice chunk tick 挂到该 profile 上，
      * 使 DAG 从「基础设施旁路」变为真实参与 tick 执行。</p>
      *
-     * <p>优先级介于实体（10）/方块实体（5）与随机刻（1）之间；声明为写 BLOCK_STATE，
-     * 因此与 {@link #CHUNK_RANDOM_TICK}（同写 BLOCK_STATE）冲突时，本系统在前的方向固定。</p>
+     * <p>slice 图内唯一节点，优先级不参与 phase 排序（phase 顺序由
+     * chunk_random_tick/entity_tick/block_entity_tick 三节点表达）。</p>
      */
     public static final SystemProfile CHUNK_TICK = SystemProfile.builder("chunk_tick")
             .reads(ResourceType.BLOCK_STATE, ResourceType.ENTITY_CHUNK_LOCATION)
@@ -71,12 +78,14 @@ public final class MiliGameSystems {
      * Chunk 随机 tick 系统。
      *
      * <p>读写方块状态（作物生长、树叶腐烂、流体扩散等）。
-     * 仅操作 BLOCK_STATE，与 ENTITY_TICK 无资源冲突可同时运行。
+     * phase DAG 的第一个节点：承载 chunk phase（spawn + slice 随机刻），
+     * 显式边 chunk_random_tick -> entity_tick 保持旧串行顺序，不与实体重叠。
      */
     public static final SystemProfile CHUNK_RANDOM_TICK = SystemProfile.builder("chunk_random_tick")
             .reads(ResourceType.BLOCK_STATE)
             .writes(ResourceType.BLOCK_STATE)
-            .priority(1)
+            .priority(30)
+            .dynamicRegion(true)
             .build();
 
     /**

@@ -58,8 +58,21 @@ public final class ModernDagTickExecutor implements RegionTickExecutor {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(ModernDagTickExecutor.class);
 
-    /** 系统依赖图 */
+    /** 系统依赖图（slice 图：chunk_tick 单节点，每 slice 执行一次） */
     private final SystemGraph systemGraph;
+
+    // Mili start - DAG phase wiring: phase 图与 slice 图分开。slice 图每
+    // slice 执行一次（chunk_tick 节点 = 真实 slice chunk tick）；phase 图
+    // 每 region tick 执行一次，节点 chunk_random_tick -> entity_tick ->
+    // block_entity_tick 以显式边表达 mili$tickRegion 原串行屏障的顺序，
+    // 不做 phase 重叠。两图分开避免 phase 节点随 slice 重复执行。
+    private final SystemGraph phaseGraph = new SystemGraph();
+    private volatile CompiledDag cachedPhaseDag;
+    private volatile int lastPhaseGraphVersion = -1;
+
+    /** 本次 region tick 的三个 phase body（经 DagExecutionContext.attachment 传递）。 */
+    public record PhaseBodies(Runnable chunkPhase, Runnable entityPhase, Runnable blockEntityPhase) {}
+    // Mili end
 
     /** 节点路由器（按 regionId 路由节点）。 */
     private volatile NodeScheduler nodeScheduler;
@@ -224,6 +237,96 @@ public final class ModernDagTickExecutor implements RegionTickExecutor {
         LOGGER.info("[ModernDagTickExecutor] Slice execution system '{}' registered (real chunk tick via DAG)",
                 name);
     }
+
+    // Mili start - DAG phase wiring
+    /**
+     * 注册 phase 节点并声明串行依赖边。节点 body 不固化在图里，而是每次
+     * region tick 由 {@link #executePhaseDag} 经 attachment 传入（body 捕获
+     * 本次 tick 的 level/context/profiler 等局部状态）。
+     */
+    public void registerPhaseSystems(
+            final @NotNull fun.bm.mili.lmili.thread.regiontick.dag.SystemProfile chunkRandomTick,
+            final @NotNull fun.bm.mili.lmili.thread.regiontick.dag.SystemProfile entityTick,
+            final @NotNull fun.bm.mili.lmili.thread.regiontick.dag.SystemProfile blockEntityTick
+    ) {
+        this.phaseGraph.register(chunkRandomTick, CompiledDag.DYNAMIC_REGION_ID,
+                ctx -> phaseBodies(ctx).chunkPhase().run());
+        this.phaseGraph.register(entityTick, CompiledDag.DYNAMIC_REGION_ID,
+                ctx -> phaseBodies(ctx).entityPhase().run());
+        this.phaseGraph.register(blockEntityTick, CompiledDag.DYNAMIC_REGION_ID,
+                ctx -> phaseBodies(ctx).blockEntityPhase().run());
+        // 显式串行边 = 旧串行屏障的依赖表达；冲突边方向由 profile
+        // 优先级（30/20/10）保证与显式边同向，不成环。
+        this.phaseGraph.addDependency(chunkRandomTick.name(), entityTick.name());
+        this.phaseGraph.addDependency(entityTick.name(), blockEntityTick.name());
+        LOGGER.info("[ModernDagTickExecutor] Phase systems registered: {} -> {} -> {}",
+                chunkRandomTick.name(), entityTick.name(), blockEntityTick.name());
+    }
+
+    private static @NotNull PhaseBodies phaseBodies(
+            final @NotNull CompiledDag.DagExecutionContext ctx) {
+        if (ctx.attachment() instanceof PhaseBodies bodies) {
+            return bodies;
+        }
+        throw new IllegalStateException("DAG phase node executed without PhaseBodies attachment");
+    }
+
+    /**
+     * 执行一次 phase DAG 并等待完成（phase 屏障等价物：返回时三个 phase
+     * 均已按边顺序执行完，与旧串行调用顺序一致）。
+     *
+     * <p>编译失败时（尚无节点运行）按原顺序串行执行三个 body 并计数，
+     * 不静默丢 phase。节点运行期失败经 completion 异常传播给调用方，
+     * 与旧串行路径 body 抛异常的可见性一致（后续 phase 不再执行）。</p>
+     */
+    public void executePhaseDag(
+            final @NotNull RegionTickContext context,
+            final @NotNull Runnable chunkPhase,
+            final @NotNull Runnable entityPhase,
+            final @NotNull Runnable blockEntityPhase
+    ) {
+        final CompiledDag dag = getOrCompilePhaseDag();
+        if (dag == null) {
+            chunkPhase.run();
+            entityPhase.run();
+            blockEntityPhase.run();
+            return;
+        }
+        final PhaseBodies bodies = new PhaseBodies(chunkPhase, entityPhase, blockEntityPhase);
+        this.sharedExecutionEngine.execute(
+                        dag, nodeScheduler, context.getCurrentTick(), context, null, null, bodies)
+                .completion().toCompletableFuture().join();
+    }
+
+    private CompiledDag getOrCompilePhaseDag() {
+        CompiledDag dag = cachedPhaseDag;
+        if (dag != null && phaseGraph.version() == lastPhaseGraphVersion) {
+            return dag;
+        }
+        synchronized (this) {
+            if (cachedPhaseDag != null && phaseGraph.version() == lastPhaseGraphVersion) {
+                return cachedPhaseDag;
+            }
+            try {
+                dag = phaseGraph.compile();
+                cachedPhaseDag = dag;
+                lastPhaseGraphVersion = phaseGraph.version();
+                return dag;
+            } catch (Throwable t) {
+                LOGGER.error("[ModernDagTickExecutor] Phase DAG compilation failed", t);
+                compilationFailures.increment();
+                lastCompilationFailure = t.toString();
+                lastCompilationFailureNs = System.nanoTime();
+                return cachedPhaseDag;
+            }
+        }
+    }
+
+    /** phase 图已注册节点数（诊断）。 */
+    public int getPhaseSystemCount() {
+        return phaseGraph.systemCount();
+    }
+    // Mili end
 
     /**
      * 注销一个 tick 系统。

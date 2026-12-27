@@ -71,7 +71,7 @@ public final class DagExecutionEngine {
             final long tick,
             final @NotNull RegionTickContext currentRegionContext
     ) {
-        return execute(dag, nodeScheduler, tick, currentRegionContext, null, null);
+        return execute(dag, nodeScheduler, tick, currentRegionContext, null, null, null);
     }
 
     /**
@@ -93,7 +93,7 @@ public final class DagExecutionEngine {
             final @NotNull RegionTickContext currentRegionContext,
             final @Nullable TickContext tickCtx
     ) {
-        return execute(dag, nodeScheduler, tick, currentRegionContext, tickCtx, null);
+        return execute(dag, nodeScheduler, tick, currentRegionContext, tickCtx, null, null);
     }
 
     /**
@@ -111,6 +111,19 @@ public final class DagExecutionEngine {
             final @NotNull RegionTickContext currentRegionContext,
             final @Nullable TickContext tickCtx,
             final @Nullable fun.bm.mili.lmili.thread.regiontick.RegionTickSliceExecution sliceExecution
+    ) {
+        return execute(dag, nodeScheduler, tick, currentRegionContext, tickCtx, sliceExecution, null);
+    }
+
+    /** 同上，另携带运行时附件（phase DAG 的 phase bodies，见 CompiledDag.DagExecutionContext#attachment）。 */
+    public @NotNull TaskHandle execute(
+            final @NotNull CompiledDag dag,
+            final @NotNull NodeScheduler nodeScheduler,
+            final long tick,
+            final @NotNull RegionTickContext currentRegionContext,
+            final @Nullable TickContext tickCtx,
+            final @Nullable fun.bm.mili.lmili.thread.regiontick.RegionTickSliceExecution sliceExecution,
+            final @Nullable Object attachment
     ) {
         int nodeCount = dag.nodeCount();
         if (nodeCount == 0) {
@@ -147,7 +160,7 @@ public final class DagExecutionEngine {
         // 派发所有初始就绪节点
         for (int nodeId : readyNodes) {
             submitNode(dag, nodeScheduler, handle, state, nodeId, tick, currentRegionContext, tickCtx,
-                    sliceExecution);
+                    sliceExecution, attachment);
         }
 
         return handle;
@@ -176,7 +189,8 @@ public final class DagExecutionEngine {
             final long tick,
             final @NotNull RegionTickContext currentRegionContext,
             final @Nullable TickContext tickCtx,
-            final @Nullable fun.bm.mili.lmili.thread.regiontick.RegionTickSliceExecution sliceExecution
+            final @Nullable fun.bm.mili.lmili.thread.regiontick.RegionTickSliceExecution sliceExecution,
+            final @Nullable Object attachment
     ) {
         if (handle.isCancelled() || state.isCancelled()) {
             return; // 已取消，不再提交新节点
@@ -243,7 +257,7 @@ public final class DagExecutionEngine {
 
             try {
                 // 创建执行上下文
-                DagExecutionContextImpl ctx = new DagExecutionContextImpl(nodeId, tick, sliceExecution);
+                DagExecutionContextImpl ctx = new DagExecutionContextImpl(nodeId, tick, sliceExecution, attachment);
 
                 // 执行节点逻辑
                 dag.executor(nodeId).execute(ctx);
@@ -273,7 +287,7 @@ public final class DagExecutionEngine {
                     if (state.decrementDependency(succId)) {
                         // 入度降为 0，派发后继节点（通过 NodeScheduler 路由）
                         submitNode(dag, nodeScheduler, handle, state, succId, tick, currentRegionContext, tickCtx,
-                                sliceExecution);
+                                sliceExecution, attachment);
                     }
                 }
             } catch (Throwable dispatchFailure) {
@@ -357,12 +371,16 @@ public final class DagExecutionEngine {
         private final long currentTick;
         @Nullable
         private final fun.bm.mili.lmili.thread.regiontick.RegionTickSliceExecution execution;
+        @Nullable
+        private final Object attachment;
 
         DagExecutionContextImpl(final int nodeId, final long currentTick,
-                                final @Nullable fun.bm.mili.lmili.thread.regiontick.RegionTickSliceExecution execution) {
+                                final @Nullable fun.bm.mili.lmili.thread.regiontick.RegionTickSliceExecution execution,
+                                final @Nullable Object attachment) {
             this.nodeId = nodeId;
             this.currentTick = currentTick;
             this.execution = execution;
+            this.attachment = attachment;
         }
 
         @Override
@@ -378,6 +396,11 @@ public final class DagExecutionEngine {
         @Override
         public @Nullable fun.bm.mili.lmili.thread.regiontick.RegionTickSliceExecution execution() {
             return this.execution;
+        }
+
+        @Override
+        public @Nullable Object attachment() {
+            return this.attachment;
         }
     }
 

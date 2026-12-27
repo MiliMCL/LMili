@@ -90,6 +90,14 @@ public final class RegionTickDispatcher {
         // 后续可在其上叠加显式依赖/多节点，形成可控的 tick 阶段编排。
         this.dagExecutor.registerSliceExecutionSystem(
                 MiliGameSystems.CHUNK_TICK.name(), MiliGameSystems.CHUNK_TICK);
+        // Mili start - DAG phase wiring: entity/block-entity/random-tick
+        // profile 接入 phase 图（chunk_random_tick -> entity_tick ->
+        // block_entity_tick 显式串行边），mili$tickRegion 经
+        // executePhaseDag 执行三个 phase，顺序与旧串行屏障等价。
+        this.dagExecutor.registerPhaseSystems(
+                MiliGameSystems.CHUNK_RANDOM_TICK,
+                MiliGameSystems.ENTITY_TICK,
+                MiliGameSystems.BLOCK_ENTITY_TICK);
         // Mili end
 
         // Mili start - fix: P0-3 接线修复 —— RegionTickExecutor 注册表断链。
@@ -331,6 +339,25 @@ public final class RegionTickDispatcher {
         entityDispatcher.dispatch(regionId, context, level, regionizedWorldData);
     }
 
+    // Mili start - DAG phase wiring
+    /**
+     * 经 phase DAG 执行本 region tick 的 chunk/entity/block-entity
+     * 三个 phase（顺序由 DAG 边保证，与旧串行屏障等价）。
+     */
+    public void executePhaseDag(@NotNull final RegionTickContext context,
+                                @NotNull final Runnable chunkPhase,
+                                @NotNull final Runnable entityPhase,
+                                @NotNull final Runnable blockEntityPhase) {
+        if (this.shutdown.get()) {
+            chunkPhase.run();
+            entityPhase.run();
+            blockEntityPhase.run();
+            return;
+        }
+        dagExecutor.executePhaseDag(context, chunkPhase, entityPhase, blockEntityPhase);
+    }
+    // Mili end
+
     public void registerDagSystem(@NotNull final String name,
                                    @NotNull final SystemProfile profile,
                                    @NotNull final Scope scope,
@@ -424,6 +451,7 @@ public final class RegionTickDispatcher {
         stats.put("worker_count", poolManager.isVirtualThreadMode() ? "unlimited (virtual)" : poolManager.getWorkerCount());
         stats.put("use_virtual_threads", poolManager.isVirtualThreadMode());
         stats.put("dag_systems", dagExecutor.getSystemCount());
+        stats.put("dag_phase_systems", dagExecutor.getPhaseSystemCount());
         // Mili start - fix: DAG 编译失败此前只进日志，指标不可见；暴露计数与最近原因。
         stats.put("dag_compile_failures", dagExecutor.getCompilationFailureCount());
         final String lastDagFailure = dagExecutor.getLastCompilationFailure();
