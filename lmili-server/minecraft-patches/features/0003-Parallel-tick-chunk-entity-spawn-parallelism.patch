@@ -757,7 +757,6 @@ index b3b39f18..f65e6b5b 100644
          }
  
 diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
-index 656fab48..cf7308fa 100644
 --- a/net/minecraft/server/level/ServerLevel.java
 +++ b/net/minecraft/server/level/ServerLevel.java
 @@ -146,7 +146,6 @@ import net.minecraft.world.level.entity.EntityTickList;
