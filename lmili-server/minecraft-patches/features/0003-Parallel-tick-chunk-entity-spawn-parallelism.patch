@@ -825,7 +825,7 @@ index 656fab48..cf7308fa 100644
 +    // the linear scan.
 +    @Override
 +    public @Nullable Player getNearestPlayer(final double x, final double y, final double z,
-+            final double range, final @Nullable java.util.function.Predicate<Entity> predicate) {
++            final double range, final java.util.function.@Nullable Predicate<Entity> predicate) {
 +        if (range >= 0.0 && range <= 128.0) {
 +            final net.minecraft.core.BlockPos.MutableBlockPos mutablePos =
 +                    new net.minecraft.core.BlockPos.MutableBlockPos();
