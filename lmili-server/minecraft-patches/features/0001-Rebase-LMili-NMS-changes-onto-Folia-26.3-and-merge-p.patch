@@ -3323,7 +3323,7 @@ index 0c3993cabba01bc84333d250b221f55aaf36832a..656fab48ca0eb5e6f4f19d307f8761e0
              profiler.popPush("blockEntities");
              foliaProfiler.startTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.TILE_ENTITY); try { // Folia - profiler
              this.tickBlockEntities();
-@@ -972,6 +1037,249 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -972,6 +1037,230 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
          //this.chunkSource.randomState().garbageCollect(); // Folia - region threading - moved to global tick
      }
  
@@ -3414,26 +3414,18 @@ index 0c3993cabba01bc84333d250b221f55aaf36832a..656fab48ca0eb5e6f4f19d307f8761e0
 +                fun.bm.mili.lmili.thread.regiontick.EmptyWorldStripper.evaluate(this);
 +        // Mili end
 +
-+        // Mili start - DAG phase wiring: chunk/entity/block-entity
-+        // phases run as DAG nodes (chunk_random_tick -> entity_tick ->
-+        // block_entity_tick, explicit serial edges; see
-+        // ModernDagTickExecutor.registerPhaseSystems). Bodies below are
-+        // the exact former serial phase code, unchanged; the DAG only
-+        // expresses the dependency order the serial barriers enforced.
-+        final fun.bm.mili.lmili.thread.regiontick.RegionTickDispatcher mili$dispatcher =
-+                fun.bm.mili.lmili.thread.regiontick.RegionTickDispatcher.getInstance();
-+        final Runnable mili$chunkPhase = () -> {
 +        // Mili: 并行 chunk ticking
 +        if (!mili$emptyWorld.chunkTicks && this.emptyTime < 300) {
-+            if (mili$dispatcher != null) {
-+                mili$dispatcher.dispatchTick(context);
++            fun.bm.mili.lmili.thread.regiontick.RegionTickDispatcher dispatcher =
++                    fun.bm.mili.lmili.thread.regiontick.RegionTickDispatcher.getInstance();
++            if (dispatcher != null) {
++                dispatcher.dispatchTick(context);
 +            } else {
 +                // fallback: serial chunk ticking
 +                this.mili$tickChunksSerial(regionizedWorldData, tickRateManager, context.getOwnedChunks());
 +            }
 +        }
-+        };
-+        final Runnable mili$entityPhase = () -> {
++
 +        profiler.push("entities");
 +        if (this.dragonFight != null && runs) {
 +            foliaProfiler.startTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.DRAGON_FIGHT_TICK); try {
@@ -3519,8 +3511,6 @@ index 0c3993cabba01bc84333d250b221f55aaf36832a..656fab48ca0eb5e6f4f19d307f8761e0
 +        }
 +        // Mili end
 +        } finally { foliaProfiler.stopTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.ENTITY_TICK); }
-+        };
-+        final Runnable mili$blockEntityPhase = () -> {
 +        // Mili start - empty world stripper
 +        if (!mili$emptyWorld.blockEntities && this.paperConfig().unsupportedSettings.ticking.blockEntities) {
 +        // Mili end
@@ -3530,15 +3520,6 @@ index 0c3993cabba01bc84333d250b221f55aaf36832a..656fab48ca0eb5e6f4f19d307f8761e0
 +            } finally { foliaProfiler.stopTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.TILE_ENTITY); }
 +            profiler.pop();
 +        }
-+        };
-+        if (mili$dispatcher != null) {
-+            mili$dispatcher.executePhaseDag(context, mili$chunkPhase, mili$entityPhase, mili$blockEntityPhase);
-+        } else {
-+            mili$chunkPhase.run();
-+            mili$entityPhase.run();
-+            mili$blockEntityPhase.run();
-+        }
-+        // Mili end - DAG phase wiring
 +        regionizedWorldData.currentPrimedTnt = 0;
 +
 +        profiler.push("entityManagement");

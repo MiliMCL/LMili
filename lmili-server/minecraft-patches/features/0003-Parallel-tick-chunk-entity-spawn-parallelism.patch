@@ -757,6 +757,7 @@ index b3b39f18..f65e6b5b 100644
          }
  
 diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
+index 656fab48..cf7308fa 100644
 --- a/net/minecraft/server/level/ServerLevel.java
 +++ b/net/minecraft/server/level/ServerLevel.java
 @@ -146,7 +146,6 @@ import net.minecraft.world.level.entity.EntityTickList;
@@ -873,7 +874,52 @@ diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/
      public static final record PendingTeleport(Entity.EntityTreeNode rootVehicle, Vec3 to) {}
      private final it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet<PendingTeleport> pendingTeleports = new it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet<>();
  
-@@ -1254,7 +1352,8 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1125,4 +1223,13 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+         // Mili end
+ 
++        // Mili start - DAG phase wiring: chunk/entity/block-entity
++        // phases run as DAG nodes (chunk_random_tick -> entity_tick ->
++        // block_entity_tick, explicit serial edges; see
++        // ModernDagTickExecutor.registerPhaseSystems). Bodies below are
++        // the exact former serial phase code, unchanged; the DAG only
++        // expresses the dependency order the serial barriers enforced.
++        final fun.bm.mili.lmili.thread.regiontick.RegionTickDispatcher mili$dispatcher =
++                fun.bm.mili.lmili.thread.regiontick.RegionTickDispatcher.getInstance();
++        final Runnable mili$chunkPhase = () -> {
+         // Mili: 并行 chunk ticking
+         if (!mili$emptyWorld.chunkTicks && this.emptyTime < 300) {
+@@ -1135,5 +1242,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+                 this.mili$tickChunksSerial(regionizedWorldData, tickRateManager, context.getOwnedChunks());
+             }
+         }
++        };
++        final Runnable mili$entityPhase = () -> {
+ 
+         profiler.push("entities");
+@@ -1221,5 +1330,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+         }
+         // Mili end
+         } finally { foliaProfiler.stopTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.ENTITY_TICK); }
++        };
++        final Runnable mili$blockEntityPhase = () -> {
+         // Mili start - empty world stripper
+         if (!mili$emptyWorld.blockEntities && this.paperConfig().unsupportedSettings.ticking.blockEntities) {
+@@ -1230,5 +1341,14 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+             } finally { foliaProfiler.stopTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.TILE_ENTITY); }
+             profiler.pop();
+         }
++        };
++        if (mili$dispatcher != null) {
++            mili$dispatcher.executePhaseDag(context, mili$chunkPhase, mili$entityPhase, mili$blockEntityPhase);
++        } else {
++            mili$chunkPhase.run();
++            mili$entityPhase.run();
++            mili$blockEntityPhase.run();
++        }
++        // Mili end - DAG phase wiring
+         regionizedWorldData.currentPrimedTnt = 0;
+ 
+@@ -1254,7 +1374,8 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
              if (holder != null) {
                  final net.minecraft.world.level.chunk.LevelChunk chunk = holder.moonrise$getFullChunk();
                  if (chunk != null && chunk.moonrise$isPostProcessingDone()) {
@@ -883,7 +929,7 @@ diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/
                  }
              }
          }
-@@ -1346,13 +1445,34 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1346,13 +1467,34 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
      // Mili end
  
      private void optimiseRandomTick(final LevelChunk chunk, final int tickSpeed) {
@@ -919,7 +965,7 @@ diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/
 +        long mili$randomBits = 0L;
 +        int mili$randomBitsLeft = 0;
 +        // Mili end
-@@ -1367,8 +1487,10 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1367,8 +1509,10 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
          // Mili end
  
          for (int sectionIndex = 0, sectionsLen = sections.length; sectionIndex < sectionsLen; sectionIndex++) {
@@ -932,7 +978,7 @@ diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/
                  break;
              }
              // Mili end
-@@ -1400,4 +1522,12 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1390,4 +1534,12 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
                  // Mili end
  
                  final int tickingBlocks = tickList.size();
@@ -946,7 +992,7 @@ diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/
 +                mili$randomBits >>>= 12;
 +                mili$randomBitsLeft -= 12;
 +                // Mili end
-@@ -1424,6 +1554,12 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1424,6 +1576,12 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
      // Paper end - optimise random ticking
  
      public void tickChunk(final LevelChunk chunk, final int tickSpeed) {
@@ -959,7 +1005,7 @@ diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/
          final io.papermc.paper.threadedregions.util.SimpleThreadLocalRandomSource simpleRandom = this.simpleRandom; // Paper - optimise random ticking // Folia - region threading
          ChunkPos chunkPos = chunk.getPos();
          int minX = chunkPos.getMinBlockX();
-@@ -1441,7 +1577,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1441,7 +1599,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
  
          profiler.popPush("tickBlocks");
          if (tickSpeed > 0) {
@@ -968,7 +1014,7 @@ diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/
          }
  
          profiler.pop();
-@@ -2140,6 +2276,15 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -2140,6 +2298,15 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
      }
  
      private void addPlayer(final ServerPlayer player) {
@@ -984,7 +1030,7 @@ diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/
          Entity existing = this.getEntity(player.getUUID());
          if (existing != null) {
              LOGGER.warn("Force-added player with duplicate UUID {}", player.getUUID());
-@@ -2152,6 +2297,153 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -2152,6 +2319,153 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
  
      // CraftBukkit start
      private boolean addEntity(final Entity entity, final org.bukkit.event.entity.CreatureSpawnEvent.@Nullable SpawnReason spawnReason) {
@@ -1138,7 +1184,7 @@ diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/
          org.spigotmc.AsyncCatcher.catchOp("entity add"); // Spigot
          entity.generation = false; // Paper - Don't fire sync event during generation; Reset flag if it was added during a ServerLevel generation process
          // Paper start - extra debug info
-@@ -2192,6 +2484,18 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -2192,6 +2506,18 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
          if (entity.getSelfAndPassengers().map(Entity::getUUID).anyMatch(this.moonrise$getEntityLookup()::hasEntity)) { // Paper - rewrite chunk system
              return false;
          }
@@ -1157,7 +1203,7 @@ diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/
  
          this.addFreshEntityWithPassengers(entity, reason); // CraftBukkit
          return true;
-@@ -3007,7 +3311,34 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -3007,7 +3333,34 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
  
      @Override
      public @Nullable Entity getEntity(final int id) {
