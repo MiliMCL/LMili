@@ -467,7 +467,7 @@ public final class EntityTickDispatcher {
         //  - workers install region context + DAG ownership like chunk slices.
         if (!forceSerial && start == 0 && n >= 512
                 && isEntityParallelEnabled()
-                && parallelEntityTick(base, n, tickAction, regionData, regionId)) {
+                && parallelEntityTick(rollout, base, n, tickAction, regionData, regionId)) {
             window.complete();
             return 0;
         }
@@ -540,7 +540,7 @@ public final class EntityTickDispatcher {
         if (n < 512) {
             return false;
         }
-        return parallelEntityTick(base, n, tickAction, regionData, regionId);
+        return parallelEntityTick(rollout, base, n, tickAction, regionData, regionId);
     }
 
     /**
@@ -585,8 +585,16 @@ public final class EntityTickDispatcher {
      * 6 格内的 Mob（目标更远时只写自身寻路/移动，仍并行）、
      * 求偶中的 Animal（繁殖寻伴）、幼年 AgeableMob（跟随亲代）、
      * 被拴绳实体、PrimedTnt/FallingBlockEntity（爆炸/落地改方块）、
-     * ItemEntity/ExperienceOrb（玩家拾取/吸引）、AreaEffectCloud、
+     * AreaEffectCloud、
      * 村民（交易/八卦）、Boss（EnderDragon/Wither）。</p>
+     *
+     * <p>perf round4b：ItemEntity/ExperienceOrb 不再按类型串行。
+     * 物品拾取半径在玩家串行半径（4 格）内、物品合并搜索半径
+     * &lt;1 格（同 cell 同线程，边界带串行兜底）；经验球吸引半径
+     * 8 格，分类时对经验球单独用 9 格玩家串行半径（见
+     * parallelEntityTick），吸引/拾取发生时必然串行。两者在
+     * 岩浆中仍由 isSelfEventHeavy 串行；燃烧伤害事件在 worker
+     * 触发与亡灵白天燃烧同属已记录的事件线程残余。</p>
      *
      * <p>残余收紧（PR #19 评论）：愤怒中的 NeutralMob（target 尚未
      * 设置时已可能追击/攻击）、aggressive 的 Mob、点燃的 Creeper
@@ -610,8 +618,15 @@ public final class EntityTickDispatcher {
             SERIAL_TYPE_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
 
     private static boolean isSerialType(final Entity e) {
-        return SERIAL_TYPE_CACHE.computeIfAbsent(e.getClass(),
-                cls -> isSerialTypeUncached(e));
+        // perf round4b: manual get/put -- computeIfAbsent's capturing
+        // lambda allocated once per entity per tick in classification.
+        final Class<?> cls = e.getClass();
+        Boolean cached = SERIAL_TYPE_CACHE.get(cls);
+        if (cached == null) {
+            cached = isSerialTypeUncached(e);
+            SERIAL_TYPE_CACHE.put(cls, cached);
+        }
+        return cached;
     }
 
     private static boolean isSerialTypeUncached(final Entity e) {
@@ -623,8 +638,6 @@ public final class EntityTickDispatcher {
                 || e instanceof net.minecraft.world.entity.projectile.EvokerFangs
                 || e instanceof net.minecraft.world.entity.item.PrimedTnt
                 || e instanceof net.minecraft.world.entity.item.FallingBlockEntity
-                || e instanceof net.minecraft.world.entity.item.ItemEntity
-                || e instanceof net.minecraft.world.entity.ExperienceOrb
                 || e instanceof net.minecraft.world.entity.AreaEffectCloud
                 || e instanceof net.minecraft.world.entity.npc.villager.Villager
                 // Mili fix(review2-14): 流浪商人（交易/拴羊驼）、空载具
@@ -783,7 +796,8 @@ public final class EntityTickDispatcher {
      * 本文件与 DeferredEntityOps 内无安全修法，理由逐项写在
      * DeferredEntityOps 类注释。</p>
      */
-    private boolean parallelEntityTick(final Entity[] base, final int n,
+    private boolean parallelEntityTick(final RegionRollout rollout,
+                                       final Entity[] base, final int n,
                                        final java.util.function.Consumer<Entity> tickAction,
                                        final RegionizedWorldData regionData,
                                        final long regionId) {
@@ -801,40 +815,56 @@ public final class EntityTickDispatcher {
         // 其余同 cell 实体仍并行。串行集仍在 worker 提交前由 tick
         // 线程独占 tick 完，不与 worker 并发；worker 实体与串行实体
         // 的同 tick 交互为已记录残余（事件线程），不再靠整 cell 掩盖。
-        final java.util.List<Entity> players = new ArrayList<>();
+        // perf round4b: classification buffers reused per region
+        // (rollout is tick-thread confined; workers only read the
+        // cell lists during the phase, which joins before return).
+        // Per-tick HashMap/ArrayList churn was ~1.5% of tick-thread
+        // wall in spark vgkTyfCgCn (parallelEntityTick self +
+        // computeIfAbsent).
+        final java.util.List<Entity> players = rollout.classifyPlayers;
+        players.clear();
         for (int i = 0; i < n; i++) {
             if (base[i] instanceof net.minecraft.server.level.ServerPlayer) {
                 players.add(base[i]);
             }
         }
-        final double playerR2 = PLAYER_SERIAL_RADIUS * PLAYER_SERIAL_RADIUS;
         // perf round2: bucket players by 64-block cell; radius 4 << 64,
         // so checking the entity's cell + neighbours is exact and avoids
         // an O(entities x players) scan every tick.
-        final java.util.Map<Long, java.util.List<Entity>> playerCells = new java.util.HashMap<>();
+        final java.util.Map<Long, java.util.List<Entity>> playerCells = rollout.classifyPlayerCells;
+        for (final java.util.List<Entity> list : playerCells.values()) list.clear();
         for (final Entity player : players) {
             playerCells.computeIfAbsent(cellKey(player.getBlockX(), player.getBlockZ()),
                     k -> new ArrayList<>()).add(player);
         }
-        final java.util.Map<Long, java.util.List<Entity>> cells = new java.util.HashMap<>();
-        final java.util.List<Entity> serial = new ArrayList<>();
+        final java.util.Map<Long, java.util.List<Entity>> cells = rollout.classifyCells;
+        for (final java.util.List<Entity> list : cells.values()) list.clear();
+        final java.util.List<Entity> serial = rollout.classifySerial;
+        serial.clear();
         int parallelCount = 0;
         for (int i = 0; i < n; i++) {
             final Entity e = base[i];
             boolean serialEntity = isInteractable(e) || isBoundarySerial(e) || isSelfEventHeavy(e);
             if (!serialEntity && !playerCells.isEmpty()
                     && !(e instanceof net.minecraft.server.level.ServerPlayer)) {
+                // perf round4b: experience orbs attract toward players
+                // within 8 blocks and are picked up at ~1 block, so
+                // orbs use a 9-block serial radius; everything else
+                // (incl. item pickup, ~1 block) stays at 4.
+                final double serialRadius = e instanceof net.minecraft.world.entity.ExperienceOrb
+                        ? 9.0 : PLAYER_SERIAL_RADIUS;
+                final double serialR2 = serialRadius * serialRadius;
                 final int cellX = e.getBlockX() >> 6;
                 final int cellZ = e.getBlockZ() >> 6;
-                // perf round3: radius 4 in a 64-block cell only reaches
-                // a neighbouring cell when the entity is within 4 blocks
-                // of that edge; skip the other 8 map lookups otherwise.
+                // perf round3: radius << 64-block cell only reaches a
+                // neighbouring cell when the entity is within radius
+                // of that edge; skip the other map lookups otherwise.
                 final int localX = e.getBlockX() & 63;
                 final int localZ = e.getBlockZ() & 63;
-                final int oxFrom = localX < 4 ? -1 : 0;
-                final int oxTo = localX > 59 ? 1 : 0;
-                final int ozFrom = localZ < 4 ? -1 : 0;
-                final int ozTo = localZ > 59 ? 1 : 0;
+                final int oxFrom = localX < serialRadius ? -1 : 0;
+                final int oxTo = localX > 63 - serialRadius ? 1 : 0;
+                final int ozFrom = localZ < serialRadius ? -1 : 0;
+                final int ozTo = localZ > 63 - serialRadius ? 1 : 0;
                 outer:
                 for (int ox = oxFrom; ox <= oxTo; ox++) {
                     for (int oz = ozFrom; oz <= ozTo; oz++) {
@@ -844,7 +874,7 @@ public final class EntityTickDispatcher {
                         for (final Entity player : near) {
                             final double dx = e.getX() - player.getX();
                             final double dz = e.getZ() - player.getZ();
-                            if (dx * dx + dz * dz <= playerR2) {
+                            if (dx * dx + dz * dz <= serialR2) {
                                 serialEntity = true;
                                 break outer;
                             }
@@ -860,11 +890,22 @@ public final class EntityTickDispatcher {
                 parallelCount++;
             }
         }
-        final java.util.List<java.util.List<Entity>> parallelCells =
-                new ArrayList<>(cells.values());
+        final java.util.List<java.util.List<Entity>> parallelCells = rollout.classifyParallelCells;
+        parallelCells.clear();
+        for (final java.util.List<Entity> cell : cells.values()) {
+            if (!cell.isEmpty()) parallelCells.add(cell);
+        }
         final int workers = ChunkTickDispatcher.SLICE_WORKERS + 1; // + tick thread
         // 收紧后可并行部分太少则整体回退串行 rollout（预算语义不变）
-        if (parallelCells.size() < workers || parallelCount < 256) return false;
+        if (parallelCells.size() < workers || parallelCount < 256) {
+            // Do not retain entity references in reused buffers
+            // between ticks (removed entities must be collectable).
+            serial.clear();
+            players.clear();
+            for (final java.util.List<Entity> cell : parallelCells) cell.clear();
+            parallelCells.clear();
+            return false;
+        }
         // Mili perf(load-balance): 动态拉取替代固定 partitions +
         // loads 半份额静态分配。parallelCells 按 size 降序后，参与者
         // （worker 1..workers-1 + tick 线程参与者 0）通过共享 cursor
@@ -906,10 +947,7 @@ public final class EntityTickDispatcher {
         // 按 defer 全局序号合并排序（DeferredEntityOps.drainMerged），
         // 执行顺序 = op 实际发生顺序，不再是参与者序。
         @SuppressWarnings("unchecked")
-        final java.util.List<Runnable>[] deferredQueues = new java.util.List[workers];
-        for (int i = 0; i < workers; i++) {
-            deferredQueues[i] = new ArrayList<>();
-        }
+        final java.util.List<Runnable>[] deferredQueues = rollout.deferredQueues(workers);
         final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(workers - 1); // Mili perf(P0-2)
         // Mili fix(review-5): worker 异常收集（首个带栈 + 总数），不静默。
         final java.util.concurrent.atomic.AtomicReference<Throwable> firstWorkerError =
@@ -1100,7 +1138,14 @@ public final class EntityTickDispatcher {
                 LOGGER.error("[EntityTickDispatcher] {} deferred entity op error(s) in region #{}",
                         deferredErrors, regionId);
             }
+            for (final java.util.List<Runnable> queue : deferredQueues) {
+                queue.clear();
+            }
         }
+        serial.clear();
+        players.clear();
+        for (final java.util.List<Entity> cell : parallelCells) cell.clear();
+        parallelCells.clear();
         return true;
     }
 
@@ -1197,6 +1242,31 @@ public final class EntityTickDispatcher {
         Entity[] snapshot = EMPTY_ENTITY_ARRAY;
         /** 与 {@link #snapshot} 同序的实体 id 缓冲（用于锚点定位） */
         long[] ids = EMPTY_LONG_ARRAY;
+
+        // perf round4b: reused classification buffers (tick-thread
+        // confined; see parallelEntityTick).
+        final java.util.List<Entity> classifyPlayers = new ArrayList<>();
+        final java.util.Map<Long, java.util.List<Entity>> classifyPlayerCells = new java.util.HashMap<>();
+        final java.util.Map<Long, java.util.List<Entity>> classifyCells = new java.util.HashMap<>();
+        final java.util.List<Entity> classifySerial = new ArrayList<>();
+        final java.util.List<java.util.List<Entity>> classifyParallelCells = new ArrayList<>();
+        private java.util.List<Runnable>[] deferredQueueArray;
+
+        @SuppressWarnings("unchecked")
+        java.util.List<Runnable>[] deferredQueues(final int workers) {
+            if (this.deferredQueueArray == null || this.deferredQueueArray.length < workers) {
+                final java.util.List<Runnable>[] queues = new java.util.List[workers];
+                for (int i = 0; i < workers; i++) {
+                    queues[i] = this.deferredQueueArray != null && i < this.deferredQueueArray.length
+                            ? this.deferredQueueArray[i] : new ArrayList<>();
+                }
+                this.deferredQueueArray = queues;
+            }
+            for (int i = 0; i < workers; i++) {
+                this.deferredQueueArray[i].clear();
+            }
+            return this.deferredQueueArray;
+        }
 
         long[] ensureIds(final int minCap) {
             if (this.ids.length < minCap) {

@@ -768,7 +768,7 @@ index 656fab48..cf7308fa 100644
  import net.minecraft.world.level.gameevent.DynamicGameEventListener;
  import net.minecraft.world.level.gameevent.GameEvent;
  import net.minecraft.world.level.gameevent.GameEventDispatcher;
-@@ -726,6 +725,105 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -726,6 +725,201 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
      }
      public final io.papermc.paper.threadedregions.RegionizedTaskQueue.WorldRegionTaskData taskQueueRegionData = new io.papermc.paper.threadedregions.RegionizedTaskQueue.WorldRegionTaskData(this);
  
@@ -871,6 +871,102 @@ index 656fab48..cf7308fa 100644
 +    }
 +    // Mili end
 +
++    // Mili start - perf: TargetingConditions nearest-player via the
++    // same SPAWN_RANGE spatial index. The interface default scans
++    // every player in the level and runs conditions.test (selector
++    // item checks, visibility, line of sight) on each; TemptGoal and
++    // other player-target goals call this per mob per tick, so cost
++    // is O(mobs x players) (spark vgkTyfCgCn: TemptGoal.canUse
++    // ~1.9% of slice-worker wall at 100 bots). Exactness: a passing
++    // player is within conditions range of the targeter (visibility
++    // modifier is <= 1, so effective range <= raw range; see
++    // TargetingConditions.test), and SPAWN_RANGE candidates are a
++    // superset of players within 128 blocks of the query point.
++    // Hence when range <= 96 and the targeter is within 128-range
++    // of the query point, every passing player is a candidate and
++    // the candidate answer (including null) is exact. Otherwise a
++    // passing candidate within 128 of the query point is still the
++    // global nearest passing player; anything else falls back to
++    // the interface default scan. test() is only run on candidates,
++    // so the targeter's line-of-sight cache is populated for fewer
++    // players; results are unchanged.
++    private static volatile java.lang.reflect.Field mili$targetingRangeField;
++
++    private static double mili$targetingRange(
++            final net.minecraft.world.entity.ai.targeting.TargetingConditions conditions) {
++        try {
++            java.lang.reflect.Field field = mili$targetingRangeField;
++            if (field == null) {
++                field = net.minecraft.world.entity.ai.targeting.TargetingConditions.class
++                        .getDeclaredField("range");
++                field.setAccessible(true);
++                mili$targetingRangeField = field;
++            }
++            return field.getDouble(conditions);
++        } catch (final ReflectiveOperationException e) {
++            return -1.0; // unknown range: caller falls back to scan
++        }
++    }
++
++    @Override
++    public @Nullable Player getNearestPlayer(
++            final net.minecraft.world.entity.ai.targeting.TargetingConditions conditions,
++            final net.minecraft.world.entity.LivingEntity targeter) {
++        return this.mili$nearestPlayer(conditions, targeter,
++                targeter.getX(), targeter.getY(), targeter.getZ());
++    }
++
++    @Override
++    public @Nullable Player getNearestPlayer(
++            final net.minecraft.world.entity.ai.targeting.TargetingConditions conditions,
++            final net.minecraft.world.entity.LivingEntity targeter,
++            final double x, final double y, final double z) {
++        return this.mili$nearestPlayer(conditions, targeter, x, y, z);
++    }
++
++    private @Nullable Player mili$nearestPlayer(
++            final net.minecraft.world.entity.ai.targeting.TargetingConditions conditions,
++            final net.minecraft.world.entity.LivingEntity targeter,
++            final double x, final double y, final double z) {
++        final double range = mili$targetingRange(conditions);
++        final net.minecraft.core.BlockPos.MutableBlockPos mutablePos =
++                new net.minecraft.core.BlockPos.MutableBlockPos();
++        mutablePos.set(net.minecraft.util.Mth.floor(x),
++                net.minecraft.util.Mth.floor(y), net.minecraft.util.Mth.floor(z));
++        final ca.spottedleaf.moonrise.common.list.ReferenceList<ServerPlayer> nearby =
++                ((ca.spottedleaf.moonrise.patches.chunk_system.level.ChunkSystemServerLevel) this)
++                        .moonrise$getNearbyPlayers().getPlayers(mutablePos,
++                                ca.spottedleaf.moonrise.common.misc.NearbyPlayers.NearbyMapType.SPAWN_RANGE);
++        Player best = null;
++        double bestDist = -1.0;
++        if (nearby != null) {
++            final ServerPlayer[] raw = nearby.getRawDataUnchecked();
++            final int len = nearby.size();
++            java.util.Objects.checkFromIndexSize(0, len, raw.length);
++            for (int i = 0; i < len; i++) {
++                final ServerPlayer player = raw[i];
++                if (!conditions.test(this, targeter, player)) {
++                    continue;
++                }
++                final double dist = player.distanceToSqr(x, y, z);
++                if (bestDist < 0.0 || dist < bestDist) {
++                    bestDist = dist;
++                    best = player;
++                }
++            }
++        }
++        if (best != null && bestDist <= 128.0 * 128.0) {
++            return best;
++        }
++        final double bound = 128.0 - range;
++        if (range > 0.0 && range <= 96.0 && bound >= 0.0
++                && targeter.distanceToSqr(x, y, z) <= bound * bound) {
++            return best; // exact, including null (see above)
++        }
++        return net.minecraft.server.level.ServerEntityGetter.super
++                .getNearestPlayer(conditions, targeter, x, y, z);
++    }
++    // Mili end
      public static final record PendingTeleport(Entity.EntityTreeNode rootVehicle, Vec3 to) {}
      private final it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet<PendingTeleport> pendingTeleports = new it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet<>();
  
