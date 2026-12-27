@@ -874,7 +874,7 @@ index 656fab48..cf7308fa 100644
      public static final record PendingTeleport(Entity.EntityTreeNode rootVehicle, Vec3 to) {}
      private final it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet<PendingTeleport> pendingTeleports = new it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet<>();
  
-@@ -1254,7 +1342,8 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1254,7 +1352,8 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
              if (holder != null) {
                  final net.minecraft.world.level.chunk.LevelChunk chunk = holder.moonrise$getFullChunk();
                  if (chunk != null && chunk.moonrise$isPostProcessingDone()) {
@@ -884,7 +884,7 @@ index 656fab48..cf7308fa 100644
                  }
              }
          }
-@@ -1346,13 +1435,24 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1346,13 +1445,34 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
      // Mili end
  
      private void optimiseRandomTick(final LevelChunk chunk, final int tickSpeed) {
@@ -910,9 +910,6 @@ index 656fab48..cf7308fa 100644
  
          final LevelChunkSection[] sections = chunk.getSections();
          final int minSection = ca.spottedleaf.moonrise.common.util.WorldUtil.getMinSection((ServerLevel)(Object)this);
-@@ -1359,3 +1460,13 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
-         final LevelChunkSection[] sections = chunk.getSections();
-         final int minSection = ca.spottedleaf.moonrise.common.util.WorldUtil.getMinSection((ServerLevel)(Object)this);
 +        // Mili start - perf round6: random-index bit reservoir. Each
 +        // random-tick index needs 12 bits; SimpleThreadLocalRandomSource
 +        // .nextInt() pays a ThreadLocalRandom.current() per index
@@ -923,8 +920,7 @@ index 656fab48..cf7308fa 100644
 +        long mili$randomBits = 0L;
 +        int mili$randomBitsLeft = 0;
 +        // Mili end
-         final io.papermc.paper.threadedregions.util.SimpleThreadLocalRandomSource simpleRandom = this.simpleRandom; // Folia - region threading
-@@ -1367,8 +1467,10 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1367,8 +1487,10 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
          // Mili end
  
          for (int sectionIndex = 0, sectionsLen = sections.length; sectionIndex < sectionsLen; sectionIndex++) {
@@ -937,7 +933,7 @@ index 656fab48..cf7308fa 100644
                  break;
              }
              // Mili end
-@@ -1400,4 +1510,12 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1400,4 +1522,12 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
                  // Mili end
  
                  final int tickingBlocks = tickList.size();
@@ -951,7 +947,7 @@ index 656fab48..cf7308fa 100644
 +                mili$randomBits >>>= 12;
 +                mili$randomBitsLeft -= 12;
 +                // Mili end
-@@ -1424,6 +1526,12 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1424,6 +1554,12 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
      // Paper end - optimise random ticking
  
      public void tickChunk(final LevelChunk chunk, final int tickSpeed) {
@@ -964,7 +960,7 @@ index 656fab48..cf7308fa 100644
          final io.papermc.paper.threadedregions.util.SimpleThreadLocalRandomSource simpleRandom = this.simpleRandom; // Paper - optimise random ticking // Folia - region threading
          ChunkPos chunkPos = chunk.getPos();
          int minX = chunkPos.getMinBlockX();
-@@ -1441,7 +1549,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1441,7 +1577,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
  
          profiler.popPush("tickBlocks");
          if (tickSpeed > 0) {
@@ -973,7 +969,7 @@ index 656fab48..cf7308fa 100644
          }
  
          profiler.pop();
-@@ -2140,6 +2248,15 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -2140,6 +2276,15 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
      }
  
      private void addPlayer(final ServerPlayer player) {
@@ -989,7 +985,7 @@ index 656fab48..cf7308fa 100644
          Entity existing = this.getEntity(player.getUUID());
          if (existing != null) {
              LOGGER.warn("Force-added player with duplicate UUID {}", player.getUUID());
-@@ -2152,6 +2269,153 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -2152,6 +2297,153 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
  
      // CraftBukkit start
      private boolean addEntity(final Entity entity, final org.bukkit.event.entity.CreatureSpawnEvent.@Nullable SpawnReason spawnReason) {
@@ -1143,7 +1139,7 @@ index 656fab48..cf7308fa 100644
          org.spigotmc.AsyncCatcher.catchOp("entity add"); // Spigot
          entity.generation = false; // Paper - Don't fire sync event during generation; Reset flag if it was added during a ServerLevel generation process
          // Paper start - extra debug info
-@@ -2192,6 +2456,18 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -2192,6 +2484,18 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
          if (entity.getSelfAndPassengers().map(Entity::getUUID).anyMatch(this.moonrise$getEntityLookup()::hasEntity)) { // Paper - rewrite chunk system
              return false;
          }
@@ -1162,7 +1158,7 @@ index 656fab48..cf7308fa 100644
  
          this.addFreshEntityWithPassengers(entity, reason); // CraftBukkit
          return true;
-@@ -3007,7 +3283,34 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -3007,7 +3311,34 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
  
      @Override
      public @Nullable Entity getEntity(final int id) {
@@ -1377,7 +1373,7 @@ index 8a02c4e4..78a4872a 100644
                      case EnvironmentAttributeLayer.Positional<Value> positionalLayer -> positionalLayer.applyPositional(
                          result, Objects.requireNonNull(pos), biomeInterpolator
                      );
-@@ -326,13 +422,13 @@ public class EnvironmentAttributeSystem implements EnvironmentAttributeReader {
+@@ -326,13 +450,13 @@ public class EnvironmentAttributeSystem implements EnvironmentAttributeReader {
              return this.attribute.sanitizeValue(result);
          }
  
