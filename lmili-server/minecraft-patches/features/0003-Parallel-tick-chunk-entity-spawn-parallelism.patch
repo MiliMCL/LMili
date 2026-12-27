@@ -768,7 +768,7 @@ index 656fab48..cf7308fa 100644
  import net.minecraft.world.level.gameevent.DynamicGameEventListener;
  import net.minecraft.world.level.gameevent.GameEvent;
  import net.minecraft.world.level.gameevent.GameEventDispatcher;
-@@ -726,6 +725,95 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -726,6 +725,105 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
      }
      public final io.papermc.paper.threadedregions.RegionizedTaskQueue.WorldRegionTaskData taskQueueRegionData = new io.papermc.paper.threadedregions.RegionizedTaskQueue.WorldRegionTaskData(this);
  
@@ -812,50 +812,60 @@ index 656fab48..cf7308fa 100644
 +
 +    // Mili start - perf: nearest player via the moonrise NearbyPlayers
 +    // spatial index instead of EntityGetter's linear scan over every
-+    // player in the level (spawn checks call this per attempt; the scan
-+    // dominated worker time under load). Exactness: SPAWN_RANGE registers
-+    // a player in every chunk within 8 chunks of their own, so any player
-+    // within range <= 128 blocks of the query point -- whose chunk then
-+    // differs from the query chunk by at most 8 on each axis -- is in the
-+    // candidate list (a superset); the exact distance + predicate filter
-+    // below then yields the same result as the linear scan, except that
-+    // an exact-distance tie may resolve to a different player (no
-+    // semantic difference). Vanilla's strict dist < range * range is
-+    // kept. range > 128, or negative (vanilla: unbounded), falls back to
-+    // the linear scan.
++    // player in the level (spawn checks call this per attempt with an
++    // unbounded range; the scan dominated worker time under load).
++    // Exactness: SPAWN_RANGE registers a player in every chunk within
++    // 8 chunks of their own, so any player within 128 blocks of the
++    // query point -- whose chunk then differs from the query chunk by
++    // at most 8 on each axis -- is in the candidate list (a superset),
++    // and any player NOT in the list differs by at least 9 chunks on
++    // some axis, i.e. is strictly more than 128 blocks away. Hence:
++    // bounded range <= 128 is answered from the candidates alone, and
++    // for unbounded / range > 128 a candidate at distance <= 128 is
++    // necessarily the global nearest; only when no candidate qualifies
++    // within 128 do we fall back to the linear scan. The exact
++    // distance + predicate filter keeps vanilla semantics (strict
++    // dist < range * range), except an exact-distance tie may resolve
++    // to a different player (no semantic difference).
 +    @Override
 +    public @Nullable Player getNearestPlayer(final double x, final double y, final double z,
 +            final double range, final java.util.function.@Nullable Predicate<Entity> predicate) {
-+        if (range >= 0.0 && range <= 128.0) {
-+            final net.minecraft.core.BlockPos.MutableBlockPos mutablePos =
-+                    new net.minecraft.core.BlockPos.MutableBlockPos();
-+            mutablePos.set(net.minecraft.util.Mth.floor(x),
-+                    net.minecraft.util.Mth.floor(y), net.minecraft.util.Mth.floor(z));
-+            final ca.spottedleaf.moonrise.common.list.ReferenceList<ServerPlayer> nearby =
-+                    ((ca.spottedleaf.moonrise.patches.chunk_system.level.ChunkSystemServerLevel) this)
-+                            .moonrise$getNearbyPlayers().getPlayers(mutablePos,
-+                                    ca.spottedleaf.moonrise.common.misc.NearbyPlayers.NearbyMapType.SPAWN_RANGE);
-+            if (nearby == null) {
-+                return null;
-+            }
++        final boolean bounded = range >= 0.0 && range <= 128.0;
++        final net.minecraft.core.BlockPos.MutableBlockPos mutablePos =
++                new net.minecraft.core.BlockPos.MutableBlockPos();
++        mutablePos.set(net.minecraft.util.Mth.floor(x),
++                net.minecraft.util.Mth.floor(y), net.minecraft.util.Mth.floor(z));
++        final ca.spottedleaf.moonrise.common.list.ReferenceList<ServerPlayer> nearby =
++                ((ca.spottedleaf.moonrise.patches.chunk_system.level.ChunkSystemServerLevel) this)
++                        .moonrise$getNearbyPlayers().getPlayers(mutablePos,
++                                ca.spottedleaf.moonrise.common.misc.NearbyPlayers.NearbyMapType.SPAWN_RANGE);
++        if (nearby != null) {
 +            final ServerPlayer[] raw = nearby.getRawDataUnchecked();
 +            final int len = nearby.size();
 +            java.util.Objects.checkFromIndexSize(0, len, raw.length);
 +            Player best = null;
 +            double bestDist = -1.0;
-+            final double rangeSqr = range * range;
++            final double limitSqr = bounded ? range * range : 128.0 * 128.0;
 +            for (int i = 0; i < len; i++) {
 +                final ServerPlayer player = raw[i];
 +                if (predicate != null && !predicate.test(player)) {
 +                    continue;
 +                }
 +                final double dist = player.distanceToSqr(x, y, z);
-+                if (dist < rangeSqr && (bestDist < 0.0 || dist < bestDist)) {
++                // Bounded: vanilla strict dist < range^2. Unbounded:
++                // dist <= 128^2 proves global nearest (see above); a
++                // farther candidate proves nothing, so it is not kept.
++                if ((bounded ? dist < limitSqr : dist <= limitSqr)
++                        && (bestDist < 0.0 || dist < bestDist)) {
 +                    bestDist = dist;
 +                    best = player;
 +                }
 +            }
-+            return best;
++            if (bounded || best != null) {
++                return best;
++            }
++        } else if (bounded) {
++            return null;
 +        }
 +        return super.getNearestPlayer(x, y, z, range, predicate);
 +    }
