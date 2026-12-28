@@ -1062,9 +1062,11 @@ diff --git a/io/papermc/paper/threadedregions/TickRegions.java b/io/papermc/pape
 index a6ab9cb01f4f49f5f44b6ed324fa6d51139aabb6..86c1fbfb3a8d116b05ca28297ecba7169a377b7a 100644
 --- a/io/papermc/paper/threadedregions/TickRegions.java
 +++ b/io/papermc/paper/threadedregions/TickRegions.java
-@@ -60,29 +60,81 @@ public final class TickRegions implements ThreadedRegionizer.RegionCallbacks<Tic
+@@ -60,29 +60,82 @@ public final class TickRegions implements ThreadedRegionizer.RegionCallbacks<Tic
      public static void init(final GlobalConfiguration.ThreadedRegions config) {
-         final int tickThreads = getTickThreads(config);
+-        final int tickThreads = getTickThreads(config);
++        // LMili - threads 显式值优先；threads=-1 自动时用 LMili 公式 clamp(cores,2,32)，不用上游小配额公式
++        final int tickThreads = fun.bm.mili.config.modules.experiment.RegionTickPoolConfig.resolveTickThreads(config.threads, getTickThreads(config));
          if (initialised) {
              if (started) {
                  scheduler.setThreads(tickThreads);
@@ -1108,7 +1110,8 @@ index a6ab9cb01f4f49f5f44b6ed324fa6d51139aabb6..86c1fbfb3a8d116b05ca28297ecba716
 +            // Lmili end
          }
          started = true;
-         scheduler.setThreads(getTickThreads(GlobalConfiguration.get().threadedRegions));
+-        scheduler.setThreads(getTickThreads(GlobalConfiguration.get().threadedRegions));
++        scheduler.setThreads(fun.bm.mili.config.modules.experiment.RegionTickPoolConfig.resolveTickThreads(GlobalConfiguration.get().threadedRegions.threads, getTickThreads(GlobalConfiguration.get().threadedRegions))); // LMili - 同 init 口径
          scheduler.start();
 +        // Mili start - init RegionTickPool after scheduler is started
 +        try {

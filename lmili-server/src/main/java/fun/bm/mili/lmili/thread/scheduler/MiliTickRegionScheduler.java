@@ -169,13 +169,11 @@ public final class MiliTickRegionScheduler {
         // 至少使用2个worker线程，确保global tick不会被region tick阻塞
         final int workerCount = Math.max(2, threadCount);
 
-        // 线程总预算联动：把外部配置传入的 tick 线程数回填给
-        // RegionTickPoolConfig，slice worker 自动公式据此扣减
-        // （slice = clamp(核数 - tick, 下限, 核数 - 1)），两池
-        // 不再各算各的。依赖单向 scheduler -> config，无循环。
-        // slice 池在类静态初始化时定尺寸：若其早于本构造器
-        // 初始化，公式用的是默认 tick 假设值，显式 threads 的
-        // 修正重启生效（与 worker-count 本身的口径一致）。
+        // 线程预算：tick 线程数由 patch 层解析（threads 显式值
+        // 优先，-1 自动时 clamp(cores,2,32)），回填给
+        // RegionTickPoolConfig 供自适应粒度估算并发 region 数；
+        // slice 自动公式 clamp(cores/2,1,16) 与之配套，总名义
+        // ≤1.5×核数。依赖单向 scheduler -> config，无循环。
         fun.bm.mili.config.modules.experiment.RegionTickPoolConfig.noteTickThreadCount(workerCount);
 
         // 通过 Holder 获取/创建共享 MiliScheduler（worker 是 MiliTickThread）

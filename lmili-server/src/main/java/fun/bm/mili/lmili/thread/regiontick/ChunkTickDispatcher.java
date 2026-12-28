@@ -383,6 +383,14 @@ public final class ChunkTickDispatcher {
     }
 
     /**
+     * slice 队列在飞+排队数（控制器队列饱和判定输入）。
+     * 在飞上限 = SLICE_WORKERS，超出部分即排队等待。
+     */
+    public static int sliceQueueDepth() {
+        return ((FairSliceExecutor) SLICE_POOL).pendingCount();
+    }
+
+    /**
      * perf round7: await that first help-runs this region's queued slice
      * tasks on the waiting tick thread.
      *

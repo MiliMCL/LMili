@@ -89,20 +89,23 @@ public class RegionTickPoolConfig implements IConfigModule {
             RegionTickPool 的 worker 线程总数，同时决定 chunk slice
             并行池（SLICE_POOL）尺寸：池在类静态初始化时读本配置，
             改后需重启生效（热重载不支持）。
-            默认 0 = 自动，与 tick 线程数联动做总预算（见
-            getWorkerCount）：slice = clamp(核数 - tick 线程数,
-            slice 下限, 核数 - 1)，tick 线程数由 paper-global
-            threaded-regions.threads 传入 MiliTickRegionScheduler
-            后回填本类；下限 = clamp(核数/4, 2, 8)（2 核时为 1），
-            保证 tick 线程配得再多、单 region 大实体量时 slice
-            并行度也不塌。tick 取外部默认（约核数/2、下限 2，
-            4 核实测 tick=2）时：2 核 tick2+slice1、4 核 2+2、
-            8 核 4+4、16 核 8+8、32 核 16+16，总忙碌≈核数；
-            旧公式 slice=核数-1 与 tick 各算各的，4 核即 2+3=5
-            线程压 4 核，slice worker 约半数时间在等 join。
-            显式值优先于自动公式，仅 clamp 到 [1, 核数 - 1]：
-            slice 池超订只增加上下文切换与 latch 等待（4 核机器
-            配 16 worker 实测 TPS 腰斩）。""")
+            默认 0 = 自动：slice = clamp(核数/2, 1, 16)
+            （2 核时为 1），与 tick 自动值 clamp(核数, 2, 32)
+            配套（见 autoTickThreads / autoSliceWorkers）。
+            tick 线程是 region 载体（串行阶段、DAG 推进、merge、
+            事件都在 tick 线程），多 region 时 tick 数即结构性
+            天花板，自动值按核数给满；slice worker 只跑 region
+            内切片、串行阶段 park（4 核 50/100 region 实测空等
+            约 54–56%），名义总线程 1.5×核数不等于 1.5×忙碌：
+            2 核 tick2+slice1、4 核 4+2、8 核 8+4、16 核
+            16+8、32 核 32+16、64 核 32+16（双 cap 防爆炸）。
+            单 region 时 slice 宽度与旧总预算公式一致或更宽
+            （4 核同为 2、32 核同为 16），不回退。paper-global
+            threaded-regions.threads 显式值仍优先于 tick 自动
+            公式（threads=-1 才自动）；本项显式值优先于 slice
+            自动公式，仅 clamp 到 [1, 核数 - 1]：slice 池超订
+            只增加上下文切换与 latch 等待（4 核机器配 16
+            worker 实测 TPS 腰斩）。改后需重启生效。""")
     public static int workerCount = 0;
 
     @ConfigInfo(name = "max-workers-per-region", comments = """
@@ -188,16 +191,14 @@ public class RegionTickPoolConfig implements IConfigModule {
     // 字段的旧路径（如 perEntityWarnMs）由消费方自行 clamp。
 
     /**
-     * tick 线程数回填（总预算联动点）：paper-global
-     * {@code threaded-regions.threads} 经 patch 层传入
+     * tick 线程数回填：实际 tick 线程数经 patch 层传入
      * {@code MiliTickRegionScheduler(int)}，其构造器把实际值
-     * （下限 2）写到这里，slice 自动公式据此扣减。依赖方向
-     * 单向（scheduler → config），本类不 import scheduler，
-     * 无循环依赖。0 = 尚未回填（SLICE_POOL 类静态初始化可能
-     * 早于 scheduler 构造），此时公式按外部默认 tick 数假设
-     * （见 {@link #assumedTickThreads}），默认配置下与回填值
-     * 一致；显式改过 threads 又恰好早初始化时，slice 池尺寸
-     * 以假设值为准、重启后按回填值修正（池尺寸本就重启生效）。
+     * （下限 2）写到这里，供自适应粒度估算「同时在 tick 的
+     * region 数上限」。依赖方向单向（scheduler → config），
+     * 本类不 import scheduler，无循环依赖。0 = 尚未回填
+     * （SLICE_POOL 类静态初始化可能早于 scheduler 构造），
+     * 此时按 tick 自动公式假设（见 {@link #assumedTickThreads}），
+     * threads=-1 时与回填值一致。
      */
     private static volatile int tickThreadCountHint = 0;
 
@@ -209,8 +210,8 @@ public class RegionTickPoolConfig implements IConfigModule {
     }
 
     /**
-     * 当前生效的 tick 线程数（已回填用回填值，未回填用外部
-     * 默认假设）。供 EntityTickDispatcher 自适应粒度估算
+     * 当前生效的 tick 线程数（已回填用回填值，未回填用自动
+     * 公式假设）。供 EntityTickDispatcher / 控制器估算
      * 「同时在 tick 的 region 数上限」用，只读、无副作用。
      */
     public static int tickThreadCount() {
@@ -219,40 +220,78 @@ public class RegionTickPoolConfig implements IConfigModule {
 
     private static int assumedTickThreads(final int cores) {
         final int hint = tickThreadCountHint;
-        // 外部默认约 cores/2、下限 2（4 核配额实测 tick=2）；
-        // 仅作回填前的假设，回填后以实际配置为准。
-        return hint > 0 ? hint : Math.max(2, cores / 2);
+        return hint > 0 ? hint : autoTickThreads(cores);
     }
 
     /**
-     * slice 自动公式（纯函数）：总预算 = 核数，tick 线程先占，
-     * slice 拿剩余，但有下限保单 region 并行度、上限防超订。
+     * tick 线程自动公式（纯函数，threads=-1 时用）：
+     * {@code clamp(cores, 2, 32)}。
      *
-     * <p>下限 {@code clamp(cores/4, 2, 8)}（2 核时 1）：tick
-     * 线程显式配满核数时 slice 仍有 2（16 核 4、32 核 8），
-     * 单 region 时其余 tick 线程闲置、slice 是唯一并行宽度，
-     * 且 slice worker 实测约半数时间等 join/串行阶段，名义
-     * 超订的实际忙碌远低于名义值。多 region 时 slice 池由
-     * FairSliceExecutor 按 region 轮转，在飞总数不超本值。</p>
-     *
-     * <p>tick 取默认（约 cores/2、下限 2）时取值：2 核
-     * tick2+slice1=3、4 核 2+2=4、8 核 4+4=8、16 核 8+8=16、
-     * 32 核 16+16=32。旧公式 slice=cores-1 对应总忙碌
-     * 4/5/11/23/47，普遍超订约一倍。</p>
+     * <p>论证：tick 线程是 region 载体——串行阶段、DAG 推进、
+     * slice 提交/join、merge、事件全在 tick 线程，多 region
+     * 时同时推进的 region 数 ≤ tick 线程数，tick 数即结构性
+     * 天花板（4 核 50/100 region 实测 tick=2 时每 region-tick
+     * 忙碌成本 4.8ms、slice 空等约 54–56%，同机 4 个 region
+     * 线程的对照组每 region-tick 2.82ms）。上游自动公式在
+     * 小配额机器上只给 1（LMili 下限抬到 2），远低于核数，
+     * 故自动值按核数给满；cap 32 防大核数机器线程爆炸
+     * （64 核仍 32，region 并发 beyond 32 的收益被 slice
+     * 与内存带宽吃掉）。tick 线程 join 等待实测约 9–11%，
+     * 与 slice 名义超订（见 {@link #autoSliceWorkers}）叠加
+     * 后总名义线程 ≤1.5×核数（32 核以内），忙碌仍受核数
+     * 约束，超订部分是 park 等待而非抢核。</p>
      */
-    static int autoWorkerCount(final int cores, final int tickThreads) {
-        final int floor = cores <= 2 ? 1 : Math.min(8, Math.max(2, cores / 4));
-        final int cap = Math.max(1, cores - 1);
-        return Math.max(floor, Math.min(cores - tickThreads, cap));
+    static int autoTickThreads(final int cores) {
+        return Math.max(2, Math.min(Math.max(1, cores), 32));
+    }
+
+    /**
+     * slice worker 自动公式（纯函数，worker-count=0 时用）：
+     * {@code clamp(cores/2, 1, 16)}（整数除法，2 核为 1）。
+     *
+     * <p>与 tick 自动值配套：slice 只跑 region 内切片
+     * （chunk/entity/spawn 分区），region 串行阶段 slice
+     * park，实测空等约半数，故 slice 给半核数、总名义
+     * 1.5×核数。单 region 宽度不回退：4 核 slice=2 与旧
+     * 总预算公式相同，8/16/32 核为 4/8/16 与旧公式
+     * （tick≈cores/2 时 slice=cores-tick）相同；cap 取 16
+     * 而非 8 正是为保 32 核单 region 宽度（旧值 16）。
+     * 显式 threads 把 tick 配得比自动值少时 slice 不自动
+     * 补大——slice 宽度由本公式定死可预期，想加宽用
+     * worker-count 显式值。</p>
+     *
+     * <p>取值表（tick 自动 + slice 自动 = 总名义）：2 核
+     * 2+1=3、4 核 4+2=6、6 核 6+3=9、8 核 8+4=12、
+     * 16 核 16+8=24、24 核 24+12=36、32 核 32+16=48、
+     * 64 核 32+16=48。</p>
+     */
+    static int autoSliceWorkers(final int cores) {
+        return Math.max(1, Math.min(Math.max(1, cores) / 2, 16));
+    }
+
+    /**
+     * 解析实际 tick 线程数（patch 层 TickRegions 调用）：
+     * paper-global {@code threaded-regions.threads} 显式值
+     * （&gt;0）优先，原样采用上游 {@code getTickThreads}
+     * 的结果（下限 2，global tick 不被 region tick 堵死）；
+     * threads=-1（自动）时用 LMili 公式
+     * {@link #autoTickThreads}，不再用上游小配额公式。
+     */
+    public static int resolveTickThreads(final int configuredThreads,
+                                         final int upstreamTickThreads) {
+        if (configuredThreads > 0) {
+            return Math.max(2, upstreamTickThreads);
+        }
+        return autoTickThreads(Runtime.getRuntime().availableProcessors());
     }
 
     public static int getWorkerCount() {
         final int cores = Runtime.getRuntime().availableProcessors();
         if (workerCount > 0) {
-            // 显式配置优先于总预算公式，仅保留防超订 clamp。
+            // 显式配置优先于自动公式，仅保留防超订 clamp。
             return Math.max(1, Math.min(workerCount, Math.max(1, cores - 1)));
         }
-        return autoWorkerCount(cores, assumedTickThreads(cores));
+        return autoSliceWorkers(cores);
     }
 
     public static int getMaxWorkersPerRegion() {

@@ -541,7 +541,7 @@ index b3b39f18..f65e6b5b 100644
 +                    && NaturalSpawner.isParallelSpawnEnabled()
 +                    && fun.bm.mili.lmili.thread.regiontick.RegionTickDispatcher.getInstance() != null) {
 +                final var mili$region = io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegion();
-+                final int mili$workers = fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher.SLICE_WORKERS;
++                final int mili$workers = fun.bm.mili.lmili.thread.regiontick.AdaptiveSliceParallelism.spawnSliceTasks(fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher.SLICE_WORKERS); // LMili - 提交份额 ceil(W/并发region)，不再每 region 提交满池
 +                // Finer ranges than executors: the pull granularity that
 +                // bounds tail imbalance to one range's work.
 +                final int mili$ranges = mili$workers * 8;

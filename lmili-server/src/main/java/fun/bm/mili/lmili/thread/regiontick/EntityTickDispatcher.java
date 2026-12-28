@@ -27,6 +27,21 @@ public final class EntityTickDispatcher {
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final int MAX_SLOW_ENTITY_LOG = 20;
 
+    // 并行度下限/配额指标（复测看 slice 是否真拿到 entity 工作）：
+    // phases=并行 entity phase 数；sliceCells/tickCells=实际在
+    // slice worker / tick 线程上执行的 cell 数（help-run/内联的
+    // slice 份额计 tickCells）；stolenCells=跨配额偷取的 cell 数。
+    private static final java.util.concurrent.atomic.LongAdder ENTITY_PHASES =
+            new java.util.concurrent.atomic.LongAdder();
+    private static final java.util.concurrent.atomic.LongAdder ENTITY_SLICE_CELLS =
+            new java.util.concurrent.atomic.LongAdder();
+    private static final java.util.concurrent.atomic.LongAdder ENTITY_TICK_CELLS =
+            new java.util.concurrent.atomic.LongAdder();
+    private static final java.util.concurrent.atomic.LongAdder ENTITY_STOLEN_CELLS =
+            new java.util.concurrent.atomic.LongAdder();
+    private static final java.util.concurrent.atomic.AtomicInteger ENTITY_LAST_PARTICIPANTS =
+            new java.util.concurrent.atomic.AtomicInteger(0);
+
     // 修复：使用有界队列替代 ConcurrentLinkedQueue，避免 size() 操作 O(n) 性能问题
     // ConcurrentLinkedQueue.size() 需要遍历整个链表，在高频调用时成为瓶颈
     private final java.util.concurrent.ArrayBlockingQueue<String> slowEntities =
@@ -534,33 +549,60 @@ public final class EntityTickDispatcher {
      *   <li><b>cell 上限</b> {@code cellCount}：cell（64 格）是
      *       隔离与拉取单位，参与者多于 cell 必然有人拉不到
      *       工作、只付提交/join。</li>
-     *   <li><b>公平份额上限</b> {@code 1 + sliceWorkers /
-     *       min(activeRegions, tickThreads)}：同时在 tick 的
-     *       region 至多 tickThreads 个，它们共享 slice 池；
-     *       多 region 时每 region 只拿份额内的 slice worker，
-     *       避免每个 region 都提交满池任务互相排队、tick 线程
-     *       在 join 处等别的 region 的 slice。单 region 时
-     *       份额 = 全部 slice worker，大实体量并行度不回退。
-     *       例：4 核 tick2+slice2、50 region 活跃 → 参与者 2
-     *       （tick + 1 slice）；单 region 2000 实体 → 3（满池）。
-     *       16 核 tick8+slice8、100 region → 2；单 region
-     *       大实体 → 9。</li>
+     *   <li><b>公平份额下限</b> {@code 1 + ceil(sliceWorkers /
+     *       min(activeRegions, tickThreads))}（控制器开启时）：
+     *       同时在 tick 的 region 至多 tickThreads 个，聚合
+     *       slice 参与者须 ≥ sliceWorkers 才喂得饱 slice 池。
+     *       旧实现把份额当上限（向下取整），且 tick 参与者
+     *       动态拉取不限量——slice 任务还在排队/唤醒时 tick
+     *       线程已把 cell 拉完，实测 entity 工作在 slice 上
+     *       逐分钟归零、slice 空等 54–56%。现在份额是硬下限，
+     *       且配额保留（见 parallelEntityTick）保证 slice
+     *       参与者的份额不被 tick 线程拉走；队列已饱和
+     *       （queueDepth &gt; sliceWorkers + 并发 region 数）
+     *       时下限放宽为 2（tick + 1 slice，永不归零）。
+     *       借用上限：活跃 region ≤ tick 线程数（无聚合
+     *       排队风险）或队列未满（queueDepth &lt; sliceWorkers，
+     *       worker 当下空闲）时，参与者可借到工作量上限；
+     *       否则封顶在份额下限，避免每 region 提交满池任务
+     *       互相排队。例：4 核 tick4+slice2、50 region →
+     *       参与者 2（tick + 1 slice，配额 tick:slice=1:2）；
+     *       单 region → 3（满池）；tick2+slice8、50 region →
+     *       下限 1+ceil(8/2)=5。</li>
      * </ul>
      *
      * <p>不做「多 region 小实体直接串行」：那会把工作全压回
      * 已饱和的 tick 线程、slice 池闲置，总忙碌从≈核数掉到
      * tick 线程数；减少参与者保留 slice 忙碌、只砍固定开销。
      * 串行回退仍由既有门槛决定（候选 128、可并行 &lt;64 或
-     * cell &lt;2）。</p>
+     * cell &lt;2）。控制器关闭（floorEnabled=false）时恢复
+     * 旧份额上限公式且无配额保留，行为与旧实现一致。</p>
      */
     static int adaptiveParticipants(final int parallelCount, final int cellCount,
                                     final int activeRegions, final int tickThreads,
-                                    final int sliceWorkers) {
+                                    final int sliceWorkers, final int queueDepth,
+                                    final boolean floorEnabled) {
         final int byWork = Math.max(2, parallelCount / 32);
         final int concurrentRegions = Math.max(1, Math.min(activeRegions, Math.max(1, tickThreads)));
-        final int sliceShare = Math.max(1, sliceWorkers / concurrentRegions);
-        final int byShare = 1 + Math.min(sliceWorkers, sliceShare);
-        final int participants = Math.min(byWork, Math.min(Math.max(2, cellCount), byShare));
+        final int cellCap = Math.max(2, cellCount);
+        if (!floorEnabled) {
+            final int sliceShare = Math.max(1, sliceWorkers / concurrentRegions);
+            final int byShare = 1 + Math.min(sliceWorkers, sliceShare);
+            final int participants = Math.min(byWork, Math.min(cellCap, byShare));
+            return Math.max(2, Math.min(participants, sliceWorkers + 1));
+        }
+        final int floor = 1 + AdaptiveSliceParallelism.entitySliceFloor(
+                sliceWorkers, activeRegions, tickThreads, queueDepth);
+        final boolean mayBorrow = activeRegions <= Math.max(1, tickThreads)
+                || queueDepth < Math.max(1, sliceWorkers);
+        final int cap = mayBorrow
+                ? Math.min(byWork, sliceWorkers + 1)
+                : floor;
+        // 下限可越过工作量上限（工作量已过并行阈值 64，
+        // 喂饱 slice 优先于每参与者 32 实体的粒度偏好），
+        // 但不越过 cell 上限与满池上限。
+        final int participants = Math.max(Math.min(cap, cellCap),
+                Math.min(floor, Math.min(cellCap, sliceWorkers + 1)));
         return Math.max(2, Math.min(participants, sliceWorkers + 1));
     }
 
@@ -949,10 +991,17 @@ public final class EntityTickDispatcher {
         // 活跃 region 数取本 dispatcher 既有 per-region 计数表
         // 规模（dispatch 过且未销毁的 region 数，近似值只影响
         // 粒度、不影响语义），不新开线程统计。
+        final boolean quotaEnabled = AdaptiveSliceParallelism.isEnabled();
+        final int activeRegions = quotaEnabled
+                && AdaptiveSliceParallelism.currentActiveRegionEstimate() > 0
+                ? AdaptiveSliceParallelism.currentActiveRegionEstimate()
+                : Math.max(1, regionTickCounters.size());
         final int workers = adaptiveParticipants(parallelCount, parallelCells.size(),
-                Math.max(1, regionTickCounters.size()),
+                activeRegions,
                 RegionTickPoolConfig.tickThreadCount(),
-                ChunkTickDispatcher.SLICE_WORKERS);
+                ChunkTickDispatcher.SLICE_WORKERS,
+                ChunkTickDispatcher.sliceQueueDepth(),
+                quotaEnabled);
         // 收紧后可并行部分太少则整体回退串行 rollout（预算语义不变）
         if (parallelCells.size() < 2 || parallelCount < 64) { // perf round7: was cells<workers||count<256, unreachable for ~100-entity regions
             // Do not retain entity references in reused buffers
@@ -984,6 +1033,48 @@ public final class EntityTickDispatcher {
         // 只去掉每 phase 几个小对象。
         final java.util.concurrent.atomic.AtomicInteger cellCursor = rollout.cellCursor;
         cellCursor.set(0);
+        ENTITY_PHASES.increment();
+        ENTITY_LAST_PARTICIPANTS.set(workers);
+        if (quotaEnabled) {
+            // 配额保留：cell 按实体数贪心分给参与者，tick 参与者
+            // 权重 1、slice 参与者权重 2（tick 线程已付分类 +
+            // 串行集 + drain，且是多 region 结构性瓶颈；slice
+            // 空等约半数，份额向 slice 倾斜）。tick 参与者只能
+            // 先拉自己配额，slice 参与者全部真正开始后才可偷取
+            // 剩余 cell——slice 任务排队/唤醒期间其份额不被
+            // tick 线程拉走（旧动态拉取下 entity 工作在 slice
+            // 上归零的直接原因）。队列饱和时 slice 份额经
+            // help-run 在 tick 线程执行，属已声明例外。
+            final int cellCount = parallelCells.size();
+            if (rollout.cellOwner.length < cellCount) {
+                rollout.cellOwner = new int[cellCount];
+                rollout.cellClaimed =
+                        new java.util.concurrent.atomic.AtomicIntegerArray(cellCount);
+            }
+            if (rollout.participantScan.length < workers) {
+                rollout.participantScan = new int[workers];
+            }
+            java.util.Arrays.fill(rollout.participantScan, 0, workers, 0);
+            for (int i = 0; i < cellCount; i++) {
+                rollout.cellClaimed.set(i, 0);
+            }
+            rollout.sliceStarted.set(0);
+            final double weightTotal = 1.0 + 2.0 * (workers - 1);
+            final double[] deficit = new double[workers];
+            for (int p = 0; p < workers; p++) {
+                deficit[p] = parallelCount * (p == 0 ? 1.0 : 2.0) / weightTotal;
+            }
+            for (int i = 0; i < cellCount; i++) {
+                int best = 0;
+                for (int p = 1; p < workers; p++) {
+                    if (deficit[p] > deficit[best]) {
+                        best = p;
+                    }
+                }
+                rollout.cellOwner[i] = best;
+                deficit[best] -= parallelCells.get(i).size();
+            }
+        }
 
         // ---- Phase 1：串行集在 tick 线程独占 tick（worker 尚未提交） ----
         // 不安装 DeferredEntityOps：无并发，remove/add/section-move 走原版路径。
@@ -1069,31 +1160,13 @@ public final class EntityTickDispatcher {
                         workerEntered = true;
                         DeferredEntityOps.QUEUE.set(queue);
                         DeferredEntityOps.PENDING_ADDS.remove();
-                        // 动态拉取 cell（降序，大 cell 先走）；拉完即
-                        // 结束。OOM 中断本参与者 = 停止拉取（review2-18）。
-                        pullLoop:
-                        for (int cellIndex = cellCursor.getAndIncrement();
-                             cellIndex < parallelCells.size();
-                             cellIndex = cellCursor.getAndIncrement()) {
-                            for (final Entity e : parallelCells.get(cellIndex)) {
-                                try { tickAction.accept(e); }
-                                catch (OutOfMemoryError oom) {
-                                    // Mili fix(review2-18): OOM 中断本参与者，
-                                    // 不再逐实体继续分配、不再拉新 cell。
-                                    workerErrors.incrementAndGet();
-                                    LOGGER.error("[EntityTickDispatcher] OOM in parallel entity tick "
-                                            + "region #{} participant {}; interrupting participant",
-                                            regionId, participantIndex, oom);
-                                    break pullLoop;
-                                }
-                                catch (Throwable t) {
-                                    workerErrors.incrementAndGet();
-                                    if (firstWorkerError.compareAndSet(null, t)) {
-                                        LOGGER.error("[EntityTickDispatcher] parallel entity tick failed for {} in region #{}", e, regionId, t);
-                                    }
-                                }
-                            }
-                        }
+                        // 标记 slice 参与者已真正开始（内联/help-run
+                        // 在 tick 线程执行也算开始：其配额已在执行，
+                        // tick 参与者偷取门控随之放开）。
+                        rollout.sliceStarted.incrementAndGet();
+                        pullEntityCells(rollout, parallelCells, participantIndex,
+                                workers, quotaEnabled, !installContext,
+                                tickAction, regionId);
                     } catch (Throwable t) {
                         // 安装段抛错（逐实体异常已在内层 catch）：记录
                         // 后走 finally 恢复 + countDown，不穿透到池。
@@ -1153,27 +1226,9 @@ public final class EntityTickDispatcher {
             try {
                 DeferredEntityOps.QUEUE.set(deferredQueues[0]);
                 DeferredEntityOps.PENDING_ADDS.remove();
-                pullLoop:
-                for (int cellIndex = cellCursor.getAndIncrement();
-                     cellIndex < parallelCells.size();
-                     cellIndex = cellCursor.getAndIncrement()) {
-                    for (final Entity e : parallelCells.get(cellIndex)) {
-                        try { tickAction.accept(e); }
-                        catch (OutOfMemoryError oom) {
-                            workerErrors.incrementAndGet();
-                            LOGGER.error("[EntityTickDispatcher] OOM in parallel entity tick "
-                                    + "region #{} participant 0; interrupting participant",
-                                    regionId, oom);
-                            break pullLoop;
-                        }
-                        catch (Throwable t) {
-                            workerErrors.incrementAndGet();
-                            if (firstWorkerError.compareAndSet(null, t)) {
-                                LOGGER.error("[EntityTickDispatcher] parallel entity tick failed for {} in region #{}", e, regionId, t);
-                            }
-                        }
-                    }
-                }
+                pullEntityCells(rollout, parallelCells, 0,
+                        workers, quotaEnabled, true,
+                        tickAction, regionId);
             } finally {
                 DeferredEntityOps.restore(prevQueue);
                 DeferredEntityOps.restorePendingAdds(prevPending);
@@ -1213,6 +1268,111 @@ public final class EntityTickDispatcher {
         for (final java.util.List<Entity> cell : parallelCells) cell.clear();
         parallelCells.clear();
         return true;
+    }
+
+    /**
+     * 参与者拉取 cell 并 tick（worker 参与者与 tick 参与者 0
+     * 共用，异常语义与旧动态拉取一致：逐实体 catch、OOM 中断
+     * 本参与者 review2-18）。
+     *
+     * <p>配额模式（控制器开启）：先认领自己配额的 cell；
+     * 配额拉完后可偷取未认领 cell，但 tick 参与者 0 须等
+     * 全部 slice 参与者真正开始（sliceStarted == workers-1）
+     * 才可偷取——slice 任务排队/唤醒期间其份额保留，不被
+     * tick 线程拉走。slice 参与者偷取不限（它们是空闲容量）；
+     * slice 份额被 help-run/内联在 tick 线程执行时
+     * executedOnTick=true，指标计 tickCells。非配额模式
+     * （控制器关闭）即旧共享 cursor 动态拉取，行为不变。</p>
+     */
+    private void pullEntityCells(final RegionRollout rollout,
+                                 final java.util.List<java.util.List<Entity>> parallelCells,
+                                 final int participantIndex,
+                                 final int workers,
+                                 final boolean quotaEnabled,
+                                 final boolean executedOnTick,
+                                 final java.util.function.Consumer<Entity> tickAction,
+                                 final long regionId) {
+        boolean ownOnly = quotaEnabled;
+        while (true) {
+            final int cellIndex;
+            if (!quotaEnabled) {
+                cellIndex = rollout.cellCursor.getAndIncrement();
+                if (cellIndex >= parallelCells.size()) {
+                    return;
+                }
+            } else {
+                int claimed = claimNextCell(rollout, parallelCells.size(),
+                        participantIndex, ownOnly);
+                if (claimed < 0 && ownOnly) {
+                    // 配额拉完：转偷取。tick 参与者须等 slice
+                    // 参与者全部开始，否则保留其份额直接返回
+                    // 进 help/await（排队份额由 help-run 结算）。
+                    if (participantIndex == 0
+                            && rollout.sliceStarted.get() < workers - 1) {
+                        return;
+                    }
+                    ownOnly = false;
+                    claimed = claimNextCell(rollout, parallelCells.size(),
+                            participantIndex, false);
+                }
+                if (claimed < 0) {
+                    return;
+                }
+                cellIndex = claimed;
+                if (rollout.cellOwner[cellIndex] != participantIndex) {
+                    ENTITY_STOLEN_CELLS.increment();
+                }
+            }
+            if (executedOnTick) {
+                ENTITY_TICK_CELLS.increment();
+            } else {
+                ENTITY_SLICE_CELLS.increment();
+            }
+            for (final Entity e : parallelCells.get(cellIndex)) {
+                try {
+                    tickAction.accept(e);
+                } catch (OutOfMemoryError oom) {
+                    // Mili fix(review2-18): OOM 中断本参与者，
+                    // 不再逐实体继续分配、不再拉新 cell。
+                    rollout.workerErrors.incrementAndGet();
+                    LOGGER.error("[EntityTickDispatcher] OOM in parallel entity tick "
+                                    + "region #{} participant {}; interrupting participant",
+                            regionId, participantIndex, oom);
+                    return;
+                } catch (Throwable t) {
+                    rollout.workerErrors.incrementAndGet();
+                    if (rollout.firstWorkerError.compareAndSet(null, t)) {
+                        LOGGER.error("[EntityTickDispatcher] parallel entity tick failed for {} in region #{}", e, regionId, t);
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * CAS 认领下一个 cell（ownOnly 时只认领自己配额）。
+     * 扫描游标每参与者独立、环绕一周无可认领返回 -1。
+     * CAS 保证同一 cell 只被一个参与者 tick（cell 隔离语义
+     * 与旧 cursor 拉取一致，只是分配时机/份额不同）。
+     */
+    private static int claimNextCell(final RegionRollout rollout,
+                                     final int cellCount,
+                                     final int participantIndex,
+                                     final boolean ownOnly) {
+        int scan = rollout.participantScan[participantIndex];
+        for (int tried = 0; tried < cellCount; tried++) {
+            final int index = scan % cellCount;
+            scan++;
+            if (ownOnly && rollout.cellOwner[index] != participantIndex) {
+                continue;
+            }
+            if (rollout.cellClaimed.compareAndSet(index, 0, 1)) {
+                rollout.participantScan[participantIndex] = scan;
+                return index;
+            }
+        }
+        rollout.participantScan[participantIndex] = scan;
+        return -1;
     }
 
     /**
@@ -1283,6 +1443,11 @@ public final class EntityTickDispatcher {
         final Map<Long, Map<String, Object>> regionStats = new LinkedHashMap<>();
         regionMetrics.forEach((regionId, m) -> regionStats.put(regionId, m.snapshot()));
         stats.put("region_entity_metrics", regionStats);
+        stats.put("entity_parallel_phases", ENTITY_PHASES.sum());
+        stats.put("entity_slice_cells", ENTITY_SLICE_CELLS.sum());
+        stats.put("entity_tick_cells", ENTITY_TICK_CELLS.sum());
+        stats.put("entity_stolen_cells", ENTITY_STOLEN_CELLS.sum());
+        stats.put("entity_last_participants", ENTITY_LAST_PARTICIPANTS.get());
         return stats;
     }
 
@@ -1330,6 +1495,18 @@ public final class EntityTickDispatcher {
         final java.util.concurrent.atomic.AtomicInteger workerErrors =
                 new java.util.concurrent.atomic.AtomicInteger();
         private boolean[] submitted = new boolean[0];
+
+        // 配额保留状态（控制器开启时）：cellOwner[i]=cell i 的
+        // 配额参与者；cellClaimed CAS 认领防重复 tick；
+        // participantScan 每参与者扫描游标（只该参与者线程写）；
+        // sliceStarted 已真正开始执行的 slice 参与者数，
+        // tick 参与者偷取门控用。phase join 后才复用。
+        int[] cellOwner = new int[0];
+        java.util.concurrent.atomic.AtomicIntegerArray cellClaimed =
+                new java.util.concurrent.atomic.AtomicIntegerArray(0);
+        int[] participantScan = new int[0];
+        final java.util.concurrent.atomic.AtomicInteger sliceStarted =
+                new java.util.concurrent.atomic.AtomicInteger();
 
         boolean[] ensureSubmitted(final int workers) {
             if (this.submitted.length < workers) {

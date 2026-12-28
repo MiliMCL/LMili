@@ -28,12 +28,13 @@ import java.util.concurrent.atomic.LongAdder;
  * 本类是纯计算 + 指标计数，不起线程、不建线程池、不提交任务。
  * 执行仍走原 SLICE_POOL 公平队列 + tick 线程跑 slice 0 +
  * help-queued join，phase DAG 顺序、straggler fence、随机刻
- * claim 语义全部不变。实体/自然生成分区的 slice 同样进入
- * SLICE_POOL，其在飞/排队量经队列深度输入本控制器；本轮不改
- * 那两条分区的切分（落点在 minecraft-patches，不在本功能范围）。</p>
+ * claim 语义全部不变。实体分区下限与 spawn 提交份额同样由
+ * 本类推导（{@link #entitySliceFloor} / {@link #spawnSliceTasks}），
+ * 执行仍走原 SLICE_POOL 与统一调度 phase。</p>
  *
  * <p><b>公式</b>（W=slice worker 数，R=活跃 region 数，
- * Q=slice 队列在飞+排队数，legacy=原固定分区数）：</p>
+ * T=tick 线程数，Q=slice 队列在飞+排队数，
+ * legacy=原固定分区数）：</p>
  * <pre>
  * ceiling = maxSlicesPerWorker × W              // 默认 4W，与原上限一致
  * share   = ceil(ceiling / sqrt(R))             // region 份额
@@ -41,8 +42,25 @@ import java.util.concurrent.atomic.LongAdder;
  * Q &lt; W : share = share + (W − Q)             // worker 空闲：借用空闲槽位
  * share   = max(share, min(W+1, ceil(chunks / largeRegionChunks)))
  *                                               // 超大 region 工作量保底
- * cap     = clamp(share, min(legacy, max(2, minSlicesPerRegion)), legacy)
+ * floor   = 1 + ceil(W / min(R, T))             // 并行度硬下限（见下）
+ * cap     = clamp(share, min(legacy, max(2, minSlicesPerRegion, floor)), legacy)
  * </pre>
+ *
+ * <p><b>并行度硬下限</b>（实测教训：50/100 region、tick=2
+ * slice=2 时 slice 空等 54–56%，entity 工作逐分钟归零压回
+ * tick 线程）：同时处于同一 phase 的 region 至多 T 个
+ * （tick 线程数），每 region 提交 cap−1 个 slice 任务
+ * （slice 0 在 tick 线程），聚合在飞 = T×(cap−1)。要喂饱
+ * W 个 slice worker 须 T×(cap−1) ≥ W，即
+ * cap ≥ 1+ceil(W/T)（R&lt;T 时并发 region 只有 R 个，
+ * 分母取 min(R,T)）。控制器只能在 [floor, legacy] 内调，
+ * 收敛目标不得低于 floor——份额公式再收敛也不能把并行度
+ * 压到 slice 饿闲。例外：队列已饱和（Q &gt; W+T，即每个
+ * 并发 region 平均已排队超过 1 个任务）时 floor 放宽回
+ * 配置下限，避免往已排队的队列继续堆任务；此时 slice
+ * worker 本就全忙，不存在饿闲。entity 分区同理
+ * （{@link #entitySliceFloor}），且 entity 另有配额保留
+ * 防 tick 线程拉走 slice 份额（见 EntityTickDispatcher）。</p>
  *
  * <p>用 sqrt(R) 而非 1/R：同一时刻处于 chunk phase 的 region 数
  * 受 tick 线程数约束、远小于活跃 region 总数，按 1/R 收敛会把
@@ -54,10 +72,13 @@ import java.util.concurrent.atomic.LongAdder;
  * 串行（并行恒开），同一批 chunk 仍连续无重叠无遗漏切分、
  * 全部 tick，不砍模拟质量。</p>
  *
- * <p>取值示例（4 核：W=3，legacy=12，chunks=289 不触发保底）：
- * Q=3（worker 刚饱和）时 R=1/4/20/50/100 → cap=12/6/3/2/2；
- * Q=0（worker 全空闲）时 → 12/9/6/5/5；Q=9（6 个排队）时
- * → 4/2/2/2/2。</p>
+ * <p>取值示例（4 核新预算 tick=4、W=2，legacy=8，chunks=289
+ * 不触发保底，floor=1+ceil(2/min(R,4))：R≥2 时 floor=2）：
+ * Q=2 时 R=1/4/20/50/100 → cap=8/4/2/2/2；Q=0 时
+ * → 8/6/4/4/3。tick 少、slice 多时 floor 才咬合：如
+ * tick=2、W=8、R=50、Q=8，份额收敛到 2，但
+ * floor=1+ceil(8/2)=5，cap=5，聚合在飞 2×4=8 恰喂饱
+ * 8 个 slice worker。</p>
  *
  * <p><b>活跃 region 来源</b>：无现成廉价 getter（
  * {@code RegionTickDispatcher} 的 activeContexts 仅经 getStats
@@ -84,6 +105,9 @@ public final class AdaptiveSliceParallelism {
     // ---- 指标（静态 getter 供 /tps、/miperf 或诊断读取，不改命令） ----
     private static final LongAdder DECISIONS = new LongAdder();
     private static final LongAdder REDUCTIONS = new LongAdder();
+    /** 硬下限咬合次数（份额收敛值低于 floor、被 floor 抬回）。 */
+    private static final LongAdder FLOOR_HITS = new LongAdder();
+    private static final AtomicInteger LAST_FLOOR = new AtomicInteger(0);
     private static final LongAdder LEGACY_SLICES_SUM = new LongAdder();
     private static final LongAdder CHOSEN_SLICES_SUM = new LongAdder();
     private static final AtomicInteger LAST_CAP = new AtomicInteger(0);
@@ -161,14 +185,25 @@ public final class AdaptiveSliceParallelism {
             return Math.max(1, legacySliceCount);
         }
         final int activeRegions = Math.max(1, currentActiveRegionEstimate());
+        final int tickThreads =
+                fun.bm.mili.config.modules.experiment.RegionTickPoolConfig.tickThreadCount();
         final int cap = computeCap(legacySliceCount, sliceWorkers, activeRegions,
                 queueDepth, totalChunks,
                 AdaptiveSliceParallelismConfig.getMinSlicesPerRegion(),
                 AdaptiveSliceParallelismConfig.getMaxSlicesPerWorker(),
-                AdaptiveSliceParallelismConfig.getLargeRegionChunks());
+                AdaptiveSliceParallelismConfig.getLargeRegionChunks(),
+                tickThreads);
         DECISIONS.increment();
         if (cap < legacySliceCount) {
             REDUCTIONS.increment();
+        }
+        final int floor = parallelismFloor(sliceWorkers, activeRegions,
+                tickThreads, queueDepth);
+        LAST_FLOOR.set(floor);
+        if (cap == Math.min(legacySliceCount, Math.max(floor,
+                AdaptiveSliceParallelismConfig.getMinSlicesPerRegion()))
+                && floor > AdaptiveSliceParallelismConfig.getMinSlicesPerRegion()) {
+            FLOOR_HITS.increment();
         }
         LEGACY_SLICES_SUM.add(legacySliceCount);
         CHOSEN_SLICES_SUM.add(cap);
@@ -190,7 +225,8 @@ public final class AdaptiveSliceParallelism {
                           final int totalChunks,
                           final int minSlicesPerRegion,
                           final int maxSlicesPerWorker,
-                          final int largeRegionChunks) {
+                          final int largeRegionChunks,
+                          final int tickThreads) {
         if (legacySliceCount <= 1) {
             return Math.max(1, legacySliceCount);
         }
@@ -219,11 +255,84 @@ public final class AdaptiveSliceParallelism {
                     (totalChunks + unit - 1) / unit);
             share = Math.max(share, workFloor);
         }
-        // 并行恒开：下限至少 2（legacy 更小时以 legacy 为准），
-        // 上限 legacy —— 永不超过原固定分区数。
+        // 并行恒开 + 并行度硬下限：下限至少 2 且不低于
+        // parallelismFloor（聚合在飞喂饱 slice worker，
+        // legacy 更小时以 legacy 为准），上限 legacy ——
+        // 永不超过原固定分区数。控制器只能在 [floor, legacy]
+        // 内调，份额收敛不得把并行度压到 slice 饿闲。
         final int floor = Math.min(legacySliceCount,
-                Math.max(2, minSlicesPerRegion));
+                Math.max(Math.max(2, minSlicesPerRegion),
+                        parallelismFloor(workers, regions, tickThreads, queue)));
         return Math.max(floor, Math.min(share, legacySliceCount));
+    }
+
+    /**
+     * 并行度硬下限（纯函数）：每 region 至少提交的 slice
+     * 任务数 + 1（tick 线程跑 slice 0 / 参与者 0）。
+     *
+     * <p>推导：同时处于同一 phase 的 region 至多
+     * {@code concurrent = min(activeRegions, tickThreads)} 个，
+     * 每 region 提交 {@code floor-1} 个 slice 任务，聚合在飞
+     * {@code concurrent × (floor-1)}。喂饱 W 个 slice worker
+     * 须 {@code concurrent × (floor-1) ≥ W}，取最小整数
+     * {@code floor = 1 + ceil(W / concurrent)}。不写死常数：
+     * tick 越多、每 region 份额越小；slice 越多、份额越大；
+     * 单 region 时 floor = 1+W（满池宽度）。</p>
+     *
+     * <p>队列饱和例外：{@code queueDepth > W + concurrent}
+     * （在飞已满 W 且每个并发 region 平均排队 &gt;1 个）时
+     * 返回 2（仅并行恒开下限）——slice worker 全忙、无饿闲
+     * 可救，继续堆任务只加排队与 join 等待。</p>
+     */
+    static int parallelismFloor(final int sliceWorkers,
+                                final int activeRegions,
+                                final int tickThreads,
+                                final int queueDepth) {
+        final int workers = Math.max(1, sliceWorkers);
+        final int concurrent = Math.max(1,
+                Math.min(Math.max(1, activeRegions), Math.max(1, tickThreads)));
+        if (Math.max(0, queueDepth) > workers + concurrent) {
+            return 2;
+        }
+        return 1 + (workers + concurrent - 1) / concurrent;
+    }
+
+    /**
+     * entity 分区的 slice 参与者下限（不含 tick 参与者 0）：
+     * 与 chunk 同一推导，{@code ceil(W / concurrent)}，
+     * 队列饱和时放宽为 1（仍至少 1 个 slice 参与者，
+     * entity 并行不归零）。调用方（EntityTickDispatcher）
+     * 已保证 entity 工作量达到并行阈值才问本函数；工作量
+     * 上限（每参与者至少 32 实体）与 cell 上限仍在调用方
+     * 夹取，本下限只保证控制器收敛不把 slice 参与压到 0。
+     */
+    public static int entitySliceFloor(final int sliceWorkers,
+                                       final int activeRegions,
+                                       final int tickThreads,
+                                       final int queueDepth) {
+        return Math.max(1, parallelismFloor(sliceWorkers, activeRegions,
+                tickThreads, queueDepth) - 1);
+    }
+
+    /**
+     * spawn 阶段每 region 提交的 slice 任务数：原实现恒提交
+     * 满池 W 个任务，多 region 时聚合提交 concurrent×W、
+     * 队列饱和、tick 线程 help-run 空任务。改为份额
+     * {@code ceil(W / concurrent)}（与下限同一推导，聚合
+     * 恰喂饱 slice 池），至少 1。控制器关闭时原样返回 W，
+     * 行为与原实现一致。活跃 region 取本类观测估计（chunk
+     * dispatch 打点，spawn phase 在同一 tick 内、估计新鲜）。
+     */
+    public static int spawnSliceTasks(final int sliceWorkers) {
+        final int workers = Math.max(1, sliceWorkers);
+        if (!isEnabled()) {
+            return workers;
+        }
+        final int concurrent = Math.max(1, Math.min(
+                Math.max(1, currentActiveRegionEstimate()),
+                fun.bm.mili.config.modules.experiment.RegionTickPoolConfig
+                        .tickThreadCount()));
+        return Math.max(1, (workers + concurrent - 1) / concurrent);
     }
 
     // ---- 指标 getter ----
@@ -236,6 +345,16 @@ public final class AdaptiveSliceParallelism {
     /** 累计收敛次数（cap &lt; legacy 的决策数）。 */
     public static long reductionCount() {
         return REDUCTIONS.sum();
+    }
+
+    /** 硬下限咬合次数（份额收敛被 floor 抬回的决策数）。 */
+    public static long floorHitCount() {
+        return FLOOR_HITS.sum();
+    }
+
+    /** 最近一次决策的并行度硬下限（未决策过为 0）。 */
+    public static int lastParallelismFloor() {
+        return LAST_FLOOR.get();
     }
 
     /** 最近一次决策的分区数上限（未决策过为 0）。 */
@@ -276,6 +395,8 @@ public final class AdaptiveSliceParallelism {
         stats.put("adaptiveSliceEnabled", isEnabled());
         stats.put("adaptiveSliceDecisions", decisionCount());
         stats.put("adaptiveSliceReductions", reductionCount());
+        stats.put("adaptiveSliceFloorHits", floorHitCount());
+        stats.put("adaptiveSliceLastFloor", lastParallelismFloor());
         stats.put("adaptiveSliceLastCap", lastSliceCap());
         stats.put("adaptiveSliceLastLegacy", lastLegacySliceCount());
         stats.put("adaptiveSliceActiveRegions", currentActiveRegionEstimate());
@@ -291,6 +412,8 @@ public final class AdaptiveSliceParallelism {
         CACHED_ACTIVE_REGIONS.set(0);
         DECISIONS.reset();
         REDUCTIONS.reset();
+        FLOOR_HITS.reset();
+        LAST_FLOOR.set(0);
         LEGACY_SLICES_SUM.reset();
         CHOSEN_SLICES_SUM.reset();
         LAST_CAP.set(0);
