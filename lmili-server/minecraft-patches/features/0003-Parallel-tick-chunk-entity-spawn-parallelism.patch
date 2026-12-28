@@ -2369,8 +2369,8 @@ index 94c1d9c2..c2ea0bea 100644
 +         * taken and the merger must still track. Rollback returns
 +         * exactly these players' slots.
 +         */
-+        private final @Nullable java.util.List<net.minecraft.server.level.ServerPlayer> perPlayerPlayers;
-+        private final @Nullable net.minecraft.server.level.ChunkMap perPlayerChunkMap;
++        private final java.util.List<net.minecraft.server.level.ServerPlayer> perPlayerPlayers;
++        private final net.minecraft.server.level.ChunkMap perPlayerChunkMap;
 +        private boolean afterSpawnRan;
 +        private boolean rolledBack;
 +
@@ -2380,8 +2380,8 @@ index 94c1d9c2..c2ea0bea 100644
 +                final @Nullable Runnable genericRollback, final MobCategory category,
 +                final @Nullable ChunkPos reservationChunkPos, final BlockPos chargePos,
 +                final double charge, final boolean counted,
-+                final @Nullable java.util.List<net.minecraft.server.level.ServerPlayer> perPlayerPlayers,
-+                final @Nullable net.minecraft.server.level.ChunkMap perPlayerChunkMap) {
++                final java.util.List<net.minecraft.server.level.ServerPlayer> perPlayerPlayers,
++                final net.minecraft.server.level.ChunkMap perPlayerChunkMap) {
 +            this.mob = mob;
 +            this.reason = reason;
 +            this.chunkKey = chunk.getPos().pack();
@@ -3151,8 +3151,8 @@ index 94c1d9c2..c2ea0bea 100644
 +        // spawns on): players already incremented by canSpawn and the
 +        // ChunkMap whose lock guards them. Null when per-player spawns
 +        // are off or no reservation is held.
-+        private @Nullable java.util.List<net.minecraft.server.level.ServerPlayer> reservationPlayers;
-+        private @Nullable net.minecraft.server.level.ChunkMap reservationChunkMap;
++        private java.util.List<net.minecraft.server.level.ServerPlayer> reservationPlayers;
++        private net.minecraft.server.level.ChunkMap reservationChunkMap;
  
          public SpawnState( // Mili - private -> public
              final int spawnableChunkCount,
