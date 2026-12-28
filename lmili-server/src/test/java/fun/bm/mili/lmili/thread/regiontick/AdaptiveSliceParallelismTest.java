@@ -106,6 +106,113 @@ class AdaptiveSliceParallelismTest {
                 8, 2, 100, 2, 289, 1, 4, 512, 4));
     }
 
+    // ---- entity 并行阈值聚合自适应 ----
+    // 基准 tick=4、W=2、minParallel=24（配置默认）、Q=2 未饱和。
+
+    private static int entityCandidate(int regions, int ticks, int workers, int queue) {
+        return AdaptiveSliceParallelism.entityCandidateThreshold(
+                regions, ticks, workers, queue, 24);
+    }
+
+    private static int entityFloor(int regions, int ticks, int workers, int queue) {
+        return AdaptiveSliceParallelism.entityParallelFloor(
+                regions, ticks, workers, queue, 24);
+    }
+
+    @Test
+    void entityThresholdAggregationTable() {
+        // A=R/T：R=1→1、20→5、50→12.5、100→25；
+        // 候选=clamp(ceil(128/sqrt(A)),48,128)，下限同理底 24。
+        assertEquals(128, entityCandidate(1, 4, 2, 2));
+        assertEquals(58, entityCandidate(20, 4, 2, 2));
+        assertEquals(48, entityCandidate(50, 4, 2, 2));
+        assertEquals(48, entityCandidate(100, 4, 2, 2));
+        assertEquals(64, entityFloor(1, 4, 2, 2));
+        assertEquals(29, entityFloor(20, 4, 2, 2));
+        assertEquals(24, entityFloor(50, 4, 2, 2));
+        assertEquals(24, entityFloor(100, 4, 2, 2));
+        // 稳态每 region 约 100 实体：R>=20 放行；50 实体 R>=50
+        // 放行、R=20 不放行；单 region 100 实体仍旧阈值串行。
+        assertTrue(100 >= entityCandidate(20, 4, 2, 2));
+        assertTrue(50 >= entityCandidate(50, 4, 2, 2));
+        assertTrue(50 < entityCandidate(20, 4, 2, 2));
+        assertTrue(100 < entityCandidate(1, 4, 2, 2));
+        // 大实体量任何 region 数都放行（单 region 不回退）。
+        for (int regions : new int[]{1, 20, 50, 100}) {
+            assertTrue(500 >= entityCandidate(regions, 4, 2, 2));
+            assertTrue(2000 >= entityCandidate(regions, 4, 2, 2));
+        }
+    }
+
+    @Test
+    void entityThresholdLegacyWhenRegionsWithinTickThreads() {
+        // R<=T（含单 region、slice 很多）恒旧值 128/64。
+        assertEquals(128, entityCandidate(4, 4, 2, 2));
+        assertEquals(64, entityFloor(4, 4, 2, 2));
+        assertEquals(128, entityCandidate(1, 2, 8, 8));
+        assertEquals(64, entityFloor(1, 2, 8, 8));
+        // minParallel 配到 64 即恢复旧固定阈值（任意 region 数）。
+        assertEquals(128, AdaptiveSliceParallelism.entityCandidateThreshold(
+                100, 4, 2, 2, 64));
+        assertEquals(64, AdaptiveSliceParallelism.entityParallelFloor(
+                100, 4, 2, 2, 64));
+        // minParallel 配小：收敛底同步下移（参与者项 8x2=16 咬合）。
+        assertEquals(32, AdaptiveSliceParallelism.entityCandidateThreshold(
+                100, 4, 2, 2, 8));
+        assertEquals(16, AdaptiveSliceParallelism.entityParallelFloor(
+                100, 4, 2, 2, 8));
+    }
+
+    @Test
+    void entityThresholdQueueSaturationShedsSmallRegions() {
+        // tick=4、W=2、50 region：饱和判据 Q > W+min(R,T)=6。
+        assertEquals(48, entityCandidate(50, 4, 2, 6));
+        assertEquals(24, entityFloor(50, 4, 2, 6));
+        // 饱和时下限抬回 32、候选同步抬到 64：100 实体仍放行，
+        // 50 实体卸荷串行（份额多半被 help-run 拉回 tick 线程）。
+        assertEquals(64, entityCandidate(50, 4, 2, 7));
+        assertEquals(32, entityFloor(50, 4, 2, 7));
+        assertTrue(100 >= entityCandidate(50, 4, 2, 7));
+        assertTrue(50 < entityCandidate(50, 4, 2, 7));
+    }
+
+    @Test
+    void entityThresholdScalesWithSliceWorkers() {
+        // tick=2、50 region：W=8 时 s=ceil(8/2)=4 个 slice 参与者，
+        // 每参与者至少 8 个可并行实体 → 下限 8x5=40、候选 80；
+        // W=2 时 s=1，下限落到收敛底 24、候选 48。
+        assertEquals(40, entityFloor(50, 2, 8, 8));
+        assertEquals(80, entityCandidate(50, 2, 8, 8));
+        assertEquals(24, entityFloor(50, 2, 2, 2));
+        assertEquals(48, entityCandidate(50, 2, 2, 2));
+    }
+
+    @Test
+    void entityThresholdBoundsAndMonotonicity() {
+        for (int ticks : new int[]{1, 2, 4, 8, 32}) {
+            for (int workers : new int[]{1, 2, 8, 32}) {
+                int previousCandidate = 129;
+                for (int regions : new int[]{1, 2, 5, 20, 50, 100, 500, 100_000}) {
+                    for (int queue : new int[]{0, 2, 40, 10_000}) {
+                        int candidate = entityCandidate(regions, ticks, workers, queue);
+                        int floor = entityFloor(regions, ticks, workers, queue);
+                        assertTrue(candidate >= 48 && candidate <= 128,
+                                "candidate=" + candidate);
+                        assertTrue(floor >= 24 && floor <= 64,
+                                "floor=" + floor);
+                        // 候选恒不低于 2x下限：分类后不必然被拒。
+                        assertTrue(candidate >= 2 * floor,
+                                "candidate=" + candidate + " floor=" + floor);
+                    }
+                    int candidate = entityCandidate(regions, ticks, workers, 0);
+                    assertTrue(candidate <= previousCandidate,
+                            "regions=" + regions + " candidate=" + candidate);
+                    previousCandidate = candidate;
+                }
+            }
+        }
+    }
+
     @Test
     void observeAndForgetTrackActiveRegions() {
         AdaptiveSliceParallelism.clearStateForTest();

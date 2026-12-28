@@ -80,6 +80,20 @@ import java.util.concurrent.atomic.LongAdder;
  * floor=1+ceil(8/2)=5，cap=5，聚合在飞 2×4=8 恰喂饱
  * 8 个 slice worker。</p>
  *
+ * <p><b>entity 并行阈值聚合自适应</b>（{@link #entityCandidateThreshold}
+ * / {@link #entityParallelFloor}）：旧固定阈值（候选 128 实体、
+ * 分类后可并行 ≥64）在多 region 稳态下把 entity 工作整段压回
+ * tick 线程——实测 tick=4、W=2、50/100 region 时每 region 稳态
+ * 约 100 实体，低于 128，slice entity 工作归零、slice 空等
+ * 42–47%，上一轮的 entitySliceFloor 与配额保留无从生效。
+ * 阈值随聚合压力缩放：A=max(1, R/T) 为每 tick 线程每轮要串行
+ * 推进的 region 数，候选阈值 = clamp(ceil(128/sqrt(A)),
+ * 2×minParallel, 128)，可并行下限 = clamp(ceil(64/sqrt(A)),
+ * minParallel, 64)（minParallel 默认 24，见配置）。推导见
+ * {@link #entityParallelFloor} 方法注释。R≤T（含单 region）时
+ * A=1、阈值恒为旧值 128/64，大实体行为不回退；控制器关闭时
+ * 调用方直接用旧值，本类不参与。</p>
+ *
  * <p><b>活跃 region 来源</b>：无现成廉价 getter（
  * {@code RegionTickDispatcher} 的 activeContexts 仅经 getStats
  * 暴露，逐 tick 构造 Map 不可接受，且本功能不改该类），故本类
@@ -312,6 +326,148 @@ public final class AdaptiveSliceParallelism {
                                        final int queueDepth) {
         return Math.max(1, parallelismFloor(sliceWorkers, activeRegions,
                 tickThreads, queueDepth) - 1);
+    }
+
+    /** 旧固定 entity 并行候选阈值（region 实体总数，分类前判定）。 */
+    public static final int LEGACY_ENTITY_CANDIDATE_THRESHOLD = 128;
+    /** 旧固定 entity 可并行实体下限（分类后判定）。 */
+    public static final int LEGACY_ENTITY_PARALLEL_FLOOR = 64;
+
+    /**
+     * entity 可并行实体下限（分类后 parallelCount 须达到的值），
+     * 控制器开启时由 {@code EntityTickDispatcher} 采用；关闭时
+     * 调用方直接用 {@link #LEGACY_ENTITY_PARALLEL_FLOOR}。
+     *
+     * <p><b>推导</b>。设单实体 tick 成本 c、每 phase 固定成本 F
+     * （提交 slice 任务 + 上下文/队列安装 + latch join + 分类
+     * 增量，量级数十 µs），slice 配额份额 f=2s/(1+2s)
+     * （s=entitySliceFloor，配额 tick:slice=1:2）。并行对 tick
+     * 线程的净收益 ≈ f·parallelCount·c − F。旧下限 64 是
+     * 「单 region 独占 tick 线程」口径的保守值（2 参与者 ×
+     * 每参与者 32 实体的粒度偏好，见 adaptiveParticipants）：
+     * 此时 tick 时间的影子价格低（无其他 region 排队等本
+     * tick 线程）、join 屏障尾巴直接计入本 region 延迟，
+     * 故要求 parallelCount 远超盈亏平衡 F/(f·c)。多 region
+     * 时口径翻转：每 tick 线程每轮串行推进 A=R/T 个 region，
+     * 串行 entity 成本 A·E·c 全部压在已饱和的 tick 线程上，
+     * 而 slice 池实测空等 42–47%——tick 时间影子价格为 1、
+     * slice 时间近 0，只要 f·parallelCount·c 稳压 F 就该放行，
+     * 旧 64 的保守余量不再有依据。故下限随 A 收敛：
+     * {@code ceil(64/sqrt(A))}，sqrt 与 chunk 份额同理
+     * （同时处于 entity phase 的 region 至多 T 个，聚合压力
+     * 随 R 次线性增长；且每轮 phase 数随 A 增长、固定成本
+     * 总量 A·F 须受控，1/A 收敛会让小 phase 数量爆炸）。
+     * 收敛底 = minParallel（配置，默认 24）：s=1 时 slice
+     * 配额 = 2/3×24 = 16 个实体，按 c≈4–5µs（单 region
+     * 实测全口径约 10ms/千实体、entity 占其一部分）计
+     * 64–80µs slice 工作，稳压数十 µs 的 F；tick 侧净省
+     * 配额工作减分类/提交，仍为正。再小则 F 占比过高、
+     * 无谓分区，故 24 是分区开销下限而非可调到 0。</p>
+     *
+     * <p><b>聚合容量校验</b>（tick=4、W=2、每 region 100 实体、
+     * 可并行约 70 估算）：50 region 时 slice 配额聚合
+     * 50×70×2/3≈2,333 实体/轮、每 worker ≈1,167；
+     * 100 region 时 ≈4,667/轮、每 worker ≈2,333。按 c=4µs
+     * 计每 worker 每轮新增 4.7/9.3ms slice 工作，而实测
+     * slice 空等 42–47% 对应每轮数十 ms 闲置容量
+     * （50 档轮长约 63ms、100 档约 229ms），聚合供给远
+     * 小于 slice 容量，不会把 slice 压成新瓶颈；tick 侧
+     * 每轮每线程省下 A×f×70×c≈2.3ms（50 档）。</p>
+     *
+     * <p><b>参与者工作量下限</b>：下限不低于
+     * {@code 8×(1+s)}（每参与者至少 8 个可并行实体，
+     * 上限旧值 64）。slice worker 多、tick 少时 s 大
+     * （如 tick=2、W=8、50 region 时 s=4），小 phase 切给
+     * 5 个参与者每人只摊数个实体、提交成本×s 不划算，
+     * 下限抬到 40；s=1 的常见配置下该项为 16、不咬合。
+     * <b>队列饱和卸荷</b>：Q &gt; W+min(R,T)（与
+     * parallelismFloor 同一饱和判据）时下限抬回 32——
+     * slice 队列已满，小 phase 的 slice 份额多半被
+     * help-run 拉回 tick 线程执行，白付提交/分类成本，
+     * 只放行较大的 region；队列排空后自动恢复。
+     * R≤T 时 A=1、下限恒 64（参与者项与饱和项均 ≤64），
+     * 单 region 行为与旧实现逐字一致。</p>
+     */
+    public static int entityParallelFloor(final int activeRegions,
+                                          final int tickThreads,
+                                          final int sliceWorkers,
+                                          final int queueDepth) {
+        return entityParallelFloor(activeRegions, tickThreads, sliceWorkers,
+                queueDepth,
+                AdaptiveSliceParallelismConfig.getEntityMinParallelEntities());
+    }
+
+    /** 纯函数版（minParallel 显式传入，供单测验证取值表）。 */
+    static int entityParallelFloor(final int activeRegions,
+                                   final int tickThreads,
+                                   final int sliceWorkers,
+                                   final int queueDepth,
+                                   final int minParallelEntities) {
+        final int regions = Math.max(1, activeRegions);
+        final int ticks = Math.max(1, tickThreads);
+        final int workers = Math.max(1, sliceWorkers);
+        final int minParallel = Math.max(1,
+                Math.min(minParallelEntities, LEGACY_ENTITY_PARALLEL_FLOOR));
+        final double regionsPerTick = Math.max(1.0, (double) regions / ticks);
+        int floor = (int) Math.ceil(
+                LEGACY_ENTITY_PARALLEL_FLOOR / Math.sqrt(regionsPerTick));
+        floor = Math.max(minParallel,
+                Math.min(LEGACY_ENTITY_PARALLEL_FLOOR, floor));
+        // 每参与者至少 8 个可并行实体（s 大时咬合，见方法注释）。
+        final int sliceParticipants = entitySliceFloor(
+                workers, regions, ticks, queueDepth);
+        floor = Math.max(floor, Math.min(LEGACY_ENTITY_PARALLEL_FLOOR,
+                8 * (1 + sliceParticipants)));
+        // 队列饱和卸荷：小 phase 不再往已满的 slice 队列提交。
+        final int concurrent = Math.min(regions, ticks);
+        if (Math.max(0, queueDepth) > workers + concurrent) {
+            floor = Math.max(floor, LEGACY_ENTITY_PARALLEL_FLOOR / 2);
+        }
+        return Math.min(LEGACY_ENTITY_PARALLEL_FLOOR, floor);
+    }
+
+    /**
+     * entity 并行候选阈值（分类前，region 实体总数须达到的值），
+     * 与 {@link #entityParallelFloor} 同一缩放：旧口径候选 128
+     * = 2×可并行下限 64（假设分类后至多半数串行），聚合口径
+     * 保持该比例——候选 = clamp(ceil(128/sqrt(A)),
+     * 2×minParallel, 128)，且不低于 2×实际可并行下限
+     * （参与者/饱和项抬高下限时，候选同步抬高，避免分类后
+     * 必然被拒还白付分类成本）。恒在 [2×minParallel, 128]，
+     * R≤T 时恒 128。例（tick=4、W=2、默认 minParallel=24、
+     * 队列未饱和）：R=1/20/50/100 → 候选 128/58/48/48、
+     * 可并行下限 64/29/24/24；每 region 稳态 100 实体在
+     * R≥20 时放行，50 实体在 R≥50 时放行。
+     */
+    public static int entityCandidateThreshold(final int activeRegions,
+                                               final int tickThreads,
+                                               final int sliceWorkers,
+                                               final int queueDepth) {
+        return entityCandidateThreshold(activeRegions, tickThreads,
+                sliceWorkers, queueDepth,
+                AdaptiveSliceParallelismConfig.getEntityMinParallelEntities());
+    }
+
+    /** 纯函数版（minParallel 显式传入，供单测验证取值表）。 */
+    static int entityCandidateThreshold(final int activeRegions,
+                                        final int tickThreads,
+                                        final int sliceWorkers,
+                                        final int queueDepth,
+                                        final int minParallelEntities) {
+        final int regions = Math.max(1, activeRegions);
+        final int ticks = Math.max(1, tickThreads);
+        final int minParallel = Math.max(1,
+                Math.min(minParallelEntities, LEGACY_ENTITY_PARALLEL_FLOOR));
+        final double regionsPerTick = Math.max(1.0, (double) regions / ticks);
+        int threshold = (int) Math.ceil(
+                LEGACY_ENTITY_CANDIDATE_THRESHOLD / Math.sqrt(regionsPerTick));
+        threshold = Math.max(2 * minParallel,
+                Math.min(LEGACY_ENTITY_CANDIDATE_THRESHOLD, threshold));
+        threshold = Math.max(threshold, Math.min(
+                LEGACY_ENTITY_CANDIDATE_THRESHOLD,
+                2 * entityParallelFloor(regions, ticks, sliceWorkers,
+                        queueDepth, minParallel)));
+        return Math.min(LEGACY_ENTITY_CANDIDATE_THRESHOLD, threshold);
     }
 
     /**

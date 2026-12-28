@@ -89,16 +89,185 @@ public final class ChunkTickDispatcher {
      * <p>未显式标注 region 的 {@link #execute(Runnable)}（如 NaturalSpawner）
      * 按提交线程当前 region 归桶，无 region 上下文时归入全局桶 -1，同样参与
      * 轮转，不会绕过公平性。</p>
+     *
+     * <h3>perf(lock-free): 去掉全局锁</h3>
+     * <p>上一版全部状态（queues HashMap / rotation / running / shutdown）
+     * 由一把全局 monitor 保护：每次提交、每次完成回调、每次
+     * {@link #pendingCount()} 都要抢同一把锁，pendingCount 还在锁内遍历
+     * 全部 region 队列求和。spark 实测（tick4+slice2，50→100 region）：
+     * ObjectMonitor::enter 每 region-tick 0.14→0.98ms（7 倍），
+     * pendingCount tick 侧 7.4s→27.0s，executeForRegion 24.1s→61.0s ——
+     * region 数翻倍时锁竞争超线性放大，成为多 region 扩展瓶颈。本版改为：</p>
+     * <ul>
+     *   <li>per-region 队列：{@link ConcurrentHashMap} 按 regionId 分桶，
+     *       每桶一把只护住本桶 ArrayDeque 与 inRotation/retired 两个
+     *       bool 的短临界区（offer/poll/置位，不含 pool.execute 与任务
+     *       执行）。不同 region 的提交/完成/help 互不阻塞；同 region
+     *       本就由其 tick 线程串行提交。</li>
+     *   <li>并发轮转：{@link ConcurrentLinkedQueue} 存 regionId，
+     *       inRotation 标志保证每个 region 至多一个轮转条目在途
+     *       （置位与 offer 在桶锁内完成，pump 消费条目后在桶锁内清位，
+     *       故条目在途 ⇒ inRotation 必为 true）。</li>
+     *   <li>原子计数：running（槽位 CAS 抢占）、queued（排队数）、
+     *       pending（在飞+排队，{@link #pendingCount()} O(1) 读，
+     *       控制器每 region 每 tick 调用不再持锁遍历）。</li>
+     *   <li>提交/完成回调不再全串行：提交 = 桶内 offer + pump 尝试；
+     *       完成 = 原子递减 + pump 尝试。pump 并发执行时至多
+     *       maxRunning 个槽位被 CAS 抢占，轮转条目被并发 poll 的
+     *       派发顺序相对严格串行轮转至多有界重排（每个条目仍只派
+     *       一个 slice、派完仍排队尾），region 份额语义不变。</li>
+     * </ul>
+     *
+     * <h3>pending 语义（与旧版逐路径对齐）</h3>
+     * <p>pending = 已接受且尚未被「认领结算」的任务数 = 排队中 +
+     * 在 pool 上运行中。认领点即递减点：help-run poll 时、池拒绝
+     * 内联认领时、shutdown/shutdownNow 排空认领时递减（这些任务在
+     * tick/提交线程或关停结算中执行期间不计 pending，与旧版队列
+     * 摘除后不计一致）；pool 任务在 wrapper finally 递减（运行期间
+     * 计入，与旧版 running 一致）。FutureTask 取消不单独递减：
+     * 排队中取消的任务仍占队列直到被派发、run() 空转后由 wrapper
+     * finally 结算，与旧版一致。提交被拒抛 RejectedExecutionException
+     * 的任务从未计入（或已回滚）。</p>
+     *
+     * <h3>不丢任务 / 不重复 / 不漂移</h3>
+     * <ul>
+     *   <li>每个任务恰好被一个认领者拿走：pump、help、shutdown 排空、
+     *       提交者自撤（关停竞态）四条路径都在桶锁内 poll/remove
+     *       同一个 Node，互斥。</li>
+     *   <li>pool 任务计数结算由 PooledTask 的 settled CAS 恰好一次：
+     *       正常完成走 finally；shutdownNow 把 pool 内排队 wrapper
+     *       退回时走 settleFromShutdownNow 补递减（旧版此处 running
+     *       永不递减、pending 关停后虚高，本版修复）。</li>
+     *   <li>lost-wakeup：提交 offer 后必 pump、完成递减后必 pump、
+     *       pump 派发后循环续抢槽位；pump 抢到槽位却 poll 不到条目
+     *       时释放槽位返回 —— 此时排队任务要么条目已被另一 pump
+     *       认领（它会派发并续抢）、要么提交者尚在 offer 前（它
+     *       offer 后会 pump），不存在「有排队、有空槽、无人 pump」
+     *       的静止态。help 认领后若见空槽也补一次 pump。</li>
+     *   <li>region 队列排空即退役（retired 置位 + 条件 remove），
+     *       持有旧桶引用的提交者在桶锁内见 retired 后换新桶重试，
+     *       不会把任务塞进已摘除的桶；help 排空留下的过期轮转条目
+     *       由下一次 pump 识别为空转丢弃（不占槽位、不占份额）。</li>
+     * </ul>
      */
     static final class FairSliceExecutor extends java.util.concurrent.AbstractExecutorService {
         private final java.util.concurrent.ExecutorService pool;
         private final int maxRunning;
-        private final Object lock = new Object();
-        private final java.util.Map<Long, java.util.ArrayDeque<Runnable>> queues =
-                new java.util.HashMap<>();
-        private final java.util.ArrayDeque<Long> rotation = new java.util.ArrayDeque<>();
-        private int running;
-        private boolean shutdown;
+        private final ConcurrentHashMap<Long, RegionQueue> queues = new ConcurrentHashMap<>();
+        private final ConcurrentLinkedQueue<Long> rotation = new ConcurrentLinkedQueue<>();
+        /** 在 pool 上运行（已抢槽位未结算）的任务数，上限 maxRunning。 */
+        private final AtomicInteger running = new AtomicInteger();
+        /** 各 region 队列中排队未认领的任务总数。 */
+        private final AtomicInteger queued = new AtomicInteger();
+        /** running + queued 的原子镜像，pendingCount() O(1) 读它。 */
+        private final AtomicInteger pending = new AtomicInteger();
+        private volatile boolean shutdown;
+
+        // ---- 低开销计数（LongAdder 分片累加，stats 读取时才 sum）----
+        // 静止态恒等式：submissions = poolCompleted + inlineSettlements
+        //   + helpSettlements + drainedSettlements + shutdownNowReturned
+        //   + pending。计数漂移时对账即可定位是哪条路径漏配对。
+        private final java.util.concurrent.atomic.LongAdder submissions =
+                new java.util.concurrent.atomic.LongAdder();
+        private final java.util.concurrent.atomic.LongAdder directDispatches =
+                new java.util.concurrent.atomic.LongAdder();
+        private final java.util.concurrent.atomic.LongAdder queuedSubmissions =
+                new java.util.concurrent.atomic.LongAdder();
+        private final java.util.concurrent.atomic.LongAdder rotationDispatches =
+                new java.util.concurrent.atomic.LongAdder();
+        private final java.util.concurrent.atomic.LongAdder poolCompleted =
+                new java.util.concurrent.atomic.LongAdder();
+        private final java.util.concurrent.atomic.LongAdder inlineSettlements =
+                new java.util.concurrent.atomic.LongAdder();
+        private final java.util.concurrent.atomic.LongAdder helpSettlements =
+                new java.util.concurrent.atomic.LongAdder();
+        private final java.util.concurrent.atomic.LongAdder helpMisses =
+                new java.util.concurrent.atomic.LongAdder();
+        private final java.util.concurrent.atomic.LongAdder drainedSettlements =
+                new java.util.concurrent.atomic.LongAdder();
+        private final java.util.concurrent.atomic.LongAdder shutdownNowReturned =
+                new java.util.concurrent.atomic.LongAdder();
+        private final java.util.concurrent.atomic.LongAdder rejectedSubmissions =
+                new java.util.concurrent.atomic.LongAdder();
+        /** pump 抢到槽位却无轮转条目可派（空转尝试，无锁等待的对照指标）。 */
+        private final java.util.concurrent.atomic.LongAdder rotationEmptyPolls =
+                new java.util.concurrent.atomic.LongAdder();
+        /** help/shutdown 排空后残留的过期轮转条目被 pump 丢弃次数。 */
+        private final java.util.concurrent.atomic.LongAdder staleRotationEntries =
+                new java.util.concurrent.atomic.LongAdder();
+        /** 槽位 CAS 失败重试次数（替代旧锁等待的争抢度量）。 */
+        private final java.util.concurrent.atomic.LongAdder slotClaimRetries =
+                new java.util.concurrent.atomic.LongAdder();
+        private final java.util.concurrent.atomic.LongAdder queuesCreated =
+                new java.util.concurrent.atomic.LongAdder();
+        private final java.util.concurrent.atomic.LongAdder queuesRetired =
+                new java.util.concurrent.atomic.LongAdder();
+        private final AtomicInteger pendingPeak = new AtomicInteger();
+        private final AtomicInteger queuedPeak = new AtomicInteger();
+
+        /** 队列节点：每提交一个唯一对象，关停自撤按身份 remove，不受任务 equals 影响。 */
+        private static final class Node {
+            final Runnable task;
+
+            Node(final Runnable task) {
+                this.task = task;
+            }
+        }
+
+        /**
+         * per-region 队列。tasks/inRotation/retired 只在 synchronized(this)
+         * 内访问，临界区只做 offer/poll/置位与 rotation.offer（无阻塞
+         * CAS），绝不含 pool.execute 与任务执行。
+         */
+        private static final class RegionQueue {
+            final java.util.ArrayDeque<Node> tasks = new java.util.ArrayDeque<>();
+            /** 已有轮转条目在途（条目被 pump poll 后由 pump 在锁内清位）。 */
+            boolean inRotation;
+            /** 已排空退役：新提交须换新桶，防任务塞进已摘除队列。 */
+            boolean retired;
+        }
+
+        /**
+         * pool 上运行的任务 wrapper：计数结算恰好一次（settled CAS）。
+         * 正常路径 finally 结算并 pump 续派；shutdownNow 退回 pool 内
+         * 排队 wrapper 时由 settleFromShutdownNow 补结算，避免 pending
+         * 与 running 在关停后永久虚高。
+         */
+        private final class PooledTask implements Runnable {
+            private final Runnable task;
+            private final java.util.concurrent.atomic.AtomicBoolean settled =
+                    new java.util.concurrent.atomic.AtomicBoolean();
+
+            PooledTask(final Runnable task) {
+                this.task = task;
+            }
+
+            @Override
+            public void run() {
+                try {
+                    task.run();
+                } catch (Throwable t) {
+                    // Mili fix(review-5): worker 异常不得静默吞掉。
+                    // FutureTask 自行捕获异常，这里只兜裸 Runnable。
+                    LOGGER.error("[RegionTickPool] Slice worker task failed", t);
+                } finally {
+                    if (settled.compareAndSet(false, true)) {
+                        pending.decrementAndGet();
+                        poolCompleted.increment();
+                        running.decrementAndGet();
+                        pump();
+                    }
+                }
+            }
+
+            void settleFromShutdownNow() {
+                if (settled.compareAndSet(false, true)) {
+                    pending.decrementAndGet();
+                    shutdownNowReturned.increment();
+                    running.decrementAndGet();
+                }
+            }
+        }
 
         FairSliceExecutor(final java.util.concurrent.ExecutorService pool, final int maxRunning) {
             this.pool = pool;
@@ -121,127 +290,214 @@ public final class ChunkTickDispatcher {
         }
 
         void executeForRegion(final long regionId, @NotNull final Runnable task) {
-            // perf round5: direct-dispatch fast path. When a slot is
-            // free and nobody is queued, fairness bookkeeping (queue
-            // alloc + rotation) is pure overhead (spark opt21:
-            // executeForRegion self 1.38 ms/tick). The completion
-            // callback still pumps the queues, so queued regions are
-            // served exactly as before once contention appears.
-            synchronized (lock) {
-                if (!shutdown && running < maxRunning && queues.isEmpty()) {
-                    running++;
-                    try {
-                        pool.execute(() -> {
-                            try {
-                                task.run();
-                            } catch (Throwable t) {
-                                LOGGER.error("[RegionTickPool] Slice worker task failed", t);
-                            } finally {
-                                final java.util.List<Runnable> rejectedInline;
-                                synchronized (lock) {
-                                    running--;
-                                    rejectedInline = pumpLocked();
-                                }
-                                runInline(rejectedInline);
-                            }
-                        });
-                        return;
-                    } catch (java.util.concurrent.RejectedExecutionException rejected) {
-                        running--;
-                        LOGGER.error("[RegionTickPool] Slice pool rejected task for region #{}; "
-                                + "running inline on submitting thread", regionId, rejected);
-                    }
-                }
-            }
-            if (isShutdown()) {
+            if (shutdown) {
+                rejectedSubmissions.increment();
                 throw new java.util.concurrent.RejectedExecutionException(
                         "SLICE_POOL is shut down");
             }
-            final java.util.List<Runnable> inline;
-            synchronized (lock) {
-                if (shutdown) {
+            // perf round5 direct-dispatch fast path, lock-free edition:
+            // nobody queued + a free slot => dispatch straight to the
+            // pool, skipping queue alloc + rotation. queued is re-read
+            // after claiming the slot so a task that queued concurrently
+            // is not jumped (only a submission still in flight at the
+            // re-read can be overtaken, which has no defined order).
+            if (queued.get() == 0 && tryClaimSlot()) {
+                if (queued.get() == 0 && !shutdown) {
+                    incrementPending();
+                    submissions.increment();
+                    try {
+                        pool.execute(new PooledTask(task));
+                        directDispatches.increment();
+                        return;
+                    } catch (java.util.concurrent.RejectedExecutionException rejected) {
+                        running.decrementAndGet();
+                        pending.decrementAndGet();
+                        submissions.add(-1L);
+                        LOGGER.error("[RegionTickPool] Slice pool rejected task for region #{}; "
+                                + "running inline on submitting thread", regionId, rejected);
+                        // Fall through to the queued path exactly as the
+                        // locked version did: it re-checks shutdown
+                        // (throwing to the caller's inline fallback) or
+                        // enqueues and pumps (reject => inline there).
+                    }
+                } else {
+                    running.decrementAndGet();
+                    if (shutdown) {
+                        rejectedSubmissions.increment();
+                        throw new java.util.concurrent.RejectedExecutionException(
+                                "SLICE_POOL is shut down");
+                    }
+                }
+            }
+            enqueueAndPump(regionId, task);
+        }
+
+        private void enqueueAndPump(final long regionId, @NotNull final Runnable task) {
+            final Node node = new Node(task);
+            RegionQueue queue = null;
+            while (true) {
+                queue = queues.get(regionId);
+                if (queue == null) {
+                    final RegionQueue created = new RegionQueue();
+                    final RegionQueue previous = queues.putIfAbsent(regionId, created);
+                    if (previous == null) {
+                        queue = created;
+                        queuesCreated.increment();
+                    } else {
+                        queue = previous;
+                    }
+                }
+                synchronized (queue) {
+                    if (queue.retired) {
+                        // 桶已排空退役（可能仍挂在 map 上待摘除）：
+                        // 摘除后换新桶重试，绝不塞进已退役队列。
+                        queues.remove(regionId, queue);
+                        continue;
+                    }
+                    if (shutdown) {
+                        rejectedSubmissions.increment();
+                        throw new java.util.concurrent.RejectedExecutionException(
+                                "SLICE_POOL is shut down");
+                    }
+                    queue.tasks.addLast(node);
+                    incrementPending();
+                    incrementQueued();
+                    submissions.increment();
+                    queuedSubmissions.increment();
+                    if (!queue.inRotation) {
+                        queue.inRotation = true;
+                        // offer 在桶锁内：条目可见性与 inRotation 置位
+                        // 对 pump 的清位原子，杜绝重复条目与条目丢失。
+                        rotation.offer(regionId);
+                    }
+                }
+                break;
+            }
+            if (shutdown) {
+                // 关停竞态：入队后 shutdown 才置位。排空可能已越过本桶
+                // （弱一致迭代未见新桶），此时自撤节点并抛回调用方内联
+                // 结算（全部提交方都 catch Rejected 后内联，见 chunk/
+                // entity/spawn 提交点）；撤不掉说明已被 pump/help/排空
+                // 认领，任务必在那条路径结算，正常返回。
+                final boolean retracted;
+                synchronized (queue) {
+                    retracted = queue.tasks.remove(node);
+                }
+                if (retracted) {
+                    queued.decrementAndGet();
+                    pending.decrementAndGet();
+                    submissions.add(-1L);
+                    queuedSubmissions.add(-1L);
+                    rejectedSubmissions.increment();
                     throw new java.util.concurrent.RejectedExecutionException(
                             "SLICE_POOL is shut down");
                 }
-                java.util.ArrayDeque<Runnable> queue = queues.get(regionId);
-                if (queue == null) {
-                    queue = new java.util.ArrayDeque<>();
-                    queues.put(regionId, queue);
-                    rotation.addLast(regionId);
-                }
-                queue.addLast(task);
-                inline = pumpLocked();
-            }
-            // Mili fix(review2-8): 被拒任务的内联执行移出 lock —— 任务可能
-            // 反过来提交并等待本执行器，持锁内联会把其它 region 的提交/
-            // 完成回调全部堵在锁外（甚至自锁）。
-            runInline(inline);
-        }
-
-        private void runInline(final java.util.List<Runnable> inline) {
-            if (inline == null) {
                 return;
             }
-            for (final Runnable task : inline) {
-                try {
-                    task.run();
-                } catch (Throwable t) {
-                    LOGGER.error("[RegionTickPool] Inline slice task failed", t);
+            pump();
+        }
+
+        /** CAS 抢一个在飞槽位；满员直接返回 false 不自旋。 */
+        private boolean tryClaimSlot() {
+            while (true) {
+                final int current = running.get();
+                if (current >= maxRunning) {
+                    return false;
                 }
+                if (running.compareAndSet(current, current + 1)) {
+                    return true;
+                }
+                slotClaimRetries.increment();
             }
         }
 
         /**
-         * 调用方须持有 lock。轮转派发：每派一个 slice，该 region 排到队尾。
-         *
-         * @return 底层池拒绝、需调用方在锁外内联执行的任务（review2-8）
+         * 轮转派发：抢槽位 → poll 轮转条目 → 桶内认领一个任务 →
+         * 仍有排队则条目回队尾 → 派 pool。派发/丢弃过期条目后循环
+         * 续抢，直到满员或无条目。并发 pump 之间靠槽位 CAS 与条目
+         * poll 互斥，无全局锁；pool.execute 与内联执行都在桶锁外
+         * （review2-8：任务可能反过来提交/等待本执行器）。
          */
-        private java.util.List<Runnable> pumpLocked() {
-            java.util.List<Runnable> inline = null;
-            while (running < maxRunning && !rotation.isEmpty()) {
-                final long regionId = rotation.pollFirst();
-                final java.util.ArrayDeque<Runnable> queue = queues.get(regionId);
-                if (queue == null || queue.isEmpty()) {
-                    queues.remove(regionId);
+        private void pump() {
+            while (true) {
+                if (!tryClaimSlot()) {
+                    return;
+                }
+                final Long regionId = rotation.poll();
+                if (regionId == null) {
+                    running.decrementAndGet();
+                    rotationEmptyPolls.increment();
+                    return;
+                }
+                final RegionQueue queue = queues.get(regionId);
+                Node node = null;
+                if (queue != null) {
+                    boolean retire = false;
+                    synchronized (queue) {
+                        queue.inRotation = false;
+                        node = queue.tasks.pollFirst();
+                        if (node != null) {
+                            queued.decrementAndGet();
+                        }
+                        if (!queue.tasks.isEmpty()) {
+                            queue.inRotation = true;
+                            rotation.offer(regionId);
+                        } else if (!queue.retired) {
+                            // 排空即退役：持有旧引用的提交者见 retired
+                            // 后换新桶；map 条件摘除只摘本桶。
+                            queue.retired = true;
+                            retire = true;
+                        }
+                    }
+                    if (retire) {
+                        queues.remove(regionId, queue);
+                        queuesRetired.increment();
+                    }
+                }
+                if (node == null) {
+                    // 过期条目：队列已被 help 排空或 shutdown 摘除。
+                    // 不占份额，释放槽位继续看下一个条目。
+                    staleRotationEntries.increment();
+                    running.decrementAndGet();
                     continue;
                 }
-                final Runnable task = queue.pollFirst();
-                if (!queue.isEmpty()) {
-                    rotation.addLast(regionId);
-                } else {
-                    queues.remove(regionId);
-                }
-                running++;
+                rotationDispatches.increment();
                 try {
-                    pool.execute(() -> {
-                        try {
-                            task.run();
-                        } catch (Throwable t) {
-                            // Mili fix(review-5): worker 异常不得静默吞掉。
-                            // FutureTask 自行捕获异常，这里只兜裸 Runnable。
-                            LOGGER.error("[RegionTickPool] Slice worker task failed", t);
-                        } finally {
-                            final java.util.List<Runnable> rejectedInline;
-                            synchronized (lock) {
-                                running--;
-                                rejectedInline = pumpLocked();
-                            }
-                            runInline(rejectedInline);
-                        }
-                    });
+                    pool.execute(new PooledTask(node.task));
                 } catch (java.util.concurrent.RejectedExecutionException rejected) {
-                    running--;
+                    // 拒绝时内联执行，避免调用方 latch 永久等待
+                    // （review-5）；认领点已结算计数，执行在锁外
+                    // （review2-8）。槽位释放后循环续派其余排队任务。
+                    running.decrementAndGet();
+                    pending.decrementAndGet();
+                    inlineSettlements.increment();
                     LOGGER.error("[RegionTickPool] Slice pool rejected task for region #{}; "
                             + "running inline on submitting thread", regionId, rejected);
-                    // 拒绝时内联执行，避免调用方 latch 永久等待（review-5）；
-                    // 内联移到锁外（review2-8），由调用方 runInline 执行。
-                    if (inline == null) {
-                        inline = new java.util.ArrayList<>();
-                    }
-                    inline.add(task);
+                    runInline(node.task);
                 }
             }
-            return inline;
+        }
+
+        private void runInline(final Runnable task) {
+            try {
+                task.run();
+            } catch (Throwable t) {
+                LOGGER.error("[RegionTickPool] Inline slice task failed", t);
+            }
+        }
+
+        private void incrementPending() {
+            final int current = pending.incrementAndGet();
+            if (current > pendingPeak.get()) {
+                pendingPeak.accumulateAndGet(current, Math::max);
+            }
+        }
+
+        private void incrementQueued() {
+            final int current = queued.incrementAndGet();
+            if (current > queuedPeak.get()) {
+                queuedPeak.accumulateAndGet(current, Math::max);
+            }
         }
 
         /**
@@ -254,41 +510,45 @@ public final class ChunkTickDispatcher {
          * 时，tick 线程与其干等不如自己帮跑一个。</p>
          *
          * <p>被 poll 的任务原本只排队、未计入 {@code running}，在
-         * 调用方线程执行不占 pool 槽位，无需 pump —— 槽位释放仍由
-         * 在飞任务的完成回调驱动。帮跑只用 tick 线程自己的核，不
-         * 挤占其它 region 的轮转份额，反而减少本 region 排队量，
-         * 公平性不受影响。执行在 lock 外（同 {@link #runInline}
-         * 口径，review2-8）：任务可能反过来提交/等待本执行器，持锁
-         * 执行会堵住其它 region 的提交与完成回调。异常只记录不
-         * 抛出，结算仍由任务自身的 fence/latch 路径完成。</p>
+         * 调用方线程执行不占 pool 槽位。帮跑只用 tick 线程自己的核，
+         * 不挤占其它 region 的轮转份额，反而减少本 region 排队量，
+         * 公平性不受影响。认领在桶锁内 poll（与 pump/排空互斥，恰好
+         * 一个认领者），执行在锁外（同 review2-8 口径）：任务可能反
+         * 过来提交/等待本执行器，持锁执行会堵住本 region 的提交与
+         * 完成回调。异常只记录不抛出，结算仍由任务自身的
+         * fence/latch 路径完成。</p>
          *
-         * @return true 表示帮跑了一个排队任务；队列不存在/为空
-         *         （残留条目已清理）返回 false
+         * <p>与旧版差异：帮跑排空队列时不摘除轮转条目（并发队列
+         * remove 是 O(n) 扫描，help 是 tick 线程热路径）；残留条目
+         * 由下一次 pump 识别为空转丢弃，不占槽位与份额。认领后若
+         * 见空槽补一次 pump（lost-wakeup 兜底 + 空槽利用）。</p>
+         *
+         * @return true 表示帮跑了一个排队任务；队列不存在/为空返回 false
          */
         boolean helpRunQueued(final long regionId) {
-            final Runnable task;
-            synchronized (lock) {
-                final java.util.ArrayDeque<Runnable> queue = queues.get(regionId);
-                if (queue == null) {
-                    return false;
-                }
-                if (queue.isEmpty()) {
-                    // 残留清理（与 pumpLocked 一致）：空队列摘除，
-                    // rotation 不留空 region —— 否则 pump 空转一轮
-                    // 才清理，且 queues.isEmpty() 快速路径被残留
-                    // 条目挡住。
-                    queues.remove(regionId);
-                    rotation.remove(regionId);
-                    return false;
-                }
-                task = queue.pollFirst();
-                if (queue.isEmpty()) {
-                    queues.remove(regionId);
-                    rotation.remove(regionId);
+            final RegionQueue queue = queues.get(regionId);
+            if (queue == null) {
+                helpMisses.increment();
+                return false;
+            }
+            final Node node;
+            synchronized (queue) {
+                node = queue.tasks.pollFirst();
+                if (node != null) {
+                    queued.decrementAndGet();
+                    pending.decrementAndGet();
+                    helpSettlements.increment();
                 }
             }
+            if (node == null) {
+                helpMisses.increment();
+                return false;
+            }
+            if (running.get() < maxRunning) {
+                pump();
+            }
             try {
-                task.run();
+                node.task.run();
             } catch (Throwable t) {
                 LOGGER.error("[RegionTickPool] Helped queued task failed for region #{}",
                         regionId, t);
@@ -296,14 +556,76 @@ public final class ChunkTickDispatcher {
             return true;
         }
 
+        /**
+         * 在飞+排队数，O(1) 原子读（旧版持全局锁遍历全部 region
+         * 队列求和，控制器每 region 每 tick 调用是锁竞争主源之一）。
+         * clamp 到非负防控制器被瞬时负值误导；原始值见 stats 快照，
+         * 漂移对账不被 clamp 掩盖。
+         */
         int pendingCount() {
-            synchronized (lock) {
-                int pending = running;
-                for (final java.util.ArrayDeque<Runnable> queue : queues.values()) {
-                    pending += queue.size();
+            return Math.max(0, pending.get());
+        }
+
+        int queuedCount() {
+            return Math.max(0, queued.get());
+        }
+
+        int runningCount() {
+            return Math.max(0, running.get());
+        }
+
+        /** 计数快照（stats 日志/诊断用，低频调用才 sum LongAdder）。 */
+        String statsSnapshot() {
+            return "pending=" + pending.get()
+                    + " queued=" + queued.get()
+                    + " running=" + running.get()
+                    + " pending_peak=" + pendingPeak.get()
+                    + " queued_peak=" + queuedPeak.get()
+                    + " submissions=" + submissions.sum()
+                    + " direct=" + directDispatches.sum()
+                    + " queued_submissions=" + queuedSubmissions.sum()
+                    + " rotation_dispatches=" + rotationDispatches.sum()
+                    + " pool_completed=" + poolCompleted.sum()
+                    + " inline=" + inlineSettlements.sum()
+                    + " help=" + helpSettlements.sum()
+                    + " help_misses=" + helpMisses.sum()
+                    + " drained=" + drainedSettlements.sum()
+                    + " shutdown_now_returned=" + shutdownNowReturned.sum()
+                    + " rejected=" + rejectedSubmissions.sum()
+                    + " rotation_empty_polls=" + rotationEmptyPolls.sum()
+                    + " stale_rotation=" + staleRotationEntries.sum()
+                    + " slot_claim_retries=" + slotClaimRetries.sum()
+                    + " queues_created=" + queuesCreated.sum()
+                    + " queues_retired=" + queuesRetired.sum()
+                    + " queues_live=" + queues.size();
+        }
+
+        /**
+         * 排空全部 region 队列并退役所有桶。认领点统一结算
+         * queued/pending/drained 计数；与并发提交的竞态由桶锁 +
+         * retired + 提交者自撤三重兜底（见 enqueueAndPump）。
+         */
+        private java.util.List<Runnable> drainAllQueues() {
+            final java.util.List<Runnable> drained = new java.util.ArrayList<>();
+            for (final java.util.Map.Entry<Long, RegionQueue> entry : queues.entrySet()) {
+                final RegionQueue queue = entry.getValue();
+                synchronized (queue) {
+                    Node node;
+                    while ((node = queue.tasks.pollFirst()) != null) {
+                        drained.add(node.task);
+                    }
+                    queue.inRotation = false;
+                    queue.retired = true;
                 }
-                return pending;
+                queues.remove(entry.getKey(), queue);
             }
+            rotation.clear();
+            if (!drained.isEmpty()) {
+                queued.addAndGet(-drained.size());
+                pending.addAndGet(-drained.size());
+                drainedSettlements.add(drained.size());
+            }
+            return drained;
         }
 
         @Override
@@ -312,20 +634,15 @@ public final class ChunkTickDispatcher {
             // pool.shutdown()，留在本执行器队列里的 slice 永不执行，
             // 调用方 latch 永久等待。现在把排队任务全部派给底层池
             // （池拒绝则锁外内联），再 shutdown 底层池等其跑完。
-            final java.util.List<Runnable> queued = new java.util.ArrayList<>();
-            synchronized (lock) {
-                shutdown = true;
-                for (final java.util.ArrayDeque<Runnable> queue : queues.values()) {
-                    queued.addAll(queue);
-                }
-                queues.clear();
-                rotation.clear();
-            }
-            if (!queued.isEmpty()) {
+            // 排空认领点已结算 pending，结算派发不再计入 pending
+            // （与旧版摘除队列后不计一致）。
+            shutdown = true;
+            final java.util.List<Runnable> queuedTasks = drainAllQueues();
+            if (!queuedTasks.isEmpty()) {
                 LOGGER.warn("[RegionTickPool] SLICE_POOL shutdown with {} queued slice(s); "
-                        + "dispatching them for settlement", queued.size());
+                        + "dispatching them for settlement", queuedTasks.size());
             }
-            for (final Runnable task : queued) {
+            for (final Runnable task : queuedTasks) {
                 try {
                     pool.execute(() -> {
                         try {
@@ -336,7 +653,7 @@ public final class ChunkTickDispatcher {
                         }
                     });
                 } catch (java.util.concurrent.RejectedExecutionException rejected) {
-                    runInline(java.util.List.of(task));
+                    runInline(task);
                 }
             }
             pool.shutdown();
@@ -344,24 +661,22 @@ public final class ChunkTickDispatcher {
 
         @Override
         public java.util.List<Runnable> shutdownNow() {
-            final java.util.List<Runnable> drained = new java.util.ArrayList<>();
-            synchronized (lock) {
-                shutdown = true;
-                for (final java.util.ArrayDeque<Runnable> queue : queues.values()) {
-                    drained.addAll(queue);
+            shutdown = true;
+            final java.util.List<Runnable> drained = drainAllQueues();
+            for (final Runnable pooled : pool.shutdownNow()) {
+                // pool 内排队 wrapper 永不运行：补结算其 pending/running，
+                // 再把 wrapper 本身退回调用方（与旧版退回内容一致）。
+                if (pooled instanceof PooledTask pooledTask) {
+                    pooledTask.settleFromShutdownNow();
                 }
-                queues.clear();
-                rotation.clear();
+                drained.add(pooled);
             }
-            drained.addAll(pool.shutdownNow());
             return drained;
         }
 
         @Override
         public boolean isShutdown() {
-            synchronized (lock) {
-                return shutdown;
-            }
+            return shutdown;
         }
 
         @Override
@@ -385,9 +700,21 @@ public final class ChunkTickDispatcher {
     /**
      * slice 队列在飞+排队数（控制器队列饱和判定输入）。
      * 在飞上限 = SLICE_WORKERS，超出部分即排队等待。
+     * perf(lock-free): O(1) 原子读，不再持锁遍历全部 region 队列。
      */
     public static int sliceQueueDepth() {
         return ((FairSliceExecutor) SLICE_POOL).pendingCount();
+    }
+
+    /**
+     * FairSliceExecutor 计数快照（提交/直派/轮转派发/help/内联/
+     * 排空结算、pending 与 queued 峰值、槽位 CAS 重试、过期轮转
+     * 条目等）。验证无锁化与计数对账用：静止态应满足
+     * submissions = pool_completed + inline + help + drained
+     * + shutdown_now_returned + pending。
+     */
+    public static String slicePoolStats() {
+        return ((FairSliceExecutor) SLICE_POOL).statsSnapshot();
     }
 
     /**
@@ -1066,9 +1393,10 @@ public final class ChunkTickDispatcher {
             if (statsInterval > 0) {
                 long total = diagnostics.getTotalTicksDispatched();
                 if (total % statsInterval == 0L) {
-                    LOGGER.info("[RegionTickPool] Stats: total_ticks={}, errors={}, timeouts={}, max_tick_ms={}, pending={}",
+                    LOGGER.info("[RegionTickPool] Stats: total_ticks={}, errors={}, timeouts={}, max_tick_ms={}, pending={}, slice_pool=[{}]",
                             total, diagnostics.getTotalErrors(), totalTimeouts.get(),
-                            diagnostics.getMaxTickDurationMs(), getPendingChunkTickCount());
+                            diagnostics.getMaxTickDurationMs(), getPendingChunkTickCount(),
+                            slicePoolStats());
                 }
             }
         }

@@ -29,8 +29,11 @@ public class AdaptiveSliceParallelismConfig implements IConfigModule {
             启用统一调度器内的自适应 slice 并行度控制。
             开启后 chunk slice 分区数按活跃 region 数、slice 队列
             深度与本 region chunk 数动态收敛（多 region 少切、
-            单 region 放开到原上限）；关闭时行为与原固定分区
-            完全一致。并行本身恒开，本开关只控制分区粒度自适应。""")
+            单 region 放开到原上限），entity 并行阈值按聚合压力
+            缩放（多 region 小实体量也进 slice，见
+            entity-min-parallel-entities）；关闭时行为与原固定
+            分区及旧 entity 阈值 128/64 完全一致。并行本身恒开，
+            本开关只控制分区粒度与阈值自适应。""")
     public static boolean enabled = true;
 
     @ConfigInfo(name = "max-slices-per-worker", comments = """
@@ -68,6 +71,20 @@ public class AdaptiveSliceParallelismConfig implements IConfigModule {
             执行器宽度并行，其余 region 由公平队列保护。""", range = {64, 100000})
     public static int largeRegionChunks = 512;
 
+    @ConfigInfo(name = "entity-min-parallel-entities", comments = """
+            entity 并行阈值聚合自适应的收敛底：分类后可并行
+            实体数下限随每 tick 线程推进的 region 数 A 收敛
+            （ceil(64/sqrt(A))），最低不低于本值；分类前候选
+            阈值同比例收敛（ceil(128/sqrt(A))），最低不低于
+            本值的 2 倍。默认 24（候选底 48）：多 region 稳态
+            每 region 约 100 实体时 entity 分区真正进入 slice，
+            slice 配额约 16 个实体起步、稳压提交/join 固定成本；
+            单 region 或 region 数不超过 tick 线程数时阈值恒为
+            旧值 128/64，不受本值影响。调到 64 即恢复旧固定
+            阈值；调小会让更小的 region 也分区，固定成本占比
+            上升，一般不要低于 16。""", range = {8, 64})
+    public static int entityMinParallelEntities = 24;
+
     // 数值配置 clamp 校验（同 RegionTickPoolConfig 口径）：getter 是
     // 唯一推荐读法，防手写 toml 的极端值让公式除零或分区爆炸。
 
@@ -86,5 +103,9 @@ public class AdaptiveSliceParallelismConfig implements IConfigModule {
 
     public static int getLargeRegionChunks() {
         return Math.max(64, Math.min(largeRegionChunks, 100_000));
+    }
+
+    public static int getEntityMinParallelEntities() {
+        return Math.max(8, Math.min(entityMinParallelEntities, 64));
     }
 }

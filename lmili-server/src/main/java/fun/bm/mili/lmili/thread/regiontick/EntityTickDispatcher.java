@@ -27,11 +27,23 @@ public final class EntityTickDispatcher {
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final int MAX_SLOW_ENTITY_LOG = 20;
 
-    // 并行度下限/配额指标（复测看 slice 是否真拿到 entity 工作）：
-    // phases=并行 entity phase 数；sliceCells/tickCells=实际在
-    // slice worker / tick 线程上执行的 cell 数（help-run/内联的
-    // slice 份额计 tickCells）；stolenCells=跨配额偷取的 cell 数。
+    // 并行度下限/配额/阈值指标（复测看 slice 是否真拿到 entity 工作）：
+    // dispatches=entity phase 总数（并行 phase 占比分母）；
+    // phases=并行 entity phase 数；belowThreshold=仅因候选阈值
+    // 未达而串行的 phase 数（阈值是否仍咬合）；classifyRejected=
+    // 过了候选阈值但分类后可并行数/cell 数不足被拒的 phase 数；
+    // sliceCells/tickCells=实际在 slice worker / tick 线程上
+    // 执行的 cell 数（help-run/内联的 slice 份额计 tickCells，
+    // sliceCells 占比 = sliceCells/(sliceCells+tickCells)）；
+    // stolenCells=跨配额偷取的 cell 数；last* = 最近一次派发
+    // 采用的候选阈值/可并行下限/活跃 region 数（采样值）。
+    private static final java.util.concurrent.atomic.LongAdder ENTITY_DISPATCHES =
+            new java.util.concurrent.atomic.LongAdder();
     private static final java.util.concurrent.atomic.LongAdder ENTITY_PHASES =
+            new java.util.concurrent.atomic.LongAdder();
+    private static final java.util.concurrent.atomic.LongAdder ENTITY_BELOW_THRESHOLD =
+            new java.util.concurrent.atomic.LongAdder();
+    private static final java.util.concurrent.atomic.LongAdder ENTITY_CLASSIFY_REJECTED =
             new java.util.concurrent.atomic.LongAdder();
     private static final java.util.concurrent.atomic.LongAdder ENTITY_SLICE_CELLS =
             new java.util.concurrent.atomic.LongAdder();
@@ -40,6 +52,14 @@ public final class EntityTickDispatcher {
     private static final java.util.concurrent.atomic.LongAdder ENTITY_STOLEN_CELLS =
             new java.util.concurrent.atomic.LongAdder();
     private static final java.util.concurrent.atomic.AtomicInteger ENTITY_LAST_PARTICIPANTS =
+            new java.util.concurrent.atomic.AtomicInteger(0);
+    private static final java.util.concurrent.atomic.AtomicInteger ENTITY_LAST_CANDIDATE_THRESHOLD =
+            new java.util.concurrent.atomic.AtomicInteger(
+                    AdaptiveSliceParallelism.LEGACY_ENTITY_CANDIDATE_THRESHOLD);
+    private static final java.util.concurrent.atomic.AtomicInteger ENTITY_LAST_PARALLEL_FLOOR =
+            new java.util.concurrent.atomic.AtomicInteger(
+                    AdaptiveSliceParallelism.LEGACY_ENTITY_PARALLEL_FLOOR);
+    private static final java.util.concurrent.atomic.AtomicInteger ENTITY_LAST_ACTIVE_REGIONS =
             new java.util.concurrent.atomic.AtomicInteger(0);
 
     // 修复：使用有界队列替代 ConcurrentLinkedQueue，避免 size() 操作 O(n) 性能问题
@@ -186,9 +206,10 @@ public final class EntityTickDispatcher {
         // 仅在软预算启用且 region 实体规模达到门槛时介入；轻载 region 走原路径，行为零变化。
         final long smoothBudgetNanos =
                 (long) (EntityTickPerformanceConfig.entityTickSmoothBudgetMs * 1_000_000.0);
+        final int entityCount = regionizedWorldData.getEntityCount();
         final boolean smoothEnabled = EntityTickPerformanceConfig.entityTickSmoothEnabled
                 && smoothBudgetNanos > 0L
-                && regionizedWorldData.getEntityCount()
+                && entityCount
                    >= EntityTickPerformanceConfig.entityTickSmoothMinEntities;
         // Mili fix(review2-3): 实体并行与 smooth 解耦。旧实现并行入口
         // 只在 rolloutTick 内，smooth 关闭/预算为 0/实体数低于 smooth
@@ -196,11 +217,51 @@ public final class EntityTickDispatcher {
         // 无 Kaiiju/硬预算强制串行），smooth 只管串行滚动预算语义。
         // 预算耦合残余：并行整轮不受 smooth 软预算截断，串行集亦然
         // （有计数日志）；串行集过大时单 tick 仍可能超预算。
-        final boolean parallelCandidate = isEntityParallelEnabled()
+        // 阈值聚合自适应：控制器开启时阈值随活跃 region 数/tick
+        // 线程数/slice worker 数/队列深度缩放（推导见
+        // AdaptiveSliceParallelism.entityParallelFloor），多 region
+        // 稳态每 region 约 100 实体也能进 slice、配额保留随之
+        // 生效；R≤tick 线程数（含单 region）阈值恒旧值 128/64；
+        // 控制器关闭时直接用旧值，行为与旧实现一致。活跃 region
+        // 数取控制器观测估计（chunk dispatch 打点、500ms 窗口），
+        // 估计未建立时回退本 dispatcher 的 per-region 计数表规模
+        // （与 parallelEntityTick 内既有回退口径一致）。阈值在本
+        // 次派发内算一次、贯穿候选/rollout/分类后三道门槛，避免
+        // 同一 phase 内口径漂移。
+        final boolean adaptiveThreshold = AdaptiveSliceParallelism.isEnabled();
+        final int entityActiveRegions = adaptiveThreshold
+                && AdaptiveSliceParallelism.currentActiveRegionEstimate() > 0
+                ? AdaptiveSliceParallelism.currentActiveRegionEstimate()
+                : Math.max(1, regionTickCounters.size());
+        final int entityQueueDepth = adaptiveThreshold
+                ? ChunkTickDispatcher.sliceQueueDepth() : 0;
+        final int entityCandidateThreshold = adaptiveThreshold
+                ? AdaptiveSliceParallelism.entityCandidateThreshold(
+                        entityActiveRegions,
+                        RegionTickPoolConfig.tickThreadCount(),
+                        ChunkTickDispatcher.SLICE_WORKERS,
+                        entityQueueDepth)
+                : AdaptiveSliceParallelism.LEGACY_ENTITY_CANDIDATE_THRESHOLD;
+        final int entityParallelFloor = adaptiveThreshold
+                ? AdaptiveSliceParallelism.entityParallelFloor(
+                        entityActiveRegions,
+                        RegionTickPoolConfig.tickThreadCount(),
+                        ChunkTickDispatcher.SLICE_WORKERS,
+                        entityQueueDepth)
+                : AdaptiveSliceParallelism.LEGACY_ENTITY_PARALLEL_FLOOR;
+        ENTITY_DISPATCHES.increment();
+        ENTITY_LAST_CANDIDATE_THRESHOLD.set(entityCandidateThreshold);
+        ENTITY_LAST_PARALLEL_FLOOR.set(entityParallelFloor);
+        ENTITY_LAST_ACTIVE_REGIONS.set(entityActiveRegions);
+        final boolean parallelEligible = isEntityParallelEnabled()
                 && !kaiijuEnabled
                 && EntityTickPerformanceConfig.entityTickBudgetMs <= 0.0
-                && EntityTickPerformanceConfig.entityTickShardSize <= 0
-                && regionizedWorldData.getEntityCount() >= 128; // perf round7: multi-region small regions (spark XDSOIFqVCx) sat below 512 and ticked serially while slice workers parked; help-queued await bounds the join
+                && EntityTickPerformanceConfig.entityTickShardSize <= 0;
+        final boolean parallelCandidate = parallelEligible
+                && entityCount >= entityCandidateThreshold;
+        if (parallelEligible && !parallelCandidate) {
+            ENTITY_BELOW_THRESHOLD.increment();
+        }
         final RegionRollout rollout = (smoothEnabled || parallelCandidate)
                 ? rollouts.computeIfAbsent(regionId, k -> new RegionRollout())
                 : null;
@@ -298,7 +359,8 @@ public final class EntityTickDispatcher {
                     ids[i] = base[i].getId();
                 }
                 final int deferred = rolloutTick(rollout, base, ids, n, smoothBudgetNanos, tickAction,
-                        regionizedWorldData, kaiijuEnabled || budgetEnabled, regionId);
+                        regionizedWorldData, kaiijuEnabled || budgetEnabled, regionId,
+                        entityCandidateThreshold, entityParallelFloor);
                 if (deferred > 0 && metrics != null) {
                     metrics.recordDeferred(deferred);
                     metrics.recordRolloutTick();
@@ -306,7 +368,8 @@ public final class EntityTickDispatcher {
                 // Mili end
             } else if (parallelCandidate && rollout != null
                     && tryParallelEntityTick(rollout, tickingEntities, tickAction,
-                            regionizedWorldData, regionId)) {
+                            regionizedWorldData, regionId,
+                            entityCandidateThreshold, entityParallelFloor)) {
                 // review2-3: smooth 关闭时实体并行独立入口（整轮完成）。
             } else if (tickingEntities != null) {
                 // 优先级排序路径：用 for 替代 forEachTickingEntity（与 Consumer 同语义但允许 throw 跳出）
@@ -460,7 +523,9 @@ public final class EntityTickDispatcher {
                             final java.util.function.Consumer<Entity> tickAction,
                             final RegionizedWorldData regionData,
                             final boolean forceSerial,
-                            final long regionId) {
+                            final long regionId,
+                            final int candidateThreshold,
+                            final int parallelFloor) {
         final RolloutWindow window = rollout.window;
         if (n <= 0) {
             window.complete();
@@ -479,9 +544,10 @@ public final class EntityTickDispatcher {
         //  - remove/add/section-move are deferred via DeferredEntityOps and
         //    applied serially on the tick thread after joining workers;
         //  - workers install region context + DAG ownership like chunk slices.
-        if (!forceSerial && start == 0 && n >= 128
+        if (!forceSerial && start == 0 && n >= candidateThreshold
                 && isEntityParallelEnabled()
-                && parallelEntityTick(rollout, base, n, tickAction, regionData, regionId)) {
+                && parallelEntityTick(rollout, base, n, tickAction, regionData, regionId,
+                        parallelFloor)) {
             window.complete();
             return 0;
         }
@@ -523,8 +589,9 @@ public final class EntityTickDispatcher {
      * 实体并行恒开，无配置开关。
      *
      * <p>与 entity-tick-smooth 解耦（review2-3）：smooth 只决定串行路径的
-     * 滚动预算语义。内部安全回退仍在：实体数不足（候选门槛 128）、
-     * 空间分布不足、Kaiiju / 硬预算强制串行时走串行路径，见调用方与
+     * 滚动预算语义。内部安全回退仍在：实体数不足（候选门槛，
+     * 控制器开启时聚合自适应、关闭时旧值 128）、空间分布不足、
+     * Kaiiju / 硬预算强制串行时走串行路径，见调用方与
      * {@code parallelEntityTick}。</p>
      */
     public static boolean isEntityParallelEnabled() {
@@ -534,7 +601,8 @@ public final class EntityTickDispatcher {
     /**
      * 自适应并行粒度（纯函数）：本 region 本 tick 的参与者数
      * （含 tick 线程参与者 0），返回值 ∈ [2, sliceWorkers + 1]。
-     * 调用方已保证 parallelCount ≥ 64、cellCount ≥ 2 才真正
+     * 调用方已保证 parallelCount ≥ 可并行下限（聚合自适应
+     * 24~64，控制器关闭时 64）、cellCount ≥ 2 才真正
      * 进入并行阶段（否则串行回退）；本函数对更小输入也安全。
      *
      * <p>三个上限取最小，分别对应三种浪费：</p>
@@ -574,9 +642,11 @@ public final class EntityTickDispatcher {
      * <p>不做「多 region 小实体直接串行」：那会把工作全压回
      * 已饱和的 tick 线程、slice 池闲置，总忙碌从≈核数掉到
      * tick 线程数；减少参与者保留 slice 忙碌、只砍固定开销。
-     * 串行回退仍由既有门槛决定（候选 128、可并行 &lt;64 或
-     * cell &lt;2）。控制器关闭（floorEnabled=false）时恢复
-     * 旧份额上限公式且无配额保留，行为与旧实现一致。</p>
+     * 串行回退仍由门槛决定（候选阈值、可并行下限或
+     * cell &lt;2；阈值聚合自适应后多 region 稳态约 100 实体
+     * 的 region 也能进到本函数，配额保留随之真正生效）。
+     * 控制器关闭（floorEnabled=false）时恢复旧份额上限公式、
+     * 无配额保留且阈值为旧值 128/64，行为与旧实现一致。</p>
      */
     static int adaptiveParticipants(final int parallelCount, final int cellCount,
                                     final int activeRegions, final int tickThreads,
@@ -598,7 +668,7 @@ public final class EntityTickDispatcher {
         final int cap = mayBorrow
                 ? Math.min(byWork, sliceWorkers + 1)
                 : floor;
-        // 下限可越过工作量上限（工作量已过并行阈值 64，
+        // 下限可越过工作量上限（工作量已过可并行下限，
         // 喂饱 slice 优先于每参与者 32 实体的粒度偏好），
         // 但不越过 cell 上限与满池上限。
         final int participants = Math.max(Math.min(cap, cellCap),
@@ -615,7 +685,9 @@ public final class EntityTickDispatcher {
                                           final Entity[] tickingEntities,
                                           final java.util.function.Consumer<Entity> tickAction,
                                           final RegionizedWorldData regionData,
-                                          final long regionId) {
+                                          final long regionId,
+                                          final int candidateThreshold,
+                                          final int parallelFloor) {
         final Entity[] base;
         final int n;
         if (tickingEntities != null) {
@@ -625,10 +697,11 @@ public final class EntityTickDispatcher {
             base = snapshotTicking(rollout, regionData);
             n = rollout.snapshotCount;
         }
-        if (n < 128) {
+        if (n < candidateThreshold) {
             return false;
         }
-        return parallelEntityTick(rollout, base, n, tickAction, regionData, regionId);
+        return parallelEntityTick(rollout, base, n, tickAction, regionData, regionId,
+                parallelFloor);
     }
 
     /**
@@ -888,7 +961,8 @@ public final class EntityTickDispatcher {
                                        final Entity[] base, final int n,
                                        final java.util.function.Consumer<Entity> tickAction,
                                        final RegionizedWorldData regionData,
-                                       final long regionId) {
+                                       final long regionId,
+                                       final int parallelFloor) {
         // Mili fix: 无当前 region 上下文时不并行派发（worker 会安装空
         // region + 无主 ownership）。此时尚未 tick 任何实体，返回 false
         // 由调用方走串行路径，语义不变。
@@ -1002,8 +1076,17 @@ public final class EntityTickDispatcher {
                 ChunkTickDispatcher.SLICE_WORKERS,
                 ChunkTickDispatcher.sliceQueueDepth(),
                 quotaEnabled);
-        // 收紧后可并行部分太少则整体回退串行 rollout（预算语义不变）
-        if (parallelCells.size() < 2 || parallelCount < 64) { // perf round7: was cells<workers||count<256, unreachable for ~100-entity regions
+        // 收紧后可并行部分太少则整体回退串行 rollout（预算语义不变）。
+        // 可并行下限为聚合自适应值（控制器关闭时旧值 64）；另加
+        // 每 cell 平均实体下限：parallelCount 至少 2×cell 数
+        // （平均每 cell ≥2 个实体），防实体极度摊薄时 cell 认领/
+        // 配额扫描开销压过实体工作本身。该项上限封在旧下限 64，
+        // 故永不比旧实现更严（parallelFloor=64 时即旧门槛）。
+        final int requiredParallel = Math.max(parallelFloor,
+                Math.min(AdaptiveSliceParallelism.LEGACY_ENTITY_PARALLEL_FLOOR,
+                        2 * Math.min(32, parallelCells.size())));
+        if (parallelCells.size() < 2 || parallelCount < requiredParallel) {
+            ENTITY_CLASSIFY_REJECTED.increment();
             // Do not retain entity references in reused buffers
             // between ticks (removed entities must be collectable).
             serial.clear();
@@ -1443,11 +1526,35 @@ public final class EntityTickDispatcher {
         final Map<Long, Map<String, Object>> regionStats = new LinkedHashMap<>();
         regionMetrics.forEach((regionId, m) -> regionStats.put(regionId, m.snapshot()));
         stats.put("region_entity_metrics", regionStats);
-        stats.put("entity_parallel_phases", ENTITY_PHASES.sum());
-        stats.put("entity_slice_cells", ENTITY_SLICE_CELLS.sum());
-        stats.put("entity_tick_cells", ENTITY_TICK_CELLS.sum());
+        final long entityDispatches = ENTITY_DISPATCHES.sum();
+        final long entityPhases = ENTITY_PHASES.sum();
+        final long entitySliceCells = ENTITY_SLICE_CELLS.sum();
+        final long entityTickCells = ENTITY_TICK_CELLS.sum();
+        stats.put("entity_dispatches", entityDispatches);
+        stats.put("entity_parallel_phases", entityPhases);
+        // 并行 phase 占比：阈值放行后应从多 region 稳态的约 0
+        // 升到接近候选通过率；below_threshold/classify_rejected
+        // 分开计数，区分阈值咬合与分类后串行集/cell 分布咬合。
+        stats.put("entity_parallel_phase_share", entityDispatches == 0L
+                ? 0.0 : (double) entityPhases / entityDispatches);
+        stats.put("entity_below_threshold", ENTITY_BELOW_THRESHOLD.sum());
+        stats.put("entity_classify_rejected", ENTITY_CLASSIFY_REJECTED.sum());
+        stats.put("entity_slice_cells", entitySliceCells);
+        stats.put("entity_tick_cells", entityTickCells);
+        // sliceCells 占比：配额 tick:slice=1:2 下按 cell 数计
+        // 应显著大于 0（cell 大小不均、help-run 计 tickCells，
+        // 不必恰为 2/3；长期为 0 即 slice 仍未拿到 entity 工作）。
+        final long entityCells = entitySliceCells + entityTickCells;
+        stats.put("entity_slice_cell_share", entityCells == 0L
+                ? 0.0 : (double) entitySliceCells / entityCells);
         stats.put("entity_stolen_cells", ENTITY_STOLEN_CELLS.sum());
         stats.put("entity_last_participants", ENTITY_LAST_PARTICIPANTS.get());
+        stats.put("entity_last_candidate_threshold",
+                ENTITY_LAST_CANDIDATE_THRESHOLD.get());
+        stats.put("entity_last_parallel_floor",
+                ENTITY_LAST_PARALLEL_FLOOR.get());
+        stats.put("entity_last_active_regions",
+                ENTITY_LAST_ACTIVE_REGIONS.get());
         return stats;
     }
 

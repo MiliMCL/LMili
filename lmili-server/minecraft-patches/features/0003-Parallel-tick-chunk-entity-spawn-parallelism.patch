@@ -166,19 +166,125 @@ index f5601ee6..0414dc43 100644
  import net.minecraft.world.level.TicketStorage;
  import net.minecraft.world.level.block.Blocks;
  import net.minecraft.world.level.chunk.ChunkAccess;
-@@ -238,7 +239,83 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+@@ -238,7 +239,207 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
      }
  
      // Paper start - Optional per player mob spawns
-+    // Mili start - fix: per-player mob counts are mutated by parallel
++    // Mili start - perf: per-player mob counts are mutated by parallel
 +    // spawn workers (reservation check-and-increment, failure backoff)
-+    // as well as the tick thread (createState tracking, per-tick reset).
-+    // Every increment below and the reservation check hold this lock, so
-+    // a reservation is atomic against other workers and against backoff
-+    // updates; the critical sections are plain array ops, no callbacks.
-+    // (The per-tick reset in ServerChunkCache stays serial on the
-+    // region tick thread, before createState recounts.)
-+    public final Object mili$perPlayerMobCountLock = new Object();
++    // as well as the tick thread (createState tracking). The old single
++    // per-level monitor serialised every spawn worker in the level
++    // against each other (spark: ObjectMonitor::enter dominated spawn
++    // lock time at 50-100 regions), so counts are now guarded by 64
++    // striped locks keyed by (player identity, category): the same
++    // player+category always maps to the same stripe, while unrelated
++    // players -- the common multi-region case, roughly one player per
++    // region -- proceed in parallel. An operation touching several
++    // players acquires every involved stripe, deduplicated into a
++    // 64-bit mask and locked in ascending stripe order: one global
++    // order, so multi-player reservations keep whole-set
++    // check-and-increment atomicity and cannot deadlock against
++    // rollback, backoff, tracking or reads, which all take the same
++    // stripes the same way. Critical sections are plain array ops, no
++    // callbacks. (The per-tick reset in ServerChunkCache stays serial
++    // on the region tick thread, before createState recounts, as
++    // before.) Memory: 64 ReentrantLocks + 5 LongAdders per level
++    // (ChunkMap is per-level), a few KiB allocated once at level load.
++    private static final int MILI$PER_PLAYER_STRIPES = 64;
++    private final java.util.concurrent.locks.ReentrantLock[] mili$perPlayerMobCountStripes =
++            mili$createPerPlayerStripes();
++    // Lock stats for this level, read via mili$perPlayerLockStats():
++    // stripe acquisitions, stripe acquisitions that had to block, total
++    // blocking wait ns (timed only when a tryLock fails, so the
++    // uncontended path pays no nanoTime), and sampled hold ns with its
++    // sample count (1-in-64 sampling, hold measured from fully locked
++    // to unlock). No stats outlet exists in this patch yet; the getter
++    // is the minimal read end for a future command/profiler hook.
++    private final java.util.concurrent.atomic.LongAdder mili$perPlayerLockAcquisitions =
++            new java.util.concurrent.atomic.LongAdder();
++    private final java.util.concurrent.atomic.LongAdder mili$perPlayerLockContended =
++            new java.util.concurrent.atomic.LongAdder();
++    private final java.util.concurrent.atomic.LongAdder mili$perPlayerLockWaitNanos =
++            new java.util.concurrent.atomic.LongAdder();
++    private final java.util.concurrent.atomic.LongAdder mili$perPlayerLockHoldNanos =
++            new java.util.concurrent.atomic.LongAdder();
++    private final java.util.concurrent.atomic.LongAdder mili$perPlayerLockHoldSamples =
++            new java.util.concurrent.atomic.LongAdder();
++
++    private static java.util.concurrent.locks.ReentrantLock[] mili$createPerPlayerStripes() {
++        final java.util.concurrent.locks.ReentrantLock[] stripes =
++                new java.util.concurrent.locks.ReentrantLock[MILI$PER_PLAYER_STRIPES];
++        for (int i = 0; i < stripes.length; i++) {
++            stripes[i] = new java.util.concurrent.locks.ReentrantLock();
++        }
++        return stripes;
++    }
++
++    private static int mili$perPlayerStripe(final ServerPlayer player, final int index) {
++        int hash = System.identityHashCode(player);
++        hash ^= hash >>> 16;
++        hash += index * 31;
++        return hash & (MILI$PER_PLAYER_STRIPES - 1);
++    }
++
++    private static long mili$perPlayerStripeMask(final ServerPlayer[] players, final int length, final int index) {
++        long mask = 0L;
++        for (int i = 0; i < length; i++) {
++            mask |= 1L << mili$perPlayerStripe(players[i], index);
++        }
++        return mask;
++    }
++
++    // Lock every stripe in mask, ascending. Returns the hold-sample
++    // start nanoTime, or -1 when this acquisition is not sampled
++    // (including the empty-mask no-op).
++    private long mili$lockPerPlayerStripes(final long mask) {
++        if (mask == 0L) {
++            return -1L;
++        }
++        this.mili$perPlayerLockAcquisitions.add(Long.bitCount(mask));
++        final boolean sampled = java.util.concurrent.ThreadLocalRandom.current().nextInt(64) == 0;
++        long remaining = mask;
++        while (remaining != 0L) {
++            final int stripe = Long.numberOfTrailingZeros(remaining);
++            remaining &= remaining - 1L;
++            final java.util.concurrent.locks.ReentrantLock lock = this.mili$perPlayerMobCountStripes[stripe];
++            if (!lock.tryLock()) {
++                this.mili$perPlayerLockContended.increment();
++                final long waitStart = System.nanoTime();
++                lock.lock();
++                this.mili$perPlayerLockWaitNanos.add(System.nanoTime() - waitStart);
++            }
++        }
++        return sampled ? System.nanoTime() : -1L;
++    }
++
++    private void mili$unlockPerPlayerStripes(final long mask, final long holdSampleStart) {
++        if (mask == 0L) {
++            return;
++        }
++        if (holdSampleStart != -1L) {
++            this.mili$perPlayerLockHoldNanos.add(System.nanoTime() - holdSampleStart);
++            this.mili$perPlayerLockHoldSamples.increment();
++        }
++        long remaining = mask;
++        while (remaining != 0L) {
++            final int stripe = Long.numberOfTrailingZeros(remaining);
++            remaining &= remaining - 1L;
++            this.mili$perPlayerMobCountStripes[stripe].unlock();
++        }
++    }
++
++    /** {acquisitions, contended, waitNanos, holdNanos, holdSamples} for this level. */
++    public long[] mili$perPlayerLockStats() {
++        return new long[] {
++            this.mili$perPlayerLockAcquisitions.sum(),
++            this.mili$perPlayerLockContended.sum(),
++            this.mili$perPlayerLockWaitNanos.sum(),
++            this.mili$perPlayerLockHoldNanos.sum(),
++            this.mili$perPlayerLockHoldSamples.sum()
++        };
++    }
 +
 +    /**
 +     * Atomically reserve one per-player mob-cap slot for a parallel
@@ -192,7 +298,10 @@ index f5601ee6..0414dc43 100644
 +     * merge time. On failure nothing is counted. Incremented players
 +     * are appended to {@code reservedOut} so the caller can return
 +     * the slot exactly (mili$releasePerPlayerMob) if the spawn does
-+     * not happen.
++     * not happen. The whole player set is checked and incremented
++     * while holding all of its stripes (ascending order), so the
++     * reservation is atomic against other reservations, backoff and
++     * tracking for any of the involved players.
 +     */
 +    public boolean mili$tryReservePerPlayerMob(final ChunkPos spawnChunk, final ChunkPos mobChunk,
 +            final net.minecraft.world.entity.MobCategory mobCategory, final int limit,
@@ -203,46 +312,61 @@ index f5601ee6..0414dc43 100644
 +        final ca.spottedleaf.moonrise.common.list.ReferenceList<ServerPlayer> nearMob =
 +            spawnChunk.equals(mobChunk) ? nearSpawn
 +            : this.level.moonrise$getNearbyPlayers().getPlayers(mobChunk, ca.spottedleaf.moonrise.common.misc.NearbyPlayers.NearbyMapType.TICK_VIEW_DISTANCE);
-+        synchronized (this.mili$perPlayerMobCountLock) {
-+            if (nearSpawn != null) {
-+                final ServerPlayer[] backingSet = nearSpawn.getRawDataUnchecked();
-+                for (int i = 0, len = nearSpawn.size(); i < len; i++) {
-+                    if (backingSet[i].mobCounts[index] + backingSet[i].mobBackoffCounts[index] >= limit) {
++        // Capture arrays/counts once: the stripe mask and the body below
++        // must cover exactly the same players.
++        final ServerPlayer[] nearSpawnPlayers = nearSpawn != null ? nearSpawn.getRawDataUnchecked() : null;
++        final int nearSpawnCount = nearSpawn != null ? nearSpawn.size() : 0;
++        final ServerPlayer[] nearMobPlayers = nearMob != null ? nearMob.getRawDataUnchecked() : null;
++        final int nearMobCount = nearMob != null ? nearMob.size() : 0;
++        long mask = mili$perPlayerStripeMask(nearSpawnPlayers, nearSpawnCount, index);
++        if (nearMob != nearSpawn) {
++            mask |= mili$perPlayerStripeMask(nearMobPlayers, nearMobCount, index);
++        }
++        final long holdStart = this.mili$lockPerPlayerStripes(mask);
++        try {
++            for (int i = 0; i < nearSpawnCount; i++) {
++                if (nearSpawnPlayers[i].mobCounts[index] + nearSpawnPlayers[i].mobBackoffCounts[index] >= limit) {
++                    return false;
++                }
++            }
++            if (nearMob != nearSpawn) {
++                for (int i = 0; i < nearMobCount; i++) {
++                    if (nearMobPlayers[i].mobCounts[index] + nearMobPlayers[i].mobBackoffCounts[index] >= limit) {
 +                        return false;
 +                    }
 +                }
 +            }
-+            if (nearMob != null && nearMob != nearSpawn) {
-+                final ServerPlayer[] backingSet = nearMob.getRawDataUnchecked();
-+                for (int i = 0, len = nearMob.size(); i < len; i++) {
-+                    if (backingSet[i].mobCounts[index] + backingSet[i].mobBackoffCounts[index] >= limit) {
-+                        return false;
-+                    }
-+                }
-+            }
-+            if (nearMob != null) {
-+                final ServerPlayer[] backingSet = nearMob.getRawDataUnchecked();
-+                for (int i = 0, len = nearMob.size(); i < len; i++) {
-+                    ++(backingSet[i].mobCounts[index]);
-+                    reservedOut.add(backingSet[i]);
-+                }
++            for (int i = 0; i < nearMobCount; i++) {
++                ++(nearMobPlayers[i].mobCounts[index]);
++                reservedOut.add(nearMobPlayers[i]);
 +            }
 +            return true;
++        } finally {
++            this.mili$unlockPerPlayerStripes(mask, holdStart);
 +        }
 +    }
 +
 +    // Return one reserved per-player slot; floored at zero so a double
 +    // release (or a cross-region reset racing the reservation) cannot
-+    // drive counts negative and manufacture headroom.
++    // drive counts negative and manufacture headroom. Takes the same
++    // stripes (ascending) as the reservation that counted these
++    // players, so rollback is atomic against concurrent reservations.
 +    public void mili$releasePerPlayerMob(final java.util.List<ServerPlayer> players,
 +            final net.minecraft.world.entity.MobCategory mobCategory) {
 +        final int index = mobCategory.ordinal();
-+        synchronized (this.mili$perPlayerMobCountLock) {
++        long mask = 0L;
++        for (final ServerPlayer player : players) {
++            mask |= 1L << mili$perPlayerStripe(player, index);
++        }
++        final long holdStart = this.mili$lockPerPlayerStripes(mask);
++        try {
 +            for (final ServerPlayer player : players) {
 +                if (player.mobCounts[index] > 0) {
 +                    --(player.mobCounts[index]);
 +                }
 +            }
++        } finally {
++            this.mili$unlockPerPlayerStripes(mask, holdStart);
 +        }
 +    }
 +    // Mili end
@@ -250,7 +374,7 @@ index f5601ee6..0414dc43 100644
          if (!this.level.paperConfig().entities.spawning.perPlayerMobSpawns) {
              return;
          }
-@@ -250,11 +327,14 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+@@ -250,11 +451,20 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
          if (inRange == null) {
              return;
          }
@@ -258,16 +382,22 @@ index f5601ee6..0414dc43 100644
          final ServerPlayer[] backingSet = inRange.getRawDataUnchecked();
 -        for (int i = 0, len = inRange.size(); i < len; i++) {
 -            ++(backingSet[i].mobCounts[index]);
-+        // Mili fix: atomic against parallel spawn reservations/backoff.
-+        synchronized (this.mili$perPlayerMobCountLock) {
-+            for (int i = 0, len = inRange.size(); i < len; i++) {
++        // Mili fix: atomic against parallel spawn reservations/backoff
++        // (same stripes, ascending order, as mili$tryReservePerPlayerMob).
++        final int mili$len = inRange.size();
++        final long mili$mask = mili$perPlayerStripeMask(backingSet, mili$len, index);
++        final long mili$holdStart = this.mili$lockPerPlayerStripes(mili$mask);
++        try {
++            for (int i = 0; i < mili$len; i++) {
 +                ++(backingSet[i].mobCounts[index]);
 +            }
++        } finally {
++            this.mili$unlockPerPlayerStripes(mili$mask, mili$holdStart);
          }
      }
  
      // Paper start - per player mob count backoff
-@@ -268,13 +349,22 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+@@ -268,13 +478,33 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
          if (inRange == null) {
              return;
          }
@@ -276,24 +406,35 @@ index f5601ee6..0414dc43 100644
 -            ++(backingSet[i].mobBackoffCounts[idx]);
 +        // Mili fix: backoff is incremented on parallel spawn workers
 +        // (PreCreatureSpawnEvent cancel/abort); atomic against the
-+        // reservation check-and-increment that reads it.
-+        synchronized (this.mili$perPlayerMobCountLock) {
-+            for (int i = 0, len = inRange.size(); i < len; i++) {
++        // reservation check-and-increment that reads it (same stripes,
++        // ascending order; backoff key is player+category, as counted).
++        final int mili$len = inRange.size();
++        final long mili$mask = mili$perPlayerStripeMask(backingSet, mili$len, idx);
++        final long mili$holdStart = this.mili$lockPerPlayerStripes(mili$mask);
++        try {
++            for (int i = 0; i < mili$len; i++) {
 +                ++(backingSet[i].mobBackoffCounts[idx]);
 +            }
++        } finally {
++            this.mili$unlockPerPlayerStripes(mili$mask, mili$holdStart);
          }
      }
      // Paper end - per player mob count backoff
      public int getMobCountNear(final ServerPlayer player, final net.minecraft.world.entity.MobCategory mobCategory) {
 -        return player.mobCounts[mobCategory.ordinal()] + player.mobBackoffCounts[mobCategory.ordinal()]; // Paper - per player mob count backoff
 +        // Mili fix: consistent read against concurrent reservation /
-+        // backoff increments on spawn workers.
-+        synchronized (this.mili$perPlayerMobCountLock) {
++        // backoff increments on spawn workers (that player+category's
++        // stripe, the same one reservations and backoff take).
++        final long mili$mask = 1L << mili$perPlayerStripe(player, mobCategory.ordinal());
++        final long mili$holdStart = this.mili$lockPerPlayerStripes(mili$mask);
++        try {
 +            return player.mobCounts[mobCategory.ordinal()] + player.mobBackoffCounts[mobCategory.ordinal()]; // Paper - per player mob count backoff
++        } finally {
++            this.mili$unlockPerPlayerStripes(mili$mask, mili$holdStart);
 +        }
      }
      // Paper end - Optional per player mob spawns
-@@ -751,6 +752,141 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+@@ -751,6 +981,141 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
          final int size = tickingChunks.size();
  
          Objects.checkFromToIndex(0, size, raw.length);
@@ -1107,7 +1248,7 @@ index 656fab48..cf7308fa 100644
      public static final record PendingTeleport(Entity.EntityTreeNode rootVehicle, Vec3 to) {}
      private final it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet<PendingTeleport> pendingTeleports = new it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet<>();
  
-@@ -1125,4 +1223,13 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1125,4 +1319,13 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
          // Mili end
  
 +        // Mili start - DAG phase wiring: chunk/entity/block-entity
@@ -1121,7 +1262,7 @@ index 656fab48..cf7308fa 100644
 +        final Runnable mili$chunkPhase = () -> {
          // Mili: 并行 chunk ticking
          if (!mili$emptyWorld.chunkTicks && this.emptyTime < 300) {
-@@ -1135,5 +1242,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1135,5 +1338,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
                  this.mili$tickChunksSerial(regionizedWorldData, tickRateManager, context.getOwnedChunks());
              }
          }
@@ -1129,7 +1270,7 @@ index 656fab48..cf7308fa 100644
 +        final Runnable mili$entityPhase = () -> {
  
          profiler.push("entities");
-@@ -1221,5 +1330,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1221,5 +1426,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
          }
          // Mili end
          } finally { foliaProfiler.stopTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.ENTITY_TICK); }
@@ -1137,7 +1278,7 @@ index 656fab48..cf7308fa 100644
 +        final Runnable mili$blockEntityPhase = () -> {
          // Mili start - empty world stripper
          if (!mili$emptyWorld.blockEntities && this.paperConfig().unsupportedSettings.ticking.blockEntities) {
-@@ -1230,5 +1341,14 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1230,5 +1437,14 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
              } finally { foliaProfiler.stopTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.TILE_ENTITY); }
              profiler.pop();
          }
@@ -1152,7 +1293,7 @@ index 656fab48..cf7308fa 100644
 +        // Mili end - DAG phase wiring
          regionizedWorldData.currentPrimedTnt = 0;
  
-@@ -1254,7 +1374,8 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1254,7 +1470,8 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
              if (holder != null) {
                  final net.minecraft.world.level.chunk.LevelChunk chunk = holder.moonrise$getFullChunk();
                  if (chunk != null && chunk.moonrise$isPostProcessingDone()) {
@@ -1162,7 +1303,7 @@ index 656fab48..cf7308fa 100644
                  }
              }
          }
-@@ -1346,15 +1467,36 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1346,15 +1563,36 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
      // Mili end
  
      private void optimiseRandomTick(final LevelChunk chunk, final int tickSpeed) {
@@ -1200,7 +1341,7 @@ index 656fab48..cf7308fa 100644
 +        // Mili end
          final io.papermc.paper.threadedregions.util.SimpleThreadLocalRandomSource simpleRandom = this.simpleRandom; // Folia - region threading
          final boolean doubleTickFluids = !ca.spottedleaf.moonrise.common.PlatformHooks.get().configFixMC224294();
-@@ -1367,8 +1509,10 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1367,8 +1605,10 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
          // Mili end
  
          for (int sectionIndex = 0, sectionsLen = sections.length; sectionIndex < sectionsLen; sectionIndex++) {
@@ -1213,7 +1354,7 @@ index 656fab48..cf7308fa 100644
                  break;
              }
              // Mili end
-@@ -1390,5 +1534,13 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1390,5 +1630,13 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
                  // Mili end
  
                  final int tickingBlocks = tickList.size();
@@ -1228,7 +1369,7 @@ index 656fab48..cf7308fa 100644
 +                mili$randomBitsLeft -= 12;
 +                // Mili end
  
-@@ -1424,6 +1576,12 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1424,6 +1672,12 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
      // Paper end - optimise random ticking
  
      public void tickChunk(final LevelChunk chunk, final int tickSpeed) {
@@ -1241,7 +1382,7 @@ index 656fab48..cf7308fa 100644
          final io.papermc.paper.threadedregions.util.SimpleThreadLocalRandomSource simpleRandom = this.simpleRandom; // Paper - optimise random ticking // Folia - region threading
          ChunkPos chunkPos = chunk.getPos();
          int minX = chunkPos.getMinBlockX();
-@@ -1441,7 +1599,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1441,7 +1695,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
  
          profiler.popPush("tickBlocks");
          if (tickSpeed > 0) {
@@ -1250,7 +1391,7 @@ index 656fab48..cf7308fa 100644
          }
  
          profiler.pop();
-@@ -2140,6 +2298,15 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -2140,6 +2394,15 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
      }
  
      private void addPlayer(final ServerPlayer player) {
@@ -1266,7 +1407,7 @@ index 656fab48..cf7308fa 100644
          Entity existing = this.getEntity(player.getUUID());
          if (existing != null) {
              LOGGER.warn("Force-added player with duplicate UUID {}", player.getUUID());
-@@ -2152,6 +2319,153 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -2152,6 +2415,153 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
  
      // CraftBukkit start
      private boolean addEntity(final Entity entity, final org.bukkit.event.entity.CreatureSpawnEvent.@Nullable SpawnReason spawnReason) {
@@ -1420,7 +1561,7 @@ index 656fab48..cf7308fa 100644
          org.spigotmc.AsyncCatcher.catchOp("entity add"); // Spigot
          entity.generation = false; // Paper - Don't fire sync event during generation; Reset flag if it was added during a ServerLevel generation process
          // Paper start - extra debug info
-@@ -2192,6 +2506,18 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -2192,6 +2602,18 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
          if (entity.getSelfAndPassengers().map(Entity::getUUID).anyMatch(this.moonrise$getEntityLookup()::hasEntity)) { // Paper - rewrite chunk system
              return false;
          }
@@ -1439,7 +1580,7 @@ index 656fab48..cf7308fa 100644
  
          this.addFreshEntityWithPassengers(entity, reason); // CraftBukkit
          return true;
-@@ -3007,7 +3333,34 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -3007,7 +3429,34 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
  
      @Override
      public @Nullable Entity getEntity(final int id) {
@@ -2185,64 +2326,198 @@ diff --git a/net/minecraft/world/level/LocalMobCapCalculator.java b/net/minecraf
 index 5b3808e6..f1ae6194 100644
 --- a/net/minecraft/world/level/LocalMobCapCalculator.java
 +++ b/net/minecraft/world/level/LocalMobCapCalculator.java
-@@ -11,6 +11,17 @@ import net.minecraft.server.level.ChunkMap;
+@@ -11,6 +11,60 @@ import net.minecraft.server.level.ChunkMap;
  import net.minecraft.server.level.ServerPlayer;
  import net.minecraft.world.entity.MobCategory;
  
-+// Mili start - fix: one calculator is shared by every parallel spawn worker
-+// (SpawnState.copyForWorker shares it), so all entry points are synchronized
-+// on a read/write lock (perf round3: canSpawn is called per chunk per
-+// category from 4 threads; a plain monitor serialised spawn checks).
-+// canSpawn reads must not race addMob writes (fastutil/HashMap
-+// structures are not safe for concurrent read/write), and tryReserve makes
-+// the local-cap check + increment atomic so workers cannot jointly overshoot
-+// a player's local cap. Contention is bounded: critical sections are a few
-+// map operations (getPlayersCloseForSpawning only runs on cache miss).
++// Mili start - perf: one calculator is shared by every parallel spawn
++// worker (SpawnState.copyForWorker shares it). The old single
++// read/write lock made every tryReserve/addMob/removeMob exclusive
++// against all other workers and canSpawn readers, a top spawn lock
++// contributor at 50-100 regions. Now the write path is striped:
++//  - playersNearChunk keeps a read/write lock, but only around the
++//    map get/compute (hit = shared read lock; miss = write lock while
++//    getPlayersCloseForSpawning resolves the list). The resolved list
++//    is read-only and is used after the cache lock is released, so
++//    cache and count locks are never held together and cannot form a
++//    lock-ordering cycle.
++//  - playerMobCounts is a ConcurrentHashMap and each MobCounts is an
++//    AtomicIntegerArray by category ordinal, so canSpawn reads counts
++//    lock-free (volatile reads: an atomic but possibly racy snapshot;
++//    tryReserve remains the atomic enforcement point, as before).
++//  - tryReserve/addMob/removeMob take 64 striped locks keyed by
++//    (player identity, category), deduplicated into a mask and locked
++//    in ascending stripe order (one global order, no deadlock).
++//    tryReserve's check-all-then-increment-all stays atomic over the
++//    involved players, so workers cannot jointly overshoot a local
++//    cap; unrelated players proceed in parallel.
++// Calculators are per-tick (SpawnState plus worker-local createState
++// copies), so the stripe locks are per-instance short-lived
++// allocation (64 locks, a few KiB per calculator) while lock stats
++// are static aggregates that survive across ticks; see
++// mili$lockStats(). What is deliberately not striped: the
++// playersNearChunk cache map itself (fastutil open addressing is not
++// safe for concurrent read/write, and a ConcurrentHashMap<Long, ...>
++// would box the chunk key on every spawn check) -- it stays behind
++// the read/write lock above, shrunk to the map access only.
  public class LocalMobCapCalculator {
-+    private final java.util.concurrent.locks.ReentrantReadWriteLock mili$lock =
++    private static final int MILI$STRIPES = 64;
++    private final java.util.concurrent.locks.ReentrantReadWriteLock mili$cacheLock =
 +            new java.util.concurrent.locks.ReentrantReadWriteLock();
++    private final java.util.concurrent.locks.ReentrantLock[] mili$stripes = mili$createStripes();
++    // Stripe lock stats, aggregated over all calculators (they are
++    // per-tick, so per-instance counters would be discarded unread):
++    // stripe acquisitions, stripe acquisitions that had to block, total
++    // blocking wait ns (timed only when a tryLock fails), sampled hold
++    // ns and its sample count (1-in-64). Includes createState's
++    // worker-local addMob and mergeFrom, which are uncontended and
++    // dilute the contended ratio; wait/contended absolutes are the
++    // signal. No stats outlet exists in this patch yet;
++    // mili$lockStats() is the minimal read end for a future hook.
++    private static final java.util.concurrent.atomic.LongAdder MILI$LOCK_ACQUISITIONS =
++            new java.util.concurrent.atomic.LongAdder();
++    private static final java.util.concurrent.atomic.LongAdder MILI$LOCK_CONTENDED =
++            new java.util.concurrent.atomic.LongAdder();
++    private static final java.util.concurrent.atomic.LongAdder MILI$LOCK_WAIT_NANOS =
++            new java.util.concurrent.atomic.LongAdder();
++    private static final java.util.concurrent.atomic.LongAdder MILI$LOCK_HOLD_NANOS =
++            new java.util.concurrent.atomic.LongAdder();
++    private static final java.util.concurrent.atomic.LongAdder MILI$LOCK_HOLD_SAMPLES =
++            new java.util.concurrent.atomic.LongAdder();
      private final Long2ObjectMap<List<ServerPlayer>> playersNearChunk = new Long2ObjectOpenHashMap<>();
-     private final Map<ServerPlayer, LocalMobCapCalculator.MobCounts> playerMobCounts = Maps.newHashMap();
-@@ -20,17 +31,104 @@ public class LocalMobCapCalculator {
+-    private final Map<ServerPlayer, LocalMobCapCalculator.MobCounts> playerMobCounts = Maps.newHashMap();
++    private final java.util.concurrent.ConcurrentHashMap<ServerPlayer, LocalMobCapCalculator.MobCounts> playerMobCounts =
++            new java.util.concurrent.ConcurrentHashMap<>();
+@@ -20,17 +74,214 @@ public class LocalMobCapCalculator {
          this.chunkMap = chunkMap;
      }
  
-+    // Caller must hold the monitor on `this`.
      private List<ServerPlayer> getPlayersNear(final ChunkPos pos) {
-         return this.playersNearChunk.computeIfAbsent(pos.pack(), key -> this.chunkMap.getPlayersCloseForSpawning(pos));
-     }
- 
--    public void addMob(final ChunkPos pos, final MobCategory category) {
-+    // Caller must hold the monitor on `this`.
-+    private void addMobLocked(final ChunkPos pos, final MobCategory category) {
-         for (ServerPlayer player : this.getPlayersNear(pos)) {
-             this.playerMobCounts.computeIfAbsent(player, key -> new LocalMobCapCalculator.MobCounts()).add(category);
-         }
-     }
- 
--    public boolean canSpawn(final MobCategory mobCategory, final ChunkPos pos) {
-+    public void addMob(final ChunkPos pos, final MobCategory category) {
-+        this.mili$lock.writeLock().lock();
++        // Cache lock covers only the map access; the resolved list is
++        // read-only and callers use it after the lock is released.
++        this.mili$cacheLock.readLock().lock();
 +        try {
-+            this.addMobLocked(pos, category);
++            final List<ServerPlayer> cached = this.playersNearChunk.get(pos.pack());
++            if (cached != null) {
++                return cached;
++            }
 +        } finally {
-+            this.mili$lock.writeLock().unlock();
++            this.mili$cacheLock.readLock().unlock();
++        }
++        this.mili$cacheLock.writeLock().lock();
++        try {
+-        return this.playersNearChunk.computeIfAbsent(pos.pack(), key -> this.chunkMap.getPlayersCloseForSpawning(pos));
++            return this.playersNearChunk.computeIfAbsent(pos.pack(), key -> this.chunkMap.getPlayersCloseForSpawning(pos));
++        } finally {
++            this.mili$cacheLock.writeLock().unlock();
++        }
+     }
+ 
++    private static java.util.concurrent.locks.ReentrantLock[] mili$createStripes() {
++        final java.util.concurrent.locks.ReentrantLock[] stripes =
++                new java.util.concurrent.locks.ReentrantLock[MILI$STRIPES];
++        for (int i = 0; i < stripes.length; i++) {
++            stripes[i] = new java.util.concurrent.locks.ReentrantLock();
++        }
++        return stripes;
++    }
++
++    private static int mili$stripe(final ServerPlayer player, final int index) {
++        int hash = System.identityHashCode(player);
++        hash ^= hash >>> 16;
++        hash += index * 31;
++        return hash & (MILI$STRIPES - 1);
++    }
++
++    private static long mili$stripeMask(final List<ServerPlayer> players, final int index) {
++        long mask = 0L;
++        for (final ServerPlayer player : players) {
++            mask |= 1L << mili$stripe(player, index);
++        }
++        return mask;
++    }
++
++    // Lock every stripe in mask, ascending. Returns the hold-sample
++    // start nanoTime, or -1 when not sampled (incl. empty-mask no-op).
++    private long mili$lockStripes(final long mask) {
++        if (mask == 0L) {
++            return -1L;
++        }
++        MILI$LOCK_ACQUISITIONS.add(Long.bitCount(mask));
++        final boolean sampled = java.util.concurrent.ThreadLocalRandom.current().nextInt(64) == 0;
++        long remaining = mask;
++        while (remaining != 0L) {
++            final int stripe = Long.numberOfTrailingZeros(remaining);
++            remaining &= remaining - 1L;
++            final java.util.concurrent.locks.ReentrantLock lock = this.mili$stripes[stripe];
++            if (!lock.tryLock()) {
++                MILI$LOCK_CONTENDED.increment();
++                final long waitStart = System.nanoTime();
++                lock.lock();
++                MILI$LOCK_WAIT_NANOS.add(System.nanoTime() - waitStart);
++            }
++        }
++        return sampled ? System.nanoTime() : -1L;
++    }
++
++    private void mili$unlockStripes(final long mask, final long holdSampleStart) {
++        if (mask == 0L) {
++            return;
++        }
++        if (holdSampleStart != -1L) {
++            MILI$LOCK_HOLD_NANOS.add(System.nanoTime() - holdSampleStart);
++            MILI$LOCK_HOLD_SAMPLES.increment();
++        }
++        long remaining = mask;
++        while (remaining != 0L) {
++            final int stripe = Long.numberOfTrailingZeros(remaining);
++            remaining &= remaining - 1L;
++            this.mili$stripes[stripe].unlock();
 +        }
 +    }
 +
++    /** {acquisitions, contended, waitNanos, holdNanos, holdSamples}, all calculators. */
++    public static long[] mili$lockStats() {
++        return new long[] {
++            MILI$LOCK_ACQUISITIONS.sum(),
++            MILI$LOCK_CONTENDED.sum(),
++            MILI$LOCK_WAIT_NANOS.sum(),
++            MILI$LOCK_HOLD_NANOS.sum(),
++            MILI$LOCK_HOLD_SAMPLES.sum()
++        };
++    }
++
+     public void addMob(final ChunkPos pos, final MobCategory category) {
++        final List<ServerPlayer> players = this.getPlayersNear(pos);
++        final long mask = mili$stripeMask(players, category.ordinal());
++        final long holdStart = this.mili$lockStripes(mask);
++        try {
+-        for (ServerPlayer player : this.getPlayersNear(pos)) {
++            for (ServerPlayer player : players) {
+-            this.playerMobCounts.computeIfAbsent(player, key -> new LocalMobCapCalculator.MobCounts()).add(category);
++                this.playerMobCounts.computeIfAbsent(player, key -> new LocalMobCapCalculator.MobCounts()).add(category);
+-        }
++            }
++        } finally {
++            this.mili$unlockStripes(mask, holdStart);
++        }
+     }
+ 
 +    // Mili fix: undo one addMob (cancelled-spawn rollback). Floors at zero so
 +    // a double rollback cannot drive counts negative.
 +    public void removeMob(final ChunkPos pos, final MobCategory category) {
-+        this.mili$lock.writeLock().lock();
++        final List<ServerPlayer> players = this.getPlayersNear(pos);
++        final long mask = mili$stripeMask(players, category.ordinal());
++        final long holdStart = this.mili$lockStripes(mask);
 +        try {
-+            for (ServerPlayer player : this.getPlayersNear(pos)) {
++            for (ServerPlayer player : players) {
 +                final LocalMobCapCalculator.MobCounts counts = this.playerMobCounts.get(player);
 +                if (counts != null) {
 +                    counts.remove(category);
 +                }
 +            }
 +        } finally {
-+            this.mili$lock.writeLock().unlock();
++            this.mili$unlockStripes(mask, holdStart);
 +        }
 +    }
 +
@@ -2251,39 +2526,51 @@ index 5b3808e6..f1ae6194 100644
 +    // least one nearby player is still under the category cap -- the same
 +    // predicate canSpawn exposes. On failure nothing is counted. A held
 +    // reservation is released with removeMob if the spawn does not happen.
++    // Check and increment run under all involved players' stripes
++    // (ascending), so concurrent workers cannot jointly overshoot.
 +    public boolean tryReserve(final ChunkPos pos, final MobCategory category) {
-+        this.mili$lock.writeLock().lock();
-+        try {
-+            return this.tryReserveLocked(pos, category);
-+        } finally {
-+            this.mili$lock.writeLock().unlock();
-+        }
-+    }
-+
-+    private boolean tryReserveLocked(final ChunkPos pos, final MobCategory category) {
++        final List<ServerPlayer> players = this.getPlayersNear(pos);
 +        // No nearby player means no local cap to enforce (the spawn attempt
 +        // may have wandered into a neighbouring chunk); succeed without
 +        // counting, symmetric with addMob/removeMob being no-ops there.
 +        // This deliberately differs from canSpawn, whose empty-player
 +        // result is false and gates whole chunks in spawnForChunk.
-+        if (this.getPlayersNear(pos).isEmpty()) {
++        if (players.isEmpty()) {
 +            return true;
 +        }
-+        if (!this.canSpawnLocked(category, pos)) {
-+            return false;
++        final long mask = mili$stripeMask(players, category.ordinal());
++        final long holdStart = this.mili$lockStripes(mask);
++        try {
++            boolean anyUnderCap = false;
++            for (ServerPlayer player : players) {
++                final LocalMobCapCalculator.MobCounts counts = this.playerMobCounts.get(player);
++                if (counts == null || counts.canSpawn(category)) {
++                    anyUnderCap = true;
++                    break;
++                }
++            }
++            if (!anyUnderCap) {
++                return false;
++            }
++            for (ServerPlayer player : players) {
++                this.playerMobCounts.computeIfAbsent(player, key -> new LocalMobCapCalculator.MobCounts()).add(category);
++            }
++            return true;
++        } finally {
++            this.mili$unlockStripes(mask, holdStart);
 +        }
-+        this.addMobLocked(pos, category);
-+        return true;
 +    }
 +
 +    // Mili perf(P0-3): merge worker-local counts; integer sums are exact.
 +    // Called on the tick thread after the createState latch join, when the
-+    // worker-local calculators are quiescent; the nested lock on `other`
-+    // only guards against a stray concurrent writer. Merges never run
-+    // concurrently with each other, so lock ordering cannot deadlock.
++    // worker-local calculators are quiescent; the locks below only guard
++    // against a stray concurrent writer. Cache locks (this-then-other;
++    // merges never run concurrently with each other) are released before
++    // any count stripe is taken, matching the spawn paths, which never
++    // hold cache and stripe locks together.
 +    public void mergeFrom(final LocalMobCapCalculator other) {
-+        this.mili$lock.writeLock().lock();
-+        other.mili$lock.writeLock().lock();
++        this.mili$cacheLock.writeLock().lock();
++        other.mili$cacheLock.writeLock().lock();
 +        try {
 +            // Merge the nearby-player cache too (putIfAbsent semantics):
 +            // worker partitions already resolved these chunk -> players
@@ -2295,58 +2582,69 @@ index 5b3808e6..f1ae6194 100644
 +                    this.playersNearChunk.put(chunkKey, players);
 +                }
 +            });
-+            other.playerMobCounts.forEach((player, counts) -> {
-+                final MobCounts mine = this.playerMobCounts.computeIfAbsent(player, key -> new MobCounts());
-+                counts.counts.forEach((category, count) -> mine.counts.put(category, mine.counts.getOrDefault(category, 0) + count));
-+            });
 +        } finally {
-+            other.mili$lock.writeLock().unlock();
-+            this.mili$lock.writeLock().unlock();
++            other.mili$cacheLock.writeLock().unlock();
++            this.mili$cacheLock.writeLock().unlock();
 +        }
++        other.playerMobCounts.forEach((player, counts) -> {
++            final MobCounts mine = this.playerMobCounts.computeIfAbsent(player, key -> new MobCounts());
++            for (final MobCategory category : MobCategory.values()) {
++                final int count = counts.get(category);
++                if (count != 0) {
++                    final long mask = 1L << mili$stripe(player, category.ordinal());
++                    final long holdStart = this.mili$lockStripes(mask);
++                    try {
++                        mine.add(category, count);
++                    } finally {
++                        this.mili$unlockStripes(mask, holdStart);
++                    }
++                }
++            }
++        });
 +    }
 +
-+    // Caller must hold the monitor on `this`.
-+    private boolean canSpawnLocked(final MobCategory mobCategory, final ChunkPos pos) {
+     public boolean canSpawn(final MobCategory mobCategory, final ChunkPos pos) {
          for (ServerPlayer serverPlayer : this.getPlayersNear(pos)) {
              LocalMobCapCalculator.MobCounts mobCounts = this.playerMobCounts.get(serverPlayer);
              if (mobCounts == null || mobCounts.canSpawn(mobCategory)) {
-@@ -41,6 +139,26 @@ public class LocalMobCapCalculator {
+@@ -41,6 +292,9 @@ public class LocalMobCapCalculator {
          return false;
      }
  
-+    public boolean canSpawn(final MobCategory mobCategory, final ChunkPos pos) {
-+        // Fast path: nearby-player list already resolved -> pure read
-+        // under the read lock, parallel across spawn workers. Cache
-+        // miss mutates playersNearChunk, so it takes the write lock.
-+        this.mili$lock.readLock().lock();
-+        try {
-+            if (this.playersNearChunk.containsKey(pos.pack())) {
-+                return this.canSpawnLocked(mobCategory, pos);
-+            }
-+        } finally {
-+            this.mili$lock.readLock().unlock();
-+        }
-+        this.mili$lock.writeLock().lock();
-+        try {
-+            return this.canSpawnLocked(mobCategory, pos);
-+        } finally {
-+            this.mili$lock.writeLock().unlock();
-+        }
-+    }
-+
      private static class MobCounts {
-         private final Object2IntMap<MobCategory> counts = new Object2IntOpenHashMap<>(MobCategory.values().length);
+-        private final Object2IntMap<MobCategory> counts = new Object2IntOpenHashMap<>(MobCategory.values().length);
++        // Atomic per-category counts: canSpawn reads lock-free, writers
++        // update under the player+category stripe (see class comment).
++        private final java.util.concurrent.atomic.AtomicIntegerArray counts =
++                new java.util.concurrent.atomic.AtomicIntegerArray(MobCategory.values().length);
  
-@@ -48,8 +166,13 @@ public class LocalMobCapCalculator {
-             this.counts.computeInt(category, (k, count) -> count == null ? 1 : count + 1);
+@@ -48,8 +302,28 @@ public class LocalMobCapCalculator {
+-            this.counts.computeInt(category, (k, count) -> count == null ? 1 : count + 1);
++            this.counts.incrementAndGet(category.ordinal());
          }
  
++        public void add(final MobCategory category, final int delta) {
++            this.counts.addAndGet(category.ordinal(), delta);
++        }
++
++        public int get(final MobCategory category) {
++            return this.counts.get(category.ordinal());
++        }
++
 +        public void remove(final MobCategory category) {
-+            this.counts.computeInt(category, (k, count) -> count == null || count <= 1 ? 0 : count - 1);
++            final int index = category.ordinal();
++            int current;
++            do {
++                current = this.counts.get(index);
++                if (current <= 0) {
++                    return;
++                }
++            } while (!this.counts.compareAndSet(index, current, current - 1));
 +        }
 +
          public boolean canSpawn(final MobCategory category) {
-             return this.counts.getOrDefault(category, 0) < category.getMaxInstancesPerChunk();
+-            return this.counts.getOrDefault(category, 0) < category.getMaxInstancesPerChunk();
++            return this.counts.get(category.ordinal()) < category.getMaxInstancesPerChunk();
          }
      }
  }
@@ -3396,7 +3694,7 @@ index 94c1d9c2..c2ea0bea 100644
 +        private double reservationCharge;
 +        // Per-player cap reservation (parallel phase, per-player mob
 +        // spawns on): players already incremented by canSpawn and the
-+        // ChunkMap whose lock guards them. Null when per-player spawns
++        // ChunkMap whose stripes guard them. Null when per-player spawns
 +        // are off or no reservation is held.
 +        private java.util.List<net.minecraft.server.level.ServerPlayer> reservationPlayers;
 +        private net.minecraft.server.level.ChunkMap reservationChunkMap;
@@ -3752,8 +4050,8 @@ index 94c1d9c2..c2ea0bea 100644
          }
  
          private boolean canSpawnForCategoryLocal(final MobCategory mobCategory, final ChunkPos chunkPos) {
-+            // LocalMobCapCalculator.canSpawn is synchronized; the atomic
-+            // enforcement is the tryReserve in canSpawn above.
++            // LocalMobCapCalculator.canSpawn reads counts lock-free; the
++            // atomic enforcement is the tryReserve in canSpawn above.
              return this.localMobCapCalculator.canSpawn(mobCategory, chunkPos) || SharedConstants.DEBUG_IGNORE_LOCAL_MOB_CAP;
          }
 +        // Mili end
@@ -3763,43 +4061,149 @@ diff --git a/net/minecraft/world/level/PotentialCalculator.java b/net/minecraft/
 index 9c1a6685..4d982fb5 100644
 --- a/net/minecraft/world/level/PotentialCalculator.java
 +++ b/net/minecraft/world/level/PotentialCalculator.java
-@@ -6,10 +6,99 @@ import net.minecraft.core.BlockPos;
+@@ -6,10 +6,240 @@ import net.minecraft.core.BlockPos;
  
  public class PotentialCalculator {
-     private final List<PotentialCalculator.PointCharge> charges = Lists.newArrayList();
-+    // Bumped on every mutation (under the monitor); lets tryReserveCharge
-+    // compute energy from a snapshot outside the lock and only fall back
-+    // to an in-lock recompute when another worker changed the charges
-+    // meanwhile.
-+    private long version;
- 
--    public void addCharge(final BlockPos pos, final double charge) {
-+    // Mili start - fix: spawnPotential is shared by all parallel spawn workers
-+    // (SpawnState.copyForWorker). addCharge (write) and getPotentialEnergyChange
-+    // (read) must be mutually exclusive or readers can observe the backing
-+    // ArrayList mid-resize / mid-add (CME, torn reads, missed charges).
-+    // Reads take a snapshot copy under the lock (a single arraycopy) and run
-+    // the O(n) sqrt loop outside it, so workers still compute in parallel and
-+    // writers only ever wait for the copy, never for a full energy sum.
-+    public synchronized void addCharge(final BlockPos pos, final double charge) {
-         if (charge != 0.0) {
--            this.charges.add(new PotentialCalculator.PointCharge(pos, charge));
-+            // immutable(): callers may pass a MutableBlockPos they keep reusing.
-+            this.charges.add(new PotentialCalculator.PointCharge(pos.immutable(), charge));
-+            this.version++;
+-    private final List<PotentialCalculator.PointCharge> charges = Lists.newArrayList();
++    // Mili start - perf: copy-on-write charge snapshots. spawnPotential
++    // is shared by all parallel spawn workers (SpawnState.copyForWorker);
++    // previously every tryReserveCharge/getPotentialEnergyChange copied
++    // the whole charges list under the monitor (an O(charges) arraycopy
++    // inside the lock per attempt, a top ObjectMonitor::enter
++    // contributor at 50-100 regions). Now the published state is an
++    // immutable snapshot -- array + count, prefix [0, count) never
++    // mutated after publication -- behind a volatile reference:
++    //  - reads and tryReserveCharge's energy sum take the current
++    //    snapshot reference lock-free and iterate its prefix; no copy,
++    //    no lock, workers sum in parallel.
++    //  - writers (addCharge, tryReserveCharge publish, removeCharge,
++    //    mergeFrom) serialise on mili$writeLock and publish a new
++    //    snapshot object. Appends write only the first unpublished
++    //    slot, copying/growing the array only when capacity runs out,
++    //    so createState's per-entity addCharge stays amortised O(1)
++    //    instead of the O(n^2) a fresh array per add would cost over a
++    //    tick's counting; removal copies into a fresh array (same
++    //    capacity) so published prefixes stay immutable for in-flight
++    //    readers and exactly one matching charge is removed.
++    //  - tryReserveCharge sums outside the lock, then under the lock
++    //    either finds its snapshot still current, or -- when only
++    //    appends happened meanwhile (same array, larger count; removal
++    //    and growth replace the array, merge appends in place or
++    //    grows) -- adds just the
++    //    appended tail, so the budget check is exact at the
++    //    reservation's linearisation point with the same summation
++    //    order as a full sum. A replaced array retries optimistically
++    //    (bounded), then recomputes under the lock, so progress is
++    //    guaranteed even under continuous mutation.
++    // Calculators are per-tick, so lock stats are static aggregates
++    // that survive across ticks (see mili$lockStats()); the write lock
++    // and snapshot are per-instance. Snapshot objects are one small
++    // allocation per write, beside the PointCharge already allocated.
++    private static final PotentialCalculator.PointCharge[] MILI$NO_CHARGES =
++            new PotentialCalculator.PointCharge[0];
++
++    private static final class MiliSnapshot {
++        final PotentialCalculator.PointCharge[] charges;
++        final int count;
++
++        MiliSnapshot(final PotentialCalculator.PointCharge[] charges, final int count) {
++            this.charges = charges;
++            this.count = count;
 +        }
 +    }
 +
++    private volatile MiliSnapshot mili$snapshot = new MiliSnapshot(MILI$NO_CHARGES, 0);
++    private final java.util.concurrent.locks.ReentrantLock mili$writeLock =
++            new java.util.concurrent.locks.ReentrantLock();
++    // Write-lock stats, aggregated over all calculators: acquisitions,
++    // acquisitions that had to block, total blocking wait ns (timed
++    // only when tryLock fails), sampled hold ns and its sample count
++    // (1-in-64). Includes createState's worker-local addCharge, which
++    // is uncontended and dilutes the contended ratio; wait/contended
++    // absolutes are the signal. Reads are lock-free and not counted.
++    // No stats outlet exists in this patch yet; mili$lockStats() is
++    // the minimal read end for a future command/profiler hook.
++    private static final java.util.concurrent.atomic.LongAdder MILI$LOCK_ACQUISITIONS =
++            new java.util.concurrent.atomic.LongAdder();
++    private static final java.util.concurrent.atomic.LongAdder MILI$LOCK_CONTENDED =
++            new java.util.concurrent.atomic.LongAdder();
++    private static final java.util.concurrent.atomic.LongAdder MILI$LOCK_WAIT_NANOS =
++            new java.util.concurrent.atomic.LongAdder();
++    private static final java.util.concurrent.atomic.LongAdder MILI$LOCK_HOLD_NANOS =
++            new java.util.concurrent.atomic.LongAdder();
++    private static final java.util.concurrent.atomic.LongAdder MILI$LOCK_HOLD_SAMPLES =
++            new java.util.concurrent.atomic.LongAdder();
++
++    // Returns the hold-sample start nanoTime, or -1 when not sampled.
++    private long mili$lockWrite() {
++        MILI$LOCK_ACQUISITIONS.increment();
++        final boolean sampled = java.util.concurrent.ThreadLocalRandom.current().nextInt(64) == 0;
++        if (!this.mili$writeLock.tryLock()) {
++            MILI$LOCK_CONTENDED.increment();
++            final long waitStart = System.nanoTime();
++            this.mili$writeLock.lock();
++            MILI$LOCK_WAIT_NANOS.add(System.nanoTime() - waitStart);
++        }
++        return sampled ? System.nanoTime() : -1L;
++    }
++
++    private void mili$unlockWrite(final long holdSampleStart) {
++        if (holdSampleStart != -1L) {
++            MILI$LOCK_HOLD_NANOS.add(System.nanoTime() - holdSampleStart);
++            MILI$LOCK_HOLD_SAMPLES.increment();
++        }
++        this.mili$writeLock.unlock();
++    }
++
++    /** {acquisitions, contended, waitNanos, holdNanos, holdSamples}, all calculators. */
++    public static long[] mili$lockStats() {
++        return new long[] {
++            MILI$LOCK_ACQUISITIONS.sum(),
++            MILI$LOCK_CONTENDED.sum(),
++            MILI$LOCK_WAIT_NANOS.sum(),
++            MILI$LOCK_HOLD_NANOS.sum(),
++            MILI$LOCK_HOLD_SAMPLES.sum()
++        };
++    }
++
++    // Caller must hold mili$writeLock. Publishes a new snapshot with
++    // point appended; writes only the first unpublished slot unless
++    // the array must grow.
++    private void mili$appendLocked(final PotentialCalculator.PointCharge point) {
++        final MiliSnapshot current = this.mili$snapshot;
++        PotentialCalculator.PointCharge[] charges = current.charges;
++        if (current.count == charges.length) {
++            charges = java.util.Arrays.copyOf(charges, Math.max(16, charges.length * 2));
++        }
++        charges[current.count] = point;
++        this.mili$snapshot = new MiliSnapshot(charges, current.count + 1);
++    }
+ 
+     public void addCharge(final BlockPos pos, final double charge) {
+         if (charge != 0.0) {
+-            this.charges.add(new PotentialCalculator.PointCharge(pos, charge));
++            final long holdStart = this.mili$lockWrite();
++            try {
++                // immutable(): callers may pass a MutableBlockPos they keep reusing.
++                this.mili$appendLocked(new PotentialCalculator.PointCharge(pos.immutable(), charge));
++            } finally {
++                this.mili$unlockWrite(holdStart);
++            }
+         }
+     }
+ 
 +    /**
 +     * Atomically check the potential energy at {@code pos} against
 +     * {@code energyBudget} and, if within budget, add the charge as a
 +     * reservation. Parallel spawn workers reserve in canSpawn so their
 +     * attempts are visible to each other's energy checks before the mob
 +     * exists; a plain check-then-add would let every worker pass against
-+     * the same stale snapshot. The energy sum normally runs on a snapshot
-+     * outside the lock (version-checked); only a concurrent mutation
-+     * forces the sum to be redone under the lock. Release with
-+     * {@link #removeCharge} at the same pos/charge.
++     * the same stale snapshot. The energy sum runs lock-free on the
++     * current snapshot; under the write lock the check is made exact
++     * against the then-current charges (appended-tail delta, bounded
++     * optimistic retry, or in-lock recompute -- see class comment)
++     * before publishing. Release with {@link #removeCharge} at the
++     * same pos/charge.
 +     *
 +     * @return true if the charge was reserved
 +     */
@@ -3807,78 +4211,113 @@ index 9c1a6685..4d982fb5 100644
 +        if (charge == 0.0) {
 +            return true;
 +        }
-+        final PotentialCalculator.PointCharge[] snapshot;
-+        final long snapshotVersion;
-+        synchronized (this) {
-+            snapshot = this.charges.toArray(new PotentialCalculator.PointCharge[this.charges.size()]);
-+            snapshotVersion = this.version;
-+        }
-+        double potentialChange = 0.0;
-+        for (PotentialCalculator.PointCharge point : snapshot) {
-+            potentialChange += point.getPotentialChange(pos);
-+        }
-+        synchronized (this) {
-+            if (this.version != snapshotVersion) {
-+                // Charges changed while summing: recompute exactly.
-+                potentialChange = 0.0;
-+                for (PotentialCalculator.PointCharge point : this.charges) {
-+                    potentialChange += point.getPotentialChange(pos);
++        for (int attempt = 0; ; attempt++) {
++            final MiliSnapshot snapshot = this.mili$snapshot;
++            double potentialChange = 0.0;
++            for (int i = 0; i < snapshot.count; i++) {
++                potentialChange += snapshot.charges[i].getPotentialChange(pos);
++            }
++            final long holdStart = this.mili$lockWrite();
++            try {
++                final MiliSnapshot current = this.mili$snapshot;
++                if (current != snapshot) {
++                    if (current.charges == snapshot.charges && current.count > snapshot.count) {
++                        // Append-only change since the snapshot (incl.
++                        // in-place merge): prefix sum is still exact,
++                        // add the appended tail.
++                        for (int i = snapshot.count; i < current.count; i++) {
++                            potentialChange += current.charges[i].getPotentialChange(pos);
++                        }
++                    } else if (attempt < 2) {
++                        continue; // finally unlocks; retry on a fresh snapshot
++                    } else {
++                        potentialChange = 0.0;
++                        for (int i = 0; i < current.count; i++) {
++                            potentialChange += current.charges[i].getPotentialChange(pos);
++                        }
++                    }
 +                }
++                if (potentialChange * charge > energyBudget) {
++                    return false;
++                }
++                this.mili$appendLocked(new PotentialCalculator.PointCharge(pos.immutable(), charge));
++                return true;
++            } finally {
++                this.mili$unlockWrite(holdStart);
 +            }
-+            if (potentialChange * charge > energyBudget) {
-+                return false;
-+            }
-+            this.charges.add(new PotentialCalculator.PointCharge(pos.immutable(), charge));
-+            this.version++;
-+            return true;
 +        }
 +    }
 +
 +    // Mili perf(P0-3): merge worker-local charges (partition order preserved).
-+    // Called on the tick thread after the createState latch join; the nested
-+    // lock on `other` only guards against a stray concurrent writer, merges
-+    // never run concurrently with each other so lock ordering cannot deadlock.
-+    public synchronized void mergeFrom(final PotentialCalculator other) {
-+        synchronized (other) {
-+            if (!other.charges.isEmpty()) {
-+                this.charges.addAll(other.charges);
-+                this.version++;
++    // Called on the tick thread after the createState latch join. The
++    // other calculator is read through its volatile snapshot, so no
++    // lock on `other` is needed: the merge linearises at that snapshot
++    // read, and a stray concurrent writer on `other` is either fully
++    // included or not at all. Only this calculator's write lock is
++    // taken, so merges cannot deadlock against each other.
++    public void mergeFrom(final PotentialCalculator other) {
++        final MiliSnapshot otherSnapshot = other.mili$snapshot;
++        if (otherSnapshot.count == 0) {
++            return;
++        }
++        final long holdStart = this.mili$lockWrite();
++        try {
++            final MiliSnapshot current = this.mili$snapshot;
++            final int newCount = current.count + otherSnapshot.count;
++            PotentialCalculator.PointCharge[] charges = current.charges;
++            if (newCount > charges.length) {
++                charges = java.util.Arrays.copyOf(charges,
++                        Math.max(newCount, Math.max(16, charges.length * 2)));
 +            }
++            System.arraycopy(otherSnapshot.charges, 0, charges, current.count, otherSnapshot.count);
++            this.mili$snapshot = new MiliSnapshot(charges, newCount);
++        } finally {
++            this.mili$unlockWrite(holdStart);
 +        }
 +    }
 +
 +    // Mili fix: remove one previously added charge. Used to roll back a spawn
 +    // whose CreatureSpawnEvent was cancelled when the queued entity addition
-+    // was applied on the tick thread. No-op if no matching charge exists
-+    // (e.g. charge was 0 and never stored, or rollback called twice).
-+    public synchronized void removeCharge(final BlockPos pos, final double charge) {
++    // was applied on the tick thread. Removes exactly one matching charge
++    // (the most recently added, as the old list removal did); no-op if no
++    // matching charge exists (e.g. charge was 0 and never stored, or
++    // rollback called twice).
++    public void removeCharge(final BlockPos pos, final double charge) {
 +        if (charge == 0.0) {
 +            return;
 +        }
-+        for (int i = this.charges.size() - 1; i >= 0; i--) {
-+            final PotentialCalculator.PointCharge point = this.charges.get(i);
-+            if (point.charge == charge && point.pos.equals(pos)) {
-+                this.charges.remove(i);
-+                this.version++;
-+                return;
++        final long holdStart = this.mili$lockWrite();
++        try {
++            final MiliSnapshot current = this.mili$snapshot;
++            for (int i = current.count - 1; i >= 0; i--) {
++                final PotentialCalculator.PointCharge point = current.charges[i];
++                if (point.charge == charge && point.pos.equals(pos)) {
++                    final PotentialCalculator.PointCharge[] charges =
++                            new PotentialCalculator.PointCharge[current.charges.length];
++                    System.arraycopy(current.charges, 0, charges, 0, i);
++                    System.arraycopy(current.charges, i + 1, charges, i, current.count - i - 1);
++                    this.mili$snapshot = new MiliSnapshot(charges, current.count - 1);
++                    return;
++                }
 +            }
-         }
-     }
- 
-@@ -18,14 +107,20 @@ public class PotentialCalculator {
++        } finally {
++            this.mili$unlockWrite(holdStart);
++        }
++    }
+@@ -18,14 +248,19 @@ public class PotentialCalculator {
              return 0.0;
          }
  
-+        final PotentialCalculator.PointCharge[] snapshot;
-+        synchronized (this) {
-+            snapshot = this.charges.toArray(new PotentialCalculator.PointCharge[this.charges.size()]);
-+        }
++        // Lock-free read of the current immutable snapshot; the sum
++        // linearises at the snapshot read.
++        final MiliSnapshot snapshot = this.mili$snapshot;
 +
          double potentialChange = 0.0;
  
 -        for (PotentialCalculator.PointCharge point : this.charges) {
-+        for (PotentialCalculator.PointCharge point : snapshot) {
-             potentialChange += point.getPotentialChange(pos);
++        for (int i = 0; i < snapshot.count; i++) {
+-            potentialChange += point.getPotentialChange(pos);
++            potentialChange += snapshot.charges[i].getPotentialChange(pos);
          }
  
          return potentialChange * charge;
