@@ -383,6 +383,40 @@ public final class ChunkTickDispatcher {
     }
 
     /**
+     * perf round7: await that first help-runs this region's queued slice
+     * tasks on the waiting tick thread.
+     *
+     * <p>Multi-region shape (spark XDSOIFqVCx, 100 regions): the 2 tick
+     * threads are saturated while the 3 slice workers are ~92% parked,
+     * because per-region spawn/entity work sat below the parallel
+     * thresholds and ran serially on the tick threads. Lowering those
+     * thresholds (spawn 512-&gt;96 chunks, entity 512-&gt;128) only helps
+     * if the join cannot strand the tick thread behind the fair queue:
+     * when every slice slot is busy, a region's worker tasks wait in
+     * {@link FairSliceExecutor}'s per-region queue, the tick thread
+     * pulls all ranges itself, and a plain latch await then waits for
+     * queued tasks that have nothing left to pull. Help-running the
+     * region's own queued tasks first (same mechanism as the chunk
+     * slice help-run) settles those latch slots on the waiting thread;
+     * tasks already running on workers are then awaited normally.
+     * Safety: helped tasks are this region's own phase tasks, executed
+     * with the same context-install/restore path as a rejected-submit
+     * inline run; no other region's queue is touched, so fair rotation
+     * shares are unchanged.</p>
+     */
+    public static void awaitWorkersHelpQueued(
+            @NotNull final java.util.concurrent.CountDownLatch latch,
+            @NotNull final String label,
+            final long regionId) {
+        while (latch.getCount() > 0L
+                && ((FairSliceExecutor) SLICE_POOL).helpRunQueued(regionId)) {
+            // Each helped task settles one latch slot (or pulls real
+            // work); loop until none of this region's tasks are queued.
+        }
+        awaitWorkers(latch, label, regionId);
+    }
+
+    /**
      * Mili fix(review-5): 等待 worker 全部结束，<b>绝不提前放行</b>。
      *
      * <p>旧写法 {@code try { latch.await(); } catch (InterruptedException e)

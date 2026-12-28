@@ -379,7 +379,7 @@ index b3b39f18..f65e6b5b 100644
          int chunkCount = this.distanceManager.getNaturalSpawnChunkCount();
          // Paper start - Optional per player mob spawns
          NaturalSpawner.SpawnState spawnCookie;
-@@ -654,30 +678,370 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+@@ -654,30 +678,375 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
  
              foliaProfiler.startTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.SPAWN_TICK); try { // Folia - profiler
              foliaProfiler.addCounter(ca.spottedleaf.leafprofiler.LProfilerRegistry.SPAWN_CHUNK_COUNT, (long)spawningChunks.size()); // Folia - profiler
@@ -395,6 +395,11 @@ index b3b39f18..f65e6b5b 100644
 +            // per range on workers; entity additions are queued and applied
 +            // on the tick thread after join (entity storage mutation stays
 +            // single-threaded).
++            // perf round7: threshold 512->96 chunks. A multi-region
++            // region holds ~289-441 spawning chunks, so spawn always
++            // ran serially on the saturated tick threads while slice
++            // workers parked ~92% (spark XDSOIFqVCx); the help-queued
++            // join below bounds queue waiting when slots are contended.
 +            // 自然生成并行检查恒开（无配置开关），仅系统属性
 +            // -Dlmili.natural-spawn.parallel=false 可紧急关闭。
 +            // Per-player mob spawns run in parallel too (Paper's default):
@@ -403,7 +408,7 @@ index b3b39f18..f65e6b5b 100644
 +            // per-player update (updatePlayerMobTypeMap via trackEntity) is
 +            // deferred to the tick-thread merger below. Gating this serial
 +            // disabled parallel spawn entirely under default Paper config.
-+            if (spawnCookie != null && !spawningCategories.isEmpty() && spawningChunks.size() >= 512
++            if (spawnCookie != null && !spawningCategories.isEmpty() && spawningChunks.size() >= 96
 +                    && io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegion() != null
 +                    && NaturalSpawner.isParallelSpawnEnabled()
 +                    && fun.bm.mili.lmili.thread.regiontick.RegionTickDispatcher.getInstance() != null) {
@@ -616,7 +621,7 @@ index b3b39f18..f65e6b5b 100644
 +                        mili$slotsAccounted++;
 +                    }
 +                } finally {
-+                    fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher.awaitWorkers(
++                    fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher.awaitWorkersHelpQueued(
 +                            mili$latch, "spawn-check", mili$region == null ? -1L : mili$region.id);
 +                }
 +                if (mili$errors.get() > 0) {
@@ -1366,7 +1371,7 @@ index 8a02c4e4..78a4872a 100644
  
          // Folia start - region threading
          public ValueSampler<Value> copy() {
-@@ -291,31 +304,142 @@ public class EnvironmentAttributeSystem implements EnvironmentAttributeReader {
+@@ -291,31 +304,158 @@ public class EnvironmentAttributeSystem implements EnvironmentAttributeReader {
          }
  
          public void invalidateTickCache() {
@@ -1462,7 +1467,12 @@ index 8a02c4e4..78a4872a 100644
 +                return this.computeValuePositional(pos, null, tickId);
 +            }
 +            final long key = ((long) (bx & 0x3FFFFFF) << 38) | ((long) (bz & 0x3FFFFFF) << 12) | (by & 0xFFF);
-+            final int slot = (int) ((key ^ (key >>> 33)) & (POS_CACHE_SIZE - 1));
++            // perf round7: 2-way set-associative, same table size.
++            // Direct-mapped conflicts evicted entries before the
++            // same-position reuse spawn checks rely on
++            // (getRandomSpawnMobAt then canSpawnMobAt both query
++            // mobsAt/env-attr at the attempt position).
++            final int slotBase = (int) ((key ^ (key >>> 33)) & (POS_CACHE_SIZE / 2 - 1)) * 2;
 +            final PosCache cache = this.posCache.get();
 +            final long[] keys = cache.keys;
 +            final int[] ticks = cache.ticks;
@@ -1486,17 +1496,28 @@ index 8a02c4e4..78a4872a 100644
 +                }
 +                this.mili$timeLayerState = timeLayerState;
 +            }
-+            final int entryAge = tickId - ticks[slot];
-+            if (keys[slot] == key
-+                    && (timeLayerState == 1 ? entryAge >= 0 && entryAge <= 20
-+                                            : entryAge == 0)) {
-+                @SuppressWarnings("unchecked") final Value cached = (Value) cache.values[slot];
-+                if (cached != null) {
-+                    return cached;
++            for (int way = 0; way < 2; way++) {
++                final int slot = slotBase + way;
++                final int entryAge = tickId - ticks[slot];
++                if (keys[slot] == key
++                        && (timeLayerState == 1 ? entryAge >= 0 && entryAge <= 20
++                                                : entryAge == 0)) {
++                    @SuppressWarnings("unchecked") final Value cached = (Value) cache.values[slot];
++                    if (cached != null) {
++                        return cached;
++                    }
 +                }
 +            }
 +            final Value result = this.computeValuePositional(pos, null, tickId);
 +            if (this.cacheTickId == tickId) {
++                // Replace the older way (empty slots carry tick 0 and
++                // lose first); a same-key stale entry is refreshed in
++                // place instead of duplicating across ways.
++                int slot = keys[slotBase] == key || ticks[slotBase] <= ticks[slotBase + 1]
++                        ? slotBase : slotBase + 1;
++                if (keys[slot] != key && keys[slotBase + 1] == key) {
++                    slot = slotBase + 1;
++                }
 +                keys[slot] = key;
 +                ticks[slot] = tickId;
 +                cache.values[slot] = result;
@@ -1517,7 +1538,7 @@ index 8a02c4e4..78a4872a 100644
                      case EnvironmentAttributeLayer.Positional<Value> positionalLayer -> positionalLayer.applyPositional(
                          result, Objects.requireNonNull(pos), biomeInterpolator
                      );
-@@ -326,13 +450,13 @@ public class EnvironmentAttributeSystem implements EnvironmentAttributeReader {
+@@ -326,13 +466,13 @@ public class EnvironmentAttributeSystem implements EnvironmentAttributeReader {
              return this.attribute.sanitizeValue(result);
          }
  

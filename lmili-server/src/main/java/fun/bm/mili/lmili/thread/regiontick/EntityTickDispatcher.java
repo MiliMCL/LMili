@@ -185,7 +185,7 @@ public final class EntityTickDispatcher {
                 && !kaiijuEnabled
                 && EntityTickPerformanceConfig.entityTickBudgetMs <= 0.0
                 && EntityTickPerformanceConfig.entityTickShardSize <= 0
-                && regionizedWorldData.getEntityCount() >= 512;
+                && regionizedWorldData.getEntityCount() >= 128; // perf round7: multi-region small regions (spark XDSOIFqVCx) sat below 512 and ticked serially while slice workers parked; help-queued await bounds the join
         final RegionRollout rollout = (smoothEnabled || parallelCandidate)
                 ? rollouts.computeIfAbsent(regionId, k -> new RegionRollout())
                 : null;
@@ -465,7 +465,7 @@ public final class EntityTickDispatcher {
         //  - remove/add/section-move are deferred via DeferredEntityOps and
         //    applied serially on the tick thread after joining workers;
         //  - workers install region context + DAG ownership like chunk slices.
-        if (!forceSerial && start == 0 && n >= 512
+        if (!forceSerial && start == 0 && n >= 128
                 && isEntityParallelEnabled()
                 && parallelEntityTick(rollout, base, n, tickAction, regionData, regionId)) {
             window.complete();
@@ -509,7 +509,7 @@ public final class EntityTickDispatcher {
      * 实体并行恒开，无配置开关。
      *
      * <p>与 entity-tick-smooth 解耦（review2-3）：smooth 只决定串行路径的
-     * 滚动预算语义。内部安全回退仍在：实体数不足（候选门槛 512）、
+     * 滚动预算语义。内部安全回退仍在：实体数不足（候选门槛 128）、
      * 空间分布不足、Kaiiju / 硬预算强制串行时走串行路径，见调用方与
      * {@code parallelEntityTick}。</p>
      */
@@ -537,7 +537,7 @@ public final class EntityTickDispatcher {
             base = snapshotTicking(rollout, regionData, size);
             n = size[0];
         }
-        if (n < 512) {
+        if (n < 128) {
             return false;
         }
         return parallelEntityTick(rollout, base, n, tickAction, regionData, regionId);
@@ -897,7 +897,7 @@ public final class EntityTickDispatcher {
         }
         final int workers = ChunkTickDispatcher.SLICE_WORKERS + 1; // + tick thread
         // 收紧后可并行部分太少则整体回退串行 rollout（预算语义不变）
-        if (parallelCells.size() < workers || parallelCount < 256) {
+        if (parallelCells.size() < 2 || parallelCount < 64) { // perf round7: was cells<workers||count<256, unreachable for ~100-entity regions
             // Do not retain entity references in reused buffers
             // between ticks (removed entities must be collectable).
             serial.clear();
@@ -1123,7 +1123,7 @@ public final class EntityTickDispatcher {
                 }
             }
             // Mili fix(review-5): 超时/中断都不放行，worker 全结束才 drain。
-            ChunkTickDispatcher.awaitWorkers(latch, "entity-tick", regionId);
+            ChunkTickDispatcher.awaitWorkersHelpQueued(latch, "entity-tick", regionId); // perf round7
             if (workerErrors.get() > 0) {
                 LOGGER.error("[EntityTickDispatcher] {} parallel entity tick error(s) in region #{} "
                         + "(first error logged above)", workerErrors.get(), regionId);
