@@ -166,6 +166,133 @@ index f5601ee6..0414dc43 100644
  import net.minecraft.world.level.TicketStorage;
  import net.minecraft.world.level.block.Blocks;
  import net.minecraft.world.level.chunk.ChunkAccess;
+@@ -238,7 +239,83 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+     }
+ 
+     // Paper start - Optional per player mob spawns
++    // Mili start - fix: per-player mob counts are mutated by parallel
++    // spawn workers (reservation check-and-increment, failure backoff)
++    // as well as the tick thread (createState tracking, per-tick reset).
++    // Every increment below and the reservation check hold this lock, so
++    // a reservation is atomic against other workers and against backoff
++    // updates; the critical sections are plain array ops, no callbacks.
++    // (The per-tick reset in ServerChunkCache stays serial on the
++    // region tick thread, before createState recounts.)
++    public final Object mili$perPlayerMobCountLock = new Object();
++
++    /**
++     * Atomically reserve one per-player mob-cap slot for a parallel
++     * spawn attempt. Every player near the spawn chunk or the mob
++     * chunk must be below {@code limit} (mobCounts + mobBackoffCounts,
++     * the upstream getMobCountNear gate spawnForChunk applies), and
++     * the players near the mob chunk -- exactly the set
++     * updatePlayerMobTypeMap(mob) would increment serially -- are
++     * incremented before returning, so concurrent workers and later
++     * chunks see this attempt in the count immediately instead of at
++     * merge time. On failure nothing is counted. Incremented players
++     * are appended to {@code reservedOut} so the caller can return
++     * the slot exactly (mili$releasePerPlayerMob) if the spawn does
++     * not happen.
++     */
++    public boolean mili$tryReservePerPlayerMob(final ChunkPos spawnChunk, final ChunkPos mobChunk,
++            final net.minecraft.world.entity.MobCategory mobCategory, final int limit,
++            final java.util.List<ServerPlayer> reservedOut) {
++        final int index = mobCategory.ordinal();
++        final ca.spottedleaf.moonrise.common.list.ReferenceList<ServerPlayer> nearSpawn =
++            this.level.moonrise$getNearbyPlayers().getPlayers(spawnChunk, ca.spottedleaf.moonrise.common.misc.NearbyPlayers.NearbyMapType.TICK_VIEW_DISTANCE);
++        final ca.spottedleaf.moonrise.common.list.ReferenceList<ServerPlayer> nearMob =
++            spawnChunk.equals(mobChunk) ? nearSpawn
++            : this.level.moonrise$getNearbyPlayers().getPlayers(mobChunk, ca.spottedleaf.moonrise.common.misc.NearbyPlayers.NearbyMapType.TICK_VIEW_DISTANCE);
++        synchronized (this.mili$perPlayerMobCountLock) {
++            if (nearSpawn != null) {
++                final ServerPlayer[] backingSet = nearSpawn.getRawDataUnchecked();
++                for (int i = 0, len = nearSpawn.size(); i < len; i++) {
++                    if (backingSet[i].mobCounts[index] + backingSet[i].mobBackoffCounts[index] >= limit) {
++                        return false;
++                    }
++                }
++            }
++            if (nearMob != null && nearMob != nearSpawn) {
++                final ServerPlayer[] backingSet = nearMob.getRawDataUnchecked();
++                for (int i = 0, len = nearMob.size(); i < len; i++) {
++                    if (backingSet[i].mobCounts[index] + backingSet[i].mobBackoffCounts[index] >= limit) {
++                        return false;
++                    }
++                }
++            }
++            if (nearMob != null) {
++                final ServerPlayer[] backingSet = nearMob.getRawDataUnchecked();
++                for (int i = 0, len = nearMob.size(); i < len; i++) {
++                    ++(backingSet[i].mobCounts[index]);
++                    reservedOut.add(backingSet[i]);
++                }
++            }
++            return true;
++        }
++    }
++
++    // Return one reserved per-player slot; floored at zero so a double
++    // release (or a cross-region reset racing the reservation) cannot
++    // drive counts negative and manufacture headroom.
++    public void mili$releasePerPlayerMob(final java.util.List<ServerPlayer> players,
++            final net.minecraft.world.entity.MobCategory mobCategory) {
++        final int index = mobCategory.ordinal();
++        synchronized (this.mili$perPlayerMobCountLock) {
++            for (final ServerPlayer player : players) {
++                if (player.mobCounts[index] > 0) {
++                    --(player.mobCounts[index]);
++                }
++            }
++        }
++    }
++    // Mili end
+     public void updatePlayerMobTypeMap(final Entity entity) {
+         if (!this.level.paperConfig().entities.spawning.perPlayerMobSpawns) {
+             return;
+         }
+@@ -250,11 +327,14 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+         if (inRange == null) {
+             return;
+         }
+ 
+         final ServerPlayer[] backingSet = inRange.getRawDataUnchecked();
+-        for (int i = 0, len = inRange.size(); i < len; i++) {
+-            ++(backingSet[i].mobCounts[index]);
++        // Mili fix: atomic against parallel spawn reservations/backoff.
++        synchronized (this.mili$perPlayerMobCountLock) {
++            for (int i = 0, len = inRange.size(); i < len; i++) {
++                ++(backingSet[i].mobCounts[index]);
++            }
+         }
+     }
+ 
+     // Paper start - per player mob count backoff
+@@ -268,13 +349,22 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+         if (inRange == null) {
+             return;
+         }
+         final ServerPlayer[] backingSet = inRange.getRawDataUnchecked();
+-        for (int i = 0, len = inRange.size(); i < len; i++) {
+-            ++(backingSet[i].mobBackoffCounts[idx]);
++        // Mili fix: backoff is incremented on parallel spawn workers
++        // (PreCreatureSpawnEvent cancel/abort); atomic against the
++        // reservation check-and-increment that reads it.
++        synchronized (this.mili$perPlayerMobCountLock) {
++            for (int i = 0, len = inRange.size(); i < len; i++) {
++                ++(backingSet[i].mobBackoffCounts[idx]);
++            }
+         }
+     }
+     // Paper end - per player mob count backoff
+     public int getMobCountNear(final ServerPlayer player, final net.minecraft.world.entity.MobCategory mobCategory) {
+-        return player.mobCounts[mobCategory.ordinal()] + player.mobBackoffCounts[mobCategory.ordinal()]; // Paper - per player mob count backoff
++        // Mili fix: consistent read against concurrent reservation /
++        // backoff increments on spawn workers.
++        synchronized (this.mili$perPlayerMobCountLock) {
++            return player.mobCounts[mobCategory.ordinal()] + player.mobBackoffCounts[mobCategory.ordinal()]; // Paper - per player mob count backoff
++        }
+     }
+     // Paper end - Optional per player mob spawns
 @@ -751,6 +752,141 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
          final int size = tickingChunks.size();
  
@@ -379,7 +506,7 @@ index b3b39f18..f65e6b5b 100644
          int chunkCount = this.distanceManager.getNaturalSpawnChunkCount();
          // Paper start - Optional per player mob spawns
          NaturalSpawner.SpawnState spawnCookie;
-@@ -654,30 +678,375 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+@@ -654,30 +678,380 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
  
              foliaProfiler.startTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.SPAWN_TICK); try { // Folia - profiler
              foliaProfiler.addCounter(ca.spottedleaf.leafprofiler.LProfilerRegistry.SPAWN_CHUNK_COUNT, (long)spawningChunks.size()); // Folia - profiler
@@ -403,11 +530,12 @@ index b3b39f18..f65e6b5b 100644
 +            // 自然生成并行检查恒开（无配置开关），仅系统属性
 +            // -Dlmili.natural-spawn.parallel=false 可紧急关闭。
 +            // Per-player mob spawns run in parallel too (Paper's default):
-+            // the local cap is the shared, synchronized LocalMobCapCalculator
-+            // reserved atomically in canSpawn, and the only non-thread-safe
-+            // per-player update (updatePlayerMobTypeMap via trackEntity) is
-+            // deferred to the tick-thread merger below. Gating this serial
-+            // disabled parallel spawn entirely under default Paper config.
++            // canSpawn atomically reserves the per-player cap (check-and-
++            // increment of nearby players' mob counts under the ChunkMap
++            // lock), so the chunk-level maxSpawns snapshot gate is only a
++            // coarse filter and workers cannot jointly overspawn past a
++            // player's limit. Gating this serial disabled parallel spawn
++            // entirely under default Paper config.
 +            if (spawnCookie != null && !spawningCategories.isEmpty() && spawningChunks.size() >= 96
 +                    && io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegion() != null
 +                    && NaturalSpawner.isParallelSpawnEnabled()
@@ -662,10 +790,14 @@ index b3b39f18..f65e6b5b 100644
 +                        }
 +                        try {
 +                            this.level.addFreshEntityWithPassengers(add.mob, add.reason);
-+                            if (!add.mob.isRemoved()
++                            if (!add.mob.isRemoved() && !add.perPlayerTracked()
 +                                    && this.level.paperConfig().entities.spawning.perPlayerMobSpawns) {
-+                                // Deferred trackEntity (per-player mob map
-+                                // is not thread-safe; merger is tick thread).
++                                // Deferred trackEntity, only for spawns
++                                // whose per-player count was not already
++                                // reserved in canSpawn (counted=false /
++                                // generic entries). Reserved spawns were
++                                // incremented at reservation time; tracking
++                                // again here would double-count.
 +                                this.level.getChunkSource().chunkMap.updatePlayerMobTypeMap(add.mob);
 +                            }
 +                            if (add.mob.isRemoved()) {
@@ -2197,7 +2329,7 @@ diff --git a/net/minecraft/world/level/NaturalSpawner.java b/net/minecraft/world
 index 94c1d9c2..c2ea0bea 100644
 --- a/net/minecraft/world/level/NaturalSpawner.java
 +++ b/net/minecraft/world/level/NaturalSpawner.java
-@@ -55,6 +55,190 @@ import org.jspecify.annotations.Nullable;
+@@ -55,6 +55,214 @@ import org.jspecify.annotations.Nullable;
  import org.slf4j.Logger;
  
  public final class NaturalSpawner {
@@ -2230,6 +2362,15 @@ index 94c1d9c2..c2ea0bea 100644
 +        private final double charge;
 +        /** True when canSpawn already counted global/local/potential. */
 +        private final boolean counted;
++        /**
++         * Players whose per-player mob count canSpawn already
++         * incremented for this mob (the reservation IS the
++         * trackEntity), or null when no per-player reservation was
++         * taken and the merger must still track. Rollback returns
++         * exactly these players' slots.
++         */
++        private final @Nullable java.util.List<net.minecraft.server.level.ServerPlayer> perPlayerPlayers;
++        private final @Nullable net.minecraft.server.level.ChunkMap perPlayerChunkMap;
 +        private boolean afterSpawnRan;
 +        private boolean rolledBack;
 +
@@ -2238,7 +2379,9 @@ index 94c1d9c2..c2ea0bea 100644
 +                final ChunkAccess chunk, final @Nullable SpawnState state,
 +                final @Nullable Runnable genericRollback, final MobCategory category,
 +                final @Nullable ChunkPos reservationChunkPos, final BlockPos chargePos,
-+                final double charge, final boolean counted) {
++                final double charge, final boolean counted,
++                final @Nullable java.util.List<net.minecraft.server.level.ServerPlayer> perPlayerPlayers,
++                final @Nullable net.minecraft.server.level.ChunkMap perPlayerChunkMap) {
 +            this.mob = mob;
 +            this.reason = reason;
 +            this.chunkKey = chunk.getPos().pack();
@@ -2249,6 +2392,13 @@ index 94c1d9c2..c2ea0bea 100644
 +            this.chargePos = chargePos;
 +            this.charge = charge;
 +            this.counted = counted;
++            this.perPlayerPlayers = perPlayerPlayers;
++            this.perPlayerChunkMap = perPlayerChunkMap;
++        }
++
++        /** True when canSpawn already tracked this mob per-player. */
++        public boolean perPlayerTracked() {
++            return this.perPlayerPlayers != null;
 +        }
 +
 +        public void markAfterSpawnRan() {
@@ -2300,8 +2450,14 @@ index 94c1d9c2..c2ea0bea 100644
 +                        this.state.localMobCapCalculator.removeMob(this.reservationChunkPos, this.category);
 +                    }
 +                } finally {
-+                    if (this.charge != 0.0) {
-+                        this.state.spawnPotential.removeCharge(this.chargePos, this.charge);
++                    try {
++                        if (this.charge != 0.0) {
++                            this.state.spawnPotential.removeCharge(this.chargePos, this.charge);
++                        }
++                    } finally {
++                        if (this.perPlayerPlayers != null && this.perPlayerChunkMap != null) {
++                            this.perPlayerChunkMap.mili$releasePerPlayerMob(this.perPlayerPlayers, this.category);
++                        }
 +                    }
 +                }
 +            }
@@ -2838,7 +2994,7 @@ index 94c1d9c2..c2ea0bea 100644
          // Lmili start - Do not fire pre creature spawn event unless some plugin is listening it
          if (com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent.getHandlerList().getRegisteredListeners().length != 0) {
              com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent event = new com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent(
-@@ -606,96 +1096,425 @@ public final class NaturalSpawner {
+@@ -606,96 +1096,485 @@ public final class NaturalSpawner {
      @FunctionalInterface
      public interface AfterSpawnCallback {
          void run(final Mob mob, final ChunkAccess levelChunk);
@@ -2858,7 +3014,7 @@ index 94c1d9c2..c2ea0bea 100644
 +                final ChunkAccess levelChunk) {
 +            return new PendingSpawn(mob, reason, levelChunk, null,
 +                    () -> this.rollback(mob, levelChunk), mob.getType().getCategory(),
-+                    ChunkPos.containing(mob.blockPosition()), mob.blockPosition(), 0.0, false);
++                    ChunkPos.containing(mob.blockPosition()), mob.blockPosition(), 0.0, false, null, null);
 +        }
 +        // Mili end
      }
@@ -2911,8 +3067,8 @@ index 94c1d9c2..c2ea0bea 100644
 +        // recounted next tick); the count can never exceed a recorded
 +        // limit.
 +        //
-+        // Serial spawning (kill switch off, per-player mob
-+        // spawns, or too few chunks to dispatch) never enables enforcement
++        // Serial spawning (kill switch off or too few chunks to
++        // dispatch) never enables enforcement
 +        // and keeps vanilla semantics exactly: canSpawn only checks the
 +        // potential energy, and afterSpawn is where counts and charge are
 +        // taken -- including vanilla's within-tick overshoot past the
@@ -2991,6 +3147,12 @@ index 94c1d9c2..c2ea0bea 100644
 +        private @Nullable ChunkPos reservationChunkPos;
 +        private @Nullable BlockPos reservationPos;
 +        private double reservationCharge;
++        // Per-player cap reservation (parallel phase, per-player mob
++        // spawns on): players already incremented by canSpawn and the
++        // ChunkMap whose lock guards them. Null when per-player spawns
++        // are off or no reservation is held.
++        private @Nullable java.util.List<net.minecraft.server.level.ServerPlayer> reservationPlayers;
++        private @Nullable net.minecraft.server.level.ChunkMap reservationChunkMap;
  
          public SpawnState( // Mili - private -> public
              final int spawnableChunkCount,
@@ -3060,6 +3222,8 @@ index 94c1d9c2..c2ea0bea 100644
 +            // this the already-taken global/potential slots leak.
 +            boolean globalReserved = false;
 +            boolean localReserved = false;
++            java.util.List<net.minecraft.server.level.ServerPlayer> perPlayerPlayers = null;
++            net.minecraft.server.level.ChunkMap perPlayerChunkMap = null;
 +            try {
 +            if (!this.sharedCounts.tryReserve(category)) {
 +                if (charge != 0.0) {
@@ -3085,7 +3249,47 @@ index 94c1d9c2..c2ea0bea 100644
 +                this.localMobCapCalculator.addMob(chunkPos, category);
 +                localReserved = true;
 +            }
++            // Per-player mob cap (Paper default): the local calculator
++            // above is null in this mode, and the chunk-level maxSpawns
++            // gate in spawnForChunk reads a snapshot that parallel
++            // workers would all share -- every chunk saw the same
++            // headroom and passive categories overspawned ~10x. Reserve
++            // atomically here instead: check-and-increment the nearby
++            // players' counts (the trackEntity update, moved from
++            // merge time to reservation time), so this attempt is
++            // visible to every other worker and chunk immediately.
++            // Limit computation mirrors spawnForChunk exactly.
++            if (level instanceof ServerLevel serverLevel
++                    && serverLevel.paperConfig().entities.spawning.perPlayerMobSpawns) {
++                int limit = category.getMaxInstancesPerChunk();
++                final org.bukkit.entity.SpawnCategory spawnCategory =
++                        org.bukkit.craftbukkit.util.CraftSpawnCategory.toBukkit(category);
++                if (org.bukkit.craftbukkit.util.CraftSpawnCategory.isValidForLimits(spawnCategory)) {
++                    limit = serverLevel.getWorld().getSpawnLimit(spawnCategory);
++                }
++                final java.util.List<net.minecraft.server.level.ServerPlayer> players =
++                        new java.util.ArrayList<>();
++                final net.minecraft.server.level.ChunkMap chunkMap =
++                        serverLevel.getChunkSource().chunkMap;
++                if (!chunkMap.mili$tryReservePerPlayerMob(chunk.getPos(), chunkPos, category, limit, players)) {
++                    if (localReserved) {
++                        this.localMobCapCalculator.removeMob(chunkPos, category);
++                        localReserved = false;
++                    }
++                    this.sharedCounts.release(category);
++                    globalReserved = false;
++                    if (charge != 0.0) {
++                        this.spawnPotential.removeCharge(pos, charge);
++                    }
++                    return false;
++                }
++                perPlayerPlayers = players;
++                perPlayerChunkMap = chunkMap;
++            }
 +            } catch (final Throwable reserveFailure) {
++                if (perPlayerPlayers != null && perPlayerChunkMap != null) {
++                    perPlayerChunkMap.mili$releasePerPlayerMob(perPlayerPlayers, category);
++                }
 +                if (localReserved) {
 +                    this.localMobCapCalculator.removeMob(chunkPos, category);
 +                }
@@ -3101,6 +3305,8 @@ index 94c1d9c2..c2ea0bea 100644
 +            this.reservationChunkPos = chunkPos;
 +            this.reservationPos = pos;
 +            this.reservationCharge = charge;
++            this.reservationPlayers = perPlayerPlayers;
++            this.reservationChunkMap = perPlayerChunkMap;
 +            return true;
 +        }
 +
@@ -3109,6 +3315,8 @@ index 94c1d9c2..c2ea0bea 100644
 +            this.reservationChunkPos = null;
 +            this.reservationPos = null;
 +            this.reservationCharge = 0.0;
++            this.reservationPlayers = null;
++            this.reservationChunkMap = null;
 +        }
 +
 +        // Return a held reservation without spawning (failed attempt):
@@ -3126,6 +3334,8 @@ index 94c1d9c2..c2ea0bea 100644
 +            final ChunkPos chunkPos = this.reservationChunkPos;
 +            final BlockPos pos = this.reservationPos;
 +            final double charge = this.reservationCharge;
++            final java.util.List<net.minecraft.server.level.ServerPlayer> players = this.reservationPlayers;
++            final net.minecraft.server.level.ChunkMap chunkMap = this.reservationChunkMap;
 +            this.clearReservation();
 +            try {
 +                this.sharedCounts.release(category);
@@ -3135,8 +3345,14 @@ index 94c1d9c2..c2ea0bea 100644
 +                        this.localMobCapCalculator.removeMob(chunkPos, category);
 +                    }
 +                } finally {
-+                    if (charge != 0.0 && pos != null) {
-+                        this.spawnPotential.removeCharge(pos, charge);
++                    try {
++                        if (charge != 0.0 && pos != null) {
++                            this.spawnPotential.removeCharge(pos, charge);
++                        }
++                    } finally {
++                        if (players != null && chunkMap != null) {
++                            chunkMap.mili$releasePerPlayerMob(players, category);
++                        }
 +                    }
 +                }
 +            }
@@ -3223,12 +3439,12 @@ index 94c1d9c2..c2ea0bea 100644
 +                return new PendingSpawn(mob, reason, chunk, this, null,
 +                        this.reservationCategory, this.reservationChunkPos,
 +                        this.reservationPos != null ? this.reservationPos : mob.blockPosition(),
-+                        this.reservationCharge, true);
++                        this.reservationCharge, true, this.reservationPlayers, this.reservationChunkMap);
 +            }
 +            final BlockPos pos = mob.blockPosition();
 +            return new PendingSpawn(mob, reason, chunk, this, null,
 +                    mob.getType().getCategory(), ChunkPos.containing(pos), pos,
-+                    this.chargeFor(mob, pos), false);
++                    this.chargeFor(mob, pos), false, null, null);
 +        }
 +
 +        /**
