@@ -2577,20 +2577,15 @@ index 170dcda5..2d0ec08e 100644
          this.removeEventCause = null;
          this.pluginRemoved = false;
 diff --git a/net/minecraft/world/entity/monster/cubemob/AbstractCubeMob.java b/net/minecraft/world/entity/monster/cubemob/AbstractCubeMob.java
-index 0b9bf94..53e9bfa 100644
 --- a/net/minecraft/world/entity/monster/cubemob/AbstractCubeMob.java
 +++ b/net/minecraft/world/entity/monster/cubemob/AbstractCubeMob.java
-@@ -50,6 +50,7 @@ public abstract class AbstractCubeMob extends AgeableMob {
+@@ -48,4 +48,5 @@ public abstract class AbstractCubeMob extends AgeableMob {
+     public float targetSquish;
+     public float squish;
      public float oSquish;
-     private boolean wasOnGround = false;
-     private boolean canWander = true; // Paper - Slime pathfinder events
 +    private boolean mili$splitDone; // Mili - fix: split at most once (remove() re-entry)
- 
-     protected AbstractCubeMob(final EntityType<? extends AbstractCubeMob> type, final Level level) {
-         super(type, level);
-@@ -188,7 +189,13 @@ public abstract class AbstractCubeMob extends AgeableMob {
-     @Override
-     public void remove(final Entity.RemovalReason reason, org.bukkit.event.entity.EntityRemoveEvent.@Nullable Cause eventCause) { // CraftBukkit - add Bukkit remove cause
+     private boolean wasOnGround = false;
+@@ -189,5 +190,11 @@ public abstract class AbstractCubeMob extends AgeableMob {
          int size = this.getSize();
 -        if (!this.level().isClientSide() && size > 1 && this.isDeadOrDying()) {
 +        // Mili start - fix: the split below runs before super.remove()
@@ -4905,7 +4900,7 @@ index d02ea8f2..681e7644 100644
              long newSectionPos = SectionPos.asLong(pos);
              if (newSectionPos != this.currentSectionKey) {
 diff --git a/io/papermc/paper/threadedregions/RegionizedWorldData.java b/io/papermc/paper/threadedregions/RegionizedWorldData.java
-index f596ed4..97a2601 100644
+index b9484164857f7faa6ca9ccf57aac574b25434038..0000000000000000000000000000000000000000 100644
 --- a/io/papermc/paper/threadedregions/RegionizedWorldData.java
 +++ b/io/papermc/paper/threadedregions/RegionizedWorldData.java
 @@ -736,9 +736,50 @@ public final class RegionizedWorldData {
@@ -4970,7 +4965,7 @@ index f596ed4..97a2601 100644
          if (fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.getCurrent() == null) {
              TickThread.ensureTickThread(this.world, ticker.getPos(), "Tile entity must be owned by current region");
 diff --git a/net/minecraft/world/ticks/LevelTicks.java b/net/minecraft/world/ticks/LevelTicks.java
-index 8b739e0..a5ee71f 100644
+index 8b739e01e15c7cb8a1620b1469c69d35d96f7fe9..a5ee71f615ee4b3f9f2f5920388abc99d14ea82f 100644
 --- a/net/minecraft/world/ticks/LevelTicks.java
 +++ b/net/minecraft/world/ticks/LevelTicks.java
 @@ -135,7 +135,9 @@ public class LevelTicks<T> implements LevelTickAccess<T> {
