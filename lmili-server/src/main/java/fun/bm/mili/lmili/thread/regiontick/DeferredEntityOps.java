@@ -184,7 +184,14 @@ public final class DeferredEntityOps {
         }
     }
 
-    /** @return true if the op was deferred to the tick thread. */
+    /**
+     * @return true if the op was deferred to the tick thread.
+     *
+     * <p>SequencedOp 不做对象池复用：op 包装可能被合并列表/
+     * 错误处理路径在 drain 后仍持有引用，回收复用会让旧引用
+     * 看到新 op 的序号与目标，风险大于省一次小对象分配；
+     * 分配曲线形状（每 op 一包装）保持不变。</p>
+     */
     public static boolean defer(final Runnable op) {
         final List<Runnable> queue = QUEUE.get();
         if (queue == null) return false;
@@ -222,6 +229,20 @@ public final class DeferredEntityOps {
     }
 
     /**
+     * drain 合并缓冲（分配复用低风险项）：drainMerged 每并行
+     * 阶段每 region 调用一次，原实现每次分配合并 ArrayList。
+     * 改为 ThreadLocal 复用（多 region tick 线程各一份、互不
+     * 干扰），用毕 clear 不保留 op/实体引用。重入守卫：drain
+     * 执行的 op 若在同线程触发嵌套并行阶段并再次 drainMerged，
+     * 内层改走新分配路径，不覆盖外层正在迭代的缓冲。
+     * {@link #mergeSorted} 公共语义不变（返回列表归调用方，
+     * 不复用）。
+     */
+    private static final ThreadLocal<List<Runnable>> DRAIN_BUFFER =
+            ThreadLocal.withInitial(ArrayList::new);
+    private static final ThreadLocal<Boolean> DRAINING = new ThreadLocal<>();
+
+    /**
      * 跨 worker 队列合并按序号排序串行执行，并清空各队列。单个 op
      * 失败不中断其余 op：异常交给 {@code onError}（可为 null，此时
      * 只计数），返回失败个数。调用方须已 join 全部 worker，保证
@@ -230,19 +251,39 @@ public final class DeferredEntityOps {
      */
     public static int drainMerged(final List<? extends List<Runnable>> queues,
                                   final Consumer<? super Throwable> onError) {
-        final List<Runnable> merged = mergeSorted(queues);
+        final boolean reentrant = DRAINING.get() != null;
+        final List<Runnable> merged;
+        if (reentrant) {
+            merged = mergeSorted(queues);
+        } else {
+            merged = DRAIN_BUFFER.get();
+            merged.clear();
+            for (final List<Runnable> queue : queues) {
+                if (queue != null) merged.addAll(queue);
+            }
+            merged.sort((a, b) -> Long.compare(sequenceOf(a), sequenceOf(b)));
+            DRAINING.set(Boolean.TRUE);
+        }
         for (final List<Runnable> queue : queues) {
             if (queue != null) queue.clear();
         }
         int errors = 0;
-        for (final Runnable op : merged) {
-            try {
-                op.run();
-            } catch (final Throwable t) {
-                errors++;
-                if (onError != null) {
-                    onError.accept(t);
+        try {
+            for (final Runnable op : merged) {
+                try {
+                    op.run();
+                } catch (final Throwable t) {
+                    errors++;
+                    if (onError != null) {
+                        onError.accept(t);
+                    }
                 }
+            }
+        } finally {
+            if (!reentrant) {
+                // 不保留 op 引用（op 捕获实体）；缓冲容量保留复用
+                merged.clear();
+                DRAINING.remove();
             }
         }
         return errors;

@@ -2355,7 +2355,7 @@ diff --git a/net/minecraft/world/level/NaturalSpawner.java b/net/minecraft/world
 index 94c1d9c2..c2ea0bea 100644
 --- a/net/minecraft/world/level/NaturalSpawner.java
 +++ b/net/minecraft/world/level/NaturalSpawner.java
-@@ -55,6 +55,214 @@ import org.jspecify.annotations.Nullable;
+@@ -55,6 +55,404 @@ import org.jspecify.annotations.Nullable;
  import org.slf4j.Logger;
  
  public final class NaturalSpawner {
@@ -2566,11 +2566,201 @@ index 94c1d9c2..c2ea0bea 100644
 +            }
 +        }
 +    }
++    // Mili start - perf: spawn-settings cache shared by the spawn check
++    // chain (getRandomSpawnMobAt / canSpawnMobAt via mili$mobsAt,
++    // SpawnState.canSpawn) and createState counting (countEntity).
++    //
++    // Upstream, every one of those steps re-queries the
++    // NATURAL_MOB_SPAWNS environment attribute at the attempt/entity
++    // position: a full-resolution biome zoom plus the attribute layers,
++    // whose overlay modifier rebuilds a merged MobSpawnSettings whenever
++    // dimension and biome settings both contribute. The positional
++    // env-attr cache only helps exact-position repeats, and spawn
++    // attempts / entity positions are effectively random per tick, so
++    // almost every query paid the full compute.
++    //
++    // The attribute value at a position is, for a fixed level, a pure
++    // function of the biome there: base value, then the dimension
++    // constant layer, then the biome layer applying that biome's
++    // modifier (full-resolution biomes, no spatial interpolation for
++    // this attribute). So the merged settings -- and with them the
++    // per-category WeightedList and the per-type MobSpawnCost, which
++    // DO differ between biomes for the same type (spawn_costs is part
++    // of each biome's settings; there is no global per-type charge) --
++    // are cached per (environment-attribute system identity, biome
++    // Holder identity). A different level/dimension has a different
++    // system object, a /fillbiome change yields a different Holder,
++    // and a datapack reload that replaces biome holders or rebuilds
++    // the level misses by identity.
++    //
++    // Entries are additionally stamped with the level game time and
++    // only hit within the same tick: a timeline/time-based layer or a
++    // reload changing the value mid-run is picked up next tick at the
++    // latest, and intra-tick the value cannot change under the spawn
++    // phase (the pre-existing positional env-attr cache already
++    // accepts up to 20 ticks of staleness for this attribute, and the
++    // biome cache ~1s, so this is strictly fresher). Population is
++    // the exact upstream env-attr query at the first position seen
++    // for that biome this tick.
++    //
++    // Threading: slice workers run spawn checks / createState
++    // counting in parallel, so the cache is ThreadLocal direct-mapped
++    // (no locks, no shared writes); each worker repopulates its own
++    // few biome entries once per tick. Structure spawn overrides and
++    // the nether-fortress list are position-dependent and are checked
++    // per position in mili$mobsAt before the cache is consulted --
++    // they never enter it.
++    private static final class SpawnSettingsCache {
++        private static final int SIZE = 128;
++        private final Object[] envSystems = new Object[SIZE];
++        @SuppressWarnings("unchecked")
++        private final Holder<Biome>[] biomes = new Holder[SIZE];
++        private final long[] ticks = new long[SIZE];
++        private final MobSpawnSettings[] settings = new MobSpawnSettings[SIZE];
++        // Per-slot WeightedList[MobCategory.values().length], lazily filled.
++        private final Object[] lists = new Object[SIZE];
++        // MobSpawnCost memo keyed by (settings identity, type identity);
++        // costPresent distinguishes "cached null" from an empty slot.
++        private final MobSpawnSettings[] costSettings = new MobSpawnSettings[SIZE];
++        @SuppressWarnings("unchecked")
++        private final EntityType<?>[] costTypes = new EntityType[SIZE];
++        private final MobSpawnSettings.MobSpawnCost[] costs = new MobSpawnSettings.MobSpawnCost[SIZE];
++        private final boolean[] costPresent = new boolean[SIZE];
++    }
++
++    private static final ThreadLocal<SpawnSettingsCache> SPAWN_SETTINGS_CACHE =
++            ThreadLocal.withInitial(SpawnSettingsCache::new);
++
++    private static int mili$spawnCacheSlot(final Object envSystem, final Holder<Biome> biome) {
++        int hash = System.identityHashCode(envSystem) * 31 + System.identityHashCode(biome);
++        hash ^= hash >>> 16;
++        return hash & (SpawnSettingsCache.SIZE - 1);
++    }
++
++    // Merged NATURAL_MOB_SPAWNS settings for the biome at pos (or for
++    // knownBiome, when the caller already resolved it at pos -- the
++    // getRandomSpawnMobAt water-ambient check -- saving a second zoom).
++    private static MobSpawnSettings mili$naturalMobSpawns(final Level level, final BlockPos pos,
++            final @Nullable Holder<Biome> knownBiome) {
++        final Holder<Biome> biome = knownBiome != null ? knownBiome : level.getBiome(pos);
++        final Object envSystem = level.environmentAttributes();
++        final long tick = level.getGameTime();
++        final SpawnSettingsCache cache = SPAWN_SETTINGS_CACHE.get();
++        final int slot = mili$spawnCacheSlot(envSystem, biome);
++        if (cache.envSystems[slot] == envSystem && cache.biomes[slot] == biome
++                && cache.ticks[slot] == tick) {
++            return cache.settings[slot];
++        }
++        final MobSpawnSettings settings = level.environmentAttributes()
++                .getValue(EnvironmentAttributes.NATURAL_MOB_SPAWNS, pos);
++        cache.envSystems[slot] = envSystem;
++        cache.biomes[slot] = biome;
++        cache.ticks[slot] = tick;
++        cache.settings[slot] = settings;
++        cache.lists[slot] = null;
++        return settings;
++    }
++
++    private static @Nullable MobSpawnSettings.MobSpawnCost mili$mobSpawnCost(
++            final MobSpawnSettings settings, final EntityType<?> type) {
++        final SpawnSettingsCache cache = SPAWN_SETTINGS_CACHE.get();
++        int hash = System.identityHashCode(settings) * 31 + System.identityHashCode(type);
++        hash ^= hash >>> 16;
++        final int slot = hash & (SpawnSettingsCache.SIZE - 1);
++        if (cache.costPresent[slot] && cache.costSettings[slot] == settings
++                && cache.costTypes[slot] == type) {
++            return cache.costs[slot];
++        }
++        final MobSpawnSettings.MobSpawnCost cost = settings.getMobSpawnCost(type);
++        cache.costSettings[slot] = settings;
++        cache.costTypes[slot] = type;
++        cache.costs[slot] = cost;
++        cache.costPresent[slot] = true;
++        return cost;
++    }
++
++    // Convenience for the cost-only callers (countEntity, SpawnState):
++    // settings for the biome at pos, then the memoized per-type cost.
++    private static @Nullable MobSpawnSettings.MobSpawnCost mili$mobSpawnCostAt(
++            final Level level, final BlockPos pos, final EntityType<?> type) {
++        return mili$mobSpawnCost(mili$naturalMobSpawns(level, pos, null), type);
++    }
++
++    // mobsAt with the biome/settings part served from the cache above.
++    // Fortress and structure-override results are position-dependent:
++    // checked per position, in upstream order, never cached. The
++    // structure loop replicates ChunkGenerator.getMobsAt exactly, so
++    // it is only used for the vanilla generators that do not override
++    // getMobsAt; any other generator (e.g. a Bukkit custom generator)
++    // keeps the upstream call.
++    private static WeightedList<MobSpawnSettings.SpawnerData> mili$mobsAt(final ServerLevel level,
++            final StructureManager structureManager, final ChunkGenerator generator,
++            final MobCategory mobCategory, final BlockPos pos,
++            final @Nullable Holder<Biome> knownBiome) {
++        if (isInNetherFortressBounds(pos, level, mobCategory, structureManager)) {
++            return NetherFortressStructure.FORTRESS_ENEMIES;
++        }
++        if (!(generator instanceof net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator
++                || generator instanceof net.minecraft.world.level.levelgen.FlatLevelSource
++                || generator instanceof net.minecraft.world.level.levelgen.debug.DebugLevelSource)) {
++            return generator.getMobsAt(level, structureManager, mobCategory, pos);
++        }
++        for (final java.util.Map.Entry<Structure, it.unimi.dsi.fastutil.longs.LongSet> entry
++                : structureManager.getAllStructuresAt(pos).entrySet()) {
++            final net.minecraft.world.level.levelgen.structure.StructureSpawnOverride override =
++                    entry.getKey().spawnOverrides().get(mobCategory);
++            if (override == null) {
++                continue;
++            }
++            final boolean[] inOverrideBox = {false};
++            final java.util.function.Predicate<net.minecraft.world.level.levelgen.structure.StructureStart> check =
++                    override.boundingBox() == net.minecraft.world.level.levelgen.structure.StructureSpawnOverride.BoundingBoxType.PIECE
++                            ? start -> structureManager.structureHasPieceAt(pos, start)
++                            : start -> start.getBoundingBox().isInside(pos);
++            structureManager.fillStartsForStructure(entry.getKey(), entry.getValue(), start -> {
++                if (!inOverrideBox[0] && check.test(start)) {
++                    inOverrideBox[0] = true;
++                }
++            });
++            if (inOverrideBox[0]) {
++                return override.spawns();
++            }
++        }
++        final Holder<Biome> biome = knownBiome != null ? knownBiome : level.getBiome(pos);
++        final MobSpawnSettings settings = mili$naturalMobSpawns(level, pos, biome);
++        // Per-category list memo in the settings slot (same ThreadLocal,
++        // same tick/biome validity as the settings it came from). The
++        // slot is re-validated by identity: on a slot collision with a
++        // different biome the memo is skipped, never misread.
++        final SpawnSettingsCache cache = SPAWN_SETTINGS_CACHE.get();
++        final int slot = mili$spawnCacheSlot(level.environmentAttributes(), biome);
++        if (cache.settings[slot] == settings && cache.biomes[slot] == biome
++                && cache.ticks[slot] == level.getGameTime()) {
++            @SuppressWarnings("unchecked")
++            WeightedList<MobSpawnSettings.SpawnerData>[] lists =
++                    (WeightedList<MobSpawnSettings.SpawnerData>[]) cache.lists[slot];
++            if (lists == null) {
++                @SuppressWarnings("unchecked")
++                final WeightedList<MobSpawnSettings.SpawnerData>[] created =
++                        new WeightedList[MobCategory.values().length];
++                lists = created;
++                cache.lists[slot] = created;
++            }
++            WeightedList<MobSpawnSettings.SpawnerData> list = lists[mobCategory.ordinal()];
++            if (list == null) {
++                list = settings.getMobsToSpawn(mobCategory);
++                lists[mobCategory.ordinal()] = list;
++            }
++            return list;
++        }
++        return settings.getMobsToSpawn(mobCategory);
++    }
++    // Mili end
 +    // Mili end
      private static final Logger LOGGER = LogUtils.getLogger();
      private static final int MIN_SPAWN_DISTANCE = 24;
      public static final int SPAWN_DISTANCE_CHUNK = 8;
-@@ -82,46 +266,272 @@ public final class NaturalSpawner {
+@@ -82,46 +480,274 @@ public final class NaturalSpawner {
      ) {
          // Paper end - Optional per player mob spawns
          Iterable<Entity> entities = level.getCurrentWorldData().getLoadedEntities(); // Folia - region threading
@@ -2850,8 +3040,10 @@ index 94c1d9c2..c2ea0bea 100644
 +                }
 +                BlockPos pos = entity.blockPosition();
 +                chunkGetter.query(ChunkPos.pack(pos), chunk -> {
-+                    MobSpawnSettings naturalMobSpawns = level.environmentAttributes().getValue(EnvironmentAttributes.NATURAL_MOB_SPAWNS, pos);
-+                    MobSpawnSettings.MobSpawnCost mobSpawnCost = naturalMobSpawns.getMobSpawnCost(entity.getType());
++                    // Mili perf: biome-keyed settings + per-type cost memo
++                    // (see SPAWN_SETTINGS_CACHE); charge is biome-dependent,
++                    // so the cost key includes the settings identity.
++                    MobSpawnSettings.MobSpawnCost mobSpawnCost = mili$mobSpawnCostAt(level, pos, entity.getType());
 +                    if (mobSpawnCost != null) {
 +                        spawnPotential.addCharge(entity.blockPosition(), mobSpawnCost.charge());
 +                    }
@@ -2872,7 +3064,7 @@ index 94c1d9c2..c2ea0bea 100644
      public static Biome getRoughBiome(final BlockPos pos, final ChunkAccess chunk) { // Mili - private -> public
          return chunk.getNoiseBiome(QuartPos.fromBlock(pos.getX()), QuartPos.fromBlock(pos.getY()), QuartPos.fromBlock(pos.getZ())).value();
      }
-@@ -161,7 +566,7 @@ public final class NaturalSpawner {
+@@ -161,7 +787,7 @@ public final class NaturalSpawner {
      ) {
          ProfilerFiller profiler = Profiler.get();
          profiler.push("spawner");
@@ -2881,7 +3073,7 @@ index 94c1d9c2..c2ea0bea 100644
          for (MobCategory mobCategory : spawningCategories) {
              // Paper start - Optional per player mob spawns
              final boolean canSpawn;
-@@ -191,13 +596,49 @@ public final class NaturalSpawner {
+@@ -191,13 +817,49 @@ public final class NaturalSpawner {
                  canSpawn = state.canSpawnForCategoryLocal(mobCategory, chunk.getPos());
              }
              if (canSpawn) {
@@ -2934,7 +3126,7 @@ index 94c1d9c2..c2ea0bea 100644
      }
  
      // Paper start - Add mobcaps commands
-@@ -317,6 +758,7 @@ public final class NaturalSpawner {
+@@ -317,6 +979,7 @@ public final class NaturalSpawner {
                                  && extraTest.test(currentSpawnData.type(), level, pos, chunk)) {
                                  Mob mob = getMobForSpawn(level, currentSpawnData.type());
                                  if (mob == null) {
@@ -2942,7 +3134,7 @@ index 94c1d9c2..c2ea0bea 100644
                                      return;
                                  }
  
-@@ -327,11 +769,41 @@ public final class NaturalSpawner {
+@@ -327,11 +990,41 @@ public final class NaturalSpawner {
                                      );
                                      // CraftBukkit start
                                      // SPIGOT-7045: Give ocelot babies back their special spawn reason. Note: This is the only modification required as ocelots count as monsters which means they only spawn during normal chunk ticking and do not spawn during chunk generation as starter mobs.
@@ -2986,7 +3178,7 @@ index 94c1d9c2..c2ea0bea 100644
 +                                        if (trackEntity != null && mili$pendingEntry == null) {
 +                                            // Pending path: merger tracks on tick thread.
                                              trackEntity.accept(mob);
-@@ -339,6 +811,15 @@ public final class NaturalSpawner {
+@@ -339,6 +1032,15 @@ public final class NaturalSpawner {
                                          // Paper end - Optional per player mob spawns
                                      }
                                      // CraftBukkit end
@@ -3002,7 +3194,7 @@ index 94c1d9c2..c2ea0bea 100644
                                      if (clusterSize >= maxSpawns || clusterSize >= mob.getMaxSpawnClusterSize()) { // Paper - Optional per player mob spawns
                                          return;
                                      }
-@@ -346,6 +827,10 @@ public final class NaturalSpawner {
+@@ -346,6 +1048,10 @@ public final class NaturalSpawner {
                                      if (mob.isMaxGroupSizeReached(groupSize)) {
                                          break;
                                      }
@@ -3013,7 +3205,7 @@ index 94c1d9c2..c2ea0bea 100644
                                  }
                              }
                          }
-@@ -391,6 +876,11 @@ public final class NaturalSpawner {
+@@ -391,6 +1097,11 @@ public final class NaturalSpawner {
      ) {
          // Paper start - PreCreatureSpawnEvent
          EntityType<?> type = currentSpawnData.type();
@@ -3025,7 +3217,31 @@ index 94c1d9c2..c2ea0bea 100644
          // Lmili start - Do not fire pre creature spawn event unless some plugin is listening it
          if (com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent.getHandlerList().getRegisteredListeners().length != 0) {
              com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent event = new com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent(
-@@ -606,96 +1096,485 @@ public final class NaturalSpawner {
+@@ -451,6 +1162,6 @@ public final class NaturalSpawner {
+         Holder<Biome> biome = level.getBiome(pos);
+         return mobCategory == MobCategory.WATER_AMBIENT && biome.is(BiomeTags.REDUCED_WATER_AMBIENT_SPAWNS) && random.nextFloat() < 0.98F
+             ? Optional.empty()
+-            : mobsAt(level, structureManager, generator, mobCategory, pos).getRandom(random);
++            : mili$mobsAt(level, structureManager, generator, mobCategory, pos, biome).getRandom(random); // Mili perf: pass resolved biome, cached settings
+     }
+ 
+@@ -464,4 +1175,4 @@ public final class NaturalSpawner {
+     ) {
+-        return mobsAt(level, structureManager, generator, mobCategory, pos).contains(spawnerData);
++        return mili$mobsAt(level, structureManager, generator, mobCategory, pos, null).contains(spawnerData); // Mili perf: cached biome settings, structure/fortress still per-pos
+     }
+ 
+@@ -470,6 +1181,6 @@ public final class NaturalSpawner {
+     ) {
+-        return isInNetherFortressBounds(pos, level, mobCategory, structureManager)
+-            ? NetherFortressStructure.FORTRESS_ENEMIES
+-            : generator.getMobsAt(level, structureManager, mobCategory, pos);
++        // Mili perf: fortress/structure checks per position, biome
++        // settings from SPAWN_SETTINGS_CACHE (see mili$mobsAt).
++        return mili$mobsAt(level, structureManager, generator, mobCategory, pos, null);
+     }
+ 
+@@ -606,96 +1317,485 @@ public final class NaturalSpawner {
      @FunctionalInterface
      public interface AfterSpawnCallback {
          void run(final Mob mob, final ChunkAccess levelChunk);
@@ -3216,8 +3432,11 @@ index 94c1d9c2..c2ea0bea 100644
 +            this.releaseReservation();
 +            this.lastCheckedPos = testPos.immutable(); // caller may reuse a MutableBlockPos
              this.lastCheckedType = type;
-             MobSpawnSettings naturalMobSpawns = level.environmentAttributes().getValue(EnvironmentAttributes.NATURAL_MOB_SPAWNS, testPos);
-             MobSpawnSettings.MobSpawnCost mobSpawnCost = naturalMobSpawns.getMobSpawnCost(type);
+-            MobSpawnSettings naturalMobSpawns = level.environmentAttributes().getValue(EnvironmentAttributes.NATURAL_MOB_SPAWNS, testPos);
+-            MobSpawnSettings.MobSpawnCost mobSpawnCost = naturalMobSpawns.getMobSpawnCost(type);
++            // Mili perf: cached settings/cost (see SPAWN_SETTINGS_CACHE);
++            // extraTest no longer re-queries env-attr after mobsAt.
++            MobSpawnSettings.MobSpawnCost mobSpawnCost = mili$mobSpawnCostAt(level, testPos, type);
 -            if (mobSpawnCost == null) {
 -                this.lastCharge = 0.0;
 -                return true;
@@ -3393,8 +3612,7 @@ index 94c1d9c2..c2ea0bea 100644
 +            if (pos.equals(this.lastCheckedPos) && mob.getType() == this.lastCheckedType) {
 +                return this.lastCharge;
              }
-+            MobSpawnSettings naturalMobSpawns = mob.level().environmentAttributes().getValue(EnvironmentAttributes.NATURAL_MOB_SPAWNS, pos);
-+            MobSpawnSettings.MobSpawnCost mobSpawnCost = naturalMobSpawns.getMobSpawnCost(mob.getType());
++            MobSpawnSettings.MobSpawnCost mobSpawnCost = mili$mobSpawnCostAt(mob.level(), pos, mob.getType()); // Mili perf: cached settings/cost
 +            return mobSpawnCost != null ? mobSpawnCost.charge() : 0.0;
          }
  

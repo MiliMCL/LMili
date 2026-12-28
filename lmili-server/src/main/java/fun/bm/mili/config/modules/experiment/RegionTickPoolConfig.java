@@ -89,9 +89,20 @@ public class RegionTickPoolConfig implements IConfigModule {
             RegionTickPool 的 worker 线程总数，同时决定 chunk slice
             并行池（SLICE_POOL）尺寸：池在类静态初始化时读本配置，
             改后需重启生效（热重载不支持）。
-            默认 0 = 自动 (CPU 核心数 - 1，最小 2)。显式值超过核心数
-            时 clamp 到核心数 - 1：slice 池超订只增加上下文切换与
-            latch 等待（4 核机器配 16 worker 实测 TPS 腰斩）。""")
+            默认 0 = 自动，与 tick 线程数联动做总预算（见
+            getWorkerCount）：slice = clamp(核数 - tick 线程数,
+            slice 下限, 核数 - 1)，tick 线程数由 paper-global
+            threaded-regions.threads 传入 MiliTickRegionScheduler
+            后回填本类；下限 = clamp(核数/4, 2, 8)（2 核时为 1），
+            保证 tick 线程配得再多、单 region 大实体量时 slice
+            并行度也不塌。tick 取外部默认（约核数/2、下限 2，
+            4 核实测 tick=2）时：2 核 tick2+slice1、4 核 2+2、
+            8 核 4+4、16 核 8+8、32 核 16+16，总忙碌≈核数；
+            旧公式 slice=核数-1 与 tick 各算各的，4 核即 2+3=5
+            线程压 4 核，slice worker 约半数时间在等 join。
+            显式值优先于自动公式，仅 clamp 到 [1, 核数 - 1]：
+            slice 池超订只增加上下文切换与 latch 等待（4 核机器
+            配 16 worker 实测 TPS 腰斩）。""")
     public static int workerCount = 0;
 
     @ConfigInfo(name = "max-workers-per-region", comments = """
@@ -176,10 +187,72 @@ public class RegionTickPoolConfig implements IConfigModule {
     // 导致除零、池爆炸或超时语义反转。getter 是唯一推荐读法；直接读
     // 字段的旧路径（如 perEntityWarnMs）由消费方自行 clamp。
 
+    /**
+     * tick 线程数回填（总预算联动点）：paper-global
+     * {@code threaded-regions.threads} 经 patch 层传入
+     * {@code MiliTickRegionScheduler(int)}，其构造器把实际值
+     * （下限 2）写到这里，slice 自动公式据此扣减。依赖方向
+     * 单向（scheduler → config），本类不 import scheduler，
+     * 无循环依赖。0 = 尚未回填（SLICE_POOL 类静态初始化可能
+     * 早于 scheduler 构造），此时公式按外部默认 tick 数假设
+     * （见 {@link #assumedTickThreads}），默认配置下与回填值
+     * 一致；显式改过 threads 又恰好早初始化时，slice 池尺寸
+     * 以假设值为准、重启后按回填值修正（池尺寸本就重启生效）。
+     */
+    private static volatile int tickThreadCountHint = 0;
+
+    /** MiliTickRegionScheduler 构造/threads 变更时回填实际 tick 线程数。 */
+    public static void noteTickThreadCount(final int tickThreads) {
+        if (tickThreads > 0) {
+            tickThreadCountHint = Math.max(2, tickThreads);
+        }
+    }
+
+    /**
+     * 当前生效的 tick 线程数（已回填用回填值，未回填用外部
+     * 默认假设）。供 EntityTickDispatcher 自适应粒度估算
+     * 「同时在 tick 的 region 数上限」用，只读、无副作用。
+     */
+    public static int tickThreadCount() {
+        return assumedTickThreads(Runtime.getRuntime().availableProcessors());
+    }
+
+    private static int assumedTickThreads(final int cores) {
+        final int hint = tickThreadCountHint;
+        // 外部默认约 cores/2、下限 2（4 核配额实测 tick=2）；
+        // 仅作回填前的假设，回填后以实际配置为准。
+        return hint > 0 ? hint : Math.max(2, cores / 2);
+    }
+
+    /**
+     * slice 自动公式（纯函数）：总预算 = 核数，tick 线程先占，
+     * slice 拿剩余，但有下限保单 region 并行度、上限防超订。
+     *
+     * <p>下限 {@code clamp(cores/4, 2, 8)}（2 核时 1）：tick
+     * 线程显式配满核数时 slice 仍有 2（16 核 4、32 核 8），
+     * 单 region 时其余 tick 线程闲置、slice 是唯一并行宽度，
+     * 且 slice worker 实测约半数时间等 join/串行阶段，名义
+     * 超订的实际忙碌远低于名义值。多 region 时 slice 池由
+     * FairSliceExecutor 按 region 轮转，在飞总数不超本值。</p>
+     *
+     * <p>tick 取默认（约 cores/2、下限 2）时取值：2 核
+     * tick2+slice1=3、4 核 2+2=4、8 核 4+4=8、16 核 8+8=16、
+     * 32 核 16+16=32。旧公式 slice=cores-1 对应总忙碌
+     * 4/5/11/23/47，普遍超订约一倍。</p>
+     */
+    static int autoWorkerCount(final int cores, final int tickThreads) {
+        final int floor = cores <= 2 ? 1 : Math.min(8, Math.max(2, cores / 4));
+        final int cap = Math.max(1, cores - 1);
+        return Math.max(floor, Math.min(cores - tickThreads, cap));
+    }
+
     public static int getWorkerCount() {
-        int cores = Runtime.getRuntime().availableProcessors();
-        final int raw = workerCount > 0 ? workerCount : cores - 1;
-        return Math.max(2, Math.min(raw, Math.max(2, cores - 1)));
+        final int cores = Runtime.getRuntime().availableProcessors();
+        if (workerCount > 0) {
+            // 显式配置优先于总预算公式，仅保留防超订 clamp。
+            return Math.max(1, Math.min(workerCount, Math.max(1, cores - 1)));
+        }
+        return autoWorkerCount(cores, assumedTickThreads(cores));
     }
 
     public static int getMaxWorkersPerRegion() {

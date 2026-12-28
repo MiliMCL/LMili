@@ -909,6 +909,14 @@ public final class ChunkTickDispatcher {
     public void dispatch(@NotNull final RegionTickContext context) {
         if (context.regionId == 0L) return;
 
+        // Mili start - 自适应 slice 并行度：活跃 region 观测打点
+        // （统一调度内纯计算，见 AdaptiveSliceParallelism；开关
+        // 关闭时不写入注册表，行为与原固定分区完全一致）。
+        if (AdaptiveSliceParallelism.isEnabled()) {
+            AdaptiveSliceParallelism.observeRegion(context.regionId);
+        }
+        // Mili end
+
         // Mili fix(review-4): straggler 栅栏未清时整轮跳过，不与上一代
         // 未结束的 slice 并发 tick 同一批 chunk。claim 同步结清，防止
         // 原版随机刻补跑重入（review-8）。
@@ -1165,6 +1173,29 @@ public final class ChunkTickDispatcher {
         actualSliceSize = Math.max(actualSliceSize,
                 (total + SLICE_WORKERS * 4 - 1) / (SLICE_WORKERS * 4));
         int sliceCount = Math.max(1, (total + actualSliceSize - 1) / actualSliceSize);
+        // Mili end
+
+        // Mili start - 自适应 slice 并行度：原固定分区数作上限与
+        // fallback，控制器按活跃 region 数、slice 队列深度
+        // （含实体/spawn slice 的在飞+排队）与本 region chunk 数
+        // 收敛本 tick 分区数（多 region 少切减争抢/join，单 region
+        // 放开到原上限）。决策在 DAG chunk_tick 节点提交前、统一
+        // 调度内纯计算，不起线程；结果恒在 [2, 原分区数] 内
+        // （原分区数 1 时不变），同一批 chunk 仍连续无重叠无遗漏
+        // 切分并全部 tick，join/fence/claim 语义不变。开关关闭
+        // 时 decideSliceCap 原样返回原分区数，行为完全一致。
+        if (AdaptiveSliceParallelism.isEnabled()) {
+            final int sliceCap = AdaptiveSliceParallelism.decideSliceCap(
+                    sliceCount, SLICE_WORKERS,
+                    ((FairSliceExecutor) SLICE_POOL).pendingCount(), total);
+            if (sliceCap < sliceCount) {
+                actualSliceSize = (total + sliceCap - 1) / sliceCap;
+                // 按新 slice 尺寸重算实际分区数（≤ sliceCap），
+                // 避免末 slice 为空（如 total=10、cap=6、尺寸 2
+                // 时实际只有 5 个非空 slice）。
+                sliceCount = Math.max(1, (total + actualSliceSize - 1) / actualSliceSize);
+            }
+        }
         // Mili end
 
         long deadline = System.nanoTime() + TICK_INTERVAL_NANOS;
@@ -1716,6 +1747,10 @@ public final class ChunkTickDispatcher {
         regionSlicers.remove(regionId);
         // Mili start - fix: 清理零完成熔断器状态
         zeroCompleteTrackers.remove(regionId);
+        // Mili start - 自适应 slice 并行度：摘除活跃 region 观测
+        // 记录（开关关闭时注册表为空，remove 无副作用）。
+        AdaptiveSliceParallelism.forgetRegion(regionId);
+        // Mili end
     }
 
     /**

@@ -169,11 +169,22 @@ public final class MiliTickRegionScheduler {
         // 至少使用2个worker线程，确保global tick不会被region tick阻塞
         final int workerCount = Math.max(2, threadCount);
 
+        // 线程总预算联动：把外部配置传入的 tick 线程数回填给
+        // RegionTickPoolConfig，slice worker 自动公式据此扣减
+        // （slice = clamp(核数 - tick, 下限, 核数 - 1)），两池
+        // 不再各算各的。依赖单向 scheduler -> config，无循环。
+        // slice 池在类静态初始化时定尺寸：若其早于本构造器
+        // 初始化，公式用的是默认 tick 假设值，显式 threads 的
+        // 修正重启生效（与 worker-count 本身的口径一致）。
+        fun.bm.mili.config.modules.experiment.RegionTickPoolConfig.noteTickThreadCount(workerCount);
+
         // 通过 Holder 获取/创建共享 MiliScheduler（worker 是 MiliTickThread）
         this.scheduler = MiliSchedulerHolder.getOrCreate(workerCount, true, "MiliTickRegionScheduler");
 
-        LOGGER.info("[MiliTickRegionScheduler] Started with shared MiliScheduler runtime ({} workers)",
-                workerCount);
+        LOGGER.info("[MiliTickRegionScheduler] Started with shared MiliScheduler runtime ({} workers); "
+                        + "thread budget: cores={}, tick={}, slice={} (auto formula unless worker-count explicit)",
+                workerCount, Runtime.getRuntime().availableProcessors(), workerCount,
+                fun.bm.mili.config.modules.experiment.RegionTickPoolConfig.getWorkerCount());
     }
 
     /**
@@ -367,8 +378,13 @@ public final class MiliTickRegionScheduler {
      * 设置线程数（当前实现不支持动态调整，仅记录日志）。
      */
     public void setThreads(final int threads) {
-        LOGGER.info("[MiliTickRegionScheduler] Thread count change requested to {} (not supported)",
-                threads);
+        // tick 池本身不支持动态调整（既有行为）；但把新值回填
+        // 总预算公式，后续 getWorkerCount() 读者与重启后的
+        // slice 池尺寸按新 tick 数扣减，不再沿用旧假设。
+        fun.bm.mili.config.modules.experiment.RegionTickPoolConfig.noteTickThreadCount(
+                Math.max(2, threads));
+        LOGGER.info("[MiliTickRegionScheduler] Thread count change requested to {} (not supported; "
+                + "slice budget updated for restart)", threads);
     }
 
     /**

@@ -195,7 +195,10 @@ public final class EntityTickDispatcher {
         final long budgetNanos = (long) (EntityTickPerformanceConfig.entityTickBudgetMs * 1_000_000.0);
         final int shardSize = EntityTickPerformanceConfig.entityTickShardSize;
         final long startNanos = (budgetEnabled || metrics != null) ? System.nanoTime() : 0L;
-        final java.util.concurrent.atomic.AtomicInteger tickedCounter = new java.util.concurrent.atomic.AtomicInteger();
+        // 分配复用低风险项：tickedCounter 只在硬预算路径读/写，
+        // 预算关闭（默认）时不分配（tickAction 内已判空）。
+        final java.util.concurrent.atomic.AtomicInteger tickedCounter =
+                budgetEnabled ? new java.util.concurrent.atomic.AtomicInteger() : null;
 
         // Mili start - perf: 单实体计时按需开启 —— metrics 关闭且慢实体告警阈值设为 0 时，
         // 热路径不再付出每实体两次 System.nanoTime() 的固定成本。
@@ -244,7 +247,9 @@ public final class EntityTickDispatcher {
                 }
             }
             level.guardEntityTick(level::tickNonPassenger, entity);
-            tickedCounter.incrementAndGet();
+            if (tickedCounter != null) {
+                tickedCounter.incrementAndGet();
+            }
 
             // Mili start - perf: 计时与慢实体诊断只在需要时进行（见 perEntityTimed）
             if (perEntityTimed) {
@@ -269,9 +274,8 @@ public final class EntityTickDispatcher {
                     base = tickingEntities;
                     n = tickingEntities.length;
                 } else {
-                    final int[] size = {0};
-                    base = snapshotTicking(rollout, regionizedWorldData, size);
-                    n = size[0];
+                    base = snapshotTicking(rollout, regionizedWorldData);
+                    n = rollout.snapshotCount;
                 }
                 if (metrics != null) metrics.recordSnapshotSize(n);
                 final long[] ids = rollout.ensureIds(n);
@@ -395,35 +399,30 @@ public final class EntityTickDispatcher {
      * <p>容量上界取 {@code RegionizedWorldData.getEntityCount()}（{@code allEntities ⊇ ticking}），
      * 因此正常情况不会越界；该不变式由 Folia 的实体归属维护保证。</p>
      *
-     * @param sizeOut 长度 1 的输出数组，带回实际快照实体数
-     * @return 快照数组（前 {@code sizeOut[0]} 个元素有效）
+     * @return 快照数组（前 {@code rollout.snapshotCount} 个元素有效；
+     *         计数经 rollout 字段带回，省每调用两个小数组分配）
      */
     private Entity[] snapshotTicking(final RegionRollout rollout,
-                                     final RegionizedWorldData regionizedWorldData,
-                                     final int[] sizeOut) {
-        Entity[] buf = rollout.snapshot;
+                                     final RegionizedWorldData regionizedWorldData) {
         final int cap = Math.max(0, regionizedWorldData.getEntityCount());
-        if (buf.length < cap) {
-            buf = new Entity[cap];
-            rollout.snapshot = buf;
+        if (rollout.snapshot.length < cap) {
+            rollout.snapshot = new Entity[cap];
         }
         // Mili fix(review2-16): 容量兜底 + 清尾引用。旧实现假设
         // getEntityCount >= ticking 数，不变式被打破时 lambda 内
         // AIOOBE 穿透 dispatch；且缓冲尾部残留上一轮实体引用，
         // 已移除实体被长期持有。现在超容量动态扩容，写完清尾。
-        final Entity[][] holder = {buf};
-        final int[] count = {0};
+        rollout.snapshotCount = 0;
         regionizedWorldData.forEachTickingEntity(entity -> {
-            if (count[0] >= holder[0].length) {
-                holder[0] = java.util.Arrays.copyOf(holder[0],
-                        Math.max(16, holder[0].length * 2));
+            if (rollout.snapshotCount >= rollout.snapshot.length) {
+                rollout.snapshot = java.util.Arrays.copyOf(rollout.snapshot,
+                        Math.max(16, rollout.snapshot.length * 2));
             }
-            holder[0][count[0]++] = entity;
+            rollout.snapshot[rollout.snapshotCount++] = entity;
         });
-        rollout.snapshot = holder[0];
-        java.util.Arrays.fill(holder[0], count[0], holder[0].length, null);
-        sizeOut[0] = count[0];
-        return holder[0];
+        java.util.Arrays.fill(rollout.snapshot, rollout.snapshotCount,
+                rollout.snapshot.length, null);
+        return rollout.snapshot;
     }
 
     /**
@@ -518,6 +517,54 @@ public final class EntityTickDispatcher {
     }
 
     /**
+     * 自适应并行粒度（纯函数）：本 region 本 tick 的参与者数
+     * （含 tick 线程参与者 0），返回值 ∈ [2, sliceWorkers + 1]。
+     * 调用方已保证 parallelCount ≥ 64、cellCount ≥ 2 才真正
+     * 进入并行阶段（否则串行回退）；本函数对更小输入也安全。
+     *
+     * <p>三个上限取最小，分别对应三种浪费：</p>
+     * <ul>
+     *   <li><b>工作量上限</b> {@code parallelCount / 32}：每参与者
+     *       至少摊 32 个可并行实体。参与者固定成本是提交任务 +
+     *       上下文/队列安装 + latch join（park/unpark），量级
+     *       数十 µs；实体 tick 以数 µs~十余 µs 计，32 个实体
+     *       的工作量（数百 µs）才稳压固定成本。100~200 实体
+     *       小 region 可并行部分常只有 64~150，上限即 2~4，
+     *       不再为百余实体拉满全部 slice worker 等 join。</li>
+     *   <li><b>cell 上限</b> {@code cellCount}：cell（64 格）是
+     *       隔离与拉取单位，参与者多于 cell 必然有人拉不到
+     *       工作、只付提交/join。</li>
+     *   <li><b>公平份额上限</b> {@code 1 + sliceWorkers /
+     *       min(activeRegions, tickThreads)}：同时在 tick 的
+     *       region 至多 tickThreads 个，它们共享 slice 池；
+     *       多 region 时每 region 只拿份额内的 slice worker，
+     *       避免每个 region 都提交满池任务互相排队、tick 线程
+     *       在 join 处等别的 region 的 slice。单 region 时
+     *       份额 = 全部 slice worker，大实体量并行度不回退。
+     *       例：4 核 tick2+slice2、50 region 活跃 → 参与者 2
+     *       （tick + 1 slice）；单 region 2000 实体 → 3（满池）。
+     *       16 核 tick8+slice8、100 region → 2；单 region
+     *       大实体 → 9。</li>
+     * </ul>
+     *
+     * <p>不做「多 region 小实体直接串行」：那会把工作全压回
+     * 已饱和的 tick 线程、slice 池闲置，总忙碌从≈核数掉到
+     * tick 线程数；减少参与者保留 slice 忙碌、只砍固定开销。
+     * 串行回退仍由既有门槛决定（候选 128、可并行 &lt;64 或
+     * cell &lt;2）。</p>
+     */
+    static int adaptiveParticipants(final int parallelCount, final int cellCount,
+                                    final int activeRegions, final int tickThreads,
+                                    final int sliceWorkers) {
+        final int byWork = Math.max(2, parallelCount / 32);
+        final int concurrentRegions = Math.max(1, Math.min(activeRegions, Math.max(1, tickThreads)));
+        final int sliceShare = Math.max(1, sliceWorkers / concurrentRegions);
+        final int byShare = 1 + Math.min(sliceWorkers, sliceShare);
+        final int participants = Math.min(byWork, Math.min(Math.max(2, cellCount), byShare));
+        return Math.max(2, Math.min(participants, sliceWorkers + 1));
+    }
+
+    /**
      * review2-3: smooth 关闭时的实体并行独立入口。快照后走
      * parallelEntityTick；空间分布不足返回 false 时尚未 tick 任何
      * 实体，调用方回退原串行路径，语义不变。
@@ -533,9 +580,8 @@ public final class EntityTickDispatcher {
             base = tickingEntities;
             n = tickingEntities.length;
         } else {
-            final int[] size = {0};
-            base = snapshotTicking(rollout, regionData, size);
-            n = size[0];
+            base = snapshotTicking(rollout, regionData);
+            n = rollout.snapshotCount;
         }
         if (n < 128) {
             return false;
@@ -895,7 +941,18 @@ public final class EntityTickDispatcher {
         for (final java.util.List<Entity> cell : cells.values()) {
             if (!cell.isEmpty()) parallelCells.add(cell);
         }
-        final int workers = ChunkTickDispatcher.SLICE_WORKERS + 1; // + tick thread
+        // 自适应并行粒度：参与者数（tick 线程 + slice worker）
+        // 按可并行实体数、cell 数与活跃 region 公平份额动态
+        // 决定，不再恒为 SLICE_WORKERS + 1。小 region/多 region
+        // 时减少参与者 = 减少分区提交与 join 等待；单 region
+        // 大实体量时份额与工作量上限都放开，保持原并行度。
+        // 活跃 region 数取本 dispatcher 既有 per-region 计数表
+        // 规模（dispatch 过且未销毁的 region 数，近似值只影响
+        // 粒度、不影响语义），不新开线程统计。
+        final int workers = adaptiveParticipants(parallelCount, parallelCells.size(),
+                Math.max(1, regionTickCounters.size()),
+                RegionTickPoolConfig.tickThreadCount(),
+                ChunkTickDispatcher.SLICE_WORKERS);
         // 收紧后可并行部分太少则整体回退串行 rollout（预算语义不变）
         if (parallelCells.size() < 2 || parallelCount < 64) { // perf round7: was cells<workers||count<256, unreachable for ~100-entity regions
             // Do not retain entity references in reused buffers
@@ -921,8 +978,12 @@ public final class EntityTickDispatcher {
         // 动态；deferred ops 仍按参与者队列 + 全局序号合并
         // （drainMerged），执行顺序语义不变。
         parallelCells.sort((a, b) -> Integer.compare(b.size(), a.size()));
-        final java.util.concurrent.atomic.AtomicInteger cellCursor =
-                new java.util.concurrent.atomic.AtomicInteger();
+        // 分配复用低风险项：phase 原子量/数组存 RegionRollout
+        // 复用（rollout 归单 region、phase join 后才返回，下一
+        // phase 重置再用，无跨 phase 并发）。分配曲线形状不变，
+        // 只去掉每 phase 几个小对象。
+        final java.util.concurrent.atomic.AtomicInteger cellCursor = rollout.cellCursor;
+        cellCursor.set(0);
 
         // ---- Phase 1：串行集在 tick 线程独占 tick（worker 尚未提交） ----
         // 不安装 DeferredEntityOps：无并发，remove/add/section-move 走原版路径。
@@ -950,12 +1011,15 @@ public final class EntityTickDispatcher {
         final java.util.List<Runnable>[] deferredQueues = rollout.deferredQueues(workers);
         final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(workers - 1); // Mili perf(P0-2)
         // Mili fix(review-5): worker 异常收集（首个带栈 + 总数），不静默。
+        // 原子量/数组复用见 cellCursor 处注释；latch 不复用
+        // （CountDownLatch 不可重置）。
         final java.util.concurrent.atomic.AtomicReference<Throwable> firstWorkerError =
-                new java.util.concurrent.atomic.AtomicReference<>();
-        final java.util.concurrent.atomic.AtomicInteger workerErrors =
-                new java.util.concurrent.atomic.AtomicInteger();
+                rollout.firstWorkerError;
+        firstWorkerError.set(null);
+        final java.util.concurrent.atomic.AtomicInteger workerErrors = rollout.workerErrors;
+        workerErrors.set(0);
         final Thread submitter = Thread.currentThread();
-        final boolean[] submitted = new boolean[workers];
+        final boolean[] submitted = rollout.ensureSubmitted(workers);
         submitted[0] = true;
         // Mili fix(review2-4): 提交循环 + 参与者 0 全部在 try 内，
         // finally 必 awaitWorkers + drain。旧实现提交中途异常
@@ -1128,6 +1192,8 @@ public final class EntityTickDispatcher {
                 LOGGER.error("[EntityTickDispatcher] {} parallel entity tick error(s) in region #{} "
                         + "(first error logged above)", workerErrors.get(), regionId);
             }
+            // 复用原子量不跨 phase 保留异常引用
+            firstWorkerError.set(null);
             // drain deferred storage mutations serially, merged across
             // worker queues in global defer-sequence order (the order
             // the ops actually happened in this region)
@@ -1240,6 +1306,8 @@ public final class EntityTickDispatcher {
         final RolloutWindow window = new RolloutWindow();
         /** 复用的 ticking实体 快照缓冲 */
         Entity[] snapshot = EMPTY_ENTITY_ARRAY;
+        /** snapshot 中有效元素数（snapshotTicking 写、调用方读） */
+        int snapshotCount = 0;
         /** 与 {@link #snapshot} 同序的实体 id 缓冲（用于锚点定位） */
         long[] ids = EMPTY_LONG_ARRAY;
 
@@ -1251,6 +1319,25 @@ public final class EntityTickDispatcher {
         final java.util.List<Entity> classifySerial = new ArrayList<>();
         final java.util.List<java.util.List<Entity>> classifyParallelCells = new ArrayList<>();
         private java.util.List<Runnable>[] deferredQueueArray;
+
+        // 并行 phase 复用状态（分配复用低风险项）：worker 线程
+        // 在 phase 内并发访问原子量，phase join 后 tick 线程
+        // 重置；submitted 只在 tick 线程读写。
+        final java.util.concurrent.atomic.AtomicInteger cellCursor =
+                new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicReference<Throwable> firstWorkerError =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        final java.util.concurrent.atomic.AtomicInteger workerErrors =
+                new java.util.concurrent.atomic.AtomicInteger();
+        private boolean[] submitted = new boolean[0];
+
+        boolean[] ensureSubmitted(final int workers) {
+            if (this.submitted.length < workers) {
+                this.submitted = new boolean[workers];
+            }
+            java.util.Arrays.fill(this.submitted, 0, workers, false);
+            return this.submitted;
+        }
 
         @SuppressWarnings("unchecked")
         java.util.List<Runnable>[] deferredQueues(final int workers) {
