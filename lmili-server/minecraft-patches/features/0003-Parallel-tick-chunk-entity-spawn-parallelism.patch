@@ -2577,10 +2577,10 @@ index 170dcda5..2d0ec08e 100644
          this.removeEventCause = null;
          this.pluginRemoved = false;
 diff --git a/net/minecraft/world/entity/monster/cubemob/AbstractCubeMob.java b/net/minecraft/world/entity/monster/cubemob/AbstractCubeMob.java
+index 0b9bf94..53e9bfa 100644
 --- a/net/minecraft/world/entity/monster/cubemob/AbstractCubeMob.java
 +++ b/net/minecraft/world/entity/monster/cubemob/AbstractCubeMob.java
-@@ -49,7 +49,8 @@
-     public float squish;
+@@ -50,6 +50,7 @@ public abstract class AbstractCubeMob extends AgeableMob {
      public float oSquish;
      private boolean wasOnGround = false;
      private boolean canWander = true; // Paper - Slime pathfinder events
@@ -2588,8 +2588,7 @@ diff --git a/net/minecraft/world/entity/monster/cubemob/AbstractCubeMob.java b/n
  
      protected AbstractCubeMob(final EntityType<? extends AbstractCubeMob> type, final Level level) {
          super(type, level);
-@@ -187,6 +188,12 @@
- 
+@@ -188,7 +189,13 @@ public abstract class AbstractCubeMob extends AgeableMob {
      @Override
      public void remove(final Entity.RemovalReason reason, org.bukkit.event.entity.EntityRemoveEvent.@Nullable Cause eventCause) { // CraftBukkit - add Bukkit remove cause
          int size = this.getSize();
@@ -2602,6 +2601,8 @@ diff --git a/net/minecraft/world/entity/monster/cubemob/AbstractCubeMob.java b/n
 +            this.mili$splitDone = true;
 +            // Mili end
              float width = this.getDimensions(this.getPose()).width();
+             float xzCubeSpawnOffset = width / 2.0F;
+             int halfSize = size / 2;
 diff --git a/net/minecraft/world/level/LocalMobCapCalculator.java b/net/minecraft/world/level/LocalMobCapCalculator.java
 index 5b3808e6..f1ae6194 100644
 --- a/net/minecraft/world/level/LocalMobCapCalculator.java
@@ -4904,11 +4905,13 @@ index d02ea8f2..681e7644 100644
              long newSectionPos = SectionPos.asLong(pos);
              if (newSectionPos != this.currentSectionKey) {
 diff --git a/io/papermc/paper/threadedregions/RegionizedWorldData.java b/io/papermc/paper/threadedregions/RegionizedWorldData.java
+index f596ed4..97a2601 100644
 --- a/io/papermc/paper/threadedregions/RegionizedWorldData.java
 +++ b/io/papermc/paper/threadedregions/RegionizedWorldData.java
-@@ -739,10 +739,51 @@ public final class RegionizedWorldData {
--    // Note that we can only ever not own the event data when the chunk unloads, and so I've decided to
--    // make the code easier by simply discarding it in such an event
+@@ -736,9 +736,50 @@ public final class RegionizedWorldData {
+     // block ticking hooks
+     // Since block event data does not require chunk holders to be created for the chunk they reside in,
+     // it's not actually guaranteed that when merging / splitting data that we actually own the data...
 +    // Mili start - parallel block phase tick (BlockPhaseTickDispatcher):
 +    // blockEvents / blockEntityTickers 的并发入队与快照/合并。入队改
 +    // synchronized 短临界区（锁只护集合本身、不含回调），并行阶段
@@ -4950,18 +4953,15 @@ diff --git a/io/papermc/paper/threadedregions/RegionizedWorldData.java b/io/pape
 +    }
 +    // Mili end
 +
-+    // Note that we can only ever not own the event data when the chunk unloads, and so I've decided to
-+    // make the code easier by simply discarding it in such an event
+     // Note that we can only ever not own the event data when the chunk unloads, and so I've decided to
+     // make the code easier by simply discarding it in such an event
 -    public void pushBlockEvent(final BlockEventData blockEventData) {
 +    public synchronized void pushBlockEvent(final BlockEventData blockEventData) {
          // Mili start - skip tick thread check for virtual threads
          if (fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.getCurrent() == null) {
              TickThread.ensureTickThread(this.world, blockEventData.pos(), "Cannot queue block even data async");
-         }
-         // Mili end
-         this.blockEvents.add(blockEventData);
+@@ -783,7 +824,7 @@ public final class RegionizedWorldData {
      }
-@@ -784,11 +825,11 @@ public final class RegionizedWorldData {
  
      // tile entity ticking
 -    public void addBlockEntityTicker(final TickingBlockEntity ticker) {
@@ -4969,15 +4969,12 @@ diff --git a/io/papermc/paper/threadedregions/RegionizedWorldData.java b/io/pape
          // Mili start - skip tick thread check for virtual threads
          if (fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.getCurrent() == null) {
              TickThread.ensureTickThread(this.world, ticker.getPos(), "Tile entity must be owned by current region");
-         }
-         // Mili end
- 
-         (this.tickingBlockEntities ? this.pendingBlockEntityTickers : this.blockEntityTickers).add(ticker);
-     }
 diff --git a/net/minecraft/world/ticks/LevelTicks.java b/net/minecraft/world/ticks/LevelTicks.java
+index 8b739e0..a5ee71f 100644
 --- a/net/minecraft/world/ticks/LevelTicks.java
 +++ b/net/minecraft/world/ticks/LevelTicks.java
-@@ -136,11 +136,13 @@ public class LevelTicks<T> implements LevelTickAccess<T> {
+@@ -135,7 +135,9 @@ public class LevelTicks<T> implements LevelTickAccess<T> {
+     }
  
      @Override
 -    public void schedule(final ScheduledTick<T> tick) {
@@ -4987,8 +4984,3 @@ diff --git a/net/minecraft/world/ticks/LevelTicks.java b/net/minecraft/world/tic
          // Mili start - skip tick thread check for virtual threads
          if (fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.getCurrent() == null) {
              ca.spottedleaf.moonrise.common.util.TickThread.ensureTickThread(this.world, tick.pos(), "Cannot schedule tick for another region!"); // Folia - region threading
-         }
-         // Mili end
-         long chunkKey = ChunkPos.pack(tick.pos());
-         LevelChunkTicks<T> tickContainer = this.allContainers.get(chunkKey);
-         if (tickContainer == null) {
