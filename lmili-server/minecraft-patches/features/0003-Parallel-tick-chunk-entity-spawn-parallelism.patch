@@ -166,9 +166,8 @@ index f5601ee6..0414dc43 100644
  import net.minecraft.world.level.TicketStorage;
  import net.minecraft.world.level.block.Blocks;
  import net.minecraft.world.level.chunk.ChunkAccess;
-@@ -238,7 +239,197 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+@@ -239,6 +240,196 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
      }
- 
      // Paper start - Optional per player mob spawns
 +    // Mili start - perf: per-player mob counts are mutated by parallel
 +    // spawn workers (reservation check-and-increment, failure backoff)
@@ -364,7 +363,7 @@ index f5601ee6..0414dc43 100644
          if (!this.level.paperConfig().entities.spawning.perPlayerMobSpawns) {
              return;
          }
-@@ -250,11 +441,20 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+@@ -249,11 +440,20 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
          if (inRange == null) {
              return;
          }
@@ -387,7 +386,7 @@ index f5601ee6..0414dc43 100644
      }
  
      // Paper start - per player mob count backoff
-@@ -268,13 +468,33 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+@@ -267,13 +467,33 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
          if (inRange == null) {
              return;
          }

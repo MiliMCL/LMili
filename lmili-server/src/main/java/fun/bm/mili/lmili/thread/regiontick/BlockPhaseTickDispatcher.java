@@ -6,7 +6,7 @@ import io.papermc.paper.threadedregions.RegionizedWorldData;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.entity.TickingBlockEntity;
-import net.minecraft.world.level.block.BlockEventData;
+import net.minecraft.world.level.BlockEventData;
 import net.minecraft.world.ticks.LevelTicks;
 import org.slf4j.Logger;
 
@@ -410,7 +410,9 @@ public final class BlockPhaseTickDispatcher {
      * 按 cell 并行执行，广播包在 join 后按快照序串行 merge 发送；
      * 执行期间新入队的事件（活塞链）形成下一波，同阶段内处理完
      * 直到队列空——与原版 {@code runBlockEvents} 的同 tick 链式
-     * 处理一致。差异：下一代事件须等本波全部 cell 完成（原版在
+     * 处理一致。{@code shouldTickBlocksAt} 为假（chunk 未
+     * ticking-ready）的事件与原版一致：本阶段不执行、阶段末按
+     * 原序回队。差异：下一代事件须等本波全部 cell 完成（原版在
      * 父事件后立即执行），相对远处事件的顺序变化；同 cell 内
      * 插入序不变。{@code pushBlockEvent} 已 synchronized。</p>
      *
@@ -433,11 +435,26 @@ public final class BlockPhaseTickDispatcher {
             return false;
         }
         BLOCK_EVENT_PHASES.increment();
+        // shouldTickBlocksAt 为假的事件阶段末回队（原版语义），
+        // 不能在波次内回队，否则下一波重复排空形成死循环。
+        final List<BlockEventData> deferred = new ArrayList<>();
+        try {
         while (true) {
-            final List<BlockEventData> wave =
+            final List<BlockEventData> drained =
                     regionData.mili$drainBlockEvents();
-            if (wave.isEmpty()) {
+            if (drained.isEmpty()) {
                 return true;
+            }
+            final List<BlockEventData> wave = new ArrayList<>(drained.size());
+            for (final BlockEventData event : drained) {
+                if (level.shouldTickBlocksAt(event.pos())) {
+                    wave.add(event);
+                } else {
+                    deferred.add(event);
+                }
+            }
+            if (wave.isEmpty()) {
+                continue;
             }
             BLOCK_EVENT_ITEMS.add(wave.size());
             final Set<BlockEventData> succeeded =
@@ -476,6 +493,11 @@ public final class BlockPhaseTickDispatcher {
                         broadcast.accept(event);
                     }
                 }
+            }
+        }
+        } finally {
+            if (!deferred.isEmpty()) {
+                regionData.pushBlockEvents(deferred);
             }
         }
     }
