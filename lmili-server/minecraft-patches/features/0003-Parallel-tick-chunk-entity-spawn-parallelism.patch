@@ -2661,7 +2661,7 @@ index 94c1d9c2..c2ea0bea 100644
 +        return settings;
 +    }
 +
-+    private static @Nullable MobSpawnSettings.MobSpawnCost mili$mobSpawnCost(
++    private static MobSpawnSettings.@Nullable MobSpawnCost mili$mobSpawnCost(
 +            final MobSpawnSettings settings, final EntityType<?> type) {
 +        final SpawnSettingsCache cache = SPAWN_SETTINGS_CACHE.get();
 +        int hash = System.identityHashCode(settings) * 31 + System.identityHashCode(type);
@@ -2681,7 +2681,7 @@ index 94c1d9c2..c2ea0bea 100644
 +
 +    // Convenience for the cost-only callers (countEntity, SpawnState):
 +    // settings for the biome at pos, then the memoized per-type cost.
-+    private static @Nullable MobSpawnSettings.MobSpawnCost mili$mobSpawnCostAt(
++    private static MobSpawnSettings.@Nullable MobSpawnCost mili$mobSpawnCostAt(
 +            final Level level, final BlockPos pos, final EntityType<?> type) {
 +        return mili$mobSpawnCost(mili$naturalMobSpawns(level, pos, null), type);
 +    }
@@ -2702,7 +2702,7 @@ index 94c1d9c2..c2ea0bea 100644
 +        }
 +        if (!(generator instanceof net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator
 +                || generator instanceof net.minecraft.world.level.levelgen.FlatLevelSource
-+                || generator instanceof net.minecraft.world.level.levelgen.debug.DebugLevelSource)) {
++                || generator instanceof net.minecraft.world.level.levelgen.DebugLevelSource)) {
 +            return generator.getMobsAt(level, structureManager, mobCategory, pos);
 +        }
 +        for (final java.util.Map.Entry<Structure, it.unimi.dsi.fastutil.longs.LongSet> entry
