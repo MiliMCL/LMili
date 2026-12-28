@@ -56,10 +56,10 @@ import java.util.concurrent.atomic.LongAdder;
  * 分母取 min(R,T)）。控制器只能在 [floor, legacy] 内调，
  * 收敛目标不得低于 floor——份额公式再收敛也不能把并行度
  * 压到 slice 饿闲。例外：队列已饱和（Q &gt; W+T，即每个
- * 并发 region 平均已排队超过 1 个任务）时 floor 放宽回
- * 配置下限，避免往已排队的队列继续堆任务；此时 slice
- * worker 本就全忙，不存在饿闲。entity 分区同理
- * （{@link #entitySliceFloor}），且 entity 另有配额保留
+ * 并发 region 平均已排队超过 1 个任务）时 floor 随超出量
+ * 逐级放宽回配置下限（斜坡防振荡），避免往已排队的队列
+ * 继续堆任务；此时 slice worker 本就全忙，不存在饿闲。
+ * entity 分区同理（{@link #entitySliceFloor}），且 entity 另有配额保留
  * 防 tick 线程拉走 slice 份额（见 EntityTickDispatcher）。</p>
  *
  * <p>用 sqrt(R) 而非 1/R：同一时刻处于 chunk phase 的 region 数
@@ -93,6 +93,22 @@ import java.util.concurrent.atomic.LongAdder;
  * {@link #entityParallelFloor} 方法注释。R≤T（含单 region）时
  * A=1、阈值恒为旧值 128/64，大实体行为不回退；控制器关闭时
  * 调用方直接用旧值，本类不参与。</p>
+ *
+ * <p><b>防振荡（Q 平滑 + 饱和卸荷斜坡）</b>：Q 是瞬时量，
+ * 且存在反馈环——阈值/下限放宽 → slice 提交增多 → Q 上升 →
+ * 饱和卸荷收紧 → 提交减少 → Q 回落 → 再次放宽。原始 Q 直入
+ * 公式会让临界 region 在相邻 phase 间反复横跳（50 实体 region
+ * 一 tick 并行、下一 tick 串行），每次横跳都白付分类或把工作
+ * 压回 tick 线程。两道阻尼：(1) 决策入口（decideSliceCap 与
+ * EntityTickDispatcher 的阈值/参与者采样）先经
+ * {@link #smoothedQueueDepth} 做时间门控 EMA（至多每 10ms
+ * 更新、alpha=1/2，时间常数约 20ms≈半个 tick 周期），同一
+ * phase 内阈值与参与者共用同一次采样值，不再各采各的；
+ * 纯函数公式本身仍吃显式 Q，单测可精确验证取值表。
+ * (2) 饱和卸荷由阶跃改斜坡：parallelismFloor 随超出量逐级
+ * 回落、entityParallelFloor 随超出量逐级抬高（见各方法），
+ * 轻微饱和只轻微收紧，不再一过线就跳到最严档。R 本身是
+ * 500ms 窗口计数，天然平滑，不再叠加。</p>
  *
  * <p><b>活跃 region 来源</b>：无现成廉价 getter（
  * {@code RegionTickDispatcher} 的 activeContexts 仅经 getStats
@@ -129,7 +145,55 @@ public final class AdaptiveSliceParallelism {
     private static final AtomicInteger LAST_ACTIVE_REGIONS = new AtomicInteger(0);
     private static final AtomicInteger LAST_QUEUE_DEPTH = new AtomicInteger(0);
 
+    // ---- Q 平滑（防振荡，见类注释） ----
+    /** EMA 更新门控间隔：至多每 10ms 吸收一次新采样。 */
+    private static final long QUEUE_SMOOTH_INTERVAL_NANOS =
+            TimeUnit.MILLISECONDS.toNanos(10L);
+    /** 平滑后 Q（定点 ×16，-16 = 尚未采样）。 */
+    private static final AtomicInteger SMOOTHED_QUEUE_X16 = new AtomicInteger(-16);
+    private static final AtomicLong LAST_QUEUE_SMOOTH_NANOS = new AtomicLong(0L);
+
     private AdaptiveSliceParallelism() {
+    }
+
+    /**
+     * 队列深度平滑采样（决策入口专用，纯函数公式不调用本方法）：
+     * 时间门控 EMA，alpha=1/2、至多每 10ms 更新一次，其余调用
+     * 返回缓存值。首次采样直接初始化为原始值（启动期不滞后）。
+     * 并发调用只有一个线程赢得 CAS 更新，其余读缓存——平滑值
+     * 是聚合信号，个别采样被跳过不影响收敛。返回值 ≥0；
+     * 原始 Q 的瞬时尖峰被摊到约 20ms 时间常数上，饱和判据
+     * 不再被单个 phase 的提交突发触发/解除。
+     */
+    public static int smoothedQueueDepth(final int rawQueueDepth) {
+        final int raw = Math.max(0, Math.min(rawQueueDepth, 1_000_000));
+        final long now = System.nanoTime();
+        final int current = SMOOTHED_QUEUE_X16.get();
+        if (current < 0) {
+            // 首次采样：初始化（输掉 CAS 的线程读赢家的值）。
+            if (SMOOTHED_QUEUE_X16.compareAndSet(-16, raw << 4)) {
+                LAST_QUEUE_SMOOTH_NANOS.set(now);
+                return raw;
+            }
+            return Math.max(0, SMOOTHED_QUEUE_X16.get() >> 4);
+        }
+        final long last = LAST_QUEUE_SMOOTH_NANOS.get();
+        if (now - last < QUEUE_SMOOTH_INTERVAL_NANOS
+                || !LAST_QUEUE_SMOOTH_NANOS.compareAndSet(last, now)) {
+            return current >> 4;
+        }
+        // alpha=1/2：新值 = (旧值 + raw×16) / 2（定点运算）。
+        // CAS 失败说明已有更新者，本次采样丢弃、读最新缓存。
+        final int next = (current + (raw << 4)) >> 1;
+        if (SMOOTHED_QUEUE_X16.compareAndSet(current, next)) {
+            return next >> 4;
+        }
+        return Math.max(0, SMOOTHED_QUEUE_X16.get() >> 4);
+    }
+
+    /** 最近一次平滑后 Q（未采样为 0，供诊断）。 */
+    public static int lastSmoothedQueueDepth() {
+        return Math.max(0, SMOOTHED_QUEUE_X16.get() >> 4);
     }
 
     public static boolean isEnabled() {
@@ -201,8 +265,11 @@ public final class AdaptiveSliceParallelism {
         final int activeRegions = Math.max(1, currentActiveRegionEstimate());
         final int tickThreads =
                 fun.bm.mili.config.modules.experiment.RegionTickPoolConfig.tickThreadCount();
+        // Q 先平滑再入公式（防振荡，见类注释）；floor 判定与
+        // 指标同用平滑值，单次决策内口径一致。
+        final int queue = smoothedQueueDepth(queueDepth);
         final int cap = computeCap(legacySliceCount, sliceWorkers, activeRegions,
-                queueDepth, totalChunks,
+                queue, totalChunks,
                 AdaptiveSliceParallelismConfig.getMinSlicesPerRegion(),
                 AdaptiveSliceParallelismConfig.getMaxSlicesPerWorker(),
                 AdaptiveSliceParallelismConfig.getLargeRegionChunks(),
@@ -212,7 +279,7 @@ public final class AdaptiveSliceParallelism {
             REDUCTIONS.increment();
         }
         final int floor = parallelismFloor(sliceWorkers, activeRegions,
-                tickThreads, queueDepth);
+                tickThreads, queue);
         LAST_FLOOR.set(floor);
         if (cap == Math.min(legacySliceCount, Math.max(floor,
                 AdaptiveSliceParallelismConfig.getMinSlicesPerRegion()))
@@ -224,7 +291,7 @@ public final class AdaptiveSliceParallelism {
         LAST_CAP.set(cap);
         LAST_LEGACY.set(legacySliceCount);
         LAST_ACTIVE_REGIONS.set(activeRegions);
-        LAST_QUEUE_DEPTH.set(Math.max(0, queueDepth));
+        LAST_QUEUE_DEPTH.set(queue);
         return cap;
     }
 
@@ -293,10 +360,15 @@ public final class AdaptiveSliceParallelism {
      * tick 越多、每 region 份额越小；slice 越多、份额越大；
      * 单 region 时 floor = 1+W（满池宽度）。</p>
      *
-     * <p>队列饱和例外：{@code queueDepth > W + concurrent}
-     * （在飞已满 W 且每个并发 region 平均排队 &gt;1 个）时
-     * 返回 2（仅并行恒开下限）——slice worker 全忙、无饿闲
-     * 可救，继续堆任务只加排队与 join 等待。</p>
+     * <p>队列饱和卸荷（斜坡，非阶跃）：{@code queueDepth >
+     * W + concurrent}（在飞已满 W 且每个并发 region 平均排队
+     * &gt;1 个）时下限随超出量逐级回落，
+     * {@code max(2, baseFloor - excess)}——slice worker 全忙、
+     * 无饿闲可救，继续按满下限堆任务只加排队与 join 等待；
+     * 但刚过线时只回落 1 级，避免 Q 在阈值附近抖动时下限
+     * 在满值与 2 之间横跳（防振荡，见类注释）。深度饱和
+     * （excess ≥ baseFloor-2）时回到 2，仅保留并行恒开下限。
+     * tick=4、W=2 时 baseFloor 本就是 2，斜坡不咬合。</p>
      */
     static int parallelismFloor(final int sliceWorkers,
                                 final int activeRegions,
@@ -305,10 +377,12 @@ public final class AdaptiveSliceParallelism {
         final int workers = Math.max(1, sliceWorkers);
         final int concurrent = Math.max(1,
                 Math.min(Math.max(1, activeRegions), Math.max(1, tickThreads)));
-        if (Math.max(0, queueDepth) > workers + concurrent) {
-            return 2;
+        final int baseFloor = 1 + (workers + concurrent - 1) / concurrent;
+        final int excess = Math.max(0, queueDepth) - (workers + concurrent);
+        if (excess > 0) {
+            return Math.max(2, baseFloor - excess);
         }
-        return 1 + (workers + concurrent - 1) / concurrent;
+        return baseFloor;
     }
 
     /**
@@ -380,11 +454,14 @@ public final class AdaptiveSliceParallelism {
      * （如 tick=2、W=8、50 region 时 s=4），小 phase 切给
      * 5 个参与者每人只摊数个实体、提交成本×s 不划算，
      * 下限抬到 40；s=1 的常见配置下该项为 16、不咬合。
-     * <b>队列饱和卸荷</b>：Q &gt; W+min(R,T)（与
-     * parallelismFloor 同一饱和判据）时下限抬回 32——
-     * slice 队列已满，小 phase 的 slice 份额多半被
-     * help-run 拉回 tick 线程执行，白付提交/分类成本，
-     * 只放行较大的 region；队列排空后自动恢复。
+     * <b>队列饱和卸荷</b>（斜坡）：Q &gt; W+min(R,T)（与
+     * parallelismFloor 同一饱和判据）时下限随超出量逐级
+     * 抬高，每超出 1 抬 4、封顶 32——slice 队列已满，小
+     * phase 的 slice 份额多半被 help-run 拉回 tick 线程
+     * 执行，白付提交/分类成本，只放行较大的 region；刚
+     * 过线只抬一级（24→28、候选 48→56），Q 在阈值附近
+     * 抖动时阈值不阶跃横跳（防振荡，见类注释）；队列
+     * 排空后自动恢复。
      * R≤T 时 A=1、下限恒 64（参与者项与饱和项均 ≤64），
      * 单 region 行为与旧实现逐字一致。</p>
      */
@@ -418,10 +495,14 @@ public final class AdaptiveSliceParallelism {
                 workers, regions, ticks, queueDepth);
         floor = Math.max(floor, Math.min(LEGACY_ENTITY_PARALLEL_FLOOR,
                 8 * (1 + sliceParticipants)));
-        // 队列饱和卸荷：小 phase 不再往已满的 slice 队列提交。
+        // 队列饱和卸荷斜坡：超出量每 +1 下限 +4，封顶旧下限
+        // 一半（32）；轻微饱和只轻微收紧，防阈值阶跃振荡。
         final int concurrent = Math.min(regions, ticks);
-        if (Math.max(0, queueDepth) > workers + concurrent) {
-            floor = Math.max(floor, LEGACY_ENTITY_PARALLEL_FLOOR / 2);
+        final int excess = Math.max(0, queueDepth) - (workers + concurrent);
+        if (excess > 0) {
+            floor = Math.max(floor, Math.min(
+                    LEGACY_ENTITY_PARALLEL_FLOOR / 2,
+                    floor + 4 * Math.min(excess, 8)));
         }
         return Math.min(LEGACY_ENTITY_PARALLEL_FLOOR, floor);
     }
@@ -557,6 +638,7 @@ public final class AdaptiveSliceParallelism {
         stats.put("adaptiveSliceLastLegacy", lastLegacySliceCount());
         stats.put("adaptiveSliceActiveRegions", currentActiveRegionEstimate());
         stats.put("adaptiveSliceLastQueueDepth", lastQueueDepth());
+        stats.put("adaptiveSliceSmoothedQueueDepth", lastSmoothedQueueDepth());
         stats.put("adaptiveSliceAvgLegacy", averageLegacySlices());
         stats.put("adaptiveSliceAvgChosen", averageChosenSlices());
         return stats;
@@ -576,5 +658,7 @@ public final class AdaptiveSliceParallelism {
         LAST_LEGACY.set(0);
         LAST_ACTIVE_REGIONS.set(0);
         LAST_QUEUE_DEPTH.set(0);
+        SMOOTHED_QUEUE_X16.set(-16);
+        LAST_QUEUE_SMOOTH_NANOS.set(0L);
     }
 }

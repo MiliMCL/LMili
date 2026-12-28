@@ -26,7 +26,38 @@ import java.util.Objects;
 public final class RegionTickSlice {
 
     final RegionTickContext context;
+    /**
+     * Backing chunk-position array. May be shared with sibling slices
+     * of the same generation (range view / pull ranges below); this
+     * slice owns only {@code [chunkOffset, chunkOffset+chunkLength)}.
+     * The array is never mutated after dispatch, so sharing is safe
+     * and avoids a copyOfRange allocation per slice per tick.
+     */
     final long @NotNull [] chunkPositions;
+    final int chunkOffset;
+    final int chunkLength;
+    /**
+     * Mili perf(tail): pull-range cursor shared by every executor of
+     * one generation, or null for a fixed slice. Executors claim
+     * {@link #pullRangeSize}-chunk ranges from the cursor until it is
+     * exhausted instead of owning a fixed half/quarter of the chunks:
+     * a worker delayed in the fair queue or preempted mid-slice no
+     * longer strands the tick thread in the join behind its whole
+     * fixed share -- the tick thread (and faster workers) simply pull
+     * the ranges it would have run. The join tail is bounded by one
+     * range, not one slice. Submitted task count, latch/fence counts
+     * and fair-queue shares are unchanged (still one task per slice);
+     * only *which* executor runs a given range is dynamic, exactly
+     * like the parallel spawn range pull. Every range is claimed by
+     * exactly one executor (atomic cursor), so coverage is identical
+     * to the fixed partition: no chunk ticked twice, none skipped
+     * (budget/OOM interruption still reports partial as before).
+     */
+    private final java.util.concurrent.atomic.@org.jetbrains.annotations.Nullable AtomicInteger pullCursor;
+    private final int pullRangeSize;
+    /** Chunks actually executed by this slice's executor (pull mode:
+     *  the pulled share, known only after execution). */
+    private volatile int executedChunks;
     final int sliceIndex;
 
     /** Generation ID —— 创建时绑定，用于验证完成时的 generation 匹配 */
@@ -70,11 +101,91 @@ public final class RegionTickSlice {
                            final int sliceIndex,
                            final long generationId,
                            final SliceOwnershipContract ownershipContract) {
+        this(context, chunkPositions, 0, chunkPositions.length, sliceIndex, generationId,
+                ownershipContract, null, 0);
+    }
+
+    /** Range view over a shared backing array (no copy). */
+    public RegionTickSlice(final RegionTickContext context,
+                           final long @NotNull [] chunkPositions,
+                           final int chunkOffset,
+                           final int chunkLength,
+                           final int sliceIndex,
+                           final long generationId) {
+        this(context, chunkPositions, chunkOffset, chunkLength, sliceIndex, generationId,
+                SliceOwnershipContract.defaults(), null, 0);
+    }
+
+    private RegionTickSlice(final RegionTickContext context,
+                            final long @NotNull [] chunkPositions,
+                            final int chunkOffset,
+                            final int chunkLength,
+                            final int sliceIndex,
+                            final long generationId,
+                            final SliceOwnershipContract ownershipContract,
+                            final java.util.concurrent.atomic.@org.jetbrains.annotations.Nullable AtomicInteger pullCursor,
+                            final int pullRangeSize) {
         this.context = Objects.requireNonNull(context, "context");
         this.chunkPositions = Objects.requireNonNull(chunkPositions, "chunkPositions");
+        Objects.checkFromIndexSize(chunkOffset, chunkLength, chunkPositions.length);
+        this.chunkOffset = chunkOffset;
+        this.chunkLength = chunkLength;
         this.sliceIndex = sliceIndex;
         this.generationId = generationId;
         this.ownershipContract = Objects.requireNonNull(ownershipContract, "ownershipContract");
+        this.pullCursor = pullCursor;
+        this.pullRangeSize = pullRangeSize;
+    }
+
+    /**
+     * Pull-range slice over the generation's full chunk array: this
+     * executor claims ranges of {@code pullRangeSize} chunks from the
+     * shared {@code pullCursor} until exhausted. All pull slices of a
+     * generation share the array and cursor; each is still one
+     * submitted task / one latch arrival.
+     */
+    public static RegionTickSlice pullSlice(final RegionTickContext context,
+                                            final long @NotNull [] chunkPositions,
+                                            final int sliceIndex,
+                                            final long generationId,
+                                            final java.util.concurrent.atomic.AtomicInteger pullCursor,
+                                            final int pullRangeSize) {
+        return new RegionTickSlice(context, chunkPositions, 0, chunkPositions.length,
+                sliceIndex, generationId, SliceOwnershipContract.defaults(),
+                Objects.requireNonNull(pullCursor, "pullCursor"),
+                Math.max(1, pullRangeSize));
+    }
+
+    public boolean isPullSlice() {
+        return this.pullCursor != null;
+    }
+
+    /**
+     * Claim the next pull range.
+     *
+     * @return range start index into {@link #chunkPositions}, or -1
+     *         when every range has been claimed
+     */
+    public int claimPullRange() {
+        final java.util.concurrent.atomic.AtomicInteger cursor = this.pullCursor;
+        if (cursor == null) {
+            return -1;
+        }
+        final int from = cursor.getAndAdd(this.pullRangeSize);
+        return from < this.chunkLength ? from : -1;
+    }
+
+    public int pullRangeSize() {
+        return this.pullRangeSize;
+    }
+
+    /** Executor reports how many chunks it actually ticked. */
+    public void setExecutedChunks(final int executedChunks) {
+        this.executedChunks = executedChunks;
+    }
+
+    public int getExecutedChunks() {
+        return this.executedChunks;
     }
 
     /**
@@ -126,14 +237,19 @@ public final class RegionTickSlice {
         for (int i = 0; i < sliceCount; i++) {
             int from = i * sliceSize;
             int to = Math.min(from + sliceSize, total);
-            slices[i] = new RegionTickSlice(context, Arrays.copyOfRange(chunkArray, from, to), i, generationId);
+            // Range view over the shared array instead of a copy.
+            slices[i] = new RegionTickSlice(context, chunkArray, from, to - from, i, generationId);
         }
         return slices;
     }
 
-    public int size() { return this.chunkPositions.length; }
-    public long getChunkPos(int index) { return this.chunkPositions[index]; }
-    public long @NotNull [] getChunkPositions() { return this.chunkPositions; }
+    public int size() { return this.chunkLength; }
+    public long getChunkPos(int index) { return this.chunkPositions[this.chunkOffset + index]; }
+    /** Copy of this slice's segment (backing array may be shared). */
+    public long @NotNull [] getChunkPositions() {
+        return Arrays.copyOfRange(this.chunkPositions, this.chunkOffset,
+                this.chunkOffset + this.chunkLength);
+    }
 
     /**
      * P0-4：获取本 slice 的 ownership 合同（用于运行期校验 / 跨 chunk 转发路径）。
@@ -144,7 +260,8 @@ public final class RegionTickSlice {
      * P0-4 §4.2 验收：是否允许直接写入 chunkPos（own 内 + 不在 forbidden / read-only）。
      */
     public boolean canWrite(long chunkPos) {
-        return this.ownershipContract.canWrite(this.chunkPositions, chunkPos);
+        return this.ownershipContract.canWrite(this.chunkPositions, this.chunkOffset,
+                this.chunkLength, chunkPos);
     }
 
     /**
@@ -165,7 +282,7 @@ public final class RegionTickSlice {
     public String toString() {
         return "RegionTickSlice{regionId=" + context.regionId +
                 ", sliceIndex=" + sliceIndex +
-                ", chunkCount=" + chunkPositions.length +
+                ", chunkCount=" + chunkLength +
                 ", gen=" + generationId + "}";
     }
 }

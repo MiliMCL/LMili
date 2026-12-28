@@ -52,11 +52,19 @@ public final class SliceOwnershipContract {
     }
 
     /**
+     * Shared default instance. The contract is immutable through its
+     * API (array getters clone, category getter copies), so one
+     * instance serves every slice instead of allocating two arrays
+     * plus an EnumSet per slice per tick.
+     */
+    private static final SliceOwnershipContract DEFAULTS = new SliceOwnershipContract(
+            new long[0], new long[0], java.util.EnumSet.noneOf(MutableExternalCategory.class));
+
+    /**
      * 创建默认合同：无可读邻居 chunk、无外部可变状态、无禁止 chunk。
      */
     public static SliceOwnershipContract defaults() {
-        return new SliceOwnershipContract(
-                new long[0], new long[0], java.util.EnumSet.noneOf(MutableExternalCategory.class));
+        return DEFAULTS;
     }
 
     /**
@@ -114,11 +122,19 @@ public final class SliceOwnershipContract {
      * @return true 表示可直接写入（必须在 owned 范围内）
      */
     public boolean canWrite(long @NotNull [] ownedChunks, long chunkPos) {
+        return canWrite(ownedChunks, 0, ownedChunks.length, chunkPos);
+    }
+
+    /** Range-view variant: owned chunks are {@code ownedChunks[offset, offset+length)}. */
+    public boolean canWrite(long @NotNull [] ownedChunks, int offset, int length, long chunkPos) {
         Objects.requireNonNull(ownedChunks, "ownedChunks");
+        Objects.checkFromIndexSize(offset, length, ownedChunks.length);
         if (contains(forbiddenChunks, chunkPos)) return false;
         if (contains(readOnlyChunks, chunkPos)) return false;
-        if (!contains(ownedChunks, chunkPos)) return false;
-        return true;
+        for (int i = offset; i < offset + length; i++) {
+            if (ownedChunks[i] == chunkPos) return true;
+        }
+        return false;
     }
 
     /**

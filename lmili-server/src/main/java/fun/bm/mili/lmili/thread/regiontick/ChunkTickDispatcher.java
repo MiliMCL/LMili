@@ -1278,14 +1278,15 @@ public final class ChunkTickDispatcher {
         // 边界非 ticking chunk）做第二遍。DAG chunk_tick 成为随机刻唯一执行者，
         // 原版遍由 ServerChunkCache 门控跳过。ownedChunks 仅作所有权/边界判定与回退。
         long[] chunkArray = null;
+        RegionizedWorldData capturedRegionData = null;
         // Mili fix(review2-13): 快照移入 try 降级。旧实现快照异常直接
         // 穿透 dispatch（调用方 tick 阶段被打断且无降级）；现在快照
         // 失败回退 ownedChunks，再失败则本轮不跑且不结清 claim，
         // 下一 tick 原版遍补跑。
         try {
-            final RegionizedWorldData regionData0 = captureRegionData(context);
-            if (regionData0 != null) {
-                final var ticking = regionData0.getEntityTickingChunks();
+            capturedRegionData = captureRegionData(context);
+            if (capturedRegionData != null) {
+                final var ticking = capturedRegionData.getEntityTickingChunks();
                 final net.minecraft.world.level.chunk.LevelChunk[] raw = ticking.getRawDataUnchecked();
                 final int size = ticking.size();
                 chunkArray = new long[size];
@@ -1334,9 +1335,9 @@ public final class ChunkTickDispatcher {
                 }
                 tickTimedOut = !dispatchSingleSlice(context, dispatchChunks);
             } else if (poolManager.isVirtualThreadMode()) {
-                tickTimedOut = !dispatchParallelVirtual(context, dispatchChunks);
+                tickTimedOut = !dispatchParallelVirtual(context, dispatchChunks, capturedRegionData);
             } else {
-                tickTimedOut = !dispatchParallelPlatform(context, dispatchChunks);
+                tickTimedOut = !dispatchParallelPlatform(context, dispatchChunks, capturedRegionData);
             }
             // Mili fix(review2-2): 只有真正 completed 才结清 claim。
             // timeout/partial（slice 失败、executor 内部截断）/not-run
@@ -1495,7 +1496,8 @@ public final class ChunkTickDispatcher {
      * <p>根据 {@link AdaptiveSlicer} 动态计算 slice 大小，
      * 目标约 2-4ms estimated work/slice。
      */
-    private boolean dispatchParallelVirtual(@NotNull final RegionTickContext context, final long[] chunkArray) {
+    private boolean dispatchParallelVirtual(@NotNull final RegionTickContext context, final long[] chunkArray,
+                                            final RegionizedWorldData capturedRegionData) {
         final long regionId = context.regionId;
         int total = chunkArray.length;
 
@@ -1544,8 +1546,11 @@ public final class ChunkTickDispatcher {
 
         final long generationId = gen.generationId();
 
-        // 捕获当前 region 的 RegionizedWorldData
-        final RegionizedWorldData regionData = captureRegionData(context);
+        // RegionizedWorldData 由 dispatch 快照时捕获一次传入
+        // （旧实现在此重复捕获）；快照走 ownedChunks 回退时为 null，
+        // 此时补捕获一次。
+        final RegionizedWorldData regionData = capturedRegionData != null
+                ? capturedRegionData : captureRegionData(context);
         if (regionData == null) {
             LOGGER.warn("[RegionTickPool] No region data for virtual dispatch in region #{} — falling back to single-slice",
                     regionId);
@@ -1575,15 +1580,27 @@ public final class ChunkTickDispatcher {
         final boolean[] submitted = new boolean[sliceCount];
         try {
             // 提交所有 slice 任务
+            // Mili perf(tail): pull-range 分工替代固定分区。提交的
+            // task 数/latch/fence/公平份额不变（仍 sliceCount 个），
+            // 但每个 executor 从共享 cursor 认领约 1/(4*sliceCount)
+            // 的 range 直到认领完：worker 在公平队列排队或被抢占时，
+            // tick 线程与其余 worker 直接认领它原固定份额的 range，
+            // join 尾巴由「一整个 slice」收敛到「一个 range」。
+            // cursor 原子认领保证每 range 恰好一个执行者，覆盖与
+            // 固定分区完全一致；共享同一 chunkArray，省掉每 slice
+            // copyOfRange。range 下限 8 chunk 防认领原子操作过密，
+            // 上限为名义 slice 尺寸（sliceCount=1 时退化为整段）。
+            final java.util.concurrent.atomic.AtomicInteger pullCursor =
+                    new java.util.concurrent.atomic.AtomicInteger();
+            final int pullRangeSize = Math.max(1, Math.min(actualSliceSize,
+                    Math.max(8, (total + sliceCount * 4 - 1) / (sliceCount * 4))));
             RegionTickSlice firstSlice = null;
             int firstChunks = 0;
             for (int i = 0; i < sliceCount; i++) {
-                int from = i * actualSliceSize;
-                int to = Math.min(from + actualSliceSize, total);
-                long[] sliceArray = java.util.Arrays.copyOfRange(chunkArray, from, to);
-                RegionTickSlice slice = new RegionTickSlice(context, sliceArray, i, generationId);
+                RegionTickSlice slice = RegionTickSlice.pullSlice(
+                        context, chunkArray, i, generationId, pullCursor, pullRangeSize);
                 final int sliceIndex = i;
-                final int chunksInSlice = to - from;
+                final int chunksInSlice = actualSliceSize;
 
                 // Mili start - perf: execute slices in parallel on SLICE_POOL.
                 // Each worker installs the region context (currentTickingRegion +
@@ -1791,8 +1808,9 @@ public final class ChunkTickDispatcher {
      * 只影响 WorkerPoolManager 的旧 worker 池，不再决定 chunk slice
      * 是否并行。</p>
      */
-    private boolean dispatchParallelPlatform(@NotNull final RegionTickContext context, final long[] chunkArray) {
-        return dispatchParallelVirtual(context, chunkArray);
+    private boolean dispatchParallelPlatform(@NotNull final RegionTickContext context, final long[] chunkArray,
+                                             final RegionizedWorldData capturedRegionData) {
+        return dispatchParallelVirtual(context, chunkArray, capturedRegionData);
     }
 
     /**
@@ -1951,23 +1969,57 @@ public final class ChunkTickDispatcher {
     /** @return 失败/未执行的 chunk 数（&gt;0 即 partial，review2-2） */
     private int serialRandomTickFallback(@NotNull final RegionTickContext context,
                                           final long[] chunkArray) {
+        return serialRandomTickFallback(context, chunkArray, 0, chunkArray.length);
+    }
+
+    /**
+     * Slice 版串行兜底：pull slice 从共享 cursor 认领 range 执行
+     * （与 executor 路径同一分工，覆盖不重不漏）；固定 slice 只跑
+     * 自身 segment，绝不整表重跑共享 backing array。
+     */
+    private int serialRandomTickFallback(@NotNull final RegionTickContext context,
+                                          @NotNull final RegionTickSlice slice) {
+        if (!slice.isPullSlice()) {
+            return serialRandomTickFallback(context, slice.chunkPositions,
+                    slice.chunkOffset, slice.chunkOffset + slice.chunkLength);
+        }
+        int failures = 0;
+        int executed = 0;
+        int from;
+        while ((from = slice.claimPullRange()) >= 0) {
+            final int to = Math.min(from + slice.pullRangeSize(), slice.chunkLength);
+            final int rangeFailures =
+                    serialRandomTickFallback(context, slice.chunkPositions, from, to);
+            failures += rangeFailures;
+            executed += (to - from) - rangeFailures;
+            // OOM 只中断当前 range（内层），其余 executor 照常认领，
+            // 与 executor 路径的 OOM 语义一致；partial 由 failures>0 判定。
+        }
+        slice.setExecutedChunks(executed);
+        return failures;
+    }
+
+    private int serialRandomTickFallback(@NotNull final RegionTickContext context,
+                                          final long[] chunkArray,
+                                          final int from, final int to) {
         final ServerLevel level;
         try {
             level = context.region.getData().world;
         } catch (Throwable t) {
             LOGGER.error("[RegionTickPool] Serial random-tick fallback has no level for region #{}",
                     context.regionId, t);
-            return chunkArray.length;
+            return to - from;
         }
         if (level == null) {
-            return chunkArray.length;
+            return to - from;
         }
         int failures = 0;
         final int randomTickSpeed = Math.max(0,
                 level.getGameRules().get(net.minecraft.world.level.gamerules.GameRules.RANDOM_TICK_SPEED));
         // 26.3 无 slice 执行标记：原版遍门控在 tickChunks 整遍层，
         // 本兜底逐 chunk 经 isTickThreadFor 判定，不会被门控跳过。
-        for (final long chunkPosLong : chunkArray) {
+        for (int idx = from; idx < to; idx++) {
+            final long chunkPosLong = chunkArray[idx];
             final int chunkX = net.minecraft.world.level.ChunkPos.getX(chunkPosLong);
             final int chunkZ = net.minecraft.world.level.ChunkPos.getZ(chunkPosLong);
             if (!ca.spottedleaf.moonrise.common.util.TickThread
@@ -2041,7 +2093,15 @@ public final class ChunkTickDispatcher {
             RegionDataThreadLocal.setCurrent(prevRegionData);
             // P1: 记录 slice 执行时间用于 Adaptive Slicing
             long sliceElapsedNanos = System.nanoTime() - sliceStartNanos;
-            recordSliceExecution(regionId, chunksInSlice, sliceElapsedNanos);
+            // Pull mode: learn from the actually-pulled share. An
+            // executor that claimed no range (tick thread pulled
+            // everything first) reports 0 and must not teach the
+            // slicer that a nominal slice is nearly free.
+            final int executedChunks = slice.getExecutedChunks();
+            if (executedChunks > 0 || !slice.isPullSlice()) {
+                recordSliceExecution(regionId,
+                        executedChunks > 0 ? executedChunks : chunksInSlice, sliceElapsedNanos);
+            }
             // P0-2：arriveSlice 由 DAG 完成回调（wireSliceCompletion）驱动，
             // 保证在 DAG 真正完成时才发生（generation 隔离）。
             if (arrived) {
@@ -2056,7 +2116,7 @@ public final class ChunkTickDispatcher {
                 // 不再整 slice 静默丢失。
                 LOGGER.warn("[RegionTickPool] No RegionTickExecutor registered for region #{} "
                         + "slice #{}; running serial random-tick fallback", regionId, sliceIndex);
-                final boolean partial = serialRandomTickFallback(context, slice.chunkPositions) > 0;
+                final boolean partial = serialRandomTickFallback(context, slice) > 0;
                 context.arriveSlice(generationId);
                 if (fence != null) {
                     if (partial) {
@@ -2132,8 +2192,14 @@ public final class ChunkTickDispatcher {
      * 获取指定 Region 的 AdaptiveSlicer。
      */
     public AdaptiveSlicer.RegionAdaptiveSlicer getRegionSlicer(long regionId) {
-        return regionSlicers.computeIfAbsent(regionId,
-                id -> new AdaptiveSlicer.RegionAdaptiveSlicer(id, 0.1));
+        // get-first: computeIfAbsent takes the bin lock + lambda on
+        // every call; the steady-state hit is a plain CHM get.
+        AdaptiveSlicer.RegionAdaptiveSlicer slicer = regionSlicers.get(regionId);
+        if (slicer == null) {
+            slicer = regionSlicers.computeIfAbsent(regionId,
+                    id -> new AdaptiveSlicer.RegionAdaptiveSlicer(id, 0.1));
+        }
+        return slicer;
     }
 
     /**
@@ -2191,9 +2257,12 @@ public final class ChunkTickDispatcher {
      */
     private void updateZeroCompleteTracker(final long regionId, final boolean zeroComplete) {
         if (regionId < 0L) return;
-        zeroCompleteTrackers
-                .computeIfAbsent(regionId, id -> new ZeroCompleteTracker())
-                .record(zeroComplete);
+        ZeroCompleteTracker tracker = zeroCompleteTrackers.get(regionId);
+        if (tracker == null) {
+            tracker = zeroCompleteTrackers.computeIfAbsent(regionId,
+                    id -> new ZeroCompleteTracker());
+        }
+        tracker.record(zeroComplete);
     }
 
     /**

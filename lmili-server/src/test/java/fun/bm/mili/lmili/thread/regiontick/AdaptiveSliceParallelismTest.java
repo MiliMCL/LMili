@@ -165,15 +165,64 @@ class AdaptiveSliceParallelismTest {
 
     @Test
     void entityThresholdQueueSaturationShedsSmallRegions() {
-        // tick=4、W=2、50 region：饱和判据 Q > W+min(R,T)=6。
+        // tick=4、W=2、50 region：饱和判据 Q > W+min(R,T)=6，
+        // 卸荷为斜坡（超出量每 +1 下限 +4、封顶 32），非阶跃。
         assertEquals(48, entityCandidate(50, 4, 2, 6));
         assertEquals(24, entityFloor(50, 4, 2, 6));
-        // 饱和时下限抬回 32、候选同步抬到 64：100 实体仍放行，
-        // 50 实体卸荷串行（份额多半被 help-run 拉回 tick 线程）。
-        assertEquals(64, entityCandidate(50, 4, 2, 7));
-        assertEquals(32, entityFloor(50, 4, 2, 7));
+        // 刚过线（超出 1）：下限 24->28、候选 48->56，
+        // 100 实体仍放行，50 实体卸荷串行（份额多半被
+        // help-run 拉回 tick 线程）。
+        assertEquals(56, entityCandidate(50, 4, 2, 7));
+        assertEquals(28, entityFloor(50, 4, 2, 7));
         assertTrue(100 >= entityCandidate(50, 4, 2, 7));
         assertTrue(50 < entityCandidate(50, 4, 2, 7));
+        // 超出 2 即封顶最严档 32/64，继续加深不再抬高。
+        assertEquals(64, entityCandidate(50, 4, 2, 8));
+        assertEquals(32, entityFloor(50, 4, 2, 8));
+        assertEquals(64, entityCandidate(50, 4, 2, 40));
+        assertEquals(32, entityFloor(50, 4, 2, 40));
+        // Q 单调性：队列越深阈值只升不降（无振荡放大）。
+        int previousFloor = 0;
+        int previousCandidate = 0;
+        for (int queue = 0; queue <= 40; queue++) {
+            int floor = entityFloor(50, 4, 2, queue);
+            int candidate = entityCandidate(50, 4, 2, queue);
+            assertTrue(floor >= previousFloor, "queue=" + queue);
+            assertTrue(candidate >= previousCandidate, "queue=" + queue);
+            previousFloor = floor;
+            previousCandidate = candidate;
+        }
+    }
+
+    @Test
+    void parallelismFloorSaturationRamp() {
+        // tick=2、W=8、50 region：baseFloor=5，饱和线 Q>10，
+        // 超出量逐级回落而非阶跃到 2（防振荡）。
+        assertEquals(5, AdaptiveSliceParallelism.parallelismFloor(8, 50, 2, 10));
+        assertEquals(4, AdaptiveSliceParallelism.parallelismFloor(8, 50, 2, 11));
+        assertEquals(3, AdaptiveSliceParallelism.parallelismFloor(8, 50, 2, 12));
+        assertEquals(2, AdaptiveSliceParallelism.parallelismFloor(8, 50, 2, 13));
+        assertEquals(2, AdaptiveSliceParallelism.parallelismFloor(8, 50, 2, 40));
+        // entity slice 下限随斜坡同步（饱和时仍至少 1）。
+        assertEquals(3, AdaptiveSliceParallelism.entitySliceFloor(8, 50, 2, 11));
+        assertEquals(1, AdaptiveSliceParallelism.entitySliceFloor(8, 50, 2, 40));
+    }
+
+    @Test
+    void smoothedQueueDepthInitializesAndHolds() {
+        AdaptiveSliceParallelism.clearStateForTest();
+        try {
+            // 首次采样直接初始化为原始值（启动不滞后）；
+            // 同值重复采样恒定（EMA 向同值收敛，与时序无关）。
+            assertEquals(8, AdaptiveSliceParallelism.smoothedQueueDepth(8));
+            assertEquals(8, AdaptiveSliceParallelism.smoothedQueueDepth(8));
+            assertEquals(8, AdaptiveSliceParallelism.lastSmoothedQueueDepth());
+            // 负原始值 clamp 到 0 的路径不抛且结果非负。
+            assertTrue(AdaptiveSliceParallelism.smoothedQueueDepth(-5) >= 0);
+        } finally {
+            AdaptiveSliceParallelism.clearStateForTest();
+        }
+        assertEquals(0, AdaptiveSliceParallelism.lastSmoothedQueueDepth());
     }
 
     @Test

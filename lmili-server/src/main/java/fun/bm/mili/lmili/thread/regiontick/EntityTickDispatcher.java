@@ -14,7 +14,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentLinkedQueue;
 
 /**
  * Entity Tick 分派器 —— 在 region tick 线程上同步执行实体 tick。
@@ -116,6 +115,20 @@ public final class EntityTickDispatcher {
         }
     }
 
+    /** per-region 指标懒创建（手动 get/putIfAbsent，见 dispatchInternal）。 */
+    private EntityTickMetrics metricsFor(final long regionId) {
+        EntityTickMetrics metrics = regionMetrics.get(regionId);
+        if (metrics == null) {
+            metrics = new EntityTickMetrics();
+            final EntityTickMetrics existing =
+                    regionMetrics.putIfAbsent(regionId, metrics);
+            if (existing != null) {
+                metrics = existing;
+            }
+        }
+        return metrics;
+    }
+
     /**
      * 实际 dispatch 逻辑 —— 由 dispatch() 调用（包装 RegionDataThreadLocal 设置/清除）。
      */
@@ -142,9 +155,11 @@ public final class EntityTickDispatcher {
         // Mili: Kaiiju tickLimiterStart/Finish 由外层 mili$tickRegion (line 1123 / line 1172)
         // 负责开/关 —— 这里**不**重复调用，避免 tickLimiterStart 被调两次（每次 region tick）。
         final boolean kaiijuEnabled = KaiijuEntityLimits.enabled;
+        // 手动 get/putIfAbsent 替代 computeIfAbsent：热路径只读
+        // 命中时走 CHM 无锁 get，不付 computeIfAbsent 的 bin
+        // 锁定尝试与捕获 lambda 分配（下同 priority/counter/rollout）。
         final EntityTickMetrics metrics = EntityTickPerformanceConfig.metricsEnabled
-            ? regionMetrics.computeIfAbsent(regionId, k -> new EntityTickMetrics())
-            : null;
+                ? metricsFor(regionId) : null;
 
         // ─── Layer 4：玩家周围 chunk 异步预加载（region tick 开头） ─────────────
         if (EntityTickPerformanceConfig.chunkPreloadEnabled) {
@@ -169,11 +184,20 @@ public final class EntityTickDispatcher {
 
         // ─── Layer 5：实体优先级调度器（懒初始化） ───────────────────────────
         final boolean priorityEnabled = EntityTickPerformanceConfig.tickPriorityByDistance;
-        final EntityPriorityScheduler priorityScheduler = priorityEnabled
-            ? regionPriorities.computeIfAbsent(regionId, k -> new EntityPriorityScheduler(regionId, regionizedWorldData,
-                EntityTickPerformanceConfig.tickPriorityBuckets,
-                EntityTickPerformanceConfig.tickPriorityMaxDistanceChunks))
-            : null;
+        EntityPriorityScheduler priorityScheduler = null;
+        if (priorityEnabled) {
+            priorityScheduler = regionPriorities.get(regionId);
+            if (priorityScheduler == null) {
+                priorityScheduler = new EntityPriorityScheduler(regionId, regionizedWorldData,
+                        EntityTickPerformanceConfig.tickPriorityBuckets,
+                        EntityTickPerformanceConfig.tickPriorityMaxDistanceChunks);
+                final EntityPriorityScheduler existing =
+                        regionPriorities.putIfAbsent(regionId, priorityScheduler);
+                if (existing != null) {
+                    priorityScheduler = existing;
+                }
+            }
+        }
 
         // ─── Layer 4b：新加载实体预激活 + 距离预算 ─────────────────────────────
         if (EntityTickPerformanceConfig.entityPreActivateEnabled && priorityScheduler != null) {
@@ -185,9 +209,17 @@ public final class EntityTickDispatcher {
         }
 
         // ─── 获取当前 tick 的 ticking entities（按优先级排序，或原版顺序） ─────
-        final long tickCounter = regionTickCounters
-            .computeIfAbsent(regionId, k -> new java.util.concurrent.atomic.AtomicLong())
-            .incrementAndGet();
+        java.util.concurrent.atomic.AtomicLong tickCounterRef =
+                regionTickCounters.get(regionId);
+        if (tickCounterRef == null) {
+            tickCounterRef = new java.util.concurrent.atomic.AtomicLong();
+            final java.util.concurrent.atomic.AtomicLong existing =
+                    regionTickCounters.putIfAbsent(regionId, tickCounterRef);
+            if (existing != null) {
+                tickCounterRef = existing;
+            }
+        }
+        final long tickCounter = tickCounterRef.incrementAndGet();
         final Entity[] tickingEntities;
         final int skippedByPriority;
         if (priorityScheduler != null) {
@@ -233,8 +265,11 @@ public final class EntityTickDispatcher {
                 && AdaptiveSliceParallelism.currentActiveRegionEstimate() > 0
                 ? AdaptiveSliceParallelism.currentActiveRegionEstimate()
                 : Math.max(1, regionTickCounters.size());
+        // Q 平滑采样一次、贯穿阈值与参与者判定（防振荡且
+        // 同 phase 口径一致，见 AdaptiveSliceParallelism 类注释）。
         final int entityQueueDepth = adaptiveThreshold
-                ? ChunkTickDispatcher.sliceQueueDepth() : 0;
+                ? AdaptiveSliceParallelism.smoothedQueueDepth(
+                        ChunkTickDispatcher.sliceQueueDepth()) : 0;
         final int entityCandidateThreshold = adaptiveThreshold
                 ? AdaptiveSliceParallelism.entityCandidateThreshold(
                         entityActiveRegions,
@@ -262,9 +297,17 @@ public final class EntityTickDispatcher {
         if (parallelEligible && !parallelCandidate) {
             ENTITY_BELOW_THRESHOLD.increment();
         }
-        final RegionRollout rollout = (smoothEnabled || parallelCandidate)
-                ? rollouts.computeIfAbsent(regionId, k -> new RegionRollout())
-                : null;
+        RegionRollout rollout = null;
+        if (smoothEnabled || parallelCandidate) {
+            rollout = rollouts.get(regionId);
+            if (rollout == null) {
+                rollout = new RegionRollout();
+                final RegionRollout existing = rollouts.putIfAbsent(regionId, rollout);
+                if (existing != null) {
+                    rollout = existing;
+                }
+            }
+        }
 
         final boolean budgetEnabled = EntityTickPerformanceConfig.entityTickBudgetMs > 0.0
             || EntityTickPerformanceConfig.entityTickShardSize > 0;
@@ -278,17 +321,36 @@ public final class EntityTickDispatcher {
 
         // Mili start - perf: 单实体计时按需开启 —— metrics 关闭且慢实体告警阈值设为 0 时，
         // 热路径不再付出每实体两次 System.nanoTime() 的固定成本。
-        final boolean perEntityTimed = metrics != null || RegionTickPoolConfig.getPerEntityWarnMs() > 0L;
-        final long slowEntityThresholdNanos = (long) (RegionTickPoolConfig.getPerEntityWarnMs() * 1_000_000.0);
+        // metrics 开启时计时保留（avg_entity_tick_nanos 需要逐实体
+        // 耗时；采样会改变指标口径且漏检慢实体，不做）。
+        final long perEntityWarnMs = RegionTickPoolConfig.getPerEntityWarnMs();
+        final boolean slowWarnEnabled = perEntityWarnMs > 0L;
+        final boolean perEntityTimed = metrics != null || slowWarnEnabled;
+        final long slowEntityThresholdNanos = perEntityWarnMs * 1_000_000L;
+        // 每 dispatch  hoist 一次：tickRateManager 对象身份稳定
+        // （状态在其内部字段，命令改的是字段不是换对象），
+        // tickNonPassenger 方法引用捕获 level、逐实体求值会
+        // 分配 Consumer。两者捕获进 tickAction 后逐实体零查找。
+        final var tickRateManager = level.tickRateManager();
+        final java.util.function.Consumer<Entity> tickNonPassenger =
+                level::tickNonPassenger;
         // Mili end
 
         // 用于循环 ticking entities 的辅助 consumer
         final java.util.function.Consumer<Entity> tickAction = entity -> {
             if (entity.isRemoved()) return;
-            if (level.tickRateManager().isEntityFrozen(entity)) return;
+            if (tickRateManager.isEntityFrozen(entity)) return;
 
             long entityStartNanos = perEntityTimed ? System.nanoTime() : 0L;
             try {
+                // checkDespawn 逐实体逐 tick 调用与原版一致，不做
+                // 批量/错峰：hard despawn 延迟一 tick 即改变实体
+                // 计数与模拟语义。非 Mob 实体的 checkDespawn 是
+                // Entity 空实现，但按类缓存跳过需逐实体查缓存
+                // （CHM get 比一次虚调用贵），且自定义子类可重写，
+                // 故不跳过；Mob 内的最近玩家/配置查找在 patch 层，
+                // 本文件无等价预检可做（persistence 预检会对多数
+                // 非持久实体造成双查）。
                 entity.checkDespawn();
             } catch (Throwable throwable) {
                 LOGGER.error("[RegionTickPool] Entity checkDespawn failed for {} in region #{}", entity, regionId, throwable);
@@ -322,7 +384,7 @@ public final class EntityTickDispatcher {
                     throw BUDGET_EXCEEDED;
                 }
             }
-            level.guardEntityTick(level::tickNonPassenger, entity);
+            level.guardEntityTick(tickNonPassenger, entity);
             if (tickedCounter != null) {
                 tickedCounter.incrementAndGet();
             }
@@ -331,7 +393,9 @@ public final class EntityTickDispatcher {
             if (perEntityTimed) {
                 long entityElapsedNanos = System.nanoTime() - entityStartNanos;
                 if (metrics != null) metrics.recordTicked(entityElapsedNanos);
-                if (entityElapsedNanos >= slowEntityThresholdNanos) {
+                // warn 阈值设 0 = 关闭慢实体诊断：必须显式门控，
+                // 否则阈值 0 让每个实体都走 String.format 诊断。
+                if (slowWarnEnabled && entityElapsedNanos >= slowEntityThresholdNanos) {
                     recordSlowEntity(entity, entityElapsedNanos / 1_000_000, regionId);
                 }
             }
@@ -360,7 +424,8 @@ public final class EntityTickDispatcher {
                 }
                 final int deferred = rolloutTick(rollout, base, ids, n, smoothBudgetNanos, tickAction,
                         regionizedWorldData, kaiijuEnabled || budgetEnabled, regionId,
-                        entityCandidateThreshold, entityParallelFloor);
+                        entityCandidateThreshold, entityParallelFloor,
+                        entityActiveRegions, entityQueueDepth);
                 if (deferred > 0 && metrics != null) {
                     metrics.recordDeferred(deferred);
                     metrics.recordRolloutTick();
@@ -369,7 +434,8 @@ public final class EntityTickDispatcher {
             } else if (parallelCandidate && rollout != null
                     && tryParallelEntityTick(rollout, tickingEntities, tickAction,
                             regionizedWorldData, regionId,
-                            entityCandidateThreshold, entityParallelFloor)) {
+                            entityCandidateThreshold, entityParallelFloor,
+                            entityActiveRegions, entityQueueDepth)) {
                 // review2-3: smooth 关闭时实体并行独立入口（整轮完成）。
             } else if (tickingEntities != null) {
                 // 优先级排序路径：用 for 替代 forEachTickingEntity（与 Consumer 同语义但允许 throw 跳出）
@@ -411,8 +477,6 @@ public final class EntityTickDispatcher {
         }
         // Mili end
 
-        // 限制慢实体诊断队列大小
-        trimSlowEntityLog();
     }
 
     /**
@@ -429,14 +493,29 @@ public final class EntityTickDispatcher {
      */
     private void tickInDependencyOrder(final Entity[] entities,
                                        final java.util.function.Consumer<Entity> tickAction) {
+        // 无载具快路径：依赖边只来自骑乘关系，无乘客时拓扑序
+        // 无约束，直接按优先级调度器原序 tick，省每 tick 建图
+        // + 两张 fastutil 表 + boolean[] 的分配与 O(n) 建表
+        // （entityDependencyOrder 默认开、串行优先级路径每
+        // region 每 tick 走这里；旧实现无边时实际按 HashMap
+        // key 序打乱优先级序，快路径恢复文档声明的原序）。
+        boolean anyPassenger = false;
+        for (final Entity entity : entities) {
+            if (!entity.isRemoved() && entity.getVehicle() != null) {
+                anyPassenger = true;
+                break;
+            }
+        }
+        if (!anyPassenger) {
+            for (final Entity entity : entities) {
+                tickAction.accept(entity);
+            }
+            return;
+        }
         final fun.bm.mili.lmili.thread.runtime.entity.EntityDependencyGraph graph =
                 new fun.bm.mili.lmili.thread.runtime.entity.EntityDependencyGraph();
-        // Mili start - perf: 原实现用 HashMap<Long,Entity>（每个 entry 两个包装对象），
-        // 且每 tick 一个实体都要 O(n) 反查数组下标，整体 O(n²)/region/tick；
-        // entityDependencyOrder 默认为 true，属生产热路径。改为 fastutil 原始类型映射
-        // + id→下标直达，复杂度降为 O(n)，语义不变。
-        final it.unimi.dsi.fastutil.longs.Long2ObjectMap<Entity> byId =
-                new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>(entities.length * 2);
+        // fastutil 原始类型映射 + id→下标直达，复杂度 O(n)；
+        // idToIndex.keySet 直接作拓扑输入，不再另建 byId 表。
         final it.unimi.dsi.fastutil.longs.Long2IntMap idToIndex =
                 new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap(entities.length * 2);
         idToIndex.defaultReturnValue(-1);
@@ -444,7 +523,6 @@ public final class EntityTickDispatcher {
             final Entity entity = entities[i];
             if (entity.isRemoved()) continue;
             final long id = entity.getId();
-            byId.put(id, entity);
             idToIndex.put(id, i);
             final Entity vehicle = entity.getVehicle();
             if (vehicle != null && !vehicle.isRemoved()) {
@@ -454,7 +532,7 @@ public final class EntityTickDispatcher {
         }
 
         final it.unimi.dsi.fastutil.longs.LongList ordered =
-                graph.topologicalSortPrimitive(byId.keySet());
+                graph.topologicalSortPrimitive(idToIndex.keySet());
         final boolean[] ticked = new boolean[entities.length];
         for (int oi = 0, on = ordered.size(); oi < on; oi++) {
             final int index = idToIndex.get(ordered.getLong(oi));
@@ -491,13 +569,7 @@ public final class EntityTickDispatcher {
         // AIOOBE 穿透 dispatch；且缓冲尾部残留上一轮实体引用，
         // 已移除实体被长期持有。现在超容量动态扩容，写完清尾。
         rollout.snapshotCount = 0;
-        regionizedWorldData.forEachTickingEntity(entity -> {
-            if (rollout.snapshotCount >= rollout.snapshot.length) {
-                rollout.snapshot = java.util.Arrays.copyOf(rollout.snapshot,
-                        Math.max(16, rollout.snapshot.length * 2));
-            }
-            rollout.snapshot[rollout.snapshotCount++] = entity;
-        });
+        regionizedWorldData.forEachTickingEntity(rollout.snapshotCollector);
         java.util.Arrays.fill(rollout.snapshot, rollout.snapshotCount,
                 rollout.snapshot.length, null);
         return rollout.snapshot;
@@ -525,7 +597,9 @@ public final class EntityTickDispatcher {
                             final boolean forceSerial,
                             final long regionId,
                             final int candidateThreshold,
-                            final int parallelFloor) {
+                            final int parallelFloor,
+                            final int activeRegions,
+                            final int queueDepth) {
         final RolloutWindow window = rollout.window;
         if (n <= 0) {
             window.complete();
@@ -547,7 +621,7 @@ public final class EntityTickDispatcher {
         if (!forceSerial && start == 0 && n >= candidateThreshold
                 && isEntityParallelEnabled()
                 && parallelEntityTick(rollout, base, n, tickAction, regionData, regionId,
-                        parallelFloor)) {
+                        parallelFloor, activeRegions, queueDepth)) {
             window.complete();
             return 0;
         }
@@ -687,7 +761,9 @@ public final class EntityTickDispatcher {
                                           final RegionizedWorldData regionData,
                                           final long regionId,
                                           final int candidateThreshold,
-                                          final int parallelFloor) {
+                                          final int parallelFloor,
+                                          final int activeRegions,
+                                          final int queueDepth) {
         final Entity[] base;
         final int n;
         if (tickingEntities != null) {
@@ -701,7 +777,7 @@ public final class EntityTickDispatcher {
             return false;
         }
         return parallelEntityTick(rollout, base, n, tickAction, regionData, regionId,
-                parallelFloor);
+                parallelFloor, activeRegions, queueDepth);
     }
 
     /**
@@ -772,20 +848,50 @@ public final class EntityTickDispatcher {
      * 已逐实体串行，被拴者亦然，持有者为其他实体的情形靠这两
      * 侧覆盖大半，余下为残余。</p>
      */
-    // perf round4: type-only serial classification cached per class;
-    // the instanceof chain + descriptionId string compare ran per
-    // entity per tick (~0.65ms/tick self in spark NXEg2DGK3c).
-    private static final java.util.concurrent.ConcurrentHashMap<Class<?>, Boolean>
-            SERIAL_TYPE_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
+    // 分类 per-class flags 缓存：一次 CHM get 替代旧串行类型
+    // 缓存 + isInteractable/isSelfEventHeavy 里的逐实体
+    // instanceof 链（Mob/NeutralMob/Creeper/Tamable/Animal/
+    // Ageable/Leashable/Living/Orb/Player 共十余次类型判定
+    // 每实体每 tick；spark NXEg2DGK3c 中分类自耗时约
+    // 0.65ms/tick）。flags 只由类决定（串行类型的
+    // descriptionId 判定沿用旧缓存同一假设），状态判定
+    // （target/愤怒/点燃/驯服/求偶/幼年/拴绳）仍逐实体读
+    // 实时状态，隔离语义不变。
+    private static final int FLAG_SERIAL_TYPE = 1;
+    private static final int FLAG_MOB = 1 << 1;
+    private static final int FLAG_NEUTRAL_MOB = 1 << 2;
+    private static final int FLAG_CREEPER = 1 << 3;
+    private static final int FLAG_TAMABLE = 1 << 4;
+    private static final int FLAG_ANIMAL = 1 << 5;
+    private static final int FLAG_AGEABLE = 1 << 6;
+    private static final int FLAG_LEASHABLE = 1 << 7;
+    private static final int FLAG_LIVING = 1 << 8;
+    private static final int FLAG_EXPERIENCE_ORB = 1 << 9;
+    private static final int FLAG_PLAYER = 1 << 10;
 
-    private static boolean isSerialType(final Entity e) {
-        // perf round4b: manual get/put -- computeIfAbsent's capturing
-        // lambda allocated once per entity per tick in classification.
+    private static final java.util.concurrent.ConcurrentHashMap<Class<?>, Integer>
+            CLASS_FLAGS_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static int classFlags(final Entity e) {
+        // manual get/put -- computeIfAbsent's capturing lambda
+        // allocated once per entity per tick in classification.
         final Class<?> cls = e.getClass();
-        Boolean cached = SERIAL_TYPE_CACHE.get(cls);
+        Integer cached = CLASS_FLAGS_CACHE.get(cls);
         if (cached == null) {
-            cached = isSerialTypeUncached(e);
-            SERIAL_TYPE_CACHE.put(cls, cached);
+            int flags = 0;
+            if (isSerialTypeUncached(e)) flags |= FLAG_SERIAL_TYPE;
+            if (e instanceof net.minecraft.world.entity.Mob) flags |= FLAG_MOB;
+            if (e instanceof net.minecraft.world.entity.NeutralMob) flags |= FLAG_NEUTRAL_MOB;
+            if (e instanceof net.minecraft.world.entity.monster.Creeper) flags |= FLAG_CREEPER;
+            if (e instanceof net.minecraft.world.entity.TamableAnimal) flags |= FLAG_TAMABLE;
+            if (e instanceof net.minecraft.world.entity.animal.Animal) flags |= FLAG_ANIMAL;
+            if (e instanceof net.minecraft.world.entity.AgeableMob) flags |= FLAG_AGEABLE;
+            if (e instanceof net.minecraft.world.entity.Leashable) flags |= FLAG_LEASHABLE;
+            if (e instanceof net.minecraft.world.entity.LivingEntity) flags |= FLAG_LIVING;
+            if (e instanceof net.minecraft.world.entity.ExperienceOrb) flags |= FLAG_EXPERIENCE_ORB;
+            if (e instanceof net.minecraft.server.level.ServerPlayer) flags |= FLAG_PLAYER;
+            cached = flags;
+            CLASS_FLAGS_CACHE.put(cls, cached);
         }
         return cached;
     }
@@ -819,12 +925,12 @@ public final class EntityTickDispatcher {
                 || e instanceof net.minecraft.world.entity.animal.goat.Goat;
     }
 
-    private static boolean isInteractable(final Entity e) {
-        if (e.getVehicle() != null || !e.getPassengers().isEmpty()
-                || isSerialType(e)) {
+    private static boolean isInteractable(final Entity e, final int flags) {
+        if ((flags & FLAG_SERIAL_TYPE) != 0
+                || e.getVehicle() != null || !e.getPassengers().isEmpty()) {
             return true;
         }
-        if (e instanceof net.minecraft.world.entity.Mob mob) {
+        if ((flags & FLAG_MOB) != 0) {
             // perf round2/3: a mob merely chasing a far target writes
             // only itself this tick (pathing/movement). Melee reach is
             // ~3 blocks and one tick of movement is well under a block,
@@ -836,31 +942,53 @@ public final class EntityTickDispatcher {
             // 32-block bound serialised essentially every zombie in a
             // mob-farm/pressure load (they all target the player).
             // Leashed mobs stay serial.
+            final net.minecraft.world.entity.Mob mob =
+                    (net.minecraft.world.entity.Mob) e;
             final net.minecraft.world.entity.LivingEntity target = mob.getTarget();
-            if (target != null && mob.distanceToSqr(target) <= 6.0 * 6.0) {
+            if (target != null) {
+                // 轴向预拒：任一轴差 >6 即距离平方 >36，远目标
+                // （常见情形）省去 dy/dz 与平方乘法；判定结果与
+                // distanceToSqr <= 36 逐字等价。
+                final double dx = target.getX() - e.getX();
+                if (dx <= 6.0 && dx >= -6.0) {
+                    final double dz = target.getZ() - e.getZ();
+                    if (dz <= 6.0 && dz >= -6.0) {
+                        final double dy = target.getY() - e.getY();
+                        if (dx * dx + dy * dy + dz * dz <= 6.0 * 6.0) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            if ((flags & FLAG_LEASHABLE) != 0
+                    && ((net.minecraft.world.entity.Leashable) e).isLeashed()) {
                 return true;
             }
-            if (mob instanceof net.minecraft.world.entity.Leashable leashable
-                    && leashable.isLeashed()) {
+        }
+        if ((flags & FLAG_NEUTRAL_MOB) != 0) {
+            final net.minecraft.world.entity.NeutralMob neutral =
+                    (net.minecraft.world.entity.NeutralMob) e;
+            if (neutral.getPersistentAngerTarget() != null || neutral.isAngry()) {
                 return true;
             }
         }
-        if (e instanceof net.minecraft.world.entity.NeutralMob neutral
-                && (neutral.getPersistentAngerTarget() != null || neutral.isAngry())) {
+        if ((flags & FLAG_CREEPER) != 0
+                && ((net.minecraft.world.entity.monster.Creeper) e).isIgnited()) {
             return true;
         }
-        if (e instanceof net.minecraft.world.entity.monster.Creeper creeper
-                && creeper.isIgnited()) {
+        if ((flags & FLAG_TAMABLE) != 0) {
+            final net.minecraft.world.entity.TamableAnimal tamable =
+                    (net.minecraft.world.entity.TamableAnimal) e;
+            if (tamable.isTame() && !tamable.isOrderedToSit()) {
+                return true;
+            }
+        }
+        if ((flags & FLAG_ANIMAL) != 0
+                && ((net.minecraft.world.entity.animal.Animal) e).isInLove()) {
             return true;
         }
-        if (e instanceof net.minecraft.world.entity.TamableAnimal tamable
-                && tamable.isTame() && !tamable.isOrderedToSit()) {
-            return true;
-        }
-        if (e instanceof net.minecraft.world.entity.animal.Animal animal && animal.isInLove()) {
-            return true;
-        }
-        return e instanceof net.minecraft.world.entity.AgeableMob ageable && ageable.isBaby();
+        return (flags & FLAG_AGEABLE) != 0
+                && ((net.minecraft.world.entity.AgeableMob) e).isBaby();
     }
 
     /**
@@ -872,7 +1000,7 @@ public final class EntityTickDispatcher {
      * 覆盖自伤事件——被其他实体在 worker 上攻击触发的事件仍在
      * worker 线程，见残余风险说明。
      */
-    private static boolean isSelfEventHeavy(final Entity e) {
+    private static boolean isSelfEventHeavy(final Entity e, final int flags) {
         // perf round2: mere fire ticks no longer force serial. Daylight
         // burning undead are the common case and serialised the whole
         // entity set (50-bot TPS 13.3 -> 6.2); the fire damage event on
@@ -882,8 +1010,9 @@ public final class EntityTickDispatcher {
         if (e.isInLava()) {
             return true;
         }
-        return e instanceof net.minecraft.world.entity.LivingEntity living
-                && living.getAirSupply() <= 0 && living.isInWater();
+        return (flags & FLAG_LIVING) != 0
+                && ((net.minecraft.world.entity.LivingEntity) e).getAirSupply() <= 0
+                && e.isInWater();
     }
 
     /**
@@ -893,10 +1022,14 @@ public final class EntityTickDispatcher {
      * 与邻 cell 实体交互的情形一并串行。隔离性论证见
      * {@link #CELL_BOUNDARY_BAND}。
      */
-    private static boolean isBoundarySerial(final Entity e) {
+    private static boolean isBoundarySerial(final Entity e,
+                                            final int cellMinX,
+                                            final int cellMinZ) {
         final net.minecraft.world.phys.AABB bb = e.getBoundingBox();
-        final double cellMinX = Math.floor(e.getX() / 64.0) * 64.0;
-        final double cellMinZ = Math.floor(e.getZ() / 64.0) * 64.0;
+        // cellMin 由调用方以 block 坐标整数运算给出
+        // ((blockX >> 6) << 6)，与 floor(x/64)*64 等价
+        // （blockX 即 floor(x)，负坐标同理），省逐实体两次
+        // 除法 + floor。
         final double distX = Math.min(bb.minX - cellMinX, cellMinX + 64.0 - bb.maxX);
         final double distZ = Math.min(bb.minZ - cellMinZ, cellMinZ + 64.0 - bb.maxZ);
         final net.minecraft.world.phys.Vec3 velocity = e.getDeltaMovement();
@@ -962,7 +1095,9 @@ public final class EntityTickDispatcher {
                                        final java.util.function.Consumer<Entity> tickAction,
                                        final RegionizedWorldData regionData,
                                        final long regionId,
-                                       final int parallelFloor) {
+                                       final int parallelFloor,
+                                       final int activeRegions,
+                                       final int queueDepth) {
         // Mili fix: 无当前 region 上下文时不并行派发（worker 会安装空
         // region + 无主 ownership）。此时尚未 tick 任何实体，返回 false
         // 由调用方走串行路径，语义不变。
@@ -993,36 +1128,56 @@ public final class EntityTickDispatcher {
         // perf round2: bucket players by 64-block cell; radius 4 << 64,
         // so checking the entity's cell + neighbours is exact and avoids
         // an O(entities x players) scan every tick.
-        final java.util.Map<Long, java.util.List<Entity>> playerCells = rollout.classifyPlayerCells;
-        for (final java.util.List<Entity> list : playerCells.values()) list.clear();
+        // cell 表用 fastutil long 键（无 Long 装箱、无
+        // computeIfAbsent lambda），只清/只扫本 tick 用过的
+        // key（usedKeys），历史 cell key 不再每 tick 全表清理。
+        final it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<java.util.List<Entity>>
+                playerCells = rollout.classifyPlayerCells;
+        rollout.clearUsedPlayerCells();
         for (final Entity player : players) {
-            playerCells.computeIfAbsent(cellKey(player.getBlockX(), player.getBlockZ()),
-                    k -> new ArrayList<>()).add(player);
+            final long key = cellKey(player.getBlockX(), player.getBlockZ());
+            java.util.List<Entity> cell = playerCells.get(key);
+            if (cell == null) {
+                cell = new ArrayList<>();
+                playerCells.put(key, cell);
+            }
+            if (cell.isEmpty()) {
+                rollout.recordUsedPlayerCell(key);
+            }
+            cell.add(player);
         }
-        final java.util.Map<Long, java.util.List<Entity>> cells = rollout.classifyCells;
-        for (final java.util.List<Entity> list : cells.values()) list.clear();
+        final it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<java.util.List<Entity>>
+                cells = rollout.classifyCells;
+        rollout.clearUsedCells();
         final java.util.List<Entity> serial = rollout.classifySerial;
         serial.clear();
         int parallelCount = 0;
         for (int i = 0; i < n; i++) {
             final Entity e = base[i];
-            boolean serialEntity = isInteractable(e) || isBoundarySerial(e) || isSelfEventHeavy(e);
-            if (!serialEntity && !playerCells.isEmpty()
-                    && !(e instanceof net.minecraft.server.level.ServerPlayer)) {
+            final int blockX = e.getBlockX();
+            final int blockZ = e.getBlockZ();
+            final int cellX = blockX >> 6;
+            final int cellZ = blockZ >> 6;
+            final int flags = classFlags(e);
+            // 边界带判定最便宜（AABB + 速度）且约 15% 实体命中，
+            // 先判可省其余判定；三项均为纯读、顺序不影响结果。
+            boolean serialEntity = isBoundarySerial(e, cellX << 6, cellZ << 6)
+                    || isInteractable(e, flags)
+                    || isSelfEventHeavy(e, flags);
+            if (!serialEntity && !players.isEmpty()
+                    && (flags & FLAG_PLAYER) == 0) {
                 // perf round4b: experience orbs attract toward players
                 // within 8 blocks and are picked up at ~1 block, so
                 // orbs use a 9-block serial radius; everything else
                 // (incl. item pickup, ~1 block) stays at 4.
-                final double serialRadius = e instanceof net.minecraft.world.entity.ExperienceOrb
+                final double serialRadius = (flags & FLAG_EXPERIENCE_ORB) != 0
                         ? 9.0 : PLAYER_SERIAL_RADIUS;
                 final double serialR2 = serialRadius * serialRadius;
-                final int cellX = e.getBlockX() >> 6;
-                final int cellZ = e.getBlockZ() >> 6;
                 // perf round3: radius << 64-block cell only reaches a
                 // neighbouring cell when the entity is within radius
                 // of that edge; skip the other map lookups otherwise.
-                final int localX = e.getBlockX() & 63;
-                final int localZ = e.getBlockZ() & 63;
+                final int localX = blockX & 63;
+                final int localZ = blockZ & 63;
                 final int oxFrom = localX < serialRadius ? -1 : 0;
                 final int oxTo = localX > 63 - serialRadius ? 1 : 0;
                 final int ozFrom = localZ < serialRadius ? -1 : 0;
@@ -1032,9 +1187,10 @@ public final class EntityTickDispatcher {
                     for (int oz = ozFrom; oz <= ozTo; oz++) {
                         final java.util.List<Entity> near = playerCells.get(
                                 ((long) (cellX + ox) << 32) | ((cellZ + oz) & 0xffffffffL));
-                        if (near == null) continue;
+                        if (near == null || near.isEmpty()) continue;
                         for (final Entity player : near) {
                             final double dx = e.getX() - player.getX();
+                            if (dx > serialRadius || dx < -serialRadius) continue;
                             final double dz = e.getZ() - player.getZ();
                             if (dx * dx + dz * dz <= serialR2) {
                                 serialEntity = true;
@@ -1047,15 +1203,23 @@ public final class EntityTickDispatcher {
             if (serialEntity) {
                 serial.add(e);
             } else {
-                cells.computeIfAbsent(cellKey(e.getBlockX(), e.getBlockZ()),
-                        k -> new ArrayList<>()).add(e);
+                final long key = ((long) cellX << 32) | (cellZ & 0xffffffffL);
+                java.util.List<Entity> cell = cells.get(key);
+                if (cell == null) {
+                    cell = new ArrayList<>();
+                    cells.put(key, cell);
+                }
+                if (cell.isEmpty()) {
+                    rollout.recordUsedCell(key);
+                }
+                cell.add(e);
                 parallelCount++;
             }
         }
         final java.util.List<java.util.List<Entity>> parallelCells = rollout.classifyParallelCells;
         parallelCells.clear();
-        for (final java.util.List<Entity> cell : cells.values()) {
-            if (!cell.isEmpty()) parallelCells.add(cell);
+        for (int i = 0; i < rollout.usedCellCount; i++) {
+            parallelCells.add(cells.get(rollout.usedCellKeys[i]));
         }
         // 自适应并行粒度：参与者数（tick 线程 + slice worker）
         // 按可并行实体数、cell 数与活跃 region 公平份额动态
@@ -1066,15 +1230,14 @@ public final class EntityTickDispatcher {
         // 规模（dispatch 过且未销毁的 region 数，近似值只影响
         // 粒度、不影响语义），不新开线程统计。
         final boolean quotaEnabled = AdaptiveSliceParallelism.isEnabled();
-        final int activeRegions = quotaEnabled
-                && AdaptiveSliceParallelism.currentActiveRegionEstimate() > 0
-                ? AdaptiveSliceParallelism.currentActiveRegionEstimate()
-                : Math.max(1, regionTickCounters.size());
+        // activeRegions/queueDepth 由 dispatch 采样一次传入，
+        // 与候选阈值/可并行下限同口径（此前此处重采 Q 与
+        // 活跃数，同一 phase 内阈值与参与者可能口径漂移）。
         final int workers = adaptiveParticipants(parallelCount, parallelCells.size(),
                 activeRegions,
                 RegionTickPoolConfig.tickThreadCount(),
                 ChunkTickDispatcher.SLICE_WORKERS,
-                ChunkTickDispatcher.sliceQueueDepth(),
+                queueDepth,
                 quotaEnabled);
         // 收紧后可并行部分太少则整体回退串行 rollout（预算语义不变）。
         // 可并行下限为聚合自适应值（控制器关闭时旧值 64）；另加
@@ -1107,9 +1270,9 @@ public final class EntityTickDispatcher {
         // drain，自然拉得少，不再需要半份额权重。
         // 安全性：cell 仍是原有并行单位 —— 同 cell 实体由同一
         // 参与者 tick，与旧分区语义一致，只是分配时机从静态改为
-        // 动态；deferred ops 仍按参与者队列 + 全局序号合并
+        // 动态；deferred ops 仍按参与者队列 + 阶段序号合并
         // （drainMerged），执行顺序语义不变。
-        parallelCells.sort((a, b) -> Integer.compare(b.size(), a.size()));
+        sortCellsBySizeDesc(parallelCells);
         // 分配复用低风险项：phase 原子量/数组存 RegionRollout
         // 复用（rollout 归单 region、phase join 后才返回，下一
         // phase 重置再用，无跨 phase 并发）。分配曲线形状不变，
@@ -1143,7 +1306,7 @@ public final class EntityTickDispatcher {
             }
             rollout.sliceStarted.set(0);
             final double weightTotal = 1.0 + 2.0 * (workers - 1);
-            final double[] deficit = new double[workers];
+            final double[] deficit = rollout.ensureDeficit(workers);
             for (int p = 0; p < workers; p++) {
                 deficit[p] = parallelCount * (p == 0 ? 1.0 : 2.0) / weightTotal;
             }
@@ -1183,6 +1346,9 @@ public final class EntityTickDispatcher {
         // 执行顺序 = op 实际发生顺序，不再是参与者序。
         @SuppressWarnings("unchecked")
         final java.util.List<Runnable>[] deferredQueues = rollout.deferredQueues(workers);
+        // pending-adds 集合在 tick 线程预扩容，worker 只读下标取用
+        // （提交任务的 happens-before 保证可见），不在 worker 上扩容。
+        rollout.ensurePendingAddSets(workers);
         final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(workers - 1); // Mili perf(P0-2)
         // Mili fix(review-5): worker 异常收集（首个带栈 + 总数），不静默。
         // 原子量/数组复用见 cellCursor 处注释；latch 不复用
@@ -1222,6 +1388,8 @@ public final class EntityTickDispatcher {
                     // latch 不再永不归零（旧实现安装在 try 外）。
                     final java.util.List<Runnable> prevQueue = DeferredEntityOps.QUEUE.get();
                     final java.util.Set<Object> prevPending = DeferredEntityOps.PENDING_ADDS.get();
+                    final java.util.concurrent.atomic.AtomicLong prevSequence =
+                            DeferredEntityOps.installSequenceSource(rollout.phaseSequence);
                     Boolean prevWorker = null;
                     boolean workerEntered = false;
                     try {
@@ -1242,7 +1410,12 @@ public final class EntityTickDispatcher {
                         prevWorker = DeferredEntityOps.enterParallelWorker(installContext);
                         workerEntered = true;
                         DeferredEntityOps.QUEUE.set(queue);
-                        DeferredEntityOps.PENDING_ADDS.remove();
+                        // pending-adds 集合按参与者复用（清空后安装），
+                        // 不再 remove 后由 patch 层 get() 每 phase 重分配。
+                        final java.util.Set<Object> pendingAdds =
+                                rollout.pendingAddSet(participantIndex);
+                        pendingAdds.clear();
+                        DeferredEntityOps.PENDING_ADDS.set(pendingAdds);
                         // 标记 slice 参与者已真正开始（内联/help-run
                         // 在 tick 线程执行也算开始：其配额已在执行，
                         // tick 参与者偷取门控随之放开）。
@@ -1266,7 +1439,10 @@ public final class EntityTickDispatcher {
                             if (workerEntered) {
                                 DeferredEntityOps.exitParallelWorker(prevWorker);
                             }
+                            // 复用集合不保留实体引用到下一 phase
+                            rollout.pendingAddSet(participantIndex).clear();
                             DeferredEntityOps.restorePendingAdds(prevPending);
+                            DeferredEntityOps.restoreSequenceSource(prevSequence);
                             RegionDataThreadLocal.setCurrent(prevRegionData);
                             if (installContext
                                     && cur instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker) {
@@ -1306,15 +1482,21 @@ public final class EntityTickDispatcher {
             // 泄漏在 tick 线程上（外层 finally 仍 join + drain）。
             final java.util.List<Runnable> prevQueue = DeferredEntityOps.QUEUE.get();
             final java.util.Set<Object> prevPending = DeferredEntityOps.PENDING_ADDS.get();
+            final java.util.concurrent.atomic.AtomicLong prevSequence =
+                    DeferredEntityOps.installSequenceSource(rollout.phaseSequence);
             try {
                 DeferredEntityOps.QUEUE.set(deferredQueues[0]);
-                DeferredEntityOps.PENDING_ADDS.remove();
+                final java.util.Set<Object> pendingAdds = rollout.pendingAddSet(0);
+                pendingAdds.clear();
+                DeferredEntityOps.PENDING_ADDS.set(pendingAdds);
                 pullEntityCells(rollout, parallelCells, 0,
                         workers, quotaEnabled, true,
                         tickAction, regionId);
             } finally {
                 DeferredEntityOps.restore(prevQueue);
+                rollout.pendingAddSet(0).clear();
                 DeferredEntityOps.restorePendingAdds(prevPending);
+                DeferredEntityOps.restoreSequenceSource(prevSequence);
             }
         } finally {
             // review2-4: 未提交参与者先结算 latch，再等已提交
@@ -1333,10 +1515,10 @@ public final class EntityTickDispatcher {
             // 复用原子量不跨 phase 保留异常引用
             firstWorkerError.set(null);
             // drain deferred storage mutations serially, merged across
-            // worker queues in global defer-sequence order (the order
+            // worker queues in phase defer-sequence order (the order
             // the ops actually happened in this region)
             final int deferredErrors = DeferredEntityOps.drainMerged(
-                    java.util.Arrays.asList(deferredQueues),
+                    deferredQueues,
                     t -> LOGGER.error("[EntityTickDispatcher] deferred entity op failed in region #{}", regionId, t));
             if (deferredErrors > 0) {
                 LOGGER.error("[EntityTickDispatcher] {} deferred entity op error(s) in region #{}",
@@ -1351,6 +1533,31 @@ public final class EntityTickDispatcher {
         for (final java.util.List<Entity> cell : parallelCells) cell.clear();
         parallelCells.clear();
         return true;
+    }
+
+    /**
+     * parallelCells 按 size 降序（大 cell 先拉、小 cell 填尾）。
+     * cell 数通常个位数：插入排序原地完成，不付 List.sort 的
+     * 临时数组拷贝分配；cell 很多时回退 List.sort（TimSort）。
+     * 稳定性与旧 sort 一致（等 size 保持原相对序）。
+     */
+    private static void sortCellsBySizeDesc(
+            final java.util.List<java.util.List<Entity>> cells) {
+        final int size = cells.size();
+        if (size > 32) {
+            cells.sort((a, b) -> Integer.compare(b.size(), a.size()));
+            return;
+        }
+        for (int i = 1; i < size; i++) {
+            final java.util.List<Entity> cell = cells.get(i);
+            final int cellSize = cell.size();
+            int j = i - 1;
+            while (j >= 0 && cells.get(j).size() < cellSize) {
+                cells.set(j + 1, cells.get(j));
+                j--;
+            }
+            cells.set(j + 1, cell);
+        }
     }
 
     /**
@@ -1475,15 +1682,6 @@ public final class EntityTickDispatcher {
     }
 
     /**
-     * 限制慢实体诊断队列大小（保留最近 N 条）。
-     * 修复：ArrayBlockingQueue 本身有界，无需手动 trim。
-     * 保留此方法用于兼容性。
-     */
-    private void trimSlowEntityLog() {
-        // ArrayBlockingQueue 自动维护大小限制，无需手动清理
-    }
-
-    /**
      * 获取慢实体诊断信息。
      */
     public ArrayList<String> getSlowEntityDiagnostics() {
@@ -1578,18 +1776,69 @@ public final class EntityTickDispatcher {
         final RolloutWindow window = new RolloutWindow();
         /** 复用的 ticking实体 快照缓冲 */
         Entity[] snapshot = EMPTY_ENTITY_ARRAY;
+        /** 快照收集 consumer（字段复用，避免每 dispatch 分配捕获 lambda） */
+        final java.util.function.Consumer<Entity> snapshotCollector = entity -> {
+            if (this.snapshotCount >= this.snapshot.length) {
+                this.snapshot = java.util.Arrays.copyOf(this.snapshot,
+                        Math.max(16, this.snapshot.length * 2));
+            }
+            this.snapshot[this.snapshotCount++] = entity;
+        };
         /** snapshot 中有效元素数（snapshotTicking 写、调用方读） */
         int snapshotCount = 0;
         /** 与 {@link #snapshot} 同序的实体 id 缓冲（用于锚点定位） */
         long[] ids = EMPTY_LONG_ARRAY;
 
         // perf round4b: reused classification buffers (tick-thread
-        // confined; see parallelEntityTick).
+        // confined; see parallelEntityTick). cell 表为 fastutil
+        // long 键；used*Keys 记录本 tick 实际用到的 cell，
+        // 清理/收集只扫用过的 key，不扫历史 key 全表。
         final java.util.List<Entity> classifyPlayers = new ArrayList<>();
-        final java.util.Map<Long, java.util.List<Entity>> classifyPlayerCells = new java.util.HashMap<>();
-        final java.util.Map<Long, java.util.List<Entity>> classifyCells = new java.util.HashMap<>();
+        final it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<java.util.List<Entity>>
+                classifyPlayerCells = new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>();
+        final it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<java.util.List<Entity>>
+                classifyCells = new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>();
         final java.util.List<Entity> classifySerial = new ArrayList<>();
         final java.util.List<java.util.List<Entity>> classifyParallelCells = new ArrayList<>();
+        long[] usedCellKeys = new long[16];
+        int usedCellCount = 0;
+        long[] usedPlayerCellKeys = new long[8];
+        int usedPlayerCellCount = 0;
+
+        void recordUsedCell(final long key) {
+            if (this.usedCellCount == this.usedCellKeys.length) {
+                this.usedCellKeys = java.util.Arrays.copyOf(
+                        this.usedCellKeys, this.usedCellKeys.length * 2);
+            }
+            this.usedCellKeys[this.usedCellCount++] = key;
+        }
+
+        void recordUsedPlayerCell(final long key) {
+            if (this.usedPlayerCellCount == this.usedPlayerCellKeys.length) {
+                this.usedPlayerCellKeys = java.util.Arrays.copyOf(
+                        this.usedPlayerCellKeys, this.usedPlayerCellKeys.length * 2);
+            }
+            this.usedPlayerCellKeys[this.usedPlayerCellCount++] = key;
+        }
+
+        /** 分类开始：清上一 tick 用过的 cell 列表并重置记录。 */
+        void clearUsedCells() {
+            for (int i = 0; i < this.usedCellCount; i++) {
+                final java.util.List<Entity> cell =
+                        this.classifyCells.get(this.usedCellKeys[i]);
+                if (cell != null) cell.clear();
+            }
+            this.usedCellCount = 0;
+        }
+
+        void clearUsedPlayerCells() {
+            for (int i = 0; i < this.usedPlayerCellCount; i++) {
+                final java.util.List<Entity> cell =
+                        this.classifyPlayerCells.get(this.usedPlayerCellKeys[i]);
+                if (cell != null) cell.clear();
+            }
+            this.usedPlayerCellCount = 0;
+        }
         private java.util.List<Runnable>[] deferredQueueArray;
 
         // 并行 phase 复用状态（分配复用低风险项）：worker 线程
@@ -1614,6 +1863,44 @@ public final class EntityTickDispatcher {
         int[] participantScan = new int[0];
         final java.util.concurrent.atomic.AtomicInteger sliceStarted =
                 new java.util.concurrent.atomic.AtomicInteger();
+        /** 配额贪心 deficit 缓冲（复用，tick 线程独占）。 */
+        private double[] deficit = new double[0];
+        /** 每参与者 pending-adds identity 集合（复用，phase 内安装）。 */
+        private java.util.Set<Object>[] pendingAddSets;
+        /**
+         * 本 region entity phase 的 defer 序号源（参与者共用）：
+         * 跨队列 drain 顺序只在本 region 集合内有意义，
+         * per-region 原子量避免全局序号的跨 region 争抢。
+         * 不重置（单调递增，溢出忽略同旧全局口径）。
+         */
+        final java.util.concurrent.atomic.AtomicLong phaseSequence =
+                new java.util.concurrent.atomic.AtomicLong();
+
+        double[] ensureDeficit(final int workers) {
+            if (this.deficit.length < workers) {
+                this.deficit = new double[workers];
+            }
+            return this.deficit;
+        }
+
+        /** tick 线程预扩容 pending-adds 集合数组（worker 只读）。 */
+        @SuppressWarnings("unchecked")
+        void ensurePendingAddSets(final int workers) {
+            if (this.pendingAddSets == null || this.pendingAddSets.length < workers) {
+                final java.util.Set<Object>[] sets = new java.util.Set[workers];
+                for (int i = 0; i < workers; i++) {
+                    sets[i] = this.pendingAddSets != null && i < this.pendingAddSets.length
+                            ? this.pendingAddSets[i]
+                            : java.util.Collections.newSetFromMap(
+                                    new java.util.IdentityHashMap<>());
+                }
+                this.pendingAddSets = sets;
+            }
+        }
+
+        java.util.Set<Object> pendingAddSet(final int participantIndex) {
+            return this.pendingAddSets[participantIndex];
+        }
 
         boolean[] ensureSubmitted(final int workers) {
             if (this.submitted.length < workers) {

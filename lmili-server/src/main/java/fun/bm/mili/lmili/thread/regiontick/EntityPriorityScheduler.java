@@ -111,8 +111,26 @@ public final class EntityPriorityScheduler {
     /** 缓存的排序索引缓冲区 */
     private int[] permBuffer = new int[256];
     /** 重算时玩家空间网格（复用 map 与各 cell 列表，避免每重算分配） */
-    private final java.util.Map<Long, java.util.List<ServerPlayer>> playerGrid =
-            new java.util.HashMap<>();
+    private final it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<java.util.List<ServerPlayer>>
+            playerGrid = new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>();
+    /** 增量追加的中间缓冲（复用；最终 merged 数组 COW 发布不复用） */
+    private Entity[] freshBuffer = new Entity[16];
+    private int[] freshBucketsBuffer = new int[16];
+    private int[] freshOrderBuffer = new int[16];
+    /** 重算时本轮玩家 id 缓冲（复用，清退离场玩家用） */
+    private int[] playerIdsBuffer = new int[16];
+    /** 重算收集计数（collectTicking 字段 consumer 写，避免每重算分配捕获 lambda） */
+    private int collectCount;
+    private final java.util.function.Consumer<Entity> collectTicking = entity -> {
+        if (this.collectCount < this.tickingBuffer.length) {
+            this.tickingBuffer[this.collectCount++] = entity;
+        }
+    };
+    /** 桶序 comparator（字段复用，读当前缓冲字段） */
+    private final it.unimi.dsi.fastutil.ints.IntComparator freshBucketOrder =
+            (a, b) -> Integer.compare(this.freshBucketsBuffer[a], this.freshBucketsBuffer[b]);
+    private final it.unimi.dsi.fastutil.ints.IntComparator bucketOrder =
+            (a, b) -> Integer.compare(this.bucketsIdxBuffer[a], this.bucketsIdxBuffer[b]);
 
     public EntityPriorityScheduler(final long regionId, final RegionizedWorldData regionizedWorldData,
                                    final int buckets, final int maxDistanceChunks) {
@@ -202,8 +220,14 @@ public final class EntityPriorityScheduler {
         }
         final List<ServerPlayer> players = this.regionizedWorldData.getLocalPlayers();
         final int newCount = this.pendingNew.size();
-        final Entity[] fresh = new Entity[newCount];
-        final int[] freshBuckets = new int[newCount];
+        if (this.freshBuffer.length < newCount) {
+            final int grown = Math.max(newCount, this.freshBuffer.length * 3 / 2);
+            this.freshBuffer = new Entity[grown];
+            this.freshBucketsBuffer = new int[grown];
+            this.freshOrderBuffer = new int[grown];
+        }
+        final Entity[] fresh = this.freshBuffer;
+        final int[] freshBuckets = this.freshBucketsBuffer;
         int freshKeep = 0;
         for (int i = 0; i < newCount; i++) {
             final Entity entity = this.pendingNew.get(i);
@@ -223,10 +247,9 @@ public final class EntityPriorityScheduler {
             return;
         }
         // 新实体按桶稳定排序后与现有数组归并（两边均按桶升序）
-        final int[] order = new int[freshKeep];
+        final int[] order = this.freshOrderBuffer;
         for (int i = 0; i < freshKeep; i++) order[i] = i;
-        IntArrays.stableSort(order, 0, freshKeep,
-                (a, b) -> Integer.compare(freshBuckets[a], freshBuckets[b]));
+        IntArrays.stableSort(order, 0, freshKeep, this.freshBucketOrder);
         final Entity[] old = this.sortedTicking;
         final int[] oldBuckets = this.sortedBuckets;
         final Entity[] merged = new Entity[old.length + freshKeep];
@@ -261,6 +284,8 @@ public final class EntityPriorityScheduler {
         // COW 发布：先桶后数组，读者以 sortedTicking 为准
         this.sortedBuckets = mergedBuckets;
         this.sortedTicking = merged;
+        // 复用缓冲不保留实体引用（merged 已持有自己的引用）
+        java.util.Arrays.fill(fresh, 0, freshKeep, null);
     }
 
     /** 单实体距离桶（增量路径；与 recompute 的分桶口径一致）。 */
@@ -318,20 +343,48 @@ public final class EntityPriorityScheduler {
         final int entityCount = this.regionizedWorldData.getEntityCount();
         ensureBufferCapacity(entityCount);
         final Entity[] allTicking = this.tickingBuffer;
-        final int[] counter = {0};
-        this.regionizedWorldData.forEachTickingEntity(entity -> {
-            if (counter[0] < allTicking.length) {
-                allTicking[counter[0]++] = entity;
-            }
-        });
-        final int n = counter[0];
+        this.collectCount = 0;
+        this.regionizedWorldData.forEachTickingEntity(this.collectTicking);
+        final int n = this.collectCount;
 
         final List<ServerPlayer> players = this.regionizedWorldData.getLocalPlayers();
 
-        // 记录玩家位置（用于下次重算判断，per-player）
-        this.lastRecalcPlayerPos.clear();
+        // 记录玩家位置（用于下次重算判断，per-player）；
+        // 已有玩家的 double[3] 原地更新复用，只为新玩家分配，
+        // 离场玩家随后清退（id 缓冲复用，玩家数通常个位数，
+        // 线性比对足够，不为此分配 Set/装箱）。
+        if (this.playerIdsBuffer.length < players.size()) {
+            this.playerIdsBuffer = new int[Math.max(players.size(),
+                    this.playerIdsBuffer.length * 3 / 2)];
+        }
+        int playerIdCount = 0;
         for (final ServerPlayer p : players) {
-            this.lastRecalcPlayerPos.put(p.getId(), new double[]{p.getX(), p.getY(), p.getZ()});
+            this.playerIdsBuffer[playerIdCount++] = p.getId();
+            double[] pos = this.lastRecalcPlayerPos.get(p.getId());
+            if (pos == null) {
+                pos = new double[3];
+                this.lastRecalcPlayerPos.put(p.getId(), pos);
+            }
+            pos[0] = p.getX();
+            pos[1] = p.getY();
+            pos[2] = p.getZ();
+        }
+        if (this.lastRecalcPlayerPos.size() > playerIdCount) {
+            final java.util.Iterator<Integer> it =
+                    this.lastRecalcPlayerPos.keySet().iterator();
+            while (it.hasNext()) {
+                final int id = it.next();
+                boolean present = false;
+                for (int i = 0; i < playerIdCount; i++) {
+                    if (this.playerIdsBuffer[i] == id) {
+                        present = true;
+                        break;
+                    }
+                }
+                if (!present) {
+                    it.remove();
+                }
+            }
         }
 
         // 增量追加的已知集随重算重建（含超远 skip 的实体）
@@ -370,14 +423,20 @@ public final class EntityPriorityScheduler {
             // 复用网格 map 与 cell 列表（分配复用低风险项）：
             // 清空各列表保留容量，key 集只增不减、由玩家活动
             // 范围决定规模，与 classify 缓冲同一口径。
-            final java.util.Map<Long, java.util.List<ServerPlayer>> grid = this.playerGrid;
+            final it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<java.util.List<ServerPlayer>>
+                    grid = this.playerGrid;
             for (final java.util.List<ServerPlayer> cellPlayers : grid.values()) {
                 cellPlayers.clear();
             }
             for (final ServerPlayer p : players) {
                 final long key = ((long) (int) Math.floor(p.getX() / cell) << 32)
                         | ((int) Math.floor(p.getZ() / cell) & 0xffffffffL);
-                grid.computeIfAbsent(key, k -> new java.util.ArrayList<>()).add(p);
+                java.util.List<ServerPlayer> cellPlayers = grid.get(key);
+                if (cellPlayers == null) {
+                    cellPlayers = new java.util.ArrayList<>();
+                    grid.put(key, cellPlayers);
+                }
+                cellPlayers.add(p);
             }
             for (int i = 0; i < n; i++) {
                 final Entity e = allTicking[i];
@@ -414,7 +473,7 @@ public final class EntityPriorityScheduler {
         // 有效范围。排完把尾部填 -1 哨兵，避免残留值被误读。
         final int[] perm = this.permBuffer;
         for (int i = 0; i < n; i++) perm[i] = i;
-        IntArrays.stableSort(perm, 0, n, (a, b) -> Integer.compare(bucketsIdx[a], bucketsIdx[b]));
+        IntArrays.stableSort(perm, 0, n, this.bucketOrder);
         java.util.Arrays.fill(perm, n, perm.length, -1);
 
         // 按排序后顺序构建 sortedTicking
@@ -446,6 +505,7 @@ public final class EntityPriorityScheduler {
     /** 用于 {@link EntityTickDispatcher} 在 region 销毁时清理缓存 */
     public void clear() {
         java.util.Arrays.fill(this.tickingBuffer, null);
+        java.util.Arrays.fill(this.freshBuffer, null);
         this.sortedBuckets = new int[0];
         this.sortedTicking = EMPTY_ENTITY_ARRAY;
         this.skippedCount = 0;

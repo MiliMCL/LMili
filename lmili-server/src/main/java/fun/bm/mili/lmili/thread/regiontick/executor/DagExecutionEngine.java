@@ -4,8 +4,6 @@ import fun.bm.mili.lmili.thread.regiontick.RegionTickContext;
 import fun.bm.mili.lmili.thread.regiontick.dag.CompiledDag;
 import fun.bm.mili.lmili.thread.regiontick.dag.DagExecutionState;
 import fun.bm.mili.lmili.thread.scheduler.tick.TickContext;
-import it.unimi.dsi.fastutil.ints.IntArrayList;
-import it.unimi.dsi.fastutil.ints.IntList;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.slf4j.Logger;
@@ -14,7 +12,6 @@ import org.slf4j.LoggerFactory;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.Consumer;
 
 /**
  * 非阻塞 DAG 执行引擎。
@@ -144,10 +141,9 @@ public final class DagExecutionEngine {
             tickCtx.register();
         }
 
-        // 初始就绪节点（入度为 0）
-        IntList readyNodes = findReadyNodes(dag, state);
-
-        if (readyNodes.isEmpty()) {
+        // 初始就绪节点（入度为 0）：编译期已缓存，热路径零分配取用
+        // （旧实现每执行新建 IntArrayList 扫描全部节点）。
+        if (dag.readyNodeCount() == 0) {
             LOGGER.warn("DAG has {} nodes but no ready nodes (possible cycle)", nodeCount);
             handle.fail(new IllegalStateException("DAG has no ready nodes"));
             if (tickCtx != null) {
@@ -158,9 +154,9 @@ public final class DagExecutionEngine {
         }
 
         // 派发所有初始就绪节点
-        for (int nodeId : readyNodes) {
-            submitNode(dag, nodeScheduler, handle, state, nodeId, tick, currentRegionContext, tickCtx,
-                    sliceExecution, attachment);
+        for (int r = 0; r < dag.readyNodeCount(); r++) {
+            submitNode(dag, nodeScheduler, handle, state, dag.readyNode(r), tick,
+                    currentRegionContext, tickCtx, sliceExecution, attachment);
         }
 
         return handle;
@@ -225,8 +221,14 @@ public final class DagExecutionEngine {
             return;
         }
 
-        // 构造节点 body：执行节点逻辑 + 后继节点派发
-        final Runnable rawBody = () -> {
+        // 构造节点 body：执行节点逻辑 + 后继节点派发。
+        // Mili fix（S-10）记账并入同一 lambda（旧实现 rawBody 外再包
+        // 一层 body lambda，每节点两个捕获 lambda）：markNodeStarted
+        // 在逻辑前、signalNodeComplete 在 finally，fail() 仍等所有
+        // 已启动节点真正退出后才让 completion() 异常完成。
+        final Runnable body = () -> {
+            handle.markNodeStarted(nodeId);
+            try {
             if (handle.isCancelled() || state.isCancelled()) {
                 return; // 执行前再次检查取消状态
             }
@@ -277,11 +279,10 @@ public final class DagExecutionEngine {
                 return;
             }
 
-            // 节点完成，原子递减后继节点入度
-            IntList successors = dag.successors(nodeId);
+            // 节点完成，原子递减后继节点入度（无包装分配访问）
             try {
-                for (int i = 0; i < successors.size(); i++) {
-                    int succId = successors.getInt(i);
+                for (int i = 0; i < dag.successorCount(nodeId); i++) {
+                    int succId = dag.successor(nodeId, i);
                     // 原子递减入度 —— 多个 predecessor 可能同时完成
                     // 只有最后一个将入度降为 0 的线程才会提交该后继节点
                     if (state.decrementDependency(succId)) {
@@ -305,27 +306,14 @@ public final class DagExecutionEngine {
                 return;
             }
 
-            // 标记完成
-            handle.signalNodeComplete(nodeId);
-
             // 所有节点完成时，完成 tick barrier
             if (state.nodeCompleted() && tickCtx != null) {
                 tickCtx.complete();
             }
-        };
-
-        // Mili start - fix（S-10）：包一层「已启动/已退出」记账。
-        // fail() 不再让 completion() 立刻异常完成 —— 只有等所有已启动节点真正退出后，
-        // 未启动节点的 Future 才一并异常收尾，避免上层在节点仍改世界时结束 Generation。
-        final Runnable body = () -> {
-            handle.markNodeStarted(nodeId);
-            try {
-                rawBody.run();
             } finally {
                 handle.signalNodeComplete(nodeId);
             }
         };
-        // Mili end
 
         // 通过 NodeScheduler 派发 —— 按 regionId 自动路由
         try {
@@ -346,19 +334,6 @@ public final class DagExecutionEngine {
                 tickCtx.reportFailure(t);
             }
         }
-    }
-
-    /**
-     * 查找所有入度为 0 的节点。
-     */
-    private @NotNull IntList findReadyNodes(final CompiledDag dag, final DagExecutionState state) {
-        IntList ready = new IntArrayList();
-        for (int i = 0; i < dag.nodeCount(); i++) {
-            if (state.remainingDependencies(i) == 0) {
-                ready.add(i);
-            }
-        }
-        return ready;
     }
 
     // ==================== 内部类 ====================
@@ -418,56 +393,55 @@ public final class DagExecutionEngine {
      */
     public static final class TaskHandle {
 
-        /** 所有节点的 Future */
-        private final CompletableFuture<Void> allDone;
+        /**
+         * Mili perf: single completion future. The previous shape
+         * allocated one CompletableFuture per node plus an allOf
+         * future and two AtomicIntegerArrays per DAG execution --
+         * and a region tick runs ~5 DAG executions (phase graph +
+         * one per chunk slice), so that was ~15 futures per
+         * region-tick of pure bookkeeping. Node-level futures are
+         * now allocated lazily only if whenNodeComplete is called
+         * (no production caller does).
+         *
+         * <p>S-10 semantics preserved: fail() does not complete
+         * {@link #completion()} exceptionally until every started
+         * node has actually exited, so callers never end a
+         * generation while a node is still mutating the world.
+         * Nodes that never started are abandoned on failure (their
+         * body checks isCancelled before running node logic).</p>
+         */
+        private final CompletableFuture<Void> allDone = new CompletableFuture<>();
 
-        /** 剩余待完成的节点数 */
+        /** 剩余待登记终态的节点数 */
         private final AtomicInteger remaining;
 
         /** 总节点数（用于调试） */
         private final int totalNodes;
 
-        /** 节点级完成的 Future 数组 */
-        private final CompletableFuture<Void>[] nodeFutures;
-
         /** 是否已失败 */
         private volatile Throwable failure;
 
-        /**
-         * Mili start - fix（S-10）：已开始执行（body 已进入）的节点数。
-         * fail 时只有等它们全部退出，completion() 才能以异常完成。
-         */
-        private final java.util.concurrent.atomic.AtomicInteger runningNodes =
-                new java.util.concurrent.atomic.AtomicInteger();
-        /** 节点 body 是否已启动（与 signal 配对记账）。 */
-        private final java.util.concurrent.atomic.AtomicIntegerArray started;
+        /** 已开始执行（body 已进入）且尚未登记终态的节点数。 */
+        private final AtomicInteger runningNodes = new AtomicInteger();
         /** 节点是否已登记终态（幂等）。 */
         private final java.util.concurrent.atomic.AtomicIntegerArray signalled;
+        /** 节点级 Future，whenNodeComplete 首次调用时才分配。 */
+        private volatile CompletableFuture<Void>[] nodeFutures;
 
-        @SuppressWarnings("unchecked")
         TaskHandle(final int totalNodes) {
             this.totalNodes = totalNodes;
             this.remaining = new AtomicInteger(totalNodes);
-            this.nodeFutures = new CompletableFuture[totalNodes];
-            this.started = new java.util.concurrent.atomic.AtomicIntegerArray(totalNodes);
             this.signalled = new java.util.concurrent.atomic.AtomicIntegerArray(totalNodes);
-
-            // 初始化每个节点的 Future
-            for (int i = 0; i < totalNodes; i++) {
-                nodeFutures[i] = new CompletableFuture<>();
+            if (totalNodes == 0) {
+                this.allDone.complete(null);
             }
-
-            // 所有节点完成时的 Future
-            this.allDone = CompletableFuture.allOf(nodeFutures);
         }
 
         /**
          * 创建一个已完成的空 TaskHandle（用于空 DAG）。
          */
         static TaskHandle completed() {
-            TaskHandle handle = new TaskHandle(0);
-            // 空 DAG：allDone 已经完成（allOf 无参数）
-            return handle;
+            return new TaskHandle(0);
         }
 
         /**
@@ -483,73 +457,61 @@ public final class DagExecutionEngine {
 
         /** 标记节点 body 已开始执行（由派发外壳调用）。 */
         void markNodeStarted(final int nodeId) {
-            started.set(nodeId, 1);
             runningNodes.incrementAndGet();
         }
 
         /**
-         * 标记节点完成（幂等）。
-         *
-         * <p>Mili start - fix（S-10）：若 DAG 已失败，则该节点的 Future 以异常收尾；
-         * 并且只有当最后一个运行中的节点退出后，才把从未启动的节点 Future 一并异常收尾，
-         * 使 {@link #completion()} 真正反映「所有已启动节点都已退出」。</p>
-         *
-         * @param nodeId 完成的节点 ID
+         * 标记节点完成（幂等）。signal 只由节点 body 的 finally
+         * 调用，故被 signal 的节点必然已 markNodeStarted。
          */
         void signalNodeComplete(final int nodeId) {
-            finishNode(nodeId);
-            if (started.get(nodeId) == 1 && runningNodes.decrementAndGet() == 0) {
-                finishPendingNodesExceptionally();
-            }
-        }
-
-        /** 以当前 failure（可能为 null）结算单个节点 Future；返回 true 表示本次是首次登记。 */
-        private boolean finishNode(final int nodeId) {
             if (!signalled.compareAndSet(nodeId, 0, 1)) {
-                return false;
-            }
-            final CompletableFuture<Void> future = nodeFutures[nodeId];
-            final Throwable t = this.failure;
-            if (t != null) {
-                future.completeExceptionally(t);
-            } else {
-                future.complete(null);
-            }
-            remaining.decrementAndGet();
-            return true;
-        }
-
-        /** 把所有尚未登记终态（即从未启动）的节点以当前 failure 异常收尾。 */
-        private void finishPendingNodesExceptionally() {
-            final Throwable t = this.failure;
-            if (t == null) {
                 return;
             }
-            for (int i = 0; i < totalNodes; i++) {
-                finishNode(i);
+            final CompletableFuture<Void>[] futures = this.nodeFutures;
+            if (futures != null && futures[nodeId] != null) {
+                final Throwable t = this.failure;
+                if (t != null) {
+                    futures[nodeId].completeExceptionally(t);
+                } else {
+                    futures[nodeId].complete(null);
+                }
+            }
+            final int left = remaining.decrementAndGet();
+            final int running = runningNodes.decrementAndGet();
+            if (left == 0) {
+                final Throwable t = this.failure;
+                if (t != null) {
+                    allDone.completeExceptionally(t);
+                } else {
+                    allDone.complete(null);
+                }
+            } else if (this.failure != null && running == 0) {
+                // S-10: 已启动节点全部退出，未启动节点放弃，
+                // completion 以异常收尾。
+                allDone.completeExceptionally(this.failure);
             }
         }
 
         /**
          * 标记执行失败。
          *
-         * <p>Mili start - fix（S-10）：不再立即把所有节点 Future 置为异常完成。
-         * 从未启动的节点可以立刻收尾；但<b>已经在执行</b>的节点必须等其自然退出，
-         * 否则 completion() 会先于节点体结束，上层可能在节点仍修改世界时终结 Generation。</p>
-         *
-         * @param throwable 失败原因
+         * <p>Mili fix（S-10）：不立刻把 completion 置为异常完成；
+         * 已在执行的节点必须等其自然退出（signal 时收尾），否则
+         * completion() 会先于节点体结束，上层可能在节点仍修改
+         * 世界时终结 Generation。无运行中节点时立即收尾。</p>
          */
         void fail(final Throwable throwable) {
             this.failure = throwable;
             if (runningNodes.get() == 0) {
-                finishPendingNodesExceptionally();
+                allDone.completeExceptionally(throwable);
             }
         }
 
         /**
          * 取消执行 —— 标记为已取消，阻止后续节点提交。
          *
-         * <p>Mili start - fix（S-10）：与 {@link #fail} 同策略，不欺骗 completion()。</p>
+         * <p>Mili fix（S-10）：与 {@link #fail} 同策略，不欺骗 completion()。</p>
          */
         public void cancel() {
             fail(new java.util.concurrent.CancellationException("DAG execution cancelled"));
@@ -588,17 +550,44 @@ public final class DagExecutionEngine {
         }
 
         /**
-         * 注册每个节点完成的回调。
+         * 注册每个节点完成的回调。节点 Future 懒分配；节点已
+         * 登记终态时立即以当前结果完成。
          *
          * @param nodeId   关注的节点 ID
          * @param callback 节点完成后执行的回调
          * @return this（链式调用）
          */
+        @SuppressWarnings("unchecked")
         public @NotNull TaskHandle whenNodeComplete(final int nodeId, final @NotNull Runnable callback) {
-            CompletableFuture<Void> future = nodeFutures[nodeId];
-            if (future != null) {
-                future.thenRun(callback);
+            CompletableFuture<Void>[] futures = this.nodeFutures;
+            if (futures == null) {
+                synchronized (this) {
+                    futures = this.nodeFutures;
+                    if (futures == null) {
+                        futures = new CompletableFuture[totalNodes];
+                        this.nodeFutures = futures;
+                    }
+                }
             }
+            CompletableFuture<Void> future = futures[nodeId];
+            if (future == null) {
+                synchronized (this) {
+                    future = futures[nodeId];
+                    if (future == null) {
+                        future = new CompletableFuture<>();
+                        futures[nodeId] = future;
+                    }
+                }
+            }
+            if (signalled.get(nodeId) != 0) {
+                final Throwable t = this.failure;
+                if (t != null) {
+                    future.completeExceptionally(t);
+                } else {
+                    future.complete(null);
+                }
+            }
+            future.thenRun(callback);
             return this;
         }
 

@@ -123,6 +123,26 @@ public final class CompiledDag {
         return IntLists.unmodifiable(adjacency[nodeId]);
     }
 
+    /** Allocation-free successor access for the execution engine hot path. */
+    public int successorCount(final int nodeId) {
+        return adjacency[nodeId].size();
+    }
+
+    /** Allocation-free successor access for the execution engine hot path. */
+    public int successor(final int nodeId, final int index) {
+        return adjacency[nodeId].getInt(index);
+    }
+
+    /** Allocation-free ready-node access for the execution engine hot path. */
+    public int readyNodeCount() {
+        return readyNodes.size();
+    }
+
+    /** Allocation-free ready-node access for the execution engine hot path. */
+    public int readyNode(final int index) {
+        return readyNodes.getInt(index);
+    }
+
     /**
      * 获取指定节点的入度。
      *

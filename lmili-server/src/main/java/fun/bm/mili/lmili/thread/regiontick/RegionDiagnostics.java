@@ -21,7 +21,11 @@ public final class RegionDiagnostics {
      */
     public void recordTick(long durationNanos) {
         totalTicksDispatched.increment();
-        maxTickDurationNanos.accumulateAndGet(durationNanos, Math::max);
+        // Read-guard: accumulateAndGet CAS-loops on a global atomic
+        // every region-tick even when the max cannot change.
+        if (durationNanos > maxTickDurationNanos.get()) {
+            maxTickDurationNanos.accumulateAndGet(durationNanos, Math::max);
+        }
     }
 
     /**

@@ -1,6 +1,5 @@
 package fun.bm.mili.lmili.thread.regiontick.dag;
 
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicIntegerArray;
 
@@ -45,11 +44,11 @@ public final class DagExecutionState {
     /** 待完成的节点数 */
     private final AtomicInteger pendingNodes;
 
-    /** 是否已失败 */
-    private final AtomicBoolean failed = new AtomicBoolean(false);
+    /** 是否已失败（volatile 足够：只置位不清除，读方只做可见性判断） */
+    private volatile boolean failed;
 
     /** 是否已取消 */
-    private final AtomicBoolean cancelled = new AtomicBoolean(false);
+    private volatile boolean cancelled;
 
     /**
      * 创建 DAG 执行状态。
@@ -117,28 +116,28 @@ public final class DagExecutionState {
      * 标记执行失败。
      */
     public void markFailed() {
-        failed.set(true);
+        this.failed = true;
     }
 
     /**
      * 检查是否已失败。
      */
     public boolean isFailed() {
-        return failed.get();
+        return this.failed;
     }
 
     /**
      * 标记执行取消。
      */
     public void markCancelled() {
-        cancelled.set(true);
+        this.cancelled = true;
     }
 
     /**
      * 检查是否已取消。
      */
     public boolean isCancelled() {
-        return cancelled.get();
+        return this.cancelled;
     }
 
     /**

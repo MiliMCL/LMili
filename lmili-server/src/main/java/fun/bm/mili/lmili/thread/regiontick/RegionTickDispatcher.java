@@ -13,7 +13,10 @@ import fun.bm.mili.lmili.thread.regiontick.executor.SameRegionNodeScheduler;
 import fun.bm.mili.lmili.thread.scheduler.api.MiliScheduler;
 import fun.bm.mili.lmili.thread.runtime.generation.TickGeneration;
 import io.papermc.paper.threadedregions.RegionizedWorldData;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.LocalMobCapCalculator;
+import net.minecraft.world.level.PotentialCalculator;
 import org.jetbrains.annotations.NotNull;
 import org.slf4j.Logger;
 
@@ -471,11 +474,67 @@ public final class RegionTickDispatcher {
         stats.put("uncovered_random_tick_claims", ChunkTickDispatcher.uncoveredClaimCount());
         stats.put("straggler_fenced_regions", ChunkTickDispatcher.activeStragglerRegionCount());
         stats.put("async_catcher_refs", asyncCatcherManager.getRefCount());
+        // Mili start - spawn lock stats: FairSlice pool counters plus the
+        // three striped-lock counters from the parallel spawn patch
+        // (ChunkMap per-player, LocalMobCapCalculator, PotentialCalculator),
+        // read on demand here so /miperf shows them beside the entity
+        // stats above. Each getter is five LongAdder sums; the per-player
+        // one aggregates every level's ChunkMap. Nothing is sampled or
+        // logged per tick, so the hot path pays nothing for this outlet.
+        stats.put("slice_pool", ChunkTickDispatcher.slicePoolStats());
+        stats.put("spawn_lock_per_player", spawnPerPlayerLockStats());
+        stats.put("spawn_lock_local_mob_cap",
+                SpawnLockStripes.lockStatsSnapshot(LocalMobCapCalculator.mili$lockStats()));
+        stats.put("spawn_lock_potential",
+                SpawnLockStripes.lockStatsSnapshot(PotentialCalculator.mili$lockStats()));
+        // Mili end
         // Mili start - empty world stripper: 剥离决策/跳过计数（默认关闭时全为 0）
         stats.putAll(EmptyWorldStripper.getStats());
         // Mili end
+        // Mili start - aux phase (raid / world-border collect) parallel stats
+        stats.putAll(AuxPhaseTickDispatcher.getStats());
+        // Mili end
+        // Mili start - block phase (block entity / scheduled / block event) parallel stats
+        stats.putAll(BlockPhaseTickDispatcher.getStats());
+        // Mili end
+        // Mili start - adaptive slice parallelism decision stats
+        stats.putAll(AdaptiveSliceParallelism.getStats());
+        // Mili end
         stats.put("shutdown", this.shutdown.get());
         return stats;
+    }
+
+    /**
+     * Per-player mob-count stripe lock stats summed over every level's
+     * {@code ChunkMap} (the counters are per-level instance state, unlike
+     * the two static calculator aggregates). Returns an "unavailable"
+     * marker instead of failing the whole stats read when no server is
+     * running yet (early startup / unit tests).
+     */
+    private static Object spawnPerPlayerLockStats() {
+        final MinecraftServer server;
+        try {
+            server = MinecraftServer.getServer();
+        } catch (final RuntimeException noServer) {
+            return "unavailable (no server)";
+        }
+        if (server == null) {
+            return "unavailable (no server)";
+        }
+        final long[] total = new long[5];
+        int levels = 0;
+        for (final ServerLevel level : server.getAllLevels()) {
+            if (level == null || level.getChunkSource() == null
+                    || level.getChunkSource().chunkMap == null) {
+                continue;
+            }
+            SpawnLockStripes.addLockStats(total,
+                    level.getChunkSource().chunkMap.mili$perPlayerLockStats());
+            levels++;
+        }
+        final Map<String, Object> snapshot = SpawnLockStripes.lockStatsSnapshot(total);
+        snapshot.put("levels", levels);
+        return snapshot;
     }
 
     /**

@@ -80,7 +80,7 @@ public class RegionTickPoolConfig implements IConfigModule {
             region 内实体按依赖图（载具→乘客链）拓扑排序后 tick。
             保证载具先于乘客，消除优先级排序路径下的 tick 顺序抖动。
             仅做同线程顺序重排，不引入跨线程实体并行（实体 tick 依赖
-            Folia 线程本地 region 数据
+            Folia 线程本地 region 数据）。
             关闭后回退优先级调度器的原生顺序。""")
     public static boolean entityDependencyOrder = true;
 
@@ -240,6 +240,20 @@ public class RegionTickPoolConfig implements IConfigModule {
      * 与 slice 名义超订（见 {@link #autoSliceWorkers}）叠加
      * 后总名义线程 ≤1.5×核数（32 核以内），忙碌仍受核数
      * 约束，超订部分是 park 等待而非抢核。</p>
+     *
+     * <p><b>100 region 队列形态复核</b>（4 核 tick4+slice2）：
+     * 100 region 排在 4 个 tick 线程后，每线程每轮串行推进
+     * 25 个 region，tick 线程是结构性瓶颈；slice 空等
+     * 42–47% 说明 slice 侧不是瓶颈、是 phase 间串行段
+     * （分类/串行集/drain/merge）造成的供给断续。由此排除
+     * 两个方向：tick=cores-1 给 slice 让核会把并发 region
+     * 从 4 降到 3、每线程轮长 +33%，而 slice 本就半闲、
+     * 让出的核无活可干；slice 增到 cores（4+4）只加名义
+     * 超订与上下文切换，空等比例更高。tick=cores 保持
+     * region 并发 = 核数，slice=cores/2 提供 phase 重叠与
+     * 单 region 宽度，名义 1.5× 的超订部分以 park 为主。
+     * 无新实测推翻该配比前公式不变；显式 threads /
+     * worker-count 旋钮保留，可 A/B。</p>
      */
     static int autoTickThreads(final int cores) {
         return Math.max(2, Math.min(Math.max(1, cores), 32));
@@ -260,10 +274,15 @@ public class RegionTickPoolConfig implements IConfigModule {
      * 补大——slice 宽度由本公式定死可预期，想加宽用
      * worker-count 显式值。</p>
      *
-     * <p>取值表（tick 自动 + slice 自动 = 总名义）：2 核
-     * 2+1=3、4 核 4+2=6、6 核 6+3=9、8 核 8+4=12、
-     * 16 核 16+8=24、24 核 24+12=36、32 核 32+16=48、
-     * 64 核 32+16=48。</p>
+     * <p>取值表（tick 自动 + slice 自动 = 总名义）：1 核
+     * 2+1=3（双下限）、2 核 2+1=3、3 核 3+1=4、4 核
+     * 4+2=6、5 核 5+2=7、6 核 6+3=9、8 核 8+4=12、
+     * 12 核 12+6=18、16 核 16+8=24、24 核 24+12=36、
+     * 32 核 32+16=48、64 核 32+16=48（双 cap，总名义
+     * 低于核数，给 GC/网络/global tick 留头寸）。奇数核
+     * slice 向下取整（3 核 slice=1）：slice 下限抬到 2
+     * 会让 3 核名义达 5（1.67×）且单 region 宽度收益
+     * 有限，不取。</p>
      */
     static int autoSliceWorkers(final int cores) {
         return Math.max(1, Math.min(Math.max(1, cores) / 2, 16));
@@ -279,17 +298,31 @@ public class RegionTickPoolConfig implements IConfigModule {
      */
     public static int resolveTickThreads(final int configuredThreads,
                                          final int upstreamTickThreads) {
+        return resolveTickThreads(configuredThreads, upstreamTickThreads,
+                Runtime.getRuntime().availableProcessors());
+    }
+
+    /** 纯函数版（核数显式传入，供单测验证取值表）。 */
+    static int resolveTickThreads(final int configuredThreads,
+                                  final int upstreamTickThreads,
+                                  final int cores) {
         if (configuredThreads > 0) {
             return Math.max(2, upstreamTickThreads);
         }
-        return autoTickThreads(Runtime.getRuntime().availableProcessors());
+        return autoTickThreads(cores);
     }
 
     public static int getWorkerCount() {
-        final int cores = Runtime.getRuntime().availableProcessors();
-        if (workerCount > 0) {
+        return sliceWorkersFor(workerCount,
+                Runtime.getRuntime().availableProcessors());
+    }
+
+    /** 纯函数版（显式值/核数显式传入，供单测验证 clamp）。 */
+    static int sliceWorkersFor(final int explicitWorkerCount, final int cores) {
+        if (explicitWorkerCount > 0) {
             // 显式配置优先于自动公式，仅保留防超订 clamp。
-            return Math.max(1, Math.min(workerCount, Math.max(1, cores - 1)));
+            return Math.max(1, Math.min(explicitWorkerCount,
+                    Math.max(1, cores - 1)));
         }
         return autoSliceWorkers(cores);
     }

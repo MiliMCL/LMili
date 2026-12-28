@@ -54,27 +54,11 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
     private static final fun.bm.mili.lmili.api.identity.PluginId SYSTEM_OWNER =
             fun.bm.mili.lmili.api.LMili.SYSTEM_OWNER_ID;
 
-    /**
-     * Mili start - fix: chunk tick 专用同步约束 —— <b>不允许</b> 启用中断敏感 watchdog。
-     *
-     * <p>watchdog 的中断目标是执行任务的线程本身，而 chunk tick 跑在 region tick worker
-     * 上：一个偏慢的 chunk 会直接把 worker 线程 interrupt，导致该 chunk 剩余 tick 逻辑
-     * 半途中止（下次 tick 继续），并把中断标志留在共享 worker 上污染后续任务。此外每次
-     * 调用都会新建一条平台线程并做一次全 JVM {@code Thread.getAllStackTraces()} 快照，
-     * 在低配机器上数量级极大（chunk tick ≈ region × chunk × 20 TPS）。
-     *
-     * <p>因此这里仅保留“测量 + 报告”，chunk 级异常仍由 {@code SyncTaskExecutor} 的任务体
-     * 捕获，整 tick 的卡死则由 ChunkTickDispatcher 的 4s tick 超时兼底。
-     */
-    private static final fun.bm.mili.api.SyncTaskConstraints CHUNK_TICK_CONSTRAINTS =
-            fun.bm.mili.api.SyncTaskConstraints.builder()
-                    .timeout(5, java.util.concurrent.TimeUnit.MILLISECONDS)
-                    .allowNestedSync(false)
-                    .allowBukkitApi(true)
-                    .allowNmsAccess(false)
-                    .interruptSensitive(false)
-                    .description("chunk-tick")
-                    .build();
+    // Mili start - fix: chunk tick 同步约束不允许启用中断敏感
+    // watchdog（中断目标是执行任务的 worker 本身，慢 chunk 会把
+    // worker interrupt 并污染后续任务；且每次调用新建平台线程 +
+    // 全 JVM 栈快照）。仅保留测量+报告，整 tick 卡死由
+    // ChunkTickDispatcher 超时兜底。
     // Mili start - perf: SyncTaskExecutor 包装从 per-chunk 降为 per-slice（见 executeSlice），
     // 约束超时对应 slice 预算而非单 chunk；仍经统一调度准入，不绕过 SchedulerGuard 语义。
     private static final fun.bm.mili.api.SyncTaskConstraints SLICE_TICK_CONSTRAINTS =
@@ -105,11 +89,6 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
             new java.util.concurrent.atomic.AtomicLong();
     private final java.util.concurrent.atomic.AtomicLong totalSliceTimeouts =
             new java.util.concurrent.atomic.AtomicLong();
-
-    /** Mili start - fix: 慢 chunk 告警节流时间戳（0 = 从未输出） */
-    private final java.util.concurrent.atomic.AtomicLong lastSlowChunkWarnNs =
-            new java.util.concurrent.atomic.AtomicLong(0L);
-    private static final long SLOW_CHUNK_WARN_INTERVAL_NS = 5_000_000_000L;
 
     /** frontier 守卫：因邻居未加载而跳过的 chunk 累计数。 */
     private final java.util.concurrent.atomic.AtomicLong totalFrontierSkips =
@@ -244,29 +223,22 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
         // 放行、也不整段放弃），其随机刻由真正 owner 的 region 执行。
         // Mili fix(review2-11): 起始偏移轮转。预算截断点记录为下次
         // 起点并环形推进，尾部 chunk 不再每 tick 被截断饿死。
-        final java.util.concurrent.atomic.AtomicInteger offsetRef = sliceStartOffsets
-                .computeIfAbsent(context.regionId,
+        // perf(tail): pull-range slice 不用偏移轮转 —— range 由共享
+        // cursor 按序认领，预算截断时未认领 range 记 partial 走原版
+        // 补跑，与固定 slice 的截断语义一致；尾部饿死由补跑兜底。
+        final boolean pull = slice.isPullSlice();
+        final java.util.concurrent.atomic.AtomicInteger offsetRef = pull ? null
+                : sliceStartOffsets.computeIfAbsent(context.regionId,
                         k -> new java.util.concurrent.atomic.AtomicInteger());
-        final int startOffset = Math.floorMod(offsetRef.get(), sliceSize);
-        // perf round3: per-slice memos. Ownership is a property of the
-        // region section for the duration of one tick (region
-        // merge/split happens between ticks), so verifying each section
-        // once per slice keeps review-7's full verification while
-        // removing a getCurrentRegion() call per chunk (44s/5min in
-        // spark). Frontier neighbour presence is likewise memoised
-        // per slice: 8 getChunk lookups per chunk -> map hits.
-        final it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap neighbourPresence =
-                new it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap();
-        // perf round5: slice chunk set for the frontier guard. A
-        // neighbour that is itself in this slice is loaded by
-        // construction, so interior chunks (the overwhelming majority)
-        // skip the getChunk lookup chain entirely; only frontier
-        // neighbours outside the slice hit the memoised lookup.
-        // perf round6: bitset grid over the slice bounding box instead
-        // of a hash set -- 8 hash lookups per chunk was ~2% of worker
-        // wall time in spark; grid membership is two bounds checks and
-        // an array read. Slices whose chunks are scattered over a huge
-        // bounding box keep the hash set (grid would waste memory).
+        final int startOffset = pull ? 0 : Math.floorMod(offsetRef.get(), sliceSize);
+        // perf round3/5/6: frontier membership bitset over the slice
+        // bounding box (pull slice: the generation's full chunk set,
+        // so a neighbour in another executor's range is still a grid
+        // hit -- it is loaded by construction either way). Scattered
+        // slices keep the hash set. The neighbour lookup object is
+        // built once per slice (was a capturing lambda per chunk) and
+        // its presence memo map is allocated lazily on the first
+        // frontier miss (dense interior slices never need it).
         final SliceGrid sliceGrid = SliceGrid.of(slice, sliceSize);
         final it.unimi.dsi.fastutil.longs.LongOpenHashSet sliceChunks =
                 sliceGrid != null ? null
@@ -276,28 +248,84 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
                 sliceChunks.add(slice.getChunkPos(j));
             }
         }
+        final FrontierLookup frontierLookup =
+                new FrontierLookup(level, sliceGrid, sliceChunks);
+        final boolean frontierGuard = ChunkTickFrontierGuardConfig.frontierGuardEnabled;
+        // perf: slice-local ownership verdict cache. Ownership is a
+        // property of the region section for the duration of one tick
+        // (merge/split happens between ticks; same assumption as
+        // ownsChunkMemoised's tick-stamped memo), and this executor
+        // runs on one thread in one region/world for the whole slice,
+        // so caching the last section's verdict locally is the same
+        // semantics without per-chunk getCurrentRegion()/shift/hash
+        // calls. A miss still goes through ownsChunkMemoised in full.
+        final int sectionShift =
+                io.papermc.paper.threadedregions.TickRegions.getRegionChunkShift();
+        long lastSectionKey = Long.MIN_VALUE;
+        boolean lastSectionOwned = false;
+        // perf: skip counters accumulate locally and flush once --
+        // per-skip AtomicLong increments contend across regions, and
+        // the throttled log helpers pay a nanoTime per call, so they
+        // are only invoked on the first / every 1024th skip.
+        long ownershipSkips = 0L;
+        long frontierSkips = 0L;
         int visited = 0;
         int chunkFailures = 0;
         boolean interruptedSlice = false;
-        for (int step = 0; step < sliceSize; step++) {
-            final int i = (startOffset + step) % sliceSize;
+        // Segment iteration: pull mode claims [from,to) ranges from
+        // the shared cursor; fixed mode walks [startOffset,size) then
+        // [0,startOffset). No per-chunk modulo either way.
+        int segFrom;
+        int segTo;
+        int segPhase = 0;
+        if (pull) {
+            segFrom = slice.claimPullRange();
+            segTo = segFrom < 0 ? segFrom
+                    : Math.min(segFrom + slice.pullRangeSize(), sliceSize);
+        } else {
+            segFrom = startOffset;
+            segTo = sliceSize;
+        }
+        int i = segFrom;
+        while (true) {
+            if (i >= segTo) {
+                // Advance to the next segment / claimed range. At the
+                // loop head so skip-continue paths cannot bypass it.
+                if (pull) {
+                    segFrom = slice.claimPullRange();
+                    if (segFrom < 0) {
+                        break;
+                    }
+                    segTo = Math.min(segFrom + slice.pullRangeSize(), sliceSize);
+                    i = segFrom;
+                } else if (segPhase == 0 && startOffset > 0) {
+                    segPhase = 1;
+                    segFrom = 0;
+                    segTo = startOffset;
+                    i = 0;
+                } else {
+                    break;
+                }
+            }
             // Mili start - fix(perf): slice 预算真的「中断」而不只是告警。
             // 原来超预算只打日志，慢 slice（常见于卡在区块加载）会把整个 region tick 拖长；
             // 现在超出即跳出，剩余 chunk 留到下一 tick（随机刻延迟 ≤1 tick）。
             // 至少执行 1 个 chunk，避免低预算配置下完全饿死。
-            if (step > 0 && (step & 63) == 0 && ChunkTickFrontierGuardConfig.sliceBudgetStopEnabled) {
+            if (visited > 0 && (visited & 63) == 0 && ChunkTickFrontierGuardConfig.sliceBudgetStopEnabled) {
                 long elapsedMs = (System.nanoTime() - sliceStart) / 1_000_000;
                 if (elapsedMs >= sliceTimeBudgetMs) {
-                    totalBudgetStops.addAndGet(sliceSize - step);
+                    totalBudgetStops.addAndGet(sliceSize - visited);
                     // review2-11: 下次从截断点继续（环形），尾部不饿死。
-                    offsetRef.set(i);
+                    if (offsetRef != null) {
+                        offsetRef.set(i);
+                    }
                     // review2-2: 预算截断是 partial，claim 不结清。
                     fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher
                             .markRandomTickPartial(context.regionId, slice.getGenerationId(),
-                                    "slice budget stop", sliceSize - step);
+                                    "slice budget stop", sliceSize - visited);
                     if (LOGGER.isDebugEnabled()) {
                         LOGGER.debug("[LMiliTickExecutor] Region #{} slice budget {}ms reached after {}ms, deferring {}/{} chunks",
-                                context.regionId, sliceTimeBudgetMs, elapsedMs, sliceSize - step, sliceSize);
+                                context.regionId, sliceTimeBudgetMs, elapsedMs, sliceSize - visited, sliceSize);
                     }
                     interruptedSlice = true;
                     break;
@@ -309,7 +337,7 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
             // perf round3: slow-chunk timing sampled every 64 chunks
             // (batch elapsed attributed to the batch); per-chunk
             // nanoTime x2 was measurable at 22k chunks/tick.
-            long chunkStart = (step & 63) == 0 ? System.nanoTime() : 0L;
+            long chunkStart = (visited & 63) == 1 ? System.nanoTime() : 0L;
             int chunkX = 0;
             int chunkZ = 0;
             try {
@@ -319,29 +347,48 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
                 long chunkPosLong = slice.getChunkPos(i);
                 chunkX = net.minecraft.world.level.ChunkPos.getX(chunkPosLong);
                 chunkZ = net.minecraft.world.level.ChunkPos.getZ(chunkPosLong);
-                // Mili start - fix(review): 复用统一属主判定（内含 region id + world
-                // identity + region tick 世代戳），不再使用本地 sectionKey 记忆。
-                // 旧实现的键是 chunkX>>5/chunkZ>>5（隐含 32x32 chunk 分区），
-                // 而 region section 只有 2^gridExponent chunk（LMili 默认 3 => 8 chunk）：同 slice 内跨区 chunk
-                // 会共享 verdict，非属主线程可能被放行（或漏 tick）。
-                final boolean ownershipVerified =
-                        fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher
-                                .ownsChunkMemoised(level, chunkX, chunkZ);
+                // Mili start - fix(review): 属主判定口径与统一判定一致
+                // （ownsChunkMemoised 内含 region id + world identity +
+                // region tick 世代戳）；本地只缓存上一 section 的
+                // verdict，键为 Folia 实际 region 尺寸的 section 坐标
+                // （gridExponent 默认 3 => 8 chunk），跨区必 miss 重查。
+                final long sectionKey = ((long) (chunkX >> sectionShift) << 32)
+                        | ((chunkZ >> sectionShift) & 0xffffffffL);
+                final boolean ownershipVerified;
+                if (sectionKey == lastSectionKey) {
+                    ownershipVerified = lastSectionOwned;
+                } else {
+                    ownershipVerified =
+                            fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher
+                                    .ownsChunkMemoised(level, chunkX, chunkZ);
+                    lastSectionKey = sectionKey;
+                    lastSectionOwned = ownershipVerified;
+                }
                 // Mili end
                 if (!ownershipVerified) {
-                    totalOwnershipSkips.incrementAndGet();
-                    logOwnershipSkipThrottled(context, chunkX, chunkZ);
+                    ownershipSkips++;
+                    if (ownershipSkips == 1L || (ownershipSkips & 1023L) == 0L) {
+                        logOwnershipSkipThrottled(context, chunkX, chunkZ);
+                    }
+                    i++;
                     continue;
                 }
                 LevelChunk chunk = level.getChunkSource().getChunk(chunkX, chunkZ, false);
-                if (chunk == null) continue;
+                if (chunk == null) {
+                    i++;
+                    continue;
+                }
 
-                // Mili start - fix(perf): frontier 守卫 —— 邻居未 FULL 加载时跳过该 chunk 的随机刻，
+                            // Mili start - fix(perf): frontier 守卫 —— 邻居未 FULL 加载时跳过该 chunk 的随机刻，
                 // 避免 SpreadingSnowyBlock 等方块行为经 getBlockState→syncLoad 在区域线程上同步加载区块。
-                if (ChunkTickFrontierGuardConfig.frontierGuardEnabled
-                        && !neighborsLoaded(level, chunkX, chunkZ, neighbourPresence, sliceGrid, sliceChunks)) {
-                    totalFrontierSkips.incrementAndGet();
-                    logFrontierSkipThrottled(context, chunkX, chunkZ);
+                if (frontierGuard
+                        && !neighborsLoaded(frontierLookup, chunkX, chunkZ,
+                                ChunkTickFrontierGuardConfig.frontierGuardCheckDiagonal)) {
+                    frontierSkips++;
+                    if (frontierSkips == 1L || (frontierSkips & 1023L) == 0L) {
+                        logFrontierSkipThrottled(context, chunkX, chunkZ);
+                    }
+                    i++;
                     continue;
                 }
                 // Mili end
@@ -358,7 +405,9 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
                                 + "interrupting slice ({}/{} visited)",
                         chunkX, chunkZ, context.regionId, visited, sliceSize, oom);
                 chunkFailures++;
-                offsetRef.set((i + 1) % sliceSize);
+                if (offsetRef != null) {
+                    offsetRef.set((i + 1) % sliceSize);
+                }
                 fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher
                         .markRandomTickPartial(context.regionId, slice.getGenerationId(),
                                 "OOM", sliceSize - visited + 1);
@@ -382,8 +431,9 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
                     }
                 }
             }
+            i++;
         }
-        if (!interruptedSlice) {
+        if (!interruptedSlice && offsetRef != null) {
             // 完整走完一圈：偏移归零，下一 tick 回到自然顺序。
             offsetRef.set(0);
         }
@@ -393,6 +443,15 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
                     .markRandomTickPartial(context.regionId, slice.getGenerationId(),
                             "chunk errors", chunkFailures);
         }
+        if (ownershipSkips > 0L) {
+            totalOwnershipSkips.addAndGet(ownershipSkips);
+        }
+        if (frontierSkips > 0L) {
+            totalFrontierSkips.addAndGet(frontierSkips);
+        }
+        // Pull mode: report the actually-pulled share so the adaptive
+        // slicer learns from real work, not the nominal partition.
+        slice.setExecutedChunks(chunksExecuted);
 
         // slice 级统计
         long sliceElapsedMs = (System.nanoTime() - sliceStart) / 1_000_000;
@@ -435,14 +494,6 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
             }
         }
         return true;
-    }
-
-    /** 实际调用：用「不创建/不加载」的查询探测邻居（{@code getChunk(x,z,false)}，
-     * perf round4: status 变体每邻居多一层 holder 状态解析，slice 侧约 7.7ms/tick）。 */
-    private static boolean neighborsLoaded(final ServerLevel level, final int chunkX, final int chunkZ) {
-        final boolean checkDiagonal = ChunkTickFrontierGuardConfig.frontierGuardCheckDiagonal;
-        return neighborsLoaded((x, z) -> level.getChunkSource().getChunk(x, z, false) != null,
-                chunkX, chunkZ, checkDiagonal);
     }
 
     // perf round6: slice membership as a bitset over the slice
@@ -506,33 +557,55 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
         }
     }
 
-    // perf round3: slice-local memoised variant (see executeSliceInner).
-    private static boolean neighborsLoaded(final ServerLevel level, final int chunkX, final int chunkZ,
-                                           final it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap presence,
-                                           final @org.jetbrains.annotations.Nullable SliceGrid sliceGrid,
-                                           final it.unimi.dsi.fastutil.longs.LongOpenHashSet sliceChunks) {
-        final boolean checkDiagonal = ChunkTickFrontierGuardConfig.frontierGuardCheckDiagonal;
-        return neighborsLoaded((x, z) -> {
-            if (sliceGrid != null) {
-                if (sliceGrid.contains(x, z)) {
+    /**
+     * Slice-local frontier neighbour lookup: grid/hash membership
+     * first (neighbour in this slice's chunk set is loaded by
+     * construction), then a lazily-allocated presence memo for
+     * frontier neighbours outside the set. One instance per slice
+     * execution replaces the previous capturing lambda allocated per
+     * chunk; the memo map itself is only allocated on first miss.
+     */
+    private static final class FrontierLookup implements ChunkLookup {
+        private final ServerLevel level;
+        private final @org.jetbrains.annotations.Nullable SliceGrid sliceGrid;
+        private final @org.jetbrains.annotations.Nullable it.unimi.dsi.fastutil.longs.LongOpenHashSet sliceChunks;
+        private it.unimi.dsi.fastutil.longs.@org.jetbrains.annotations.Nullable Long2BooleanOpenHashMap presence;
+
+        FrontierLookup(final ServerLevel level,
+                       final @org.jetbrains.annotations.Nullable SliceGrid sliceGrid,
+                       final @org.jetbrains.annotations.Nullable it.unimi.dsi.fastutil.longs.LongOpenHashSet sliceChunks) {
+            this.level = level;
+            this.sliceGrid = sliceGrid;
+            this.sliceChunks = sliceChunks;
+        }
+
+        @Override
+        public boolean isLoaded(final int chunkX, final int chunkZ) {
+            if (this.sliceGrid != null) {
+                if (this.sliceGrid.contains(chunkX, chunkZ)) {
                     return true;
                 }
-            } else {
+            } else if (this.sliceChunks != null) {
                 // ChunkPos pack layout (inverse of ChunkPos.getX/getZ(long)):
-                final long key = (x & 0xffffffffL) | ((z & 0xffffffffL) << 32);
-                if (sliceChunks.contains(key)) {
+                final long key = (chunkX & 0xffffffffL) | ((chunkZ & 0xffffffffL) << 32);
+                if (this.sliceChunks.contains(key)) {
                     return true;
                 }
             }
             // ChunkPos pack layout (inverse of ChunkPos.getX/getZ(long)):
-            final long key = (x & 0xffffffffL) | ((z & 0xffffffffL) << 32);
-            if (presence.containsKey(key)) {
-                return presence.get(key);
+            final long key = (chunkX & 0xffffffffL) | ((chunkZ & 0xffffffffL) << 32);
+            it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap memo = this.presence;
+            if (memo == null) {
+                memo = new it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap();
+                this.presence = memo;
+            } else if (memo.containsKey(key)) {
+                return memo.get(key);
             }
-            final boolean loaded = level.getChunkSource().getChunk(x, z, false) != null;
-            presence.put(key, loaded);
+            final boolean loaded =
+                    this.level.getChunkSource().getChunk(chunkX, chunkZ, false) != null;
+            memo.put(key, loaded);
             return loaded;
-        }, chunkX, chunkZ, checkDiagonal);
+        }
     }
 
     private void logOwnershipSkipThrottled(@NotNull final RegionTickContext context,
@@ -582,22 +655,6 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
         level.tickChunk(chunk, randomTickSpeed, ownershipVerified);
         // Mili end
     }
-
-    // Mili start - fix: 慢 chunk 节流告警（首次立即输出，之后每 5s 至多一次）
-    private void logSlowChunkThrottled(@NotNull final LevelChunk chunk,
-                                       @NotNull final RegionTickContext context) {
-        final long now = System.nanoTime();
-        final long last = lastSlowChunkWarnNs.get();
-        if (now - last < SLOW_CHUNK_WARN_INTERVAL_NS
-                || !lastSlowChunkWarnNs.compareAndSet(last, now)) {
-            return;
-        }
-        LOGGER.warn("[LMiliTickExecutor] slow chunk tick [{}, {}] in region #{} "
-                        + "(slow chunks so far: {}, threshold {}ms)",
-                chunk.getPos().x(), chunk.getPos().z(), context.regionId,
-                totalSlowChunks.get(), CHUNK_TICK_CONSTRAINTS.timeoutMs());
-    }
-    // Mili end
 
     /**
      * 从 context 获取 ServerLevel。
