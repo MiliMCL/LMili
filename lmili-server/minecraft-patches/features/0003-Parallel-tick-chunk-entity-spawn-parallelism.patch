@@ -2155,6 +2155,32 @@ index 170dcda5..2d0ec08e 100644
          // Paper start
          this.removeEventCause = null;
          this.pluginRemoved = false;
+diff --git a/net/minecraft/world/entity/monster/cubemob/AbstractCubeMob.java b/net/minecraft/world/entity/monster/cubemob/AbstractCubeMob.java
+--- a/net/minecraft/world/entity/monster/cubemob/AbstractCubeMob.java
++++ b/net/minecraft/world/entity/monster/cubemob/AbstractCubeMob.java
+@@ -49,7 +49,8 @@
+     public float squish;
+     public float oSquish;
+     private boolean wasOnGround = false;
+     private boolean canWander = true; // Paper - Slime pathfinder events
++    private boolean mili$splitDone; // Mili - fix: split at most once (remove() re-entry)
+ 
+     protected AbstractCubeMob(final EntityType<? extends AbstractCubeMob> type, final Level level) {
+         super(type, level);
+@@ -187,6 +188,12 @@
+ 
+     @Override
+     public void remove(final Entity.RemovalReason reason, org.bukkit.event.entity.EntityRemoveEvent.@Nullable Cause eventCause) { // CraftBukkit - add Bukkit remove cause
+         int size = this.getSize();
+-        if (!this.level().isClientSide() && size > 1 && this.isDeadOrDying()) {
++        // Mili start - fix: the split below runs before super.remove()
++        // marks this entity removed, so a second remove() in the same
++        // phase would split again. Split at most once per entity object
++        // (children are new objects; entities are never pooled/revived).
++        if (!this.mili$splitDone && !this.level().isClientSide() && size > 1 && this.isDeadOrDying()) {
++            this.mili$splitDone = true;
++            // Mili end
+             float width = this.getDimensions(this.getPose()).width();
 diff --git a/net/minecraft/world/level/LocalMobCapCalculator.java b/net/minecraft/world/level/LocalMobCapCalculator.java
 index 5b3808e6..f1ae6194 100644
 --- a/net/minecraft/world/level/LocalMobCapCalculator.java
@@ -2544,7 +2570,7 @@ index 94c1d9c2..c2ea0bea 100644
      private static final Logger LOGGER = LogUtils.getLogger();
      private static final int MIN_SPAWN_DISTANCE = 24;
      public static final int SPAWN_DISTANCE_CHUNK = 8;
-@@ -82,46 +266,267 @@ public final class NaturalSpawner {
+@@ -82,46 +266,272 @@ public final class NaturalSpawner {
      ) {
          // Paper end - Optional per player mob spawns
          Iterable<Entity> entities = level.getCurrentWorldData().getLoadedEntities(); // Folia - region threading
@@ -2812,9 +2838,14 @@ index 94c1d9c2..c2ea0bea 100644
 +        if (!(entity instanceof Mob mob && (mob.isPersistenceRequired() || mob.requiresCustomPersistence()))) {
 +            MobCategory category = entity.getType().getCategory();
 +            if (category != MobCategory.MISC) {
++                // Mili fix: SLIME_SPLIT children count toward the mob cap.
++                // They are not created through canSpawn reservations, so
++                // this recount is their only cap accounting; excluding
++                // them let split offspring accumulate past the cap.
 +                if (!fun.bm.mili.config.modules.function.TechnicalSurvivalModeConfig.enabled && !entity.level().paperConfig().entities.spawning.countAllMobsForSpawning &&
 +                    !(entity.spawnReason == org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.NATURAL ||
-+                        entity.spawnReason == org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.CHUNK_GEN)) {
++                        entity.spawnReason == org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.CHUNK_GEN ||
++                        entity.spawnReason == org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.SLIME_SPLIT)) {
 +                    return;
 +                }
 +                BlockPos pos = entity.blockPosition();
