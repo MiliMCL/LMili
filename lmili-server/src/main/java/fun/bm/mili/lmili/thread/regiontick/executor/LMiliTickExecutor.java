@@ -214,6 +214,15 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
         final int randomTickSpeed = Math.max(0,
                 level.getGameRules().get(net.minecraft.world.level.gamerules.GameRules.RANDOM_TICK_SPEED));
         // Mili end
+        // perf: random-tick index cursor fetched once per slice on
+        // this executing thread and passed per chunk (spark
+        // 2026-12-29: cursor() ~37s self across tick+slice at
+        // 50 bots when fetched per chunk). Thread-confined: this
+        // slice runs start-to-finish on the calling thread.
+        final fun.bm.mili.lmili.thread.regiontick.RandomTickIndexSource.State randomCursor =
+                randomTickSpeed > 0
+                        ? fun.bm.mili.lmili.thread.regiontick.RandomTickIndexSource.cursor()
+                        : null;
 
         // Mili fix(review-7): 逐 chunk 验证 tick 线程所有权。旧实现只验
         // slice 首 chunk 就把 ownershipVerified=true 传给整 slice：slice
@@ -394,7 +403,7 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
                 // Mili end
 
                 // 执行 chunk tick
-                tickChunk(worker, chunk, level, context, randomTickSpeed, ownershipVerified);
+                tickChunk(worker, chunk, level, context, randomTickSpeed, ownershipVerified, randomCursor);
                 chunksExecuted++;
             } catch (OutOfMemoryError oom) {
                 // Mili fix(review2-18): OOM 中断 slice。旧实现逐 chunk
@@ -646,13 +655,14 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
                            @NotNull LevelChunk chunk,
                            @NotNull ServerLevel level,
                            @NotNull RegionTickContext context,
-                           int randomTickSpeed, boolean ownershipVerified) {
+                           int randomTickSpeed, boolean ownershipVerified,
+                           fun.bm.mili.lmili.thread.regiontick.RandomTickIndexSource.State randomCursor) {
         // Mili start - perf: SyncTaskExecutor 包装已上移至 per-slice（executeSlice），
         // 这里直接执行；慢 chunk 由 executeSliceInner 内计时检测。
         // perf round3: caller already resolved the FULL chunk and
         // verified section ownership this slice; the extra isLoaded
         // lookup per chunk was pure overhead.
-        level.tickChunk(chunk, randomTickSpeed, ownershipVerified);
+        level.tickChunk(chunk, randomTickSpeed, ownershipVerified, randomCursor);
         // Mili end
     }
 
