@@ -23,7 +23,16 @@ package fun.bm.mili.lmili.thread.regiontick;
  */
 public final class RandomTickIndexSource {
 
-    private static final class State {
+    /**
+     * Per-thread generator state, also used as a cursor handle:
+     * callers that draw many indices in a loop (optimiseRandomTick,
+     * one call per section per tickSpeed) fetch the cursor once and
+     * draw from it directly. Spark 2026-12-29: ThreadLocal.get under
+     * nextIndex() alone was 33.3s inclusive across tick+slice in the
+     * 100-bot window -- the per-index ThreadLocal lookup cost more
+     * than the xorshift it guarded.
+     */
+    public static final class State {
         long rng;
         long bits;
         int bitsLeft;
@@ -47,6 +56,21 @@ public final class RandomTickIndexSource {
             this.rng = x;
             return x * 0x2545F4914F6CDD1DL;
         }
+
+        /** Next uniform index in [0, 4096) for a 16x16x16 section. */
+        public int nextIndex() {
+            if (this.bitsLeft < 12) {
+                // Refill the reservoir to a full 64 usable bits; the
+                // top bitsLeft bits of the new word fall off the end
+                // and are simply not counted.
+                this.bits |= this.next64() << this.bitsLeft;
+                this.bitsLeft = 64;
+            }
+            final int index = (int) (this.bits & ((16 * 16 * 16) - 1));
+            this.bits >>>= 12;
+            this.bitsLeft -= 12;
+            return index;
+        }
     }
 
     private static final ThreadLocal<State> STATE = ThreadLocal.withInitial(State::new);
@@ -54,19 +78,8 @@ public final class RandomTickIndexSource {
     private RandomTickIndexSource() {
     }
 
-    /** Next uniform index in [0, 4096) for a 16x16x16 section. */
-    public static int nextIndex() {
-        final State state = STATE.get();
-        if (state.bitsLeft < 12) {
-            // Refill the reservoir to a full 64 usable bits; the top
-            // bitsLeft bits of the new word fall off the end and are
-            // simply not counted.
-            state.bits |= state.next64() << state.bitsLeft;
-            state.bitsLeft = 64;
-        }
-        final int index = (int) (state.bits & ((16 * 16 * 16) - 1));
-        state.bits >>>= 12;
-        state.bitsLeft -= 12;
-        return index;
+    /** This thread's cursor; fetch once per chunk/loop, not per index. */
+    public static State cursor() {
+        return STATE.get();
     }
 }

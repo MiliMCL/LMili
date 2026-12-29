@@ -46,6 +46,15 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class ChunkTickDispatcher {
 
     private static final Logger LOGGER = LogUtils.getLogger();
+    /**
+     * Cross-region help nesting depth on this thread (see
+     * FairSliceExecutor.helpRunAnyQueued). Bounded so a chain of
+     * helped tasks that each submit-and-await cannot grow the stack
+     * without limit; beyond the bound the waiter parks as before.
+     */
+    private static final ThreadLocal<int[]> HELP_ANY_DEPTH =
+            ThreadLocal.withInitial(() -> new int[1]);
+    private static final int HELP_ANY_MAX_DEPTH = 4;
     // Mili start - perf: true parallel slice execution. Dedicated platform-thread
     // pool of MiliTickThread workers (not virtual: no carrier self-lock with the
     // waiting tick thread; MiliTickThread carries moonrise region context fields
@@ -182,6 +191,8 @@ public final class ChunkTickDispatcher {
         private final java.util.concurrent.atomic.LongAdder helpSettlements =
                 new java.util.concurrent.atomic.LongAdder();
         private final java.util.concurrent.atomic.LongAdder helpMisses =
+                new java.util.concurrent.atomic.LongAdder();
+        private final java.util.concurrent.atomic.LongAdder helpAnySettlements =
                 new java.util.concurrent.atomic.LongAdder();
         private final java.util.concurrent.atomic.LongAdder drainedSettlements =
                 new java.util.concurrent.atomic.LongAdder();
@@ -557,6 +568,96 @@ public final class ChunkTickDispatcher {
         }
 
         /**
+         * Help-run one queued task from ANY region (rotation head),
+         * on a tick thread that would otherwise park in a latch await
+         * while slice slots are all busy and work sits queued.
+         *
+         * <p>Spark 2026-12-29 (100 bots, collapse window): process CPU
+         * fell 0.96 -&gt; 0.51 while tick+slice park inclusive rose
+         * 62s -&gt; 93s per 60s window and CountDownLatch.await
+         * 31.8s -&gt; 49.9s; GC old-gen count unchanged, o_linear IO
+         * idle. Own-region help (above) cannot fire when the waiter's
+         * own tasks are already running on the 2 slice workers, yet
+         * other regions' participants queue behind the slot limit --
+         * idle tick cores beside queued work amplifies any host
+         * jitter into a TPS collapse. Running the rotation head here
+         * converts park time into the queued work itself.</p>
+         *
+         * <p>Safety: every queued task installs its own region
+         * context when {@code cur != submitter} and restores the
+         * previous one in finally (chunk slice, entity, block-phase
+         * and aux participants all follow this), and deferred-ops /
+         * worker markers are likewise save/restored, so a foreign
+         * tick thread executing it is the same path as a slice
+         * worker, including hard-rejecting player structural ops.
+         * Claim is under the owning bucket lock, exactly one claimer,
+         * execution outside the lock. Rotation order is respected
+         * (head entry first, region re-queued at tail if still
+         * backlogged), so fair shares are preserved; the extra
+         * parallelism comes from the waiter's otherwise-idle core,
+         * not from another region's slot. Nesting is depth-bounded
+         * (HELP_ANY_MAX_DEPTH) against submit-and-await chains.</p>
+         *
+         * @return true if a queued task was run
+         */
+        boolean helpRunAnyQueued() {
+            final int[] depth = HELP_ANY_DEPTH.get();
+            if (depth[0] >= HELP_ANY_MAX_DEPTH) {
+                return false;
+            }
+            while (true) {
+                final Long regionId = rotation.poll();
+                if (regionId == null) {
+                    return false;
+                }
+                final RegionQueue queue = queues.get(regionId);
+                Node node = null;
+                if (queue != null) {
+                    boolean retire = false;
+                    synchronized (queue) {
+                        queue.inRotation = false;
+                        node = queue.tasks.pollFirst();
+                        if (node != null) {
+                            queued.decrementAndGet();
+                            pending.decrementAndGet();
+                            helpAnySettlements.increment();
+                        }
+                        if (!queue.tasks.isEmpty()) {
+                            queue.inRotation = true;
+                            rotation.offer(regionId);
+                        } else if (!queue.retired) {
+                            queue.retired = true;
+                            retire = true;
+                        }
+                    }
+                    if (retire) {
+                        queues.remove(regionId, queue);
+                        queuesRetired.increment();
+                    }
+                }
+                if (node == null) {
+                    // Stale rotation entry (help-drained / retired):
+                    // discard and look at the next head.
+                    staleRotationEntries.increment();
+                    continue;
+                }
+                if (running.get() < maxRunning) {
+                    pump();
+                }
+                depth[0]++;
+                try {
+                    node.task.run();
+                } catch (Throwable t) {
+                    LOGGER.error("[RegionTickPool] Help-any queued task failed for region #{}",
+                            regionId, t);
+                } finally {
+                    depth[0]--;
+                }
+                return true;
+            }
+        }
+
+        /**
          * 在飞+排队数，O(1) 原子读（旧版持全局锁遍历全部 region
          * 队列求和，控制器每 region 每 tick 调用是锁竞争主源之一）。
          * clamp 到非负防控制器被瞬时负值误导；原始值见 stats 快照，
@@ -589,6 +690,7 @@ public final class ChunkTickDispatcher {
                     + " inline=" + inlineSettlements.sum()
                     + " help=" + helpSettlements.sum()
                     + " help_misses=" + helpMisses.sum()
+                    + " help_any=" + helpAnySettlements.sum()
                     + " drained=" + drainedSettlements.sum()
                     + " shutdown_now_returned=" + shutdownNowReturned.sum()
                     + " rejected=" + rejectedSubmissions.sum()
@@ -747,6 +849,14 @@ public final class ChunkTickDispatcher {
                 && ((FairSliceExecutor) SLICE_POOL).helpRunQueued(regionId)) {
             // Each helped task settles one latch slot (or pulls real
             // work); loop until none of this region's tasks are queued.
+        }
+        // Own tasks are running on slice workers; rather than park
+        // beside other regions' queued participants, help-run the
+        // rotation head until this latch settles or the queue drains
+        // (see helpRunAnyQueued for evidence and safety argument).
+        while (latch.getCount() > 0L
+                && ((FairSliceExecutor) SLICE_POOL).helpRunAnyQueued()) {
+            // Helped a foreign queued task; re-check own latch.
         }
         awaitWorkers(latch, label, regionId);
     }
@@ -1721,6 +1831,12 @@ public final class ChunkTickDispatcher {
             while (fence.active()
                     && ((FairSliceExecutor) SLICE_POOL).helpRunQueued(regionId)) {
                 // 帮跑了一个排队 slice；队列空或全部结算后退出进等待
+            }
+            // 本 region slice 已在 worker 上跑时，帮跑轮转队首的
+            // 其它 region 排队任务，不 park 干等（helpRunAnyQueued）。
+            while (fence.active()
+                    && ((FairSliceExecutor) SLICE_POOL).helpRunAnyQueued()) {
+                // 帮跑了其它 region 的排队任务；复查本代 fence
             }
 
             // 等待所有 slice 完成（带超时，context latch 驱动）

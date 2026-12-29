@@ -1565,7 +1565,7 @@ index 656fab48..cf7308fa 100644
                  }
              }
          }
-@@ -1346,15 +1565,29 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1346,15 +1565,30 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
      // Mili end
  
      private void optimiseRandomTick(final LevelChunk chunk, final int tickSpeed) {
@@ -1591,12 +1591,13 @@ index 656fab48..cf7308fa 100644
  
          final LevelChunkSection[] sections = chunk.getSections();
          final int minSection = ca.spottedleaf.moonrise.common.util.WorldUtil.getMinSection((ServerLevel)(Object)this);
-+        // Mili: random-tick indices come from RandomTickIndexSource
-+        // (per-thread xorshift reservoir); see that class for the
-+        // spark evidence against SimpleThreadLocalRandomSource here.
++        // Mili: random-tick indices from RandomTickIndexSource
++        // cursor, fetched once per chunk (per-index ThreadLocal.get
++        // was 33.3s inclusive in the 100-bot spark window).
++        final var miliRandomCursor = fun.bm.mili.lmili.thread.regiontick.RandomTickIndexSource.cursor();
          final io.papermc.paper.threadedregions.util.SimpleThreadLocalRandomSource simpleRandom = this.simpleRandom; // Folia - region threading
          final boolean doubleTickFluids = !ca.spottedleaf.moonrise.common.PlatformHooks.get().configFixMC224294();
-@@ -1367,8 +1607,10 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1367,8 +1608,10 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
          // Mili end
  
          for (int sectionIndex = 0, sectionsLen = sections.length; sectionIndex < sectionsLen; sectionIndex++) {
@@ -1609,7 +1610,7 @@ index 656fab48..cf7308fa 100644
                  break;
              }
              // Mili end
-@@ -1385,10 +1627,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1385,10 +1628,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
              for (int i = 0; i < tickSpeed; ++i) {
 -                // Mili start - check time budget periodically within each section
 -                if (tickSpeed > 0 && (i & 3) == 0 && (System.nanoTime() - chunkStartNanos) >= CHUNK_RANDOM_TICK_BUDGET_NANOS) {
@@ -1622,9 +1623,9 @@ index 656fab48..cf7308fa 100644
 +                // budget is still enforced every 8 sections at loop head.
                  final int tickingBlocks = tickList.size();
 -                final int index = simpleRandom.nextInt() & ((16 * 16 * 16) - 1);
-+                final int index = fun.bm.mili.lmili.thread.regiontick.RandomTickIndexSource.nextIndex();
++                final int index = miliRandomCursor.nextIndex();
  
-@@ -1411,19 +1658,19 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1411,19 +1659,19 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
                      }
                  }
              }
@@ -1650,7 +1651,7 @@ index 656fab48..cf7308fa 100644
          final io.papermc.paper.threadedregions.util.SimpleThreadLocalRandomSource simpleRandom = this.simpleRandom; // Paper - optimise random ticking // Folia - region threading
          ChunkPos chunkPos = chunk.getPos();
          int minX = chunkPos.getMinBlockX();
-@@ -1441,7 +1688,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1441,7 +1689,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
  
          profiler.popPush("tickBlocks");
          if (tickSpeed > 0) {
@@ -1659,7 +1660,7 @@ index 656fab48..cf7308fa 100644
          }
  
          profiler.pop();
-@@ -2140,6 +2387,15 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -2140,6 +2388,15 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
      }
  
      private void addPlayer(final ServerPlayer player) {
@@ -1675,7 +1676,7 @@ index 656fab48..cf7308fa 100644
          Entity existing = this.getEntity(player.getUUID());
          if (existing != null) {
              LOGGER.warn("Force-added player with duplicate UUID {}", player.getUUID());
-@@ -2152,6 +2408,153 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -2152,6 +2409,153 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
  
      // CraftBukkit start
      private boolean addEntity(final Entity entity, final org.bukkit.event.entity.CreatureSpawnEvent.@Nullable SpawnReason spawnReason) {
@@ -1829,7 +1830,7 @@ index 656fab48..cf7308fa 100644
          org.spigotmc.AsyncCatcher.catchOp("entity add"); // Spigot
          entity.generation = false; // Paper - Don't fire sync event during generation; Reset flag if it was added during a ServerLevel generation process
          // Paper start - extra debug info
-@@ -2192,6 +2595,18 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -2192,6 +2596,18 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
          if (entity.getSelfAndPassengers().map(Entity::getUUID).anyMatch(this.moonrise$getEntityLookup()::hasEntity)) { // Paper - rewrite chunk system
              return false;
          }
@@ -1848,7 +1849,7 @@ index 656fab48..cf7308fa 100644
  
          this.addFreshEntityWithPassengers(entity, reason); // CraftBukkit
          return true;
-@@ -3007,7 +3422,34 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -3007,7 +3423,34 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
  
      @Override
      public @Nullable Entity getEntity(final int id) {
@@ -4744,11 +4745,11 @@ index ed0bb913..ba1658f3 100644
 +        // chain ~55s inclusive across tick+slice in a ~320s window,
 +        // while exact-position hits are rare for random spawn
 +        // positions. Corners repeat heavily across nearby queries, so
-+        // caching corner -> Holder (same 1s wholesale expiry, same
-+        // /fillbiome staleness bound) removes most chunk lookups.
-+        final long[] cornerKeys = new long[BIOME_CACHE_SIZE];
++        // caching corner -> Holder in 65536 slots (8192 thrashed:
++        // ~275k live corners/thread at 100 regions; same 1s expiry).
++        final long[] cornerKeys = new long[65536];
 +        @SuppressWarnings("unchecked")
-+        final Holder<Biome>[] cornerValues = new Holder[BIOME_CACHE_SIZE];
++        final Holder<Biome>[] cornerValues = new Holder[65536];
 +    }
 +    private final ThreadLocal<BiomeCache> biomeCache = ThreadLocal.withInitial(BiomeCache::new);
 +    // Stamp starts already-expired (see BiomeCache): nanoTime's origin
@@ -4851,7 +4852,7 @@ index ed0bb913..ba1658f3 100644
 +        final int cornerZ = (smallestX & 1) == 0 ? z : z + 1;
 +        if (cache != null && packablePos(cornerX << 2, cornerY << 2, cornerZ << 2)) {
 +            final long cornerKey = packPos(cornerX, cornerY, cornerZ);
-+            final int slot = (int) ((cornerKey ^ (cornerKey >>> 33)) & (BIOME_CACHE_SIZE - 1));
++            final int slot = (int) ((cornerKey ^ (cornerKey >>> 33)) & 65535);
 +            if (cache.cornerKeys[slot] == cornerKey) {
 +                final Holder<Biome> cachedCorner = cache.cornerValues[slot];
 +                if (cachedCorner != null) {
