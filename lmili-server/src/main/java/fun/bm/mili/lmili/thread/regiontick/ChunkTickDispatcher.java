@@ -46,15 +46,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class ChunkTickDispatcher {
 
     private static final Logger LOGGER = LogUtils.getLogger();
-    /**
-     * Cross-region help nesting depth on this thread (see
-     * FairSliceExecutor.helpRunAnyQueued). Bounded so a chain of
-     * helped tasks that each submit-and-await cannot grow the stack
-     * without limit; beyond the bound the waiter parks as before.
-     */
-    private static final ThreadLocal<int[]> HELP_ANY_DEPTH =
-            ThreadLocal.withInitial(() -> new int[1]);
-    private static final int HELP_ANY_MAX_DEPTH = 4;
     // Mili start - perf: true parallel slice execution. Dedicated platform-thread
     // pool of MiliTickThread workers (not virtual: no carrier self-lock with the
     // waiting tick thread; MiliTickThread carries moonrise region context fields
@@ -220,12 +211,9 @@ public final class ChunkTickDispatcher {
         private static final class Node {
             final Runnable task;
             /**
-             * May be help-run by a foreign MiliTickThread via
-             * helpRunAnyQueued: the task installs its own region
-             * context + DAG ownership on a MiliTickThread and
-             * restores the previous one. Tasks without that
-             * install path (e.g. raw DAG node bodies, which check
-             * MiliTickThread.ownsRegion) must never be marked.
+             * Marker retained from the disabled help-any experiment
+             * (see helpRunAnyQueued); never acted on. Tasks still
+             * install their own region context on slice workers.
              */
             final boolean helpable;
 
@@ -584,111 +572,19 @@ public final class ChunkTickDispatcher {
         }
 
         /**
-         * Help-run one queued task from ANY region (rotation head),
-         * on a tick thread that would otherwise park in a latch await
-         * while slice slots are all busy and work sits queued.
+         * DISABLED: help-running another region's queued task on a
+         * foreign MiliTickThread crashes with DAG ownership
+         * violation ("does not own region #N", 1efef67f and
+         * 2f37cc9e) despite the context-install path. The gain does
+         * not justify the risk: waiting threads park instead.
+         * Kept as a stub returning false; the helpable marker is
+         * retained but never acted on. Do not re-enable without
+         * proving DAG ownership transfer on a foreign tick thread.
          *
-         * <p>Spark 2026-12-29 (100 bots, collapse window): process CPU
-         * fell 0.96 -&gt; 0.51 while tick+slice park inclusive rose
-         * 62s -&gt; 93s per 60s window and CountDownLatch.await
-         * 31.8s -&gt; 49.9s; GC old-gen count unchanged, o_linear IO
-         * idle. Own-region help (above) cannot fire when the waiter's
-         * own tasks are already running on the 2 slice workers, yet
-         * other regions' participants queue behind the slot limit --
-         * idle tick cores beside queued work amplifies any host
-         * jitter into a TPS collapse. Running the rotation head here
-         * converts park time into the queued work itself.</p>
-         *
-         * <p>Safety: only tasks explicitly marked helpable at
-         * submission (chunk slice, entity, block-phase and aux
-         * participants, which install their own region context +
-         * DAG ownership on a MiliTickThread and restore the
-         * previous one in finally) and only on a MiliTickThread
-         * helper. Raw DAG node bodies are never marked: they check
-         * ownsRegion and would fail on a foreign thread.
-         * Claim is under the owning bucket lock, exactly one claimer,
-         * execution outside the lock. Rotation order is respected
-         * (head entry first, region re-queued at tail if still
-         * backlogged), so fair shares are preserved; the extra
-         * parallelism comes from the waiter's otherwise-idle core,
-         * not from another region's slot. Nesting is depth-bounded
-         * (HELP_ANY_MAX_DEPTH) against submit-and-await chains.</p>
-         *
-         * @return true if a queued task was run
+         * @return always false
          */
         boolean helpRunAnyQueued() {
-            // Only a MiliTickThread can receive the task's region
-            // context + DAG ownership install. Folia region tick
-            // threads are plain TickThreads: a foreign one running
-            // a queued chunk slice left ownership uninstalled and
-            // the inline DAG node body failed ownsRegion (server
-            // crash, 1efef67f). Own-region help is unaffected
-            // (submitter already owns the region).
-            if (!(Thread.currentThread()
-                    instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread)) {
-                return false;
-            }
-            final int[] depth = HELP_ANY_DEPTH.get();
-            if (depth[0] >= HELP_ANY_MAX_DEPTH) {
-                return false;
-            }
-            int skipped = 0;
-            while (true) {
-                final Long regionId = rotation.poll();
-                if (regionId == null) {
-                    return false;
-                }
-                final RegionQueue queue = queues.get(regionId);
-                Node node = null;
-                if (queue != null) {
-                    boolean retire = false;
-                    synchronized (queue) {
-                        queue.inRotation = false;
-                        final Node head = queue.tasks.peekFirst();
-                        if (head != null && head.helpable) {
-                            node = queue.tasks.pollFirst();
-                            queued.decrementAndGet();
-                            pending.decrementAndGet();
-                            helpAnySettlements.increment();
-                        }
-                        if (!queue.tasks.isEmpty()) {
-                            queue.inRotation = true;
-                            rotation.offer(regionId);
-                        } else if (!queue.retired) {
-                            queue.retired = true;
-                            retire = true;
-                        }
-                    }
-                    if (retire) {
-                        queues.remove(regionId, queue);
-                        queuesRetired.increment();
-                    }
-                }
-                if (node == null) {
-                    // Stale entry, or head task not marked helpable
-                    // (left queued for a slice worker; entry already
-                    // re-offered at the tail above). Bounded scan so
-                    // a queue of unhelpable heads cannot spin here.
-                    staleRotationEntries.increment();
-                    if (++skipped >= 128) {
-                        return false;
-                    }
-                    continue;
-                }
-                if (running.get() < maxRunning) {
-                    pump();
-                }
-                depth[0]++;
-                try {
-                    node.task.run();
-                } catch (Throwable t) {
-                    LOGGER.error("[RegionTickPool] Help-any queued task failed for region #{}",
-                            regionId, t);
-                } finally {
-                    depth[0]--;
-                }
-                return true;
-            }
+            return false;
         }
 
         /**
@@ -834,10 +730,9 @@ public final class ChunkTickDispatcher {
     }
 
     /**
-     * Slice submission whose task installs its own region context +
-     * DAG ownership on a MiliTickThread (save/restore), so a foreign
-     * MiliTickThread may help-run it while waiting. Never use for
-     * raw DAG node bodies or tasks without that install path.
+     * Slice submission marked helpable (marker retained, help-any
+     * disabled; see FairSliceExecutor.helpRunAnyQueued). Execution
+     * is on slice workers or own-region help only.
      */
     public static void executeSliceHelpable(final long regionId,
                                             @NotNull final Runnable task) {
@@ -895,14 +790,8 @@ public final class ChunkTickDispatcher {
             // Each helped task settles one latch slot (or pulls real
             // work); loop until none of this region's tasks are queued.
         }
-        // Own tasks are running on slice workers; rather than park
-        // beside other regions' queued participants, help-run the
-        // rotation head until this latch settles or the queue drains
-        // (see helpRunAnyQueued for evidence and safety argument).
-        while (latch.getCount() > 0L
-                && ((FairSliceExecutor) SLICE_POOL).helpRunAnyQueued()) {
-            // Helped a foreign queued task; re-check own latch.
-        }
+        // Help-any is disabled (see helpRunAnyQueued): park in
+        // awaitWorkers until own tasks settle on slice workers.
         awaitWorkers(latch, label, regionId);
     }
 
@@ -1877,12 +1766,7 @@ public final class ChunkTickDispatcher {
                     && ((FairSliceExecutor) SLICE_POOL).helpRunQueued(regionId)) {
                 // 帮跑了一个排队 slice；队列空或全部结算后退出进等待
             }
-            // 本 region slice 已在 worker 上跑时，帮跑轮转队首的
-            // 其它 region 排队任务，不 park 干等（helpRunAnyQueued）。
-            while (fence.active()
-                    && ((FairSliceExecutor) SLICE_POOL).helpRunAnyQueued()) {
-                // 帮跑了其它 region 的排队任务；复查本代 fence
-            }
+            // Help-any disabled: park in awaitTickCompletion.
 
             // 等待所有 slice 完成（带超时，context latch 驱动）
             completed = context.awaitTickCompletion();
