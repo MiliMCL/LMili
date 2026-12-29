@@ -1565,7 +1565,7 @@ index 656fab48..cf7308fa 100644
                  }
              }
          }
-@@ -1346,15 +1565,36 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1346,15 +1565,29 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
      // Mili end
  
      private void optimiseRandomTick(final LevelChunk chunk, final int tickSpeed) {
@@ -1591,16 +1591,9 @@ index 656fab48..cf7308fa 100644
  
          final LevelChunkSection[] sections = chunk.getSections();
          final int minSection = ca.spottedleaf.moonrise.common.util.WorldUtil.getMinSection((ServerLevel)(Object)this);
-+        // Mili start - perf round6: random-index bit reservoir. Each
-+        // random-tick index needs 12 bits; SimpleThreadLocalRandomSource
-+        // .nextInt() pays a ThreadLocalRandom.current() per index
-+        // (~2.6% of slice-worker wall time in spark at 100 bots).
-+        // Slicing one nextInt into 12-bit indices (with carry) cuts
-+        // that to one call per ~2.7 indices; distribution unchanged
-+        // (disjoint bit fields of a uniform int are uniform).
-+        long mili$randomBits = 0L;
-+        int mili$randomBitsLeft = 0;
-+        // Mili end
++        // Mili: random-tick indices come from RandomTickIndexSource
++        // (per-thread xorshift reservoir); see that class for the
++        // spark evidence against SimpleThreadLocalRandomSource here.
          final io.papermc.paper.threadedregions.util.SimpleThreadLocalRandomSource simpleRandom = this.simpleRandom; // Folia - region threading
          final boolean doubleTickFluids = !ca.spottedleaf.moonrise.common.PlatformHooks.get().configFixMC224294();
 @@ -1367,8 +1607,10 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
@@ -1616,7 +1609,7 @@ index 656fab48..cf7308fa 100644
                  break;
              }
              // Mili end
-@@ -1385,10 +1627,15 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1385,10 +1627,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
              for (int i = 0; i < tickSpeed; ++i) {
 -                // Mili start - check time budget periodically within each section
 -                if (tickSpeed > 0 && (i & 3) == 0 && (System.nanoTime() - chunkStartNanos) >= CHUNK_RANDOM_TICK_BUDGET_NANOS) {
@@ -1629,15 +1622,7 @@ index 656fab48..cf7308fa 100644
 +                // budget is still enforced every 8 sections at loop head.
                  final int tickingBlocks = tickList.size();
 -                final int index = simpleRandom.nextInt() & ((16 * 16 * 16) - 1);
-+                // Mili start - perf round6: 12-bit index from reservoir
-+                if (mili$randomBitsLeft < 12) {
-+                    mili$randomBits |= (long) simpleRandom.nextInt() << mili$randomBitsLeft;
-+                    mili$randomBitsLeft += 32;
-+                }
-+                final int index = (int) (mili$randomBits & ((16 * 16 * 16) - 1));
-+                mili$randomBits >>>= 12;
-+                mili$randomBitsLeft -= 12;
-+                // Mili end
++                final int index = fun.bm.mili.lmili.thread.regiontick.RandomTickIndexSource.nextIndex();
  
 @@ -1411,19 +1658,19 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
                      }
@@ -4714,7 +4699,7 @@ diff --git a/net/minecraft/world/level/biome/BiomeManager.java b/net/minecraft/w
 index ed0bb913..ba1658f3 100644
 --- a/net/minecraft/world/level/biome/BiomeManager.java
 +++ b/net/minecraft/world/level/biome/BiomeManager.java
-@@ -29,12 +29,120 @@ public class BiomeManager {
+@@ -29,12 +29,139 @@ public class BiomeManager {
          return new BiomeManager(biomeSource, this.biomeZoomSeed);
      }
  
@@ -4751,6 +4736,19 @@ index ed0bb913..ba1658f3 100644
 +        final int[] entryStamps = new int[BIOME_CACHE_SIZE];
 +        long stamp = System.nanoTime() - 2_000_000_000L;
 +        int queries;
++        // Quart-corner cache: the zoom picks one of 8 neighbouring
++        // quart cells, then resolves it through the chunk system
++        // (Level -> ImposterProtoChunk -> ChunkAccess ->
++        // PalettedContainer, plus concurrent-table VarHandle reads).
++        // Spark 2026-12-29: getBiomeUncached ~37s self + getNoiseBiome
++        // chain ~55s inclusive across tick+slice in a ~320s window,
++        // while exact-position hits are rare for random spawn
++        // positions. Corners repeat heavily across nearby queries, so
++        // caching corner -> Holder (same 1s wholesale expiry, same
++        // /fillbiome staleness bound) removes most chunk lookups.
++        final long[] cornerKeys = new long[BIOME_CACHE_SIZE];
++        @SuppressWarnings("unchecked")
++        final Holder<Biome>[] cornerValues = new Holder[BIOME_CACHE_SIZE];
 +    }
 +    private final ThreadLocal<BiomeCache> biomeCache = ThreadLocal.withInitial(BiomeCache::new);
 +    // Stamp starts already-expired (see BiomeCache): nanoTime's origin
@@ -4792,6 +4790,7 @@ index ed0bb913..ba1658f3 100644
 +            final long now = System.nanoTime();
 +            if (now - cache.stamp > 1_000_000_000L) {
 +                java.util.Arrays.fill(values, null);
++                java.util.Arrays.fill(cache.cornerValues, null);
 +                java.util.Arrays.fill(cache.entryStamps, 0);
 +                cache.queries = 0;
 +                cache.stamp = now;
@@ -4808,7 +4807,7 @@ index ed0bb913..ba1658f3 100644
 +                }
 +            }
 +        }
-+        final Holder<Biome> result = this.getBiomeUncached(blockX, blockY, blockZ);
++        final Holder<Biome> result = this.getBiomeUncached(blockX, blockY, blockZ, cache);
 +        // Replace a same-key expired way in place, else an empty way,
 +        // else the less recently used way of the set.
 +        final int slot;
@@ -4833,9 +4832,39 @@ index ed0bb913..ba1658f3 100644
 +
 +    // Leaf start - Carpet-Fixes - Optimized getBiome method
 +    private Holder<Biome> getBiomeUncached(final int blockX, final int blockY, final int blockZ) {
++        return this.getBiomeUncached(blockX, blockY, blockZ, null);
++    }
++
++    private Holder<Biome> getBiomeUncached(final int blockX, final int blockY, final int blockZ,
++                                           final BiomeCache cache) {
          int xMinus2 = blockX - 2;
          int yMinus2 = blockY - 2;
          int zMinus2 = blockZ - 2;
+@@ -85,6 +212,19 @@ public class BiomeManager {
+-        return this.noiseBiomeSource.getNoiseBiome(
+-            (smallestX & 4) == 0 ? x : x + 1,
+-            (smallestX & 2) == 0 ? y : y + 1,
+-            (smallestX & 1) == 0 ? z : z + 1
+-        );
++        final int cornerX = (smallestX & 4) == 0 ? x : x + 1;
++        final int cornerY = (smallestX & 2) == 0 ? y : y + 1;
++        final int cornerZ = (smallestX & 1) == 0 ? z : z + 1;
++        if (cache != null && packablePos(cornerX << 2, cornerY << 2, cornerZ << 2)) {
++            final long cornerKey = packPos(cornerX, cornerY, cornerZ);
++            final int slot = (int) ((cornerKey ^ (cornerKey >>> 33)) & (BIOME_CACHE_SIZE - 1));
++            if (cache.cornerKeys[slot] == cornerKey) {
++                final Holder<Biome> cachedCorner = cache.cornerValues[slot];
++                if (cachedCorner != null) {
++                    return cachedCorner;
++                }
++            }
++            final Holder<Biome> corner = this.noiseBiomeSource.getNoiseBiome(cornerX, cornerY, cornerZ);
++            cache.cornerKeys[slot] = cornerKey;
++            cache.cornerValues[slot] = corner;
++            return corner;
++        }
++        return this.noiseBiomeSource.getNoiseBiome(cornerX, cornerY, cornerZ);
+         // Leaf end - Carpet-Fixes - Optimized getBiome method
 diff --git a/net/minecraft/world/level/entity/PersistentEntitySectionManager.java b/net/minecraft/world/level/entity/PersistentEntitySectionManager.java
 index d02ea8f2..681e7644 100644
 --- a/net/minecraft/world/level/entity/PersistentEntitySectionManager.java

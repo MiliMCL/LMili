@@ -869,15 +869,36 @@ public final class EntityTickDispatcher {
     private static final int FLAG_EXPERIENCE_ORB = 1 << 9;
     private static final int FLAG_PLAYER = 1 << 10;
 
-    private static final java.util.concurrent.ConcurrentHashMap<Class<?>, Integer>
-            CLASS_FLAGS_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
+    // Per-thread identity cache (open addressing, 256 slots): spark
+    // 2026-12-29 classFlags self ~11-16s per ~320s window, dominated
+    // by ConcurrentHashMap.get (volatile reads + Integer unboxing)
+    // once per entity per tick. Entity classes in a world are far
+    // fewer than 256, so probes are ~1 and hits are plain array reads.
+    // Flags are a pure function of class, so per-thread copies cannot
+    // disagree; a full table just overwrites the home slot.
+    private static final class ClassFlagsCache {
+        final Class<?>[] keys = new Class<?>[256];
+        final int[] values = new int[256];
+    }
+
+    private static final ThreadLocal<ClassFlagsCache> CLASS_FLAGS_CACHE =
+            ThreadLocal.withInitial(ClassFlagsCache::new);
 
     private static int classFlags(final Entity e) {
-        // manual get/put -- computeIfAbsent's capturing lambda
-        // allocated once per entity per tick in classification.
         final Class<?> cls = e.getClass();
-        Integer cached = CLASS_FLAGS_CACHE.get(cls);
-        if (cached == null) {
+        final ClassFlagsCache cache = CLASS_FLAGS_CACHE.get();
+        int slot = System.identityHashCode(cls) & 255;
+        for (int probe = 0; probe < 8; probe++) {
+            final Class<?> key = cache.keys[slot];
+            if (key == cls) {
+                return cache.values[slot];
+            }
+            if (key == null) {
+                break;
+            }
+            slot = (slot + 1) & 255;
+        }
+        {
             int flags = 0;
             if (isSerialTypeUncached(e)) flags |= FLAG_SERIAL_TYPE;
             if (e instanceof net.minecraft.world.entity.Mob) flags |= FLAG_MOB;
@@ -890,10 +911,10 @@ public final class EntityTickDispatcher {
             if (e instanceof net.minecraft.world.entity.LivingEntity) flags |= FLAG_LIVING;
             if (e instanceof net.minecraft.world.entity.ExperienceOrb) flags |= FLAG_EXPERIENCE_ORB;
             if (e instanceof net.minecraft.server.level.ServerPlayer) flags |= FLAG_PLAYER;
-            cached = flags;
-            CLASS_FLAGS_CACHE.put(cls, cached);
+            cache.keys[slot] = cls;
+            cache.values[slot] = flags;
+            return flags;
         }
-        return cached;
     }
 
     private static boolean isSerialTypeUncached(final Entity e) {
