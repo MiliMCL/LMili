@@ -2576,28 +2576,6 @@ index 170dcda5..2d0ec08e 100644
          // Paper start
          this.removeEventCause = null;
          this.pluginRemoved = false;
-diff --git a/net/minecraft/world/entity/monster/cubemob/AbstractCubeMob.java b/net/minecraft/world/entity/monster/cubemob/AbstractCubeMob.java
---- a/net/minecraft/world/entity/monster/cubemob/AbstractCubeMob.java
-+++ b/net/minecraft/world/entity/monster/cubemob/AbstractCubeMob.java
-@@ -48,4 +48,5 @@ public abstract class AbstractCubeMob extends AgeableMob {
-     public float targetSquish;
-     public float squish;
-     public float oSquish;
-+    private boolean mili$splitDone; // Mili - fix: split at most once (remove() re-entry)
-     private boolean wasOnGround = false;
-@@ -189,5 +190,11 @@ public abstract class AbstractCubeMob extends AgeableMob {
-         int size = this.getSize();
--        if (!this.level().isClientSide() && size > 1 && this.isDeadOrDying()) {
-+        // Mili start - fix: the split below runs before super.remove()
-+        // marks this entity removed, so a second remove() in the same
-+        // phase would split again. Split at most once per entity object
-+        // (children are new objects; entities are never pooled/revived).
-+        if (!this.mili$splitDone && !this.level().isClientSide() && size > 1 && this.isDeadOrDying()) {
-+            this.mili$splitDone = true;
-+            // Mili end
-             float width = this.getDimensions(this.getPose()).width();
-             float xzCubeSpawnOffset = width / 2.0F;
-             int halfSize = size / 2;
 diff --git a/net/minecraft/world/level/LocalMobCapCalculator.java b/net/minecraft/world/level/LocalMobCapCalculator.java
 index 5b3808e6..f1ae6194 100644
 --- a/net/minecraft/world/level/LocalMobCapCalculator.java
