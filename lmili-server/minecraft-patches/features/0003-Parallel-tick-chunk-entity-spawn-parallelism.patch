@@ -166,8 +166,9 @@ index f5601ee6..0414dc43 100644
  import net.minecraft.world.level.TicketStorage;
  import net.minecraft.world.level.block.Blocks;
  import net.minecraft.world.level.chunk.ChunkAccess;
-@@ -239,6 +240,196 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+@@ -239,7 +240,197 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
      }
+ 
      // Paper start - Optional per player mob spawns
 +    // Mili start - perf: per-player mob counts are mutated by parallel
 +    // spawn workers (reservation check-and-increment, failure backoff)
@@ -613,7 +614,7 @@ diff --git a/net/minecraft/server/level/ServerChunkCache.java b/net/minecraft/se
 index b3b39f18..f65e6b5b 100644
 --- a/net/minecraft/server/level/ServerChunkCache.java
 +++ b/net/minecraft/server/level/ServerChunkCache.java
-@@ -556,23 +556,49 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+@@ -556,24 +556,50 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
          if (!this.level.isDebug()) {
              ProfilerFiller profiler = Profiler.get();
              profiler.push("pollingChunks");
@@ -670,7 +671,9 @@ index b3b39f18..f65e6b5b 100644
 +        final java.util.function.Consumer<ChunkHolder> mili$broadcastOne = chunkHolder -> {
 +            LevelChunk chunk = chunkHolder.getChunkToSend(); // Paper - rewrite chunk system
 +            if (chunk != null) {
-@@ -581,13 +607,157 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+                 chunkHolder.broadcastChanges(chunk);
+@@ -580,14 +606,158 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+             }
 -        }
 +        };
 +        final var mili$broadcastRegion = io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegion();
@@ -2580,7 +2583,7 @@ diff --git a/net/minecraft/world/level/LocalMobCapCalculator.java b/net/minecraf
 index 5b3808e6..f1ae6194 100644
 --- a/net/minecraft/world/level/LocalMobCapCalculator.java
 +++ b/net/minecraft/world/level/LocalMobCapCalculator.java
-@@ -11,6 +11,59 @@ import net.minecraft.server.level.ChunkMap;
+@@ -11,7 +11,60 @@ import net.minecraft.server.level.ChunkMap;
  import net.minecraft.server.level.ServerPlayer;
  import net.minecraft.world.entity.MobCategory;
  
@@ -2641,6 +2644,7 @@ index 5b3808e6..f1ae6194 100644
 -    private final Map<ServerPlayer, LocalMobCapCalculator.MobCounts> playerMobCounts = Maps.newHashMap();
 +    private final java.util.concurrent.ConcurrentHashMap<ServerPlayer, LocalMobCapCalculator.MobCounts> playerMobCounts =
 +            new java.util.concurrent.ConcurrentHashMap<>();
+     private final ChunkMap chunkMap;
 @@ -20,17 +73,209 @@ public class LocalMobCapCalculator {
          this.chunkMap = chunkMap;
      }
@@ -2866,7 +2870,8 @@ index 5b3808e6..f1ae6194 100644
 +        private final java.util.concurrent.atomic.AtomicIntegerArray counts =
 +                new java.util.concurrent.atomic.AtomicIntegerArray(MobCategory.values().length);
  
-@@ -48,8 +296,29 @@ public class LocalMobCapCalculator {
+@@ -47,9 +295,30 @@ public class LocalMobCapCalculator {
+         public void add(final MobCategory category) {
 -            this.counts.computeInt(category, (k, count) -> count == null ? 1 : count + 1);
 +            this.counts.incrementAndGet(category.ordinal());
          }
@@ -3857,7 +3862,8 @@ index 94c1d9c2..c2ea0bea 100644
          // Lmili start - Do not fire pre creature spawn event unless some plugin is listening it
          if (com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent.getHandlerList().getRegisteredListeners().length != 0) {
              com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent event = new com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent(
-@@ -451,6 +1255,14 @@ public final class NaturalSpawner {
+@@ -450,7 +1254,15 @@ public final class NaturalSpawner {
+     ) {
 +        // Mili perf: only the water-ambient tag check needs the biome
 +        // before the fortress/structure checks inside mili$mobsAt;
 +        // other categories defer resolution there (memoised per
@@ -4412,7 +4418,7 @@ diff --git a/net/minecraft/world/level/PotentialCalculator.java b/net/minecraft/
 index 9c1a6685..4d982fb5 100644
 --- a/net/minecraft/world/level/PotentialCalculator.java
 +++ b/net/minecraft/world/level/PotentialCalculator.java
-@@ -6,10 +6,240 @@ import net.minecraft.core.BlockPos;
+@@ -6,11 +6,241 @@ import net.minecraft.core.BlockPos;
  
  public class PotentialCalculator {
 -    private final List<PotentialCalculator.PointCharge> charges = Lists.newArrayList();
@@ -4655,6 +4661,7 @@ index 9c1a6685..4d982fb5 100644
 +            this.mili$unlockWrite(holdStart);
 +        }
 +    }
+     public double getPotentialEnergyChange(final BlockPos pos, final double charge) {
 @@ -18,14 +248,19 @@ public class PotentialCalculator {
              return 0.0;
          }
