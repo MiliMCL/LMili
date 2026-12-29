@@ -27,8 +27,8 @@ public class RegionFormatConfig implements IConfigModule {
     @ConfigInfo(name = "olinear_io_flush_delay_ms", comments = "当连续 n（默认 3000）毫秒没有写操作时，数据将被刷新写入 region 文件（仅对 O_LINEAR 生效）")
     public static int olinearIoFlushDelayMs = 3000;
     @HotReloadUnsupported
-    @ConfigInfo(name = "olinear_io_thread_count", comments = "优化版 linear 的工作线程数（仅对 O_LINEAR 生效）")
-    public static int olinearIoThreadCount = 6;
+    @ConfigInfo(name = "olinear_io_thread_count", comments = "优化版 linear 的工作线程数（仅对 O_LINEAR 生效）。0=自动（核数/2，钳制 1..4）；显式值同样钳制到该预算内，避免小核机器上 IO 线程与 tick/slice 超订")
+    public static int olinearIoThreadCount = 0;
     /**
      * flusher checker 轮询周期（毫秒，仅对 O_LINEAR 生效）。默认 20ms。
      *
@@ -163,8 +163,15 @@ public class RegionFormatConfig implements IConfigModule {
             // Mili start - AdaptiveRuntime §5.6 (D-08)：flusher 以观察者钩子方式接入反馈环。
             // createFlusherObserver() 返回延迟转发观察者（runtime 未就绪时 no-op/fail-open）；
             // onFlusherCreated() 在 flusher 创建后晚绑定到 runtime（幂等；失败不阻断启动）。
+            // IO 线程纳入统一线程预算：spark 实测 4 核机器上 6 个 IO
+            // worker busy 仅 ~0.3%，纯超订。预算 = clamp(cores/2, 1, 4)，
+            // 与 tick=clamp(cores,2,32)、slice=clamp(cores/2,1,16) 同口径。
+            final int ioBudget = Math.max(1, Math.min(4,
+                    Runtime.getRuntime().availableProcessors() / 2));
+            final int ioThreads = olinearIoThreadCount <= 0
+                    ? ioBudget : Math.min(olinearIoThreadCount, ioBudget);
             olinearFlusher = new OptimizedLinearRegionFileFlusher(
-                    olinearIoThreadCount, Math.max(5, olinearIoCheckIntervalMs),
+                    ioThreads, Math.max(5, olinearIoCheckIntervalMs),
                     olinearIoFlushDelayMs, olinearMaxSyncAgeMs,
                     RuntimeBootstrap.createFlusherObserver(), olinearMinDirtyBytesBeforeSync);
             RuntimeBootstrap.onFlusherCreated(olinearFlusher);

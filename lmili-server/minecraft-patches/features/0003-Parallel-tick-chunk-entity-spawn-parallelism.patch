@@ -2907,7 +2907,7 @@ diff --git a/net/minecraft/world/level/NaturalSpawner.java b/net/minecraft/world
 index 94c1d9c2..c2ea0bea 100644
 --- a/net/minecraft/world/level/NaturalSpawner.java
 +++ b/net/minecraft/world/level/NaturalSpawner.java
-@@ -55,6 +55,465 @@ import org.jspecify.annotations.Nullable;
+@@ -55,6 +55,491 @@ import org.jspecify.annotations.Nullable;
  import org.slf4j.Logger;
  
  public final class NaturalSpawner {
@@ -3194,6 +3194,16 @@ index 94c1d9c2..c2ea0bea 100644
 +        private int lastBiomeZ;
 +        private long lastBiomeTick;
 +        private Holder<Biome> lastBiome;
++        // Structure references memo: getAllStructuresAt does a
++        // level.getChunk(STRUCTURE_REFERENCES) lookup per spawn
++        // attempt; attempts cluster in one chunk per tick, and the
++        // references map of a loaded chunk only changes on chunk
++        // (re)generation, so same-tick reuse is exact.
++        private Level lastStructureLevel;
++        private int lastStructureChunkX;
++        private int lastStructureChunkZ;
++        private long lastStructureTick;
++        private java.util.Map<Structure, it.unimi.dsi.fastutil.longs.LongSet> lastStructureRefs;
 +    }
 +
 +    private static final ThreadLocal<SpawnSettingsCache> SPAWN_SETTINGS_CACHE =
@@ -3306,8 +3316,26 @@ index 94c1d9c2..c2ea0bea 100644
 +                || generator instanceof net.minecraft.world.level.levelgen.DebugLevelSource)) {
 +            return generator.getMobsAt(level, structureManager, mobCategory, pos);
 +        }
++        final SpawnSettingsCache cache = SPAWN_SETTINGS_CACHE.get();
++        final long tick = level.getGameTime();
++        final int structureChunkX = pos.getX() >> 4;
++        final int structureChunkZ = pos.getZ() >> 4;
++        final java.util.Map<Structure, it.unimi.dsi.fastutil.longs.LongSet> structureRefs;
++        if (cache.lastStructureRefs != null && cache.lastStructureLevel == level
++                && cache.lastStructureTick == tick
++                && cache.lastStructureChunkX == structureChunkX
++                && cache.lastStructureChunkZ == structureChunkZ) {
++            structureRefs = cache.lastStructureRefs;
++        } else {
++            structureRefs = structureManager.getAllStructuresAt(pos);
++            cache.lastStructureLevel = level;
++            cache.lastStructureChunkX = structureChunkX;
++            cache.lastStructureChunkZ = structureChunkZ;
++            cache.lastStructureTick = tick;
++            cache.lastStructureRefs = structureRefs;
++        }
 +        for (final java.util.Map.Entry<Structure, it.unimi.dsi.fastutil.longs.LongSet> entry
-+                : structureManager.getAllStructuresAt(pos).entrySet()) {
++                : structureRefs.entrySet()) {
 +            final net.minecraft.world.level.levelgen.structure.StructureSpawnOverride override =
 +                    entry.getKey().spawnOverrides().get(mobCategory);
 +            if (override == null) {
@@ -3327,8 +3355,6 @@ index 94c1d9c2..c2ea0bea 100644
 +                return override.spawns();
 +            }
 +        }
-+        final SpawnSettingsCache cache = SPAWN_SETTINGS_CACHE.get();
-+        final long tick = level.getGameTime();
 +        final Object envSystem = level.environmentAttributes();
 +        final Holder<Biome> biome;
 +        if (knownBiome != null) {
@@ -3373,7 +3399,7 @@ index 94c1d9c2..c2ea0bea 100644
      private static final Logger LOGGER = LogUtils.getLogger();
      private static final int MIN_SPAWN_DISTANCE = 24;
      public static final int SPAWN_DISTANCE_CHUNK = 8;
-@@ -82,46 +541,306 @@ public final class NaturalSpawner {
+@@ -82,46 +567,306 @@ public final class NaturalSpawner {
      ) {
          // Paper end - Optional per player mob spawns
          Iterable<Entity> entities = level.getCurrentWorldData().getLoadedEntities(); // Folia - region threading
@@ -3709,7 +3735,7 @@ index 94c1d9c2..c2ea0bea 100644
      public static Biome getRoughBiome(final BlockPos pos, final ChunkAccess chunk) { // Mili - private -> public
          return chunk.getNoiseBiome(QuartPos.fromBlock(pos.getX()), QuartPos.fromBlock(pos.getY()), QuartPos.fromBlock(pos.getZ())).value();
      }
-@@ -161,7 +880,7 @@ public final class NaturalSpawner {
+@@ -161,7 +906,7 @@ public final class NaturalSpawner {
      ) {
          ProfilerFiller profiler = Profiler.get();
          profiler.push("spawner");
@@ -3718,7 +3744,7 @@ index 94c1d9c2..c2ea0bea 100644
          for (MobCategory mobCategory : spawningCategories) {
              // Paper start - Optional per player mob spawns
              final boolean canSpawn;
-@@ -191,13 +910,49 @@ public final class NaturalSpawner {
+@@ -191,13 +936,49 @@ public final class NaturalSpawner {
                  canSpawn = state.canSpawnForCategoryLocal(mobCategory, chunk.getPos());
              }
              if (canSpawn) {
@@ -3771,7 +3797,7 @@ index 94c1d9c2..c2ea0bea 100644
      }
  
      // Paper start - Add mobcaps commands
-@@ -317,6 +1072,7 @@ public final class NaturalSpawner {
+@@ -317,6 +1098,7 @@ public final class NaturalSpawner {
                                  && extraTest.test(currentSpawnData.type(), level, pos, chunk)) {
                                  Mob mob = getMobForSpawn(level, currentSpawnData.type());
                                  if (mob == null) {
@@ -3779,7 +3805,7 @@ index 94c1d9c2..c2ea0bea 100644
                                      return;
                                  }
  
-@@ -327,11 +1083,41 @@ public final class NaturalSpawner {
+@@ -327,11 +1109,41 @@ public final class NaturalSpawner {
                                      );
                                      // CraftBukkit start
                                      // SPIGOT-7045: Give ocelot babies back their special spawn reason. Note: This is the only modification required as ocelots count as monsters which means they only spawn during normal chunk ticking and do not spawn during chunk generation as starter mobs.
@@ -3823,7 +3849,7 @@ index 94c1d9c2..c2ea0bea 100644
 +                                        if (trackEntity != null && mili$pendingEntry == null) {
 +                                            // Pending path: merger tracks on tick thread.
                                              trackEntity.accept(mob);
-@@ -339,6 +1125,15 @@ public final class NaturalSpawner {
+@@ -339,6 +1151,15 @@ public final class NaturalSpawner {
                                          // Paper end - Optional per player mob spawns
                                      }
                                      // CraftBukkit end
@@ -3839,7 +3865,7 @@ index 94c1d9c2..c2ea0bea 100644
                                      if (clusterSize >= maxSpawns || clusterSize >= mob.getMaxSpawnClusterSize()) { // Paper - Optional per player mob spawns
                                          return;
                                      }
-@@ -346,6 +1141,10 @@ public final class NaturalSpawner {
+@@ -346,6 +1167,10 @@ public final class NaturalSpawner {
                                      if (mob.isMaxGroupSizeReached(groupSize)) {
                                          break;
                                      }
@@ -3850,7 +3876,7 @@ index 94c1d9c2..c2ea0bea 100644
                                  }
                              }
                          }
-@@ -391,6 +1190,11 @@ public final class NaturalSpawner {
+@@ -391,6 +1216,11 @@ public final class NaturalSpawner {
      ) {
          // Paper start - PreCreatureSpawnEvent
          EntityType<?> type = currentSpawnData.type();
@@ -3862,7 +3888,7 @@ index 94c1d9c2..c2ea0bea 100644
          // Lmili start - Do not fire pre creature spawn event unless some plugin is listening it
          if (com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent.getHandlerList().getRegisteredListeners().length != 0) {
              com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent event = new com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent(
-@@ -450,7 +1254,15 @@ public final class NaturalSpawner {
+@@ -450,7 +1280,15 @@ public final class NaturalSpawner {
      ) {
 +        // Mili perf: only the water-ambient tag check needs the biome
 +        // before the fortress/structure checks inside mili$mobsAt;
@@ -3880,13 +3906,13 @@ index 94c1d9c2..c2ea0bea 100644
 +            : mili$mobsAt(level, structureManager, generator, mobCategory, pos, biome).getRandom(random); // Mili perf: pass resolved biome, cached settings
      }
  
-@@ -464,4 +1276,4 @@ public final class NaturalSpawner {
+@@ -464,4 +1302,4 @@ public final class NaturalSpawner {
      ) {
 -        return mobsAt(level, structureManager, generator, mobCategory, pos).contains(spawnerData);
 +        return mili$mobsAt(level, structureManager, generator, mobCategory, pos, null).contains(spawnerData); // Mili perf: cached biome settings, structure/fortress still per-pos
      }
  
-@@ -470,6 +1282,6 @@ public final class NaturalSpawner {
+@@ -470,6 +1308,6 @@ public final class NaturalSpawner {
      ) {
 -        return isInNetherFortressBounds(pos, level, mobCategory, structureManager)
 -            ? NetherFortressStructure.FORTRESS_ENEMIES
@@ -3896,7 +3922,7 @@ index 94c1d9c2..c2ea0bea 100644
 +        return mili$mobsAt(level, structureManager, generator, mobCategory, pos, null);
      }
  
-@@ -606,96 +1418,485 @@ public final class NaturalSpawner {
+@@ -606,96 +1444,485 @@ public final class NaturalSpawner {
      @FunctionalInterface
      public interface AfterSpawnCallback {
          void run(final Mob mob, final ChunkAccess levelChunk);
