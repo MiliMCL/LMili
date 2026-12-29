@@ -1488,7 +1488,7 @@ public final class EntityTickDispatcher {
                 };
                 submitted[i] = true;
                 try {
-                    ChunkTickDispatcher.executeSlice(regionId, task);
+                    ChunkTickDispatcher.executeSliceHelpable(regionId, task);
                 } catch (java.util.concurrent.RejectedExecutionException rejected) {
                     // Mili fix(review-5): 提交被拒内联执行，不让 latch 永久等待。
                     LOGGER.error("[EntityTickDispatcher] Entity slice submission rejected in region #{}; "

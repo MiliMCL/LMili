@@ -613,7 +613,7 @@ public final class BlockPhaseTickDispatcher {
                 };
                 submitted[i] = true;
                 try {
-                    ChunkTickDispatcher.executeSlice(regionId, task);
+                    ChunkTickDispatcher.executeSliceHelpable(regionId, task);
                 } catch (RejectedExecutionException rejected) {
                     LOGGER.error("[BlockPhaseTick] {} slice submission rejected "
                             + "in region #{}; running inline", label, regionId, rejected);

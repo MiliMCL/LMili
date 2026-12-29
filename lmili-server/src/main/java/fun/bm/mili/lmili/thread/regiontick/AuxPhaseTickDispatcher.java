@@ -151,7 +151,7 @@ public final class AuxPhaseTickDispatcher {
                 };
                 submitted[p] = true;
                 try {
-                    ChunkTickDispatcher.executeSlice(regionId, task);
+                    ChunkTickDispatcher.executeSliceHelpable(regionId, task);
                 } catch (final RejectedExecutionException rejected) {
                     LOGGER.error("[AuxPhase] {} slice submission rejected in "
                             + "region #{}; running inline", label, regionId,

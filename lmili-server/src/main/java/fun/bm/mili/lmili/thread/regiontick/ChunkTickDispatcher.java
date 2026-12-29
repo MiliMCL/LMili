@@ -219,9 +219,19 @@ public final class ChunkTickDispatcher {
         /** 队列节点：每提交一个唯一对象，关停自撤按身份 remove，不受任务 equals 影响。 */
         private static final class Node {
             final Runnable task;
+            /**
+             * May be help-run by a foreign MiliTickThread via
+             * helpRunAnyQueued: the task installs its own region
+             * context + DAG ownership on a MiliTickThread and
+             * restores the previous one. Tasks without that
+             * install path (e.g. raw DAG node bodies, which check
+             * MiliTickThread.ownsRegion) must never be marked.
+             */
+            final boolean helpable;
 
-            Node(final Runnable task) {
+            Node(final Runnable task, final boolean helpable) {
                 this.task = task;
+                this.helpable = helpable;
             }
         }
 
@@ -301,6 +311,11 @@ public final class ChunkTickDispatcher {
         }
 
         void executeForRegion(final long regionId, @NotNull final Runnable task) {
+            executeForRegion(regionId, task, false);
+        }
+
+        void executeForRegion(final long regionId, @NotNull final Runnable task,
+                              final boolean helpable) {
             if (shutdown) {
                 rejectedSubmissions.increment();
                 throw new java.util.concurrent.RejectedExecutionException(
@@ -340,11 +355,12 @@ public final class ChunkTickDispatcher {
                     }
                 }
             }
-            enqueueAndPump(regionId, task);
+            enqueueAndPump(regionId, task, helpable);
         }
 
-        private void enqueueAndPump(final long regionId, @NotNull final Runnable task) {
-            final Node node = new Node(task);
+        private void enqueueAndPump(final long regionId, @NotNull final Runnable task,
+                                    final boolean helpable) {
+            final Node node = new Node(task, helpable);
             RegionQueue queue = null;
             while (true) {
                 queue = queues.get(regionId);
@@ -583,13 +599,13 @@ public final class ChunkTickDispatcher {
          * jitter into a TPS collapse. Running the rotation head here
          * converts park time into the queued work itself.</p>
          *
-         * <p>Safety: every queued task installs its own region
-         * context when {@code cur != submitter} and restores the
-         * previous one in finally (chunk slice, entity, block-phase
-         * and aux participants all follow this), and deferred-ops /
-         * worker markers are likewise save/restored, so a foreign
-         * tick thread executing it is the same path as a slice
-         * worker, including hard-rejecting player structural ops.
+         * <p>Safety: only tasks explicitly marked helpable at
+         * submission (chunk slice, entity, block-phase and aux
+         * participants, which install their own region context +
+         * DAG ownership on a MiliTickThread and restore the
+         * previous one in finally) and only on a MiliTickThread
+         * helper. Raw DAG node bodies are never marked: they check
+         * ownsRegion and would fail on a foreign thread.
          * Claim is under the owning bucket lock, exactly one claimer,
          * execution outside the lock. Rotation order is respected
          * (head entry first, region re-queued at tail if still
@@ -601,10 +617,22 @@ public final class ChunkTickDispatcher {
          * @return true if a queued task was run
          */
         boolean helpRunAnyQueued() {
+            // Only a MiliTickThread can receive the task's region
+            // context + DAG ownership install. Folia region tick
+            // threads are plain TickThreads: a foreign one running
+            // a queued chunk slice left ownership uninstalled and
+            // the inline DAG node body failed ownsRegion (server
+            // crash, 1efef67f). Own-region help is unaffected
+            // (submitter already owns the region).
+            if (!(Thread.currentThread()
+                    instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread)) {
+                return false;
+            }
             final int[] depth = HELP_ANY_DEPTH.get();
             if (depth[0] >= HELP_ANY_MAX_DEPTH) {
                 return false;
             }
+            int skipped = 0;
             while (true) {
                 final Long regionId = rotation.poll();
                 if (regionId == null) {
@@ -616,8 +644,9 @@ public final class ChunkTickDispatcher {
                     boolean retire = false;
                     synchronized (queue) {
                         queue.inRotation = false;
-                        node = queue.tasks.pollFirst();
-                        if (node != null) {
+                        final Node head = queue.tasks.peekFirst();
+                        if (head != null && head.helpable) {
+                            node = queue.tasks.pollFirst();
                             queued.decrementAndGet();
                             pending.decrementAndGet();
                             helpAnySettlements.increment();
@@ -636,9 +665,14 @@ public final class ChunkTickDispatcher {
                     }
                 }
                 if (node == null) {
-                    // Stale rotation entry (help-drained / retired):
-                    // discard and look at the next head.
+                    // Stale entry, or head task not marked helpable
+                    // (left queued for a slice worker; entry already
+                    // re-offered at the tail above). Bounded scan so
+                    // a queue of unhelpable heads cannot spin here.
                     staleRotationEntries.increment();
+                    if (++skipped >= 128) {
+                        return false;
+                    }
                     continue;
                 }
                 if (running.get() < maxRunning) {
@@ -797,6 +831,17 @@ public final class ChunkTickDispatcher {
     /** 显式标注 region 的 slice 提交（公平轮转按 region 分桶）。 */
     public static void executeSlice(final long regionId, @NotNull final Runnable task) {
         ((FairSliceExecutor) SLICE_POOL).executeForRegion(regionId, task);
+    }
+
+    /**
+     * Slice submission whose task installs its own region context +
+     * DAG ownership on a MiliTickThread (save/restore), so a foreign
+     * MiliTickThread may help-run it while waiting. Never use for
+     * raw DAG node bodies or tasks without that install path.
+     */
+    public static void executeSliceHelpable(final long regionId,
+                                            @NotNull final Runnable task) {
+        ((FairSliceExecutor) SLICE_POOL).executeForRegion(regionId, task, true);
     }
 
     /**
@@ -1789,7 +1834,7 @@ public final class ChunkTickDispatcher {
                     };
                     submitted[sliceIndex] = true;
                     try {
-                        executeSlice(regionId, sliceTask);
+                        executeSliceHelpable(regionId, sliceTask);
                     } catch (java.util.concurrent.RejectedExecutionException rejected) {
                         // Mili fix(review-5): 提交被拒不得让 latch 永久等待；
                         // 在 tick 线程内联执行该 slice（所有权本就在 tick 线程）。
