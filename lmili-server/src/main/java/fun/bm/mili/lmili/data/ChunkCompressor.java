@@ -18,13 +18,19 @@ import java.nio.ByteBuffer;
  * </ul>
  */
 public class ChunkCompressor {
+    // Mili - perf: commit 输出复用线程局部 scratch。唯一调用方 writeChunkDataRaw 在返回后
+    // 立即同步消费（Sector.store 写盘）且不保留引用，故无需每次分配 maxCompressedLength 大小的
+    // 新数组（约等于输入大小，是写路径最大的单次分配）。超过上限的异常大 chunk 一次性分配。
+    private static final int SCRATCH_REUSE_CAP = 4 * 1024 * 1024;
+    private static final ThreadLocal<byte[]> COMMIT_SCRATCH = new ThreadLocal<>();
+
     private final LZ4Compressor lz4Compressor = LZ4Factory.fastestInstance().fastCompressor();
     private final LZ4FastDecompressor lz4Decompressor = LZ4Factory.fastestInstance().fastDecompressor();
 
     /**
      * Compress the input data and prepend the original length (4 bytes, big-endian).
      *
-     * <p>返回的 ByteBuffer 是独立的副本，调用方可以安全持有。
+     * <p>返回的 ByteBuffer 是线程局部 scratch 的视图，调用方必须同步消费、不得保留引用。
      *
      * @param in the raw data to compress
      * @return a buffer containing [originalLength(int)][lz4CompressedData(bytes)]
@@ -34,8 +40,14 @@ public class ChunkCompressor {
         final int maxCompressedLen = this.lz4Compressor.maxCompressedLength(inputLen);
         final int totalLen = maxCompressedLen + 4;
 
-        // 使用独立缓冲区，确保返回的ByteBuffer不被后续操作覆盖
-        byte[] buffer = new byte[totalLen];
+        // Mili - perf: 复用线程局部 scratch（见类字段注释）；调用方必须同步消费、不得保留。
+        byte[] buffer = COMMIT_SCRATCH.get();
+        if (buffer == null || buffer.length < totalLen) {
+            buffer = new byte[totalLen];
+            if (totalLen <= SCRATCH_REUSE_CAP) {
+                COMMIT_SCRATCH.set(buffer);
+            }
+        }
 
         // 手动写入大端序 4 字节原始长度（比 putInt + 手动翻转更高效）
         buffer[0] = (byte) (inputLen >>> 24);

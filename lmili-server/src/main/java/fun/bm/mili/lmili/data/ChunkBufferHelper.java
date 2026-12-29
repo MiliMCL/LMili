@@ -27,6 +27,9 @@ public class ChunkBufferHelper extends ByteArrayOutputStream
     private boolean writeOnClose = true;
 
     ChunkBufferHelper(ChunkPos pos, OptimizedLinearRegionFile file) {
+        // Mili - perf: ByteArrayOutputStream 默认 32B，chunk NBT 写入要多次扩容拷贝；
+        // 预分配 8KiB 覆盖绝大多数 chunk，单次分配替代多次 grow。
+        super(8192);
         this.pos = pos;
         this.file = file;
     }

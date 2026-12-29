@@ -139,6 +139,15 @@ public class OptimizedLinearRegionFile extends AbstractRegionFile {
     private volatile boolean masterFileExists = false;
     // Mili end
 
+    // Mili start - perf: 真实未同步字节数（写入时累加、master 同步成功后扣减快照量）。
+    // 此前 flusher 用 lastWritten-lastSynced 的纳秒差冒充字节数，min-dirty 闸门形同虚设。
+    private final java.util.concurrent.atomic.AtomicLong unsyncedBytes = new java.util.concurrent.atomic.AtomicLong();
+
+    public long getUnsyncedBytes() {
+        return Math.max(0L, this.unsyncedBytes.get());
+    }
+    // Mili end
+
     // Mili start - perf: reuse the swap-file header buffer (allocated once) across compacts.
     private final ByteBuffer swapFileHeaderBuffer = ByteBuffer.allocate(this.headerSize());
     // Mili start - perf: persistSectorMetadata 的复用缓冲（17B sector 表项 + 8B acquired index）。
@@ -438,6 +447,12 @@ public class OptimizedLinearRegionFile extends AbstractRegionFile {
         final int bucketIndex = chunkIndex >> BUCKET_SHIFT;
         final Bucket bucket = this.buckets[bucketIndex];
 
+        // Mili - perf: loaded 是 volatile，已加载时无锁直返。每次 chunk 读写都走这里，
+        // 稳态下 synchronized 纯属争用（多 region 线程共享同一 region 文件时尤其明显）。
+        if (bucket.loaded) {
+            return;
+        }
+
         // bucket lock -> master read lock -> swap write lock
         synchronized (bucket.lock) {
             if (bucket.loaded) {
@@ -568,9 +583,13 @@ public class OptimizedLinearRegionFile extends AbstractRegionFile {
             return;
         }
 
+        // Mili - perf: 快照当前未同步量，同步成功后只扣减快照部分；
+        // 同步期间新写入的字节保留计数，供 flusher 的 min-dirty 闸门判断。
+        final long unsyncedSnapshot = this.unsyncedBytes.get();
         try {
             // Mili - Stage C1: pass override flag through to migrator for fsync control
             this.masterFileParser.writeMainFileBucketed(this.masterFilePath, forceOnWriteEnabledOverride);
+            this.unsyncedBytes.addAndGet(-unsyncedSnapshot);
             // Mili - the master now exists on disk; cache this so flushInternal() avoids a
             // Files.exists() syscall on every chunk write.
             this.masterFileExists = true;
@@ -628,6 +647,15 @@ public class OptimizedLinearRegionFile extends AbstractRegionFile {
     // still-valid entry in place rather than one pointing at half-written data. Only ever invoked
     // under regionObjectLock.writeLock().
     void persistSectorMetadata(int index) throws IOException {
+        this.persistSectorMetadata(index, true);
+    }
+
+    /**
+     * @param indexChanged append 指针是否变化。原地覆写时指针不变，跳过 acquired index
+     *                     的 8B 持久化写（每 chunk 写省一次系统调用）；崩溃恢复时指针
+     *                     本就会按 live sector 重算，跳过不影响可恢复性。
+     */
+    void persistSectorMetadata(int index, boolean indexChanged) throws IOException {
         // Mili start - perf: 原来每个 sector 写要发两次小 write（17B 表项 + 8B acquired index）
         // 并各自 new 一个 ByteBuffer。这里改用实例复用缓冲；且 index==0 时两段在文件中相邻
         // （[13,21)+[21,38)），合并成一次 25B 写，直接省下一次系统调用。
@@ -651,6 +679,10 @@ public class OptimizedLinearRegionFile extends AbstractRegionFile {
         long offset = SWAP_HEADER_SECTOR_TABLE_OFFSET + (long) index * Sector.sizeOfSingle();
         while (buf.hasRemaining()) {
             offset += this.swapFileChannel.write(buf, offset);
+        }
+
+        if (!indexChanged) {
+            return;
         }
 
         // Also persist the append pointer so recovery does not have to rely on recalculating it
@@ -716,7 +748,13 @@ public class OptimizedLinearRegionFile extends AbstractRegionFile {
     void flushInternal() throws IOException {
         boolean initiallySyncRequired;
 
-        this.regionObjectLock.writeLock().lock();
+        // Mili - perf: flushInternal 在每个 chunk 写后都被调用（ChunkBufferHelper.writeData），
+        // 其职责只是 O(1) compact 检查 + 首次 master 创建。写锁被占用说明正有 sector 写盘，
+        // 此时排队等锁只会把 IO 线程串行化；compact 可推迟到下一次 flush，首次同步由
+        // flusher 兜底（写入已 markAsToSync），故 tryLock 失败直接返回。
+        if (!this.regionObjectLock.writeLock().tryLock()) {
+            return;
+        }
         try {
             if (this.isClosedRaw()) {
                 return;
@@ -987,7 +1025,11 @@ public class OptimizedLinearRegionFile extends AbstractRegionFile {
 
             final Sector sector = this.sectors[chunkOrdinal];
 
+            final int committedBytes = committed.remaining();
             sector.store(committed, this.swapFileChannel, this);
+            if (!skipSync) {
+                this.unsyncedBytes.addAndGet(committedBytes);
+            }
         } finally {
             this.regionObjectLock.writeLock().unlock();
         }
@@ -1022,9 +1064,11 @@ public class OptimizedLinearRegionFile extends AbstractRegionFile {
             if (fun.bm.mili.config.modules.function.RegionFormatConfig.isLinearOptimizationsActive()
                 && fun.bm.mili.config.modules.function.RegionFormatConfig.linearGatherReadEnabled) {
                 try {
+                    // Mili - perf: gather 直接在 batch 数组切片上解压返回，省掉把目标
+                    // sector 拷出 batch 的一次分配+拷贝。
                     final ByteBuffer gathered = this.tryReadWithGather(chunkOrdinal);
                     if (gathered != null) {
-                        return this.compressingOps.fromCommitedSection(gathered);
+                        return gathered;
                     }
                 } catch (IOException ioe) {
                     // fallback: 原单 sector read
@@ -1035,6 +1079,27 @@ public class OptimizedLinearRegionFile extends AbstractRegionFile {
             }
             // Mili end
 
+            return this.compressingOps.fromCommitedSection(sector.read(this.swapFileChannel));
+        } finally {
+            this.regionObjectLock.readLock().unlock();
+        }
+    }
+
+    /**
+     * Mili - perf: master 同步专用读。同步按 ordinal 顺序读整个 bucket，gather read 的
+     * 预读毫无意义且多一次拷贝；这里直读 sector 并解压，与 {@link #readChunkDataRaw}
+     * 返回完全相同的字节。
+     */
+    @Nullable ByteBuffer readChunkDataRawForSync(int chunkOrdinal) throws IOException {
+        this.regionObjectLock.readLock().lock();
+        try {
+            if (this.isClosedRaw()) {
+                return null;
+            }
+            final Sector sector = this.sectors[chunkOrdinal];
+            if (!sector.hasData()) {
+                return null;
+            }
             return this.compressingOps.fromCommitedSection(sector.read(this.swapFileChannel));
         } finally {
             this.regionObjectLock.readLock().unlock();
@@ -1137,12 +1202,11 @@ public class OptimizedLinearRegionFile extends AbstractRegionFile {
                 bytesRead += n;
             }
 
-            // 从 batchBuf.array() 拷贝 startSector 段到一个新的独立 ByteBuffer（堆）
-            final byte[] batchArr = batchBuf.array();
-            final byte[] chunkArr = new byte[(int) startSector.getLength()];
-            System.arraycopy(batchArr, 0, chunkArr, 0, chunkArr.length);
-            // batchBuf 引用离开本栈后 GC，page cache 保留
-            return ByteBuffer.wrap(chunkArr);
+            // Mili - perf: 直接在 batch 数组的 startSector 切片上 LZ4 解压。
+            // 解压输出是独立新数组，batch buffer 随后归还池复用不影响结果；
+            // 省掉原先把 sector 拷出 batch 的分配+memcpy。
+            final ByteBuffer section = ByteBuffer.wrap(batchBuf.array(), 0, (int) startSector.getLength());
+            return this.compressingOps.fromCommitedSection(section);
         } finally {
             // Mili - Stage A2：异常路径也必须归还，否则下次 acquire 会新建。
             this.releaseBatchBuffer(batchBuf, (int) batchTotalBytes);

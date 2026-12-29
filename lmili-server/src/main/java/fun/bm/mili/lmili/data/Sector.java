@@ -86,14 +86,15 @@ public class Sector {
             this.length = newDataLength;
 
             // Mili start - perf: keep owner's live-sector byte count consistent.
-            if (!hadData) {
-                owner.trackSectorBytes(newDataLength);
-            }
+            // 原地覆写变小时旧尾巴成为垃圾，必须扣减，否则 trackedSectorBytes 只增不减、
+            // spareSize 被低估、auto-compact 迟迟不触发，swap 文件持续膨胀。
+            owner.trackSectorBytes(hadData ? (newDataLength - oldLength) : newDataLength);
             // Mili end
 
             // Mili - persist this sector's header entry (data first, metadata second) so the swap
-            // file remains recoverable after a crash.
-            owner.persistSectorMetadata(this.index);
+            // file remains recoverable after a crash. 原地覆写不改变 append 指针，
+            // 无需再持久化 acquired index，省一次小写系统调用。
+            owner.persistSectorMetadata(this.index, false);
             return;
         }
 
@@ -117,7 +118,7 @@ public class Sector {
 
         // Mili - persist this sector's header entry (data first, metadata second) so the swap file
         // remains recoverable after a crash.
-        owner.persistSectorMetadata(this.index);
+        owner.persistSectorMetadata(this.index, true);
     }
 
     /**

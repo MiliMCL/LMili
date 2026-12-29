@@ -89,10 +89,20 @@ public class LinearFormatMigrator {
         final Path tmpFilePath = Path.of(mainFile + ".tmp");
         final boolean[] syncedBuckets = new boolean[BUCKET_COUNT];
         final long[] newPositionTable = new long[BUCKET_COUNT];
-        // Mili start - perf: 桶循环里复用流式缓冲与长度缓冲，避免每个桶都 new 一次
-        final ByteArrayOutputStream rawBuf = new ByteArrayOutputStream();
+        // Mili start - perf: 桶循环里复用流式缓冲与长度缓冲，避免每个桶都 new 一次。
+        // rawBuf 用可暴露内部数组的子类，压缩时直接对数组切片操作，省 toByteArray() 全量拷贝；
+        // Zstd 上下文与目标缓冲同样跨桶复用，省每桶一次压缩输出分配与 bucketBuf 拼接拷贝。
+        final class RawBuffer extends ByteArrayOutputStream {
+            byte[] array() {
+                return this.buf;
+            }
+        }
+        final RawBuffer rawBuf = new RawBuffer();
         final DataOutputStream rawOut = new DataOutputStream(rawBuf);
         final ByteBuffer lensBuf = ByteBuffer.allocate(8);
+        final com.github.luben.zstd.ZstdCompressCtx zstdCtx = new com.github.luben.zstd.ZstdCompressCtx();
+        zstdCtx.setLevel(this.file.getCompressionLevel());
+        ByteBuffer compressedDst = ByteBuffer.allocate(64 * 1024);
         // Mili end
         // Mili start - fix: 每个被处理的 bucket 在快照前的写入计数；结束时据此判断
         // 同步期间是否又发生写入，决定是否允许清除 dirty（详见下方清理循环）。
@@ -168,12 +178,17 @@ public class LinearFormatMigrator {
                         boolean hasAny = false;
 
                         for (int i = 0; i < BUCKET_SIZE; i++) {
-                            // swap read lock
-                            final ByteBuffer data = this.file.readChunkDataRaw(baseChunk + i);
+                            // Mili - perf: 同步专用读（无 gather 预读拷贝）
+                            final ByteBuffer data = this.file.readChunkDataRawForSync(baseChunk + i);
 
                             // note: null -> no data contained
                             if (data == null) {
                                 rawOut.writeInt(0);
+                            } else if (data.hasArray()) {
+                                // Mili - perf: 直接写底层数组切片，省每 chunk 一次 byte[] 分配+拷贝
+                                rawOut.writeInt(data.remaining());
+                                rawOut.write(data.array(), data.position() + data.arrayOffset(), data.remaining());
+                                hasAny = true;
                             } else {
                                 final byte[] arr = new byte[data.remaining()];
                                 data.get(arr);
@@ -185,18 +200,33 @@ public class LinearFormatMigrator {
                         rawOut.flush();
 
                         if (hasAny) {
-                            final byte[] raw = rawBuf.toByteArray();
-                            final byte[] compressed = Zstd.compress(raw, this.file.getCompressionLevel());
+                            // Mili - perf: 对 rawBuf 内部数组切片原地压缩进复用目标缓冲，
+                            // 再用 gathering write 一次写出长度头+压缩数据。
+                            // 产出字节与原 Zstd.compress(raw, level) 完全一致（同 level、同输入）。
+                            final int rawLen = rawBuf.size();
+                            final long bound = Zstd.compressBound(rawLen);
+                            if (compressedDst.capacity() < bound) {
+                                compressedDst = ByteBuffer.allocate((int) bound);
+                            }
+                            compressedDst.clear();
+                            final int compressedLen = zstdCtx.compress(compressedDst,
+                                    ByteBuffer.wrap(rawBuf.array(), 0, rawLen));
+                            compressedDst.position(0);
+                            compressedDst.limit(compressedLen);
 
                             newPositionTable[bucketIndex] = dataOffset;
 
-                            final ByteBuffer bucketBuf = ByteBuffer.allocate(8 + compressed.length);
-                            bucketBuf.putInt(raw.length);        // original (uncompressed) length
-                            bucketBuf.putInt(compressed.length); // compressed length
-                            bucketBuf.put(compressed);
-                            bucketBuf.flip();
-                            writeFullyAt(outChannel, bucketBuf, dataOffset);
-                            dataOffset += bucketBuf.limit();
+                            lensBuf.clear();
+                            lensBuf.putInt(rawLen);        // original (uncompressed) length
+                            lensBuf.putInt(compressedLen); // compressed length
+                            lensBuf.flip();
+                            outChannel.position(dataOffset);
+                            final ByteBuffer[] parts = {lensBuf, compressedDst};
+                            long remaining = 8L + compressedLen;
+                            while (remaining > 0) {
+                                remaining -= outChannel.write(parts);
+                            }
+                            dataOffset += 8L + compressedLen;
                         }
                         // else: newPositionTable[bucketIndex] stays 0
 
@@ -225,6 +255,8 @@ public class LinearFormatMigrator {
                         }
                     }
                 }
+
+                zstdCtx.close();
 
                 // Write the finalized position table
                 final ByteBuffer posTableBuf = ByteBuffer.allocate(V3_POS_TABLE_SIZE);

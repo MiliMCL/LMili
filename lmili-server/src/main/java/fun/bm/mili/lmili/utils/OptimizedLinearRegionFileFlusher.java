@@ -256,6 +256,11 @@ public class OptimizedLinearRegionFileFlusher implements Runnable {
 
         final List<OptimizedLinearRegionFile> toRemove = new ObjectArrayList<>();
         for (OptimizedLinearRegionFile file : copied) {
+            // Mili - perf: 无锁预检。checker 每 20ms 扫全部受管文件，绝大多数文件
+            // 已同步且未关闭，volatile 读即可跳过，省每轮每文件一次 readLock tryLock。
+            if (!file.shouldSync() && !file.isClosedRaw()) {
+                continue;
+            }
             // Mili start - fix: Race condition — isClosed/shouldSync/markAsBeingSynced must be
             // atomic w.r.t. close. Now close() holds writeLock and flusher checks under readLock,
             // so all reads happen within the readLock to prevent TOCTOU with close.
@@ -302,9 +307,8 @@ public class OptimizedLinearRegionFileFlusher implements Runnable {
             // even under continuous writes).
             final long timeSinceSync = (currentNanos - lastSyncedNanos) / 1_000_000;
 
-            // Mili start - perf: 未落盘字节数（与 observer 统计同源：lastWritten - lastSynced，均为原子读）
-            final long dirtyBytesApprox = Math.max(0L, file.getLastWritten() - file.getLastSynced());
-            // Mili end
+            // Mili - perf: 真实未同步字节数（此前误用纳秒差冒充字节，min-dirty 闸门失效）
+            final long dirtyBytesApprox = file.getUnsyncedBytes();
 
             // Mili start - perf/testability: 判定抽为纯函数，运行期行为不变，
             // 便于对"空闲超时"与"最大同步年龄"两条边界建立单测基线。
@@ -345,8 +349,8 @@ public class OptimizedLinearRegionFileFlusher implements Runnable {
                                     logger.warn("FlusherObserver.onSyncDispatched failed (ignored)", t);
                                 }
                             }
-                            // 近似脏字节：同步前未落盘的数据量（只读原子读，不触碰锁语义）
-                            bytesApprox = Math.max(0, file.getLastWritten() - file.getLastSynced());
+                            // 真实未同步字节数（只读原子读，不触碰锁语义）
+                            bytesApprox = file.getUnsyncedBytes();
                             file.syncIfNeeded();
                             success = true;
                         } catch (IOException e) {
