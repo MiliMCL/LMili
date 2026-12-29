@@ -75,11 +75,42 @@ public final class RandomTickIndexSource {
 
     private static final ThreadLocal<State> STATE = ThreadLocal.withInitial(State::new);
 
+    // Thread-slot fast path (spark 2026-12-29: cursor() ThreadLocal.get
+    // 38s inclusive at 50 bots -- one fetch per chunk, 22k chunks/tick,
+    // and the tick/slice threads carry many ThreadLocal entries so the
+    // map probe is not cheap). Slots are claimed by identity and never
+    // stolen: a colliding thread falls back to the ThreadLocal, so a
+    // State is only ever touched by its owning thread. Bounded: 256
+    // slots, dead-thread slots simply stay claimed.
+    private static final int SLOT_COUNT = 256;
+    private static final Thread[] SLOT_OWNERS = new Thread[SLOT_COUNT];
+    private static final State[] SLOT_STATES = new State[SLOT_COUNT];
+
     private RandomTickIndexSource() {
     }
 
     /** This thread's cursor; fetch once per chunk/loop, not per index. */
     public static State cursor() {
+        final Thread current = Thread.currentThread();
+        final int slot = (int) (current.getId() & (SLOT_COUNT - 1));
+        if (SLOT_OWNERS[slot] == current) {
+            return SLOT_STATES[slot];
+        }
+        synchronized (SLOT_OWNERS) {
+            if (SLOT_OWNERS[slot] == null) {
+                final State state = new State();
+                SLOT_STATES[slot] = state;
+                // Owner published last; readers that see the owner
+                // must see the state (monitor exit/entry orders it,
+                // and the unsynchronized fast path only matches its
+                // own thread, which installed it under the monitor).
+                SLOT_OWNERS[slot] = current;
+                return state;
+            }
+            if (SLOT_OWNERS[slot] == current) {
+                return SLOT_STATES[slot];
+            }
+        }
         return STATE.get();
     }
 }

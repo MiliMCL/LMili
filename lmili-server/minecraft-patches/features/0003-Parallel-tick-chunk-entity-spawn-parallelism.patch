@@ -2893,7 +2893,7 @@ diff --git a/net/minecraft/world/level/NaturalSpawner.java b/net/minecraft/world
 index 94c1d9c2..c2ea0bea 100644
 --- a/net/minecraft/world/level/NaturalSpawner.java
 +++ b/net/minecraft/world/level/NaturalSpawner.java
-@@ -55,6 +55,491 @@ import org.jspecify.annotations.Nullable;
+@@ -55,6 +55,500 @@ import org.jspecify.annotations.Nullable;
  import org.slf4j.Logger;
  
  public final class NaturalSpawner {
@@ -3185,11 +3185,17 @@ index 94c1d9c2..c2ea0bea 100644
 +        // attempt; attempts cluster in one chunk per tick, and the
 +        // references map of a loaded chunk only changes on chunk
 +        // (re)generation, so same-tick reuse is exact.
-+        private Level lastStructureLevel;
-+        private int lastStructureChunkX;
-+        private int lastStructureChunkZ;
-+        private long lastStructureTick;
-+        private java.util.Map<Structure, it.unimi.dsi.fastutil.longs.LongSet> lastStructureRefs;
++        // 1024-slot direct cache (spark 2026-12-29: getAllStructuresAt
++        // still 36s inclusive at 50 bots -- attempts jump between
++        // chunks, so the 1-entry memo rarely hit). Keyed level+chunk
++        // +tick; same-tick reuse exact as before.
++        private static final int STRUCTURE_CACHE_SIZE = 1024;
++        private final Level[] structureLevels = new Level[STRUCTURE_CACHE_SIZE];
++        private final long[] structureChunkKeys = new long[STRUCTURE_CACHE_SIZE];
++        private final long[] structureTicks = new long[STRUCTURE_CACHE_SIZE];
++        @SuppressWarnings("unchecked")
++        private final java.util.Map<Structure, it.unimi.dsi.fastutil.longs.LongSet>[] structureRefs =
++                new java.util.Map[STRUCTURE_CACHE_SIZE];
 +    }
 +
 +    private static final ThreadLocal<SpawnSettingsCache> SPAWN_SETTINGS_CACHE =
@@ -3306,19 +3312,22 @@ index 94c1d9c2..c2ea0bea 100644
 +        final long tick = level.getGameTime();
 +        final int structureChunkX = pos.getX() >> 4;
 +        final int structureChunkZ = pos.getZ() >> 4;
++        final long structureChunkKey = ((long) structureChunkX << 32)
++                | (structureChunkZ & 0xffffffffL);
++        final int structureSlot = (int) ((structureChunkKey ^ (structureChunkKey >>> 33))
++                & (SpawnSettingsCache.STRUCTURE_CACHE_SIZE - 1));
 +        final java.util.Map<Structure, it.unimi.dsi.fastutil.longs.LongSet> structureRefs;
-+        if (cache.lastStructureRefs != null && cache.lastStructureLevel == level
-+                && cache.lastStructureTick == tick
-+                && cache.lastStructureChunkX == structureChunkX
-+                && cache.lastStructureChunkZ == structureChunkZ) {
-+            structureRefs = cache.lastStructureRefs;
++        if (cache.structureRefs[structureSlot] != null
++                && cache.structureLevels[structureSlot] == level
++                && cache.structureTicks[structureSlot] == tick
++                && cache.structureChunkKeys[structureSlot] == structureChunkKey) {
++            structureRefs = cache.structureRefs[structureSlot];
 +        } else {
 +            structureRefs = structureManager.getAllStructuresAt(pos);
-+            cache.lastStructureLevel = level;
-+            cache.lastStructureChunkX = structureChunkX;
-+            cache.lastStructureChunkZ = structureChunkZ;
-+            cache.lastStructureTick = tick;
-+            cache.lastStructureRefs = structureRefs;
++            cache.structureLevels[structureSlot] = level;
++            cache.structureChunkKeys[structureSlot] = structureChunkKey;
++            cache.structureTicks[structureSlot] = tick;
++            cache.structureRefs[structureSlot] = structureRefs;
 +        }
 +        for (final java.util.Map.Entry<Structure, it.unimi.dsi.fastutil.longs.LongSet> entry
 +                : structureRefs.entrySet()) {
@@ -3385,7 +3394,7 @@ index 94c1d9c2..c2ea0bea 100644
      private static final Logger LOGGER = LogUtils.getLogger();
      private static final int MIN_SPAWN_DISTANCE = 24;
      public static final int SPAWN_DISTANCE_CHUNK = 8;
-@@ -82,46 +567,306 @@ public final class NaturalSpawner {
+@@ -82,46 +576,306 @@ public final class NaturalSpawner {
      ) {
          // Paper end - Optional per player mob spawns
          Iterable<Entity> entities = level.getCurrentWorldData().getLoadedEntities(); // Folia - region threading
@@ -3721,7 +3730,7 @@ index 94c1d9c2..c2ea0bea 100644
      public static Biome getRoughBiome(final BlockPos pos, final ChunkAccess chunk) { // Mili - private -> public
          return chunk.getNoiseBiome(QuartPos.fromBlock(pos.getX()), QuartPos.fromBlock(pos.getY()), QuartPos.fromBlock(pos.getZ())).value();
      }
-@@ -161,7 +906,7 @@ public final class NaturalSpawner {
+@@ -161,7 +915,7 @@ public final class NaturalSpawner {
      ) {
          ProfilerFiller profiler = Profiler.get();
          profiler.push("spawner");
@@ -3730,7 +3739,7 @@ index 94c1d9c2..c2ea0bea 100644
          for (MobCategory mobCategory : spawningCategories) {
              // Paper start - Optional per player mob spawns
              final boolean canSpawn;
-@@ -191,13 +936,49 @@ public final class NaturalSpawner {
+@@ -191,13 +945,49 @@ public final class NaturalSpawner {
                  canSpawn = state.canSpawnForCategoryLocal(mobCategory, chunk.getPos());
              }
              if (canSpawn) {
@@ -3783,7 +3792,7 @@ index 94c1d9c2..c2ea0bea 100644
      }
  
      // Paper start - Add mobcaps commands
-@@ -317,6 +1098,7 @@ public final class NaturalSpawner {
+@@ -317,6 +1107,7 @@ public final class NaturalSpawner {
                                  && extraTest.test(currentSpawnData.type(), level, pos, chunk)) {
                                  Mob mob = getMobForSpawn(level, currentSpawnData.type());
                                  if (mob == null) {
@@ -3791,7 +3800,7 @@ index 94c1d9c2..c2ea0bea 100644
                                      return;
                                  }
  
-@@ -327,11 +1109,41 @@ public final class NaturalSpawner {
+@@ -327,11 +1118,41 @@ public final class NaturalSpawner {
                                      );
                                      // CraftBukkit start
                                      // SPIGOT-7045: Give ocelot babies back their special spawn reason. Note: This is the only modification required as ocelots count as monsters which means they only spawn during normal chunk ticking and do not spawn during chunk generation as starter mobs.
@@ -3835,7 +3844,7 @@ index 94c1d9c2..c2ea0bea 100644
 +                                        if (trackEntity != null && mili$pendingEntry == null) {
 +                                            // Pending path: merger tracks on tick thread.
                                              trackEntity.accept(mob);
-@@ -339,6 +1151,15 @@ public final class NaturalSpawner {
+@@ -339,6 +1160,15 @@ public final class NaturalSpawner {
                                          // Paper end - Optional per player mob spawns
                                      }
                                      // CraftBukkit end
@@ -3851,7 +3860,7 @@ index 94c1d9c2..c2ea0bea 100644
                                      if (clusterSize >= maxSpawns || clusterSize >= mob.getMaxSpawnClusterSize()) { // Paper - Optional per player mob spawns
                                          return;
                                      }
-@@ -346,6 +1167,10 @@ public final class NaturalSpawner {
+@@ -346,6 +1176,10 @@ public final class NaturalSpawner {
                                      if (mob.isMaxGroupSizeReached(groupSize)) {
                                          break;
                                      }
@@ -3862,7 +3871,7 @@ index 94c1d9c2..c2ea0bea 100644
                                  }
                              }
                          }
-@@ -391,6 +1216,11 @@ public final class NaturalSpawner {
+@@ -391,6 +1225,11 @@ public final class NaturalSpawner {
      ) {
          // Paper start - PreCreatureSpawnEvent
          EntityType<?> type = currentSpawnData.type();
@@ -3874,7 +3883,7 @@ index 94c1d9c2..c2ea0bea 100644
          // Lmili start - Do not fire pre creature spawn event unless some plugin is listening it
          if (com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent.getHandlerList().getRegisteredListeners().length != 0) {
              com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent event = new com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent(
-@@ -450,7 +1280,15 @@ public final class NaturalSpawner {
+@@ -450,7 +1289,15 @@ public final class NaturalSpawner {
      ) {
 +        // Mili perf: only the water-ambient tag check needs the biome
 +        // before the fortress/structure checks inside mili$mobsAt;
@@ -3892,13 +3901,13 @@ index 94c1d9c2..c2ea0bea 100644
 +            : mili$mobsAt(level, structureManager, generator, mobCategory, pos, biome).getRandom(random); // Mili perf: pass resolved biome, cached settings
      }
  
-@@ -464,4 +1302,4 @@ public final class NaturalSpawner {
+@@ -464,4 +1311,4 @@ public final class NaturalSpawner {
      ) {
 -        return mobsAt(level, structureManager, generator, mobCategory, pos).contains(spawnerData);
 +        return mili$mobsAt(level, structureManager, generator, mobCategory, pos, null).contains(spawnerData); // Mili perf: cached biome settings, structure/fortress still per-pos
      }
  
-@@ -470,6 +1308,6 @@ public final class NaturalSpawner {
+@@ -470,6 +1317,6 @@ public final class NaturalSpawner {
      ) {
 -        return isInNetherFortressBounds(pos, level, mobCategory, structureManager)
 -            ? NetherFortressStructure.FORTRESS_ENEMIES
@@ -3908,7 +3917,7 @@ index 94c1d9c2..c2ea0bea 100644
 +        return mili$mobsAt(level, structureManager, generator, mobCategory, pos, null);
      }
  
-@@ -606,96 +1444,485 @@ public final class NaturalSpawner {
+@@ -606,96 +1453,485 @@ public final class NaturalSpawner {
      @FunctionalInterface
      public interface AfterSpawnCallback {
          void run(final Mob mob, final ChunkAccess levelChunk);
@@ -4700,7 +4709,7 @@ diff --git a/net/minecraft/world/level/biome/BiomeManager.java b/net/minecraft/w
 index ed0bb913..ba1658f3 100644
 --- a/net/minecraft/world/level/biome/BiomeManager.java
 +++ b/net/minecraft/world/level/biome/BiomeManager.java
-@@ -29,12 +29,139 @@ public class BiomeManager {
+@@ -29,12 +29,118 @@ public class BiomeManager {
          return new BiomeManager(biomeSource, this.biomeZoomSeed);
      }
  
@@ -4724,17 +4733,13 @@ index ed0bb913..ba1658f3 100644
 +    // (a handful), so worst case is that bound x levels x querying threads.
 +    // Values of a discarded manager (withDifferentSource) stay in pooled
 +    // threads' ThreadLocal maps until expunged on later ThreadLocal access.
-+    private static final int BIOME_CACHE_SIZE = 8192;
++    private static final int BIOME_CACHE_SIZE = 65536;
 +    // perf round3: single holder + query-counter expiry check
 +    // (was 3 ThreadLocal.get + nanoTime per query).
 +    private static final class BiomeCache {
 +        final long[] keys = new long[BIOME_CACHE_SIZE];
 +        @SuppressWarnings("unchecked")
 +        final Holder<Biome>[] values = new Holder[BIOME_CACHE_SIZE];
-+        // Per-entry last-use query counter for 2-way LRU replacement;
-+        // reset with the wholesale expiry below, so it cannot overflow
-+        // within one expiry window.
-+        final int[] entryStamps = new int[BIOME_CACHE_SIZE];
 +        long stamp = System.nanoTime() - 2_000_000_000L;
 +        int queries;
 +        // Quart-corner cache: the zoom picks one of 8 neighbouring
@@ -4784,7 +4789,7 @@ index ed0bb913..ba1658f3 100644
 +            return this.getBiomeUncached(blockX, blockY, blockZ);
 +        }
 +        final long key = packPos(blockX, blockY, blockZ);
-+        final int slotBase = (int) ((key ^ (key >>> 33)) & (BIOME_CACHE_SIZE / 2 - 1)) * 2;
++        final int slot = (int) ((key ^ (key >>> 33)) & (BIOME_CACHE_SIZE - 1));
 +        final BiomeCache cache = this.biomeCache.get();
 +        final Holder<Biome>[] values = cache.values;
 +        if ((++cache.queries & 1023) == 0) {
@@ -4792,41 +4797,24 @@ index ed0bb913..ba1658f3 100644
 +            if (now - cache.stamp > 1_000_000_000L) {
 +                java.util.Arrays.fill(values, null);
 +                java.util.Arrays.fill(cache.cornerValues, null);
-+                java.util.Arrays.fill(cache.entryStamps, 0);
 +                cache.queries = 0;
 +                cache.stamp = now;
 +            }
 +        }
-+        final long[] keys = cache.keys;
-+        for (int way = 0; way < 2; way++) {
-+            final int slot = slotBase + way;
-+            if (keys[slot] == key) {
-+                final Holder<Biome> cached = values[slot];
-+                if (cached != null) {
-+                    cache.entryStamps[slot] = cache.queries;
-+                    return cached;
-+                }
++        // Direct-mapped single probe (spark 2026-12-29: getBiome
++        // self 43s + getBiomeUncached 76s at 50 bots; the 8192-slot
++        // 2-way table thrashed on random spawn positions, so most
++        // queries paid probe + full zoom. 65536 direct slots, same
++        // 1s expiry, ~1MiB/thread/manager.)
++        if (cache.keys[slot] == key) {
++            final Holder<Biome> cached = values[slot];
++            if (cached != null) {
++                return cached;
 +            }
 +        }
 +        final Holder<Biome> result = this.getBiomeUncached(blockX, blockY, blockZ, cache);
-+        // Replace a same-key expired way in place, else an empty way,
-+        // else the less recently used way of the set.
-+        final int slot;
-+        if (keys[slotBase] == key) {
-+            slot = slotBase;
-+        } else if (keys[slotBase + 1] == key) {
-+            slot = slotBase + 1;
-+        } else if (values[slotBase] == null) {
-+            slot = slotBase;
-+        } else if (values[slotBase + 1] == null) {
-+            slot = slotBase + 1;
-+        } else {
-+            slot = cache.entryStamps[slotBase] <= cache.entryStamps[slotBase + 1]
-+                    ? slotBase : slotBase + 1;
-+        }
-+        keys[slot] = key;
++        cache.keys[slot] = key;
 +        values[slot] = result;
-+        cache.entryStamps[slot] = cache.queries;
 +        return result;
 +    }
 +    // Mili end
@@ -4841,7 +4829,7 @@ index ed0bb913..ba1658f3 100644
          int xMinus2 = blockX - 2;
          int yMinus2 = blockY - 2;
          int zMinus2 = blockZ - 2;
-@@ -85,6 +212,19 @@ public class BiomeManager {
+@@ -85,6 +191,19 @@ public class BiomeManager {
 -        return this.noiseBiomeSource.getNoiseBiome(
 -            (smallestX & 4) == 0 ? x : x + 1,
 -            (smallestX & 2) == 0 ? y : y + 1,
