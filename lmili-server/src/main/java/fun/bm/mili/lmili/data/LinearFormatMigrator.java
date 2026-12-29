@@ -102,7 +102,10 @@ public class LinearFormatMigrator {
         final ByteBuffer lensBuf = ByteBuffer.allocate(8);
         final com.github.luben.zstd.ZstdCompressCtx zstdCtx = new com.github.luben.zstd.ZstdCompressCtx();
         zstdCtx.setLevel(this.file.getCompressionLevel());
-        ByteBuffer compressedDst = ByteBuffer.allocate(64 * 1024);
+        // zstd-jni 的 ByteBuffer 压缩要求源/目标均为 direct buffer，堆 buffer 会抛
+        // IllegalArgumentException: srcBuff must be a direct buffer。两者跨桶复用、按需扩容。
+        ByteBuffer compressedSrc = ByteBuffer.allocateDirect(64 * 1024);
+        ByteBuffer compressedDst = ByteBuffer.allocateDirect(64 * 1024);
         // Mili end
         // Mili start - fix: 每个被处理的 bucket 在快照前的写入计数；结束时据此判断
         // 同步期间是否又发生写入，决定是否允许清除 dirty（详见下方清理循环）。
@@ -205,12 +208,17 @@ public class LinearFormatMigrator {
                             // 产出字节与原 Zstd.compress(raw, level) 完全一致（同 level、同输入）。
                             final int rawLen = rawBuf.size();
                             final long bound = Zstd.compressBound(rawLen);
-                            if (compressedDst.capacity() < bound) {
-                                compressedDst = ByteBuffer.allocate((int) bound);
+                            if (compressedSrc.capacity() < rawLen) {
+                                compressedSrc = ByteBuffer.allocateDirect(rawLen);
                             }
+                            if (compressedDst.capacity() < bound) {
+                                compressedDst = ByteBuffer.allocateDirect((int) bound);
+                            }
+                            compressedSrc.clear();
+                            compressedSrc.put(rawBuf.array(), 0, rawLen);
+                            compressedSrc.flip();
                             compressedDst.clear();
-                            final int compressedLen = zstdCtx.compress(compressedDst,
-                                    ByteBuffer.wrap(rawBuf.array(), 0, rawLen));
+                            final int compressedLen = zstdCtx.compress(compressedDst, compressedSrc);
                             compressedDst.position(0);
                             compressedDst.limit(compressedLen);
 
@@ -255,8 +263,6 @@ public class LinearFormatMigrator {
                         }
                     }
                 }
-
-                zstdCtx.close();
 
                 // Write the finalized position table
                 final ByteBuffer posTableBuf = ByteBuffer.allocate(V3_POS_TABLE_SIZE);
@@ -310,6 +316,7 @@ public class LinearFormatMigrator {
             }
             // Mili end
         } finally {
+            zstdCtx.close();
             this.masterFileLock.writeLock().unlock();
         }
 
