@@ -471,3 +471,26 @@ distributed 或 region 销毁时 abort 计数。**正式切换
 迟到 ack）。未验证：CI 编译、运行时过载判定与
 熔断触发频率、转移协议接入真实实体迁移路径
 （当前为协议层，生产调用方待迁移步骤接入）。
+
+## 11. 空载快路径优化（031efdf6 spark 后）
+
+压测证据（50 bot gx51moJsVy / 100 bot N9pIpMszNm）：
+分布式协调自耗时仅约 0.7s/316s（tick 线程），邮箱/B 层/
+转移在压测中恒空；与统一调度的差距主要来自 spawn/biome
+忙时与 slice 等待的机器波动，而非协调开销本身。但每
+region 每 tick 仍付空转成本：B 层全局 lock 空扫描、
+renewLease 的 CHM 写 + Assignment 分配、租约监视器、
+sweepTimeouts 的 CHM 迭代器、ABQ.size() 锁。本轮全部
+改为空载快路径，语义不变：
+
+- B 层 volatile 深度镜像：空池 claim/depth/窃取判定
+  无锁返回（与领取先于并发 offer 的线性化等价）。
+- renewLease 节流：剩余租期过半跳过，过期语义不变。
+- 租约 CAS 化、epoch 单写者 volatile 化。
+- 邮箱/重试/本地队列深度镜像：全空时 tick 只跑 phase。
+- 转移清扫空表跳过；afterRegionTick 空池跳过无绑定领取。
+
+预期：消除每 tick 协调空转与锁竞争抖动；TPS 收益
+预计小（协调自耗时本就 <0.3%），分布式是否优于统一
+调度需同机交错 A/B 复测判定，单轮数据受机器波动主导
+（统一调度自身 50 档在 13.5–16.8 TPS 间波动）。

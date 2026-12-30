@@ -155,8 +155,9 @@ public final class RegionDirectory {
             transfers.sweepTimeouts(regionId,
                     DistributedSchedulingConfig.getTransferTimeoutNanos());
         }
-        int budget = DistributedSchedulingConfig.getUnboundClaimBudgetPerTick();
-        final RegionLocalScheduler unit = schedulers.get(regionId);
+        int budget = taskQueue.isEmpty()
+                ? 0 : DistributedSchedulingConfig.getUnboundClaimBudgetPerTick();
+        final RegionLocalScheduler unit = budget > 0 ? schedulers.get(regionId) : null;
         if (budget > 0 && unit != null && unit.isOverloaded()) {
             // 过载降级：暂停无绑定领取，tick 预算留给 phase 本体。
             unit.noteOverloadUnboundSkipped();

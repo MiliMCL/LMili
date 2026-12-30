@@ -201,6 +201,9 @@ public final class CrossRegionTransfer {
      */
     public void sweepTimeouts(final long sourceRegionId,
                               final long timeoutNanos) {
+        if (transfers.isEmpty()) {
+            return; // 无在飞转移：跳过 CHM 迭代器分配（每 region 每 tick 调用）
+        }
         final long now = System.nanoTime();
         for (final Transfer transfer : transfers.values()) {
             if (transfer.sourceRegionId != sourceRegionId) {

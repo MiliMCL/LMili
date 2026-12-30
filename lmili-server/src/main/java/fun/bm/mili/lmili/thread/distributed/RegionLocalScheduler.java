@@ -12,6 +12,8 @@ import java.util.Objects;
 import java.util.PriorityQueue;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
 
@@ -94,13 +96,24 @@ public final class RegionLocalScheduler {
     private final int maxMessageAgeEpochs;
     private final int maxRetryAttempts;
 
-    private final AtomicLong epoch = new AtomicLong();
+    /**
+     * 本地 epoch：只由租约持有线程在 tick 入口递增，
+     * volatile 读供消息打戳/超龄判定。原 AtomicLong 的
+     * incrementAndGet 是全序 RMW，每 region 每 tick 一次；
+     * 单写者下 volatile 写等价且无原子竞争。
+     */
+    private volatile long epoch;
     private final AtomicLong nextSeq = new AtomicLong();
     private final AtomicLong nextLocalSeq = new AtomicLong();
     private final AtomicBoolean closed = new AtomicBoolean();
 
-    /** 租约持有线程；null = 无人持有。只在 tick 入口 CAS 认领/释放。 */
-    private volatile Thread leaseOwner;
+    /** 租约持有线程；null = 无人持有。tick 入口 CAS 认领/释放，无监视器。 */
+    private final AtomicReference<Thread> leaseOwner = new AtomicReference<>();
+    /** 重试/本地队列深度 volatile 镜像（各自锁内维护），空时 tick 快路径跳过 drain。 */
+    private volatile int retryCount;
+    /** 邮箱深度计数（offer/poll 后维护），免 ABQ.size()/isEmpty() 的锁。 */
+    private final AtomicInteger mailboxCount = new AtomicInteger();
+    private volatile int localCount;
     private volatile long leaseEpoch = -1L;
 
     private final ArrayBlockingQueue<RegionMessage> mailbox;
@@ -183,7 +196,7 @@ public final class RegionLocalScheduler {
 
     /** 当前 epoch（已开始的 tick 数）。 */
     public long epoch() {
-        return epoch.get();
+        return epoch;
     }
 
     public boolean isClosed() {
@@ -231,16 +244,14 @@ public final class RegionLocalScheduler {
     }
 
     public int localQueueSize() {
-        synchronized (localQueue) {
-            return localQueue.size();
-        }
+        return localCount;
     }
 
     /** 本 region 负载快照（A 层 publishLoad 汇总用）。 */
     public LoadSnapshot.RegionLoad loadSnapshot() {
         final DistributedTaskQueue queue = taskQueue;
         return new LoadSnapshot.RegionLoad(regionId, tickEmaNanos, lastTickNanos,
-                mailbox.size(), retrySize(),
+                mailboxCount.get(), retrySize(),
                 localQueueSize() + (queue == null ? 0 : queue.depthForRegion(regionId)));
     }
 
@@ -253,7 +264,7 @@ public final class RegionLocalScheduler {
                                     final String label,
                                     @NotNull final Runnable payload) {
         return new RegionMessage(regionId, targetRegionId,
-                nextSeq.getAndIncrement(), epoch.get(), kind, label, payload);
+                nextSeq.getAndIncrement(), epoch, kind, label, payload);
     }
 
     /**
@@ -281,12 +292,13 @@ public final class RegionLocalScheduler {
                 return RegionMessage.PrepareResult.DUPLICATE;
             }
         }
-        message.markPreparedAt(epoch.get());
+        message.markPreparedAt(epoch);
         if (!mailbox.offer(message)) {
             // 背压：不登记去重 —— 重试时同一信封必须能再次 prepare。
             preparedBackpressure.increment();
             return RegionMessage.PrepareResult.BACKPRESSURE;
         }
+        mailboxCount.incrementAndGet();
         synchronized (seen) {
             seen.add(dedupeKey);
             while (seen.size() > SEEN_CAPACITY) {
@@ -323,6 +335,7 @@ public final class RegionLocalScheduler {
                 return false;
             }
             retryOutbox.addLast(message);
+            retryCount = retryOutbox.size();
             retryQueued.increment();
             return true;
         }
@@ -375,6 +388,7 @@ public final class RegionLocalScheduler {
             }
             localQueue.offer(new LocalTask(priority, nextLocalSeq.getAndIncrement(),
                     deadlineNanos, body));
+            localCount = localQueue.size();
             localSubmitted.increment();
             return true;
         }
@@ -410,9 +424,16 @@ public final class RegionLocalScheduler {
         }
         try {
             if (leaseHeld) {
-                epoch.incrementAndGet();
-                retryOutbox(router);
-                commitMailbox();
+                epoch++;
+                // 空快路径：邮箱/重试/本地/B 层全空时（压测常态，
+                // spark 实测协调自耗时仅 0.7s/316s，贵在每 tick
+                // 的锁与扫描）跳过全部 drain 调用，只跑 phase。
+                if (retryCount > 0) {
+                    retryOutbox(router);
+                }
+                if (mailboxCount.get() > 0) {
+                    commitMailbox();
+                }
                 drainLocalQueue();
             } else {
                 // 同 region 并发 tick（不应发生）：不 drain 邮箱，
@@ -420,7 +441,7 @@ public final class RegionLocalScheduler {
                 leaseConflicts.increment();
                 LOGGER.warn("[DistributedScheduling] Lease conflict on region #{} "
                         + "(owner={}, current={}); mailbox drain skipped this tick",
-                        regionId, leaseOwner, current.getName());
+                        regionId, leaseOwner.get(), current.getName());
             }
             chunkPhase.run();
             entityPhase.run();
@@ -439,18 +460,21 @@ public final class RegionLocalScheduler {
         }
     }
 
-    private synchronized boolean claimLease(final Thread current) {
-        if (leaseOwner == null || leaseOwner == current) {
-            leaseOwner = current;
-            leaseEpoch = epoch.get() + 1;
+    private boolean claimLease(final Thread current) {
+        final Thread owner = leaseOwner.get();
+        if (owner == current) {
+            leaseEpoch = epoch + 1;
+            return true;
+        }
+        if (owner == null && leaseOwner.compareAndSet(null, current)) {
+            leaseEpoch = epoch + 1;
             return true;
         }
         return false;
     }
 
-    private synchronized void releaseLease(final Thread current) {
-        if (leaseOwner == current) {
-            leaseOwner = null;
+    private void releaseLease(final Thread current) {
+        if (leaseOwner.compareAndSet(current, null)) {
             leaseEpoch = -1L;
         }
     }
@@ -462,6 +486,7 @@ public final class RegionLocalScheduler {
             final RegionMessage message;
             synchronized (retryOutbox) {
                 message = retryOutbox.pollFirst();
+                retryCount = retryOutbox.size();
             }
             if (message == null) {
                 return;
@@ -481,6 +506,7 @@ public final class RegionLocalScheduler {
                 case BACKPRESSURE -> {
                     synchronized (retryOutbox) {
                         retryOutbox.addLast(message);
+                        retryCount = retryOutbox.size();
                     }
                     // 目标仍满：本 tick 不再重试其余消息，
                     // 避免对同一满邮箱空转（其余消息多半同目标）。
@@ -497,9 +523,10 @@ public final class RegionLocalScheduler {
     /** commit 邮箱：预算内 FIFO，超龄 abort，单条异常不阻断。 */
     private void commitMailbox() {
         int budget = effectiveDrainBudget();
-        final long currentEpoch = epoch.get();
+        final long currentEpoch = epoch;
         RegionMessage message;
         while (budget-- > 0 && (message = mailbox.poll()) != null) {
+            mailboxCount.decrementAndGet();
             final long preparedAt = message.preparedTargetEpoch();
             if (preparedAt >= 0 && currentEpoch - preparedAt > maxMessageAgeEpochs) {
                 if (message.abort()) {
@@ -524,8 +551,11 @@ public final class RegionLocalScheduler {
 
     private void drainLocalQueue() {
         final DistributedTaskQueue queue = taskQueue;
-        if (queue != null) {
+        if (queue != null && !queue.isEmpty()) {
             drainDistributedTasks(queue);
+        }
+        if (localCount == 0) {
+            return;
         }
         int budget = effectiveDrainBudget();
         while (budget-- > 0) {
@@ -539,6 +569,7 @@ public final class RegionLocalScheduler {
                     return;
                 }
                 task = localQueue.poll();
+                localCount = localQueue.size();
             }
             if (task == null) {
                 return;
@@ -603,6 +634,7 @@ public final class RegionLocalScheduler {
         }
         RegionMessage message;
         while ((message = mailbox.poll()) != null) {
+            mailboxCount.decrementAndGet();
             if (message.abort()) {
                 abortedOnClose.increment();
             }
@@ -613,9 +645,11 @@ public final class RegionLocalScheduler {
                     abortedOnClose.increment();
                 }
             }
+            retryCount = 0;
         }
         synchronized (localQueue) {
             localQueue.clear();
+            localCount = 0;
         }
         synchronized (seen) {
             seen.clear();
@@ -623,23 +657,21 @@ public final class RegionLocalScheduler {
     }
 
     public int mailboxSize() {
-        return mailbox.size();
+        return mailboxCount.get();
     }
 
     public int retrySize() {
-        synchronized (retryOutbox) {
-            return retryOutbox.size();
-        }
+        return retryCount;
     }
 
     public Map<String, Object> getStats() {
         final Map<String, Object> stats = new LinkedHashMap<>();
         stats.put("region_id", regionId);
-        stats.put("epoch", epoch.get());
+        stats.put("epoch", epoch);
         stats.put("closed", closed.get());
         stats.put("ticks_executed", ticksExecuted.sum());
         stats.put("lease_conflicts", leaseConflicts.sum());
-        stats.put("mailbox_size", mailbox.size());
+        stats.put("mailbox_size", mailboxCount.get());
         stats.put("retry_size", retrySize());
         stats.put("prepared_accepted", preparedAccepted.sum());
         stats.put("prepared_duplicates", preparedDuplicates.sum());

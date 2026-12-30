@@ -159,6 +159,9 @@ public final class AutonomousScheduler {
      * 无 peer view 时只按 B 层实时深度判断对端积压。
      */
     public boolean shouldSteal() {
+        if (taskQueue.isEmpty()) {
+            return false; // 空池无可窃，跳过 peer view 扫描
+        }
         if (degraded) {
             return false; // 熔断降级：不领对端任务，先消化自己
         }
@@ -193,6 +196,9 @@ public final class AutonomousScheduler {
 
     /** 有效窃取阈值：任一对端降级时减半（B 层领取纪律参数）。 */
     int effectiveStealMinDepth() {
+        if (taskQueue.isEmpty()) {
+            return stealMinDepth;
+        }
         for (final AutonomousScheduler peer : peers.values()) {
             if (peer.schedulerId != schedulerId && peer.isDegraded()) {
                 return Math.max(1, stealMinDepth / 2);
@@ -269,6 +275,9 @@ public final class AutonomousScheduler {
      */
     public int claimAndRunUnbound(@NotNull final String workerId, final int budget) {
         Objects.requireNonNull(workerId, "workerId");
+        if (taskQueue.isEmpty()) {
+            return 0; // 空池快路径：每 region 每 tick 调用
+        }
         final boolean steal = shouldSteal();
         int executed = 0;
         int remaining = Math.max(0, budget);

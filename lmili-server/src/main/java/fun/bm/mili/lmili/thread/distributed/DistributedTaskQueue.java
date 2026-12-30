@@ -188,10 +188,23 @@ public final class DistributedTaskQueue {
                     }
                 }
                 return true;
-            } catch (RuntimeException | Error t) {
+            } catch (Throwable t) {
+                // 含 sneaky-throw 的受检异常：无论 body 如何
+                // 抛，claimed reservation 必须结清、状态转
+                // FAILED，异常原样暴露给领取方。
                 task.state = State.FAILED;
                 queue.failed.increment();
-                throw t;
+                if (t instanceof RuntimeException runtime) {
+                    throw runtime;
+                }
+                if (t instanceof Error error) {
+                    throw error;
+                }
+                throw new IllegalStateException("Task body threw checked exception", t);
+            } finally {
+                synchronized (queue.lock) {
+                    queue.claimed.remove(task.id);
+                }
             }
         }
 
@@ -218,7 +231,21 @@ public final class DistributedTaskQueue {
     private final Map<Long, Task> claimed = new HashMap<>();
     /** 每 home 调度器已服务计数（公平轮转，lock 保护）。 */
     private final Map<Integer, Long> servedByHome = new HashMap<>();
-    private boolean closed;
+    private volatile boolean closed;
+    /**
+     * QUEUED 深度 volatile 镜像（lock 内随增删维护）。
+     * spark 实测（031efdf6）：B 层在压测中恒空，但每 region
+     * 每 tick 仍 claimNext/depth 抢同一把全局 lock 做空扫描，
+     * 4 条 tick 线程在空队列上互相排队。镜像为 0 时领取/深度
+     * 查询无锁直接返回 —— 与「领取先于并发 offer」的线性化
+     * 等价，任务下一 tick 领取，语义不变。
+     */
+    private volatile int queuedMirror;
+
+    /** 池是否为空（无锁快判，tick 热路径用）。 */
+    public boolean isEmpty() {
+        return queuedMirror == 0;
+    }
 
     private final AtomicLong nextId = new AtomicLong();
     private final AtomicLong nextSeq = new AtomicLong();
@@ -292,6 +319,7 @@ public final class DistributedTaskQueue {
             queued.add(new Task(nextId.getAndIncrement(), homeSchedulerId, regionId,
                     assignmentEpoch, priority, effectiveDeadline,
                     nextSeq.getAndIncrement(), body));
+            queuedMirror = queued.size();
             offered.increment();
             if (effectiveDeadline != 0L) {
                 deadlineOffered.increment();
@@ -339,6 +367,9 @@ public final class DistributedTaskQueue {
                            final int stealMinDepth,
                            final int maxPriorityRank) {
         Objects.requireNonNull(workerId, "workerId");
+        if (queuedMirror == 0) {
+            return null; // 空池快路径：不抢锁、不扫表
+        }
         final long now = System.nanoTime();
         synchronized (lock) {
             if (closed) {
@@ -358,7 +389,13 @@ public final class DistributedTaskQueue {
                 if (!bound && !allowUnbound) {
                     continue;
                 }
-                final boolean steal = task.homeSchedulerId != homeSchedulerId;
+                // 窃取纪律只管无绑定任务：region 绑定任务的
+                // 所有权由 regionId 决定，home 只是提交时归属。
+                // region 迁移后 home 已切换，队列里旧 home 的
+                // 绑定任务仍必须能被该 region 载体领取（随后
+                // epoch 校验重入队），否则迁移即丢任务。
+                final boolean steal = !bound
+                        && task.homeSchedulerId != homeSchedulerId;
                 if (steal && !allowSteal) {
                     continue;
                 }
@@ -408,6 +445,7 @@ public final class DistributedTaskQueue {
                 }
             }
             queued.remove(best);
+            queuedMirror = queued.size();
             best.state = State.CLAIMED;
             best.claimedBy = workerId;
             claimed.put(best.id, best);
@@ -434,6 +472,7 @@ public final class DistributedTaskQueue {
             final Task task = it.next();
             if (task.hasDeadline() && now > task.deadlineNanos) {
                 it.remove();
+                queuedMirror = queued.size();
                 task.state = State.ABORTED;
                 aborted.increment();
                 deadlineExpired.increment();
@@ -505,6 +544,7 @@ public final class DistributedTaskQueue {
             task.claimedBy = null;
             task.state = State.QUEUED;
             queued.add(task);
+            queuedMirror = queued.size();
             requeued.increment();
             return true;
         }
@@ -512,12 +552,13 @@ public final class DistributedTaskQueue {
 
     /** 当前 QUEUED 深度。 */
     public int depth() {
-        synchronized (lock) {
-            return queued.size();
-        }
+        return queuedMirror;
     }
 
     public int depthForHome(final int homeSchedulerId) {
+        if (queuedMirror == 0) {
+            return 0;
+        }
         synchronized (lock) {
             return depthForHomeLocked(homeSchedulerId);
         }
@@ -534,6 +575,9 @@ public final class DistributedTaskQueue {
     }
 
     public int depthForRegion(final long regionId) {
+        if (queuedMirror == 0) {
+            return 0;
+        }
         synchronized (lock) {
             int depth = 0;
             for (final Task task : queued) {
@@ -546,9 +590,7 @@ public final class DistributedTaskQueue {
     }
 
     public boolean isClosed() {
-        synchronized (lock) {
-            return closed;
-        }
+        return closed;
     }
 
     /** 关闭：QUEUED 与 CLAIMED 未结清任务全部 abort 计数。幂等。 */
@@ -563,6 +605,7 @@ public final class DistributedTaskQueue {
                 aborted.increment();
             }
             queued.clear();
+            queuedMirror = 0;
             for (final Task task : claimed.values()) {
                 task.state = State.ABORTED;
                 aborted.increment();

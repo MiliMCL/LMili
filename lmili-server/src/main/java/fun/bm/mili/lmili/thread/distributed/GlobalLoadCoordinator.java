@@ -194,12 +194,29 @@ public final class GlobalLoadCoordinator {
         }
     }
 
-    /** region tick 续租（tick 路径调用，只更新过期时间）。 */
+    /**
+     * region tick 续租（tick 路径调用）。节流：剩余租期过半
+     * 时直接跳过 —— 原实现每 region 每 tick computeIfPresent
+     * 并新分配一个 Assignment（压测 50 region × ~12 TPS =
+     * 600 次/秒 CHM 写 + 分配），租期 30s 下绝大多数是无谓
+     * 刷新。跳过不改变过期语义：真正续租仍在过期前半程
+     * 完成，迁移判定读到的过期时刻至多差半个租期且只会
+     * 更早，不会把已过期租约误判为有效。
+     */
     public void renewLease(final long regionId) {
+        final Assignment current = assignments.get(regionId);
+        if (current == null) {
+            return;
+        }
+        final long now = System.nanoTime();
+        if (current.leaseExpiryNanos() - now
+                > params.assignmentLeaseNanos() / 2) {
+            return;
+        }
         assignments.computeIfPresent(regionId, (id, assignment) -> {
             leaseRenewals.increment();
             return new Assignment(id, assignment.schedulerId(), assignment.epoch(),
-                    System.nanoTime() + params.assignmentLeaseNanos(),
+                    now + params.assignmentLeaseNanos(),
                     assignment.state());
         });
     }
