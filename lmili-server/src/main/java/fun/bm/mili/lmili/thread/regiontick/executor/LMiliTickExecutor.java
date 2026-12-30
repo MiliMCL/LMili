@@ -248,9 +248,15 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
         // built once per slice (was a capturing lambda per chunk) and
         // its presence memo map is allocated lazily on the first
         // frontier miss (dense interior slices never need it).
-        final SliceGrid sliceGrid = SliceGrid.of(slice, sliceSize);
+        // perf: only build the frontier membership structure when
+        // the guard is on (it was built unconditionally, two full
+        // scans of the slice array plus a bitset allocation per
+        // executor per region tick), and hoist the chunk source
+        // out of the per-chunk loop below.
+        final boolean frontierGuard = ChunkTickFrontierGuardConfig.frontierGuardEnabled;
+        final SliceGrid sliceGrid = frontierGuard ? SliceGrid.of(slice, sliceSize) : null;
         final it.unimi.dsi.fastutil.longs.LongOpenHashSet sliceChunks =
-                sliceGrid != null ? null
+                !frontierGuard || sliceGrid != null ? null
                         : new it.unimi.dsi.fastutil.longs.LongOpenHashSet(sliceSize);
         if (sliceChunks != null) {
             for (int j = 0; j < sliceSize; j++) {
@@ -259,7 +265,8 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
         }
         final FrontierLookup frontierLookup =
                 new FrontierLookup(level, sliceGrid, sliceChunks);
-        final boolean frontierGuard = ChunkTickFrontierGuardConfig.frontierGuardEnabled;
+        final net.minecraft.server.level.ServerChunkCache chunkSource =
+                level.getChunkSource();
         // perf: slice-local ownership verdict cache. Ownership is a
         // property of the region section for the duration of one tick
         // (merge/split happens between ticks; same assumption as
@@ -382,7 +389,7 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
                     i++;
                     continue;
                 }
-                LevelChunk chunk = level.getChunkSource().getChunk(chunkX, chunkZ, false);
+                LevelChunk chunk = chunkSource.getChunk(chunkX, chunkZ, false);
                 if (chunk == null) {
                     i++;
                     continue;
