@@ -398,6 +398,7 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
                             // Mili start - fix(perf): frontier 守卫 —— 邻居未 FULL 加载时跳过该 chunk 的随机刻，
                 // 避免 SpreadingSnowyBlock 等方块行为经 getBlockState→syncLoad 在区域线程上同步加载区块。
                 if (frontierGuard
+                        && !(sliceGrid != null && sliceGrid.allNeighborsInGrid(chunkX, chunkZ))
                         && !neighborsLoaded(frontierLookup, chunkX, chunkZ,
                                 ChunkTickFrontierGuardConfig.frontierGuardCheckDiagonal)) {
                     frontierSkips++;
@@ -521,6 +522,21 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
         private final int width;
         private final int height;
         private final long[] bits;
+        // Eroded membership: bit set iff all 8 neighbours are in
+        // the grid (hence loaded by construction). Computed once
+        // per slice with word-level shifted ANDs (spark
+        // 2026-12-30, 3d724b78, 50/100 bots: neighborsLoaded
+        // ~12.5/16.2s inclusive across tick+slice -- 8 grid
+        // contains() probes, each bounds + index multiply + bit
+        // test, for every chunk of every slice, although interior
+        // chunks of a dense slice always pass). One bit test
+        // replaces the 8 probes for interior chunks; boundary /
+        // hole chunks fall back to the exact neighboursLoaded
+        // path (neighbours outside the slice may still be
+        // loaded), so the guard semantics are unchanged. The
+        // 8-neighbour erosion also covers the 4-neighbour
+        // (checkDiagonal=false) configuration.
+        private long[] interiorBits;
 
         private SliceGrid(final int minX, final int minZ, final int width, final int height) {
             this.minX = minX;
@@ -559,7 +575,62 @@ public final class LMiliTickExecutor implements RegionTickExecutor {
                 final int idx = z * grid.width + x;
                 grid.bits[idx >>> 6] |= 1L << (idx & 63);
             }
+            grid.interiorBits = grid.erode();
             return grid;
+        }
+
+        // interior[i] = AND over the 8 neighbour offsets of
+        // bits[i + offset], then boundary rows/columns cleared
+        // (a shifted read across a row edge would otherwise alias
+        // the previous/next row's far cell as a neighbour).
+        private long[] erode() {
+            final long[] interior = this.bits.clone();
+            final int w = this.width;
+            final int[] offsets = {-w - 1, -w, -w + 1, -1, 1, w - 1, w, w + 1};
+            for (final int offset : offsets) {
+                final int wordShift = Math.abs(offset) >>> 6;
+                final int bitShift = Math.abs(offset) & 63;
+                for (int i = 0; i < interior.length; i++) {
+                    long shifted;
+                    if (offset >= 0) {
+                        final int src = i + wordShift;
+                        shifted = src < this.bits.length ? this.bits[src] >>> bitShift : 0L;
+                        if (bitShift != 0 && src + 1 < this.bits.length) {
+                            shifted |= this.bits[src + 1] << (64 - bitShift);
+                        }
+                    } else {
+                        final int src = i - wordShift;
+                        shifted = src >= 0 ? this.bits[src] << bitShift : 0L;
+                        if (bitShift != 0 && src - 1 >= 0) {
+                            shifted |= this.bits[src - 1] >>> (64 - bitShift);
+                        }
+                    }
+                    interior[i] &= shifted;
+                }
+            }
+            // Clear first/last row and first/last column.
+            for (int idx = 0; idx < w; idx++) {
+                interior[idx >>> 6] &= ~(1L << (idx & 63));
+                final int lastRowIdx = (this.height - 1) * w + idx;
+                interior[lastRowIdx >>> 6] &= ~(1L << (lastRowIdx & 63));
+            }
+            for (int z = 1; z < this.height - 1; z++) {
+                final int firstColIdx = z * w;
+                interior[firstColIdx >>> 6] &= ~(1L << (firstColIdx & 63));
+                final int lastColIdx = z * w + w - 1;
+                interior[lastColIdx >>> 6] &= ~(1L << (lastColIdx & 63));
+            }
+            return interior;
+        }
+
+        boolean allNeighborsInGrid(final int chunkX, final int chunkZ) {
+            final int x = chunkX - this.minX;
+            final int z = chunkZ - this.minZ;
+            if (x < 0 || x >= this.width || z < 0 || z >= this.height) {
+                return false;
+            }
+            final int idx = z * this.width + x;
+            return (this.interiorBits[idx >>> 6] & (1L << (idx & 63))) != 0;
         }
 
         boolean contains(final int chunkX, final int chunkZ) {

@@ -2928,7 +2928,7 @@ diff --git a/net/minecraft/world/level/NaturalSpawner.java b/net/minecraft/world
 index 94c1d9c2..c2ea0bea 100644
 --- a/net/minecraft/world/level/NaturalSpawner.java
 +++ b/net/minecraft/world/level/NaturalSpawner.java
-@@ -55,6 +55,770 @@ import org.jspecify.annotations.Nullable;
+@@ -55,6 +55,809 @@ import org.jspecify.annotations.Nullable;
  import org.slf4j.Logger;
  
  public final class NaturalSpawner {
@@ -3291,6 +3291,25 @@ index 94c1d9c2..c2ea0bea 100644
 +        // references added to an already-cached structure are
 +        // seen immediately. Empty references skip the entrySet
 +        // walk entirely (isEmpty is O(1)).
++        // One-entry last-structure memo in front of the shared
++        // structure-override table (spark 2026-12-30, 3d724b78,
++        // 50/100 bots: mili$mobsAt ~51/45s self across
++        // tick+slice, a large part of it the shared-table probe
++        // -- hash, random access into 32768 entry objects,
++        // identity/window validation -- repeated for every
++        // attempt). Attempts cluster in one chunk per
++        // spawnForChunk call (category loop + cluster offsets),
++        // so the previous attempt's chunk usually matches; this
++        // thread-owned entry serves it without the shared probe.
++        // Validity is identical to the shared entry it mirrors
++        // (level + structureManager identity + chunk key + the
++        // same 20-tick window counted from the fill tick, which
++        // is stored alongside), so staleness never extends.
++        private Level lastStructureLevel;
++        private StructureManager lastStructureManager;
++        private long lastStructureChunkKey;
++        private long lastStructureFillTick;
++        private java.util.Map.Entry<Structure, it.unimi.dsi.fastutil.longs.LongSet>[] lastStructureEntries;
 +    }
 +
 +    // Shared structure-override cache (spark 2026-12-30, 470a117b):
@@ -3562,16 +3581,31 @@ index 94c1d9c2..c2ea0bea 100644
 +        structureHash ^= structureHash >>> 29;
 +        final int structureSlot = (int) structureHash
 +                & (STRUCTURE_CACHE_SIZE - 1);
-+        final StructureOverrideEntry cachedStructure =
-+                STRUCTURE_OVERRIDE_CACHE[structureSlot];
++        final boolean lastStructureHit = cache.lastStructureEntries != null
++                && cache.lastStructureLevel == level
++                && cache.lastStructureManager == structureManager
++                && tick - cache.lastStructureFillTick >= 0
++                && tick - cache.lastStructureFillTick < 20
++                && cache.lastStructureChunkKey == structureChunkKey;
++        // Shared-table probe only on a last-entry miss: the random
++        // access into the entry table is the cost being avoided.
++        final StructureOverrideEntry cachedStructure = lastStructureHit
++                ? null : STRUCTURE_OVERRIDE_CACHE[structureSlot];
 +        final java.util.Map.Entry<Structure, it.unimi.dsi.fastutil.longs.LongSet>[] structureEntries;
-+        if (cachedStructure != null
++        if (lastStructureHit) {
++            structureEntries = cache.lastStructureEntries;
++        } else if (cachedStructure != null
 +                && cachedStructure.level == level
 +                && cachedStructure.structureManager == structureManager
 +                && tick - cachedStructure.tick >= 0
 +                && tick - cachedStructure.tick < 20
 +                && cachedStructure.chunkKey == structureChunkKey) {
 +            structureEntries = cachedStructure.entries;
++            cache.lastStructureLevel = level;
++            cache.lastStructureManager = structureManager;
++            cache.lastStructureChunkKey = structureChunkKey;
++            cache.lastStructureFillTick = cachedStructure.tick;
++            cache.lastStructureEntries = structureEntries;
 +        } else {
 +            final java.util.Map<Structure, it.unimi.dsi.fastutil.longs.LongSet> structureRefs =
 +                    structureManager.getAllStructuresAt(pos);
@@ -3612,6 +3646,11 @@ index 94c1d9c2..c2ea0bea 100644
 +            STRUCTURE_OVERRIDE_CACHE[structureSlot] =
 +                    new StructureOverrideEntry(level, structureManager,
 +                            structureChunkKey, tick, structureEntries);
++            cache.lastStructureLevel = level;
++            cache.lastStructureManager = structureManager;
++            cache.lastStructureChunkKey = structureChunkKey;
++            cache.lastStructureFillTick = tick;
++            cache.lastStructureEntries = structureEntries;
 +        }
 +        for (final java.util.Map.Entry<Structure, it.unimi.dsi.fastutil.longs.LongSet> entry
 +                : structureEntries) {
@@ -3699,7 +3738,7 @@ index 94c1d9c2..c2ea0bea 100644
      private static final Logger LOGGER = LogUtils.getLogger();
      private static final int MIN_SPAWN_DISTANCE = 24;
      public static final int SPAWN_DISTANCE_CHUNK = 8;
-@@ -82,46 +846,306 @@ public final class NaturalSpawner {
+@@ -82,46 +885,306 @@ public final class NaturalSpawner {
      ) {
          // Paper end - Optional per player mob spawns
          Iterable<Entity> entities = level.getCurrentWorldData().getLoadedEntities(); // Folia - region threading
@@ -4035,7 +4074,7 @@ index 94c1d9c2..c2ea0bea 100644
      public static Biome getRoughBiome(final BlockPos pos, final ChunkAccess chunk) { // Mili - private -> public
          return chunk.getNoiseBiome(QuartPos.fromBlock(pos.getX()), QuartPos.fromBlock(pos.getY()), QuartPos.fromBlock(pos.getZ())).value();
      }
-@@ -161,7 +1185,7 @@ public final class NaturalSpawner {
+@@ -161,7 +1224,7 @@ public final class NaturalSpawner {
      ) {
          ProfilerFiller profiler = Profiler.get();
          profiler.push("spawner");
@@ -4044,7 +4083,7 @@ index 94c1d9c2..c2ea0bea 100644
          for (MobCategory mobCategory : spawningCategories) {
              // Paper start - Optional per player mob spawns
              final boolean canSpawn;
-@@ -191,13 +1215,49 @@ public final class NaturalSpawner {
+@@ -191,13 +1254,49 @@ public final class NaturalSpawner {
                  canSpawn = state.canSpawnForCategoryLocal(mobCategory, chunk.getPos());
              }
              if (canSpawn) {
@@ -4097,7 +4136,7 @@ index 94c1d9c2..c2ea0bea 100644
      }
  
      // Paper start - Add mobcaps commands
-@@ -317,6 +1377,7 @@ public final class NaturalSpawner {
+@@ -317,6 +1416,7 @@ public final class NaturalSpawner {
                                  && extraTest.test(currentSpawnData.type(), level, pos, chunk)) {
                                  Mob mob = getMobForSpawn(level, currentSpawnData.type());
                                  if (mob == null) {
@@ -4105,7 +4144,7 @@ index 94c1d9c2..c2ea0bea 100644
                                      return;
                                  }
  
-@@ -327,11 +1388,41 @@ public final class NaturalSpawner {
+@@ -327,11 +1427,41 @@ public final class NaturalSpawner {
                                      );
                                      // CraftBukkit start
                                      // SPIGOT-7045: Give ocelot babies back their special spawn reason. Note: This is the only modification required as ocelots count as monsters which means they only spawn during normal chunk ticking and do not spawn during chunk generation as starter mobs.
@@ -4149,7 +4188,7 @@ index 94c1d9c2..c2ea0bea 100644
 +                                        if (trackEntity != null && mili$pendingEntry == null) {
 +                                            // Pending path: merger tracks on tick thread.
                                              trackEntity.accept(mob);
-@@ -339,6 +1430,15 @@ public final class NaturalSpawner {
+@@ -339,6 +1469,15 @@ public final class NaturalSpawner {
                                          // Paper end - Optional per player mob spawns
                                      }
                                      // CraftBukkit end
@@ -4165,7 +4204,7 @@ index 94c1d9c2..c2ea0bea 100644
                                      if (clusterSize >= maxSpawns || clusterSize >= mob.getMaxSpawnClusterSize()) { // Paper - Optional per player mob spawns
                                          return;
                                      }
-@@ -346,6 +1446,10 @@ public final class NaturalSpawner {
+@@ -346,6 +1485,10 @@ public final class NaturalSpawner {
                                      if (mob.isMaxGroupSizeReached(groupSize)) {
                                          break;
                                      }
@@ -4176,7 +4215,7 @@ index 94c1d9c2..c2ea0bea 100644
                                  }
                              }
                          }
-@@ -391,6 +1495,11 @@ public final class NaturalSpawner {
+@@ -391,6 +1534,11 @@ public final class NaturalSpawner {
      ) {
          // Paper start - PreCreatureSpawnEvent
          EntityType<?> type = currentSpawnData.type();
@@ -4188,7 +4227,7 @@ index 94c1d9c2..c2ea0bea 100644
          // Lmili start - Do not fire pre creature spawn event unless some plugin is listening it
          if (com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent.getHandlerList().getRegisteredListeners().length != 0) {
              com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent event = new com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent(
-@@ -450,7 +1559,15 @@ public final class NaturalSpawner {
+@@ -450,7 +1598,15 @@ public final class NaturalSpawner {
      ) {
 +        // Mili perf: only the water-ambient tag check needs the biome
 +        // before the fortress/structure checks inside mili$mobsAt;
@@ -4206,13 +4245,13 @@ index 94c1d9c2..c2ea0bea 100644
 +            : mili$mobsAt(level, structureManager, generator, mobCategory, pos, biome).getRandom(random); // Mili perf: pass resolved biome, cached settings
      }
  
-@@ -464,4 +1581,4 @@ public final class NaturalSpawner {
+@@ -464,4 +1620,4 @@ public final class NaturalSpawner {
      ) {
 -        return mobsAt(level, structureManager, generator, mobCategory, pos).contains(spawnerData);
 +        return mili$mobsAt(level, structureManager, generator, mobCategory, pos, null).contains(spawnerData); // Mili perf: cached biome settings, structure/fortress still per-pos
      }
  
-@@ -470,6 +1587,6 @@ public final class NaturalSpawner {
+@@ -470,6 +1626,6 @@ public final class NaturalSpawner {
      ) {
 -        return isInNetherFortressBounds(pos, level, mobCategory, structureManager)
 -            ? NetherFortressStructure.FORTRESS_ENEMIES
@@ -4222,7 +4261,7 @@ index 94c1d9c2..c2ea0bea 100644
 +        return mili$mobsAt(level, structureManager, generator, mobCategory, pos, null);
      }
  
-@@ -606,96 +1723,485 @@ public final class NaturalSpawner {
+@@ -606,96 +1762,485 @@ public final class NaturalSpawner {
      @FunctionalInterface
      public interface AfterSpawnCallback {
          void run(final Mob mob, final ChunkAccess levelChunk);
@@ -5014,7 +5053,7 @@ diff --git a/net/minecraft/world/level/biome/BiomeManager.java b/net/minecraft/w
 index ed0bb913..ba1658f3 100644
 --- a/net/minecraft/world/level/biome/BiomeManager.java
 +++ b/net/minecraft/world/level/biome/BiomeManager.java
-@@ -29,12 +29,434 @@ public class BiomeManager {
+@@ -29,12 +29,468 @@ public class BiomeManager {
          return new BiomeManager(biomeSource, this.biomeZoomSeed);
      }
  
@@ -5052,6 +5091,25 @@ index ed0bb913..ba1658f3 100644
 +        // 64 queries by mili$getBiomeZoomOnly/getBiome so the
 +        // corner probe needs no clock call of its own.
 +        long millisApprox = System.currentTimeMillis();
++        // Per-thread corner memo in front of the shared corner
++        // table (spark 2026-12-30, 3d724b78, 50/100 bots:
++        // mili$cornerBiome ~121/106s inclusive, ~66/59s self --
++        // the top Java self time -- although the shared table is
++        // a plain array: every probe is a random access into a
++        // 524288-entry table plus a scattered entry dereference).
++        // Spawn attempts cluster (same chunk, cluster offsets of
++        // a few blocks), so the same quart corners repeat on one
++        // thread within a short window; 512 direct slots in this
++        // thread-owned cache (~10KiB, cache-resident) serve those
++        // repeats without touching the shared table. Manager
++        // identity is implicit (this cache is per manager per
++        // thread); age validation is the same 1s bound, and a
++        // memo entry populated from a shared-table hit keeps the
++        // shared entry's fillMillis, so staleness never extends.
++        final long[] cornerMemoKeys = new long[512];
++        @SuppressWarnings("unchecked")
++        final Holder<Biome>[] cornerMemoValues = new Holder[512];
++        final long[] cornerMemoFillMillis = new long[512];
 +        // NOTE: a quart-uniform shortcut (remember cells whose 8
 +        // corners share one Holder, skip the zoom) was tried in
 +        // 749b504a and reverted: spark 2026-12-30 showed getBiome
@@ -5347,6 +5405,15 @@ index ed0bb913..ba1658f3 100644
 +            final int cornerX, final int cornerY, final int cornerZ) {
 +        if (packablePos(cornerX << 2, cornerY << 2, cornerZ << 2)) {
 +            final long cornerKey = packPos(cornerX, cornerY, cornerZ);
++            final int memoSlot = mili$slotHash(cornerKey) & 511;
++            if (cache.cornerMemoValues[memoSlot] != null
++                    && cache.cornerMemoKeys[memoSlot] == cornerKey) {
++                final long memoAge = cache.millisApprox
++                        - cache.cornerMemoFillMillis[memoSlot];
++                if (memoAge >= 0L && memoAge < 1000L) {
++                    return cache.cornerMemoValues[memoSlot];
++                }
++            }
 +            // Manager identity mixed into the slot so different
 +            // levels do not evict each other's corners; the
 +            // entry still validates identity exactly.
@@ -5358,6 +5425,9 @@ index ed0bb913..ba1658f3 100644
 +                    && entry.cornerKey == cornerKey) {
 +                final long age = cache.millisApprox - entry.fillMillis;
 +                if (age >= 0L && age < 1000L) {
++                    cache.cornerMemoKeys[memoSlot] = cornerKey;
++                    cache.cornerMemoValues[memoSlot] = entry.biome;
++                    cache.cornerMemoFillMillis[memoSlot] = entry.fillMillis;
 +                    return entry.biome;
 +                }
 +            }
@@ -5365,6 +5435,9 @@ index ed0bb913..ba1658f3 100644
 +                    this.noiseBiomeSource.getNoiseBiome(cornerX, cornerY, cornerZ);
 +            CORNER_CACHE[slot] = new CornerEntry(this, cornerKey,
 +                    cache.millisApprox, corner);
++            cache.cornerMemoKeys[memoSlot] = cornerKey;
++            cache.cornerMemoValues[memoSlot] = corner;
++            cache.cornerMemoFillMillis[memoSlot] = cache.millisApprox;
 +            return corner;
 +        }
 +        return this.noiseBiomeSource.getNoiseBiome(cornerX, cornerY, cornerZ);
@@ -5450,7 +5523,7 @@ index ed0bb913..ba1658f3 100644
          int xMinus2 = blockX - 2;
          int yMinus2 = blockY - 2;
          int zMinus2 = blockZ - 2;
-@@ -85,6 +507,8 @@ public class BiomeManager {
+@@ -85,6 +541,8 @@ public class BiomeManager {
 -        return this.noiseBiomeSource.getNoiseBiome(
 -            (smallestX & 4) == 0 ? x : x + 1,
 -            (smallestX & 2) == 0 ? y : y + 1,
