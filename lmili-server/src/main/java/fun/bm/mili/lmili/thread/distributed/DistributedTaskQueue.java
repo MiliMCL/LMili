@@ -94,6 +94,8 @@ public final class DistributedTaskQueue {
         public final int homeSchedulerId;
         public final long regionId;
         public final Priority priority;
+        /** 截止时刻（nanoTime）；0 = 无截止时间。 */
+        public final long deadlineNanos;
         final long seq;
         final long enqueuedNanos;
         private final Runnable body;
@@ -105,12 +107,14 @@ public final class DistributedTaskQueue {
 
         private Task(final long id, final int homeSchedulerId, final long regionId,
                      final long assignmentEpoch, final Priority priority,
+                     final long deadlineNanos,
                      final long seq, final Runnable body) {
             this.id = id;
             this.homeSchedulerId = homeSchedulerId;
             this.regionId = regionId;
             this.assignmentEpoch = assignmentEpoch;
             this.priority = priority;
+            this.deadlineNanos = deadlineNanos;
             this.seq = seq;
             this.enqueuedNanos = System.nanoTime();
             this.body = body;
@@ -134,6 +138,10 @@ public final class DistributedTaskQueue {
 
         public boolean isUnbound() {
             return regionId == UNBOUND_REGION;
+        }
+
+        public boolean hasDeadline() {
+            return deadlineNanos != 0L;
         }
     }
 
@@ -172,6 +180,13 @@ public final class DistributedTaskQueue {
                 task.body.run();
                 task.state = State.DONE;
                 queue.executed.increment();
+                if (task.hasDeadline()) {
+                    if (System.nanoTime() <= task.deadlineNanos) {
+                        queue.deadlineMet.increment();
+                    } else {
+                        queue.deadlineMissed.increment();
+                    }
+                }
                 return true;
             } catch (RuntimeException | Error t) {
                 task.state = State.FAILED;
@@ -217,6 +232,20 @@ public final class DistributedTaskQueue {
     private final LongAdder failed = new LongAdder();
     private final LongAdder aborted = new LongAdder();
     private final LongAdder requeued = new LongAdder();
+    private final LongAdder deadlineOffered = new LongAdder();
+    private final LongAdder deadlineExpired = new LongAdder();
+    private final LongAdder deadlineMet = new LongAdder();
+    private final LongAdder deadlineMissed = new LongAdder();
+
+    /** 截止时间调度策略（目录按配置注入；默认开启）。 */
+    private volatile boolean deadlineEnabled = true;
+    private volatile long deadlineUrgencyNanos = 10_000_000L;
+
+    /** 设置截止时间策略：关闭时截止时间被忽略（任务照常执行）。 */
+    public void setDeadlinePolicy(final boolean enabled, final long urgencyNanos) {
+        this.deadlineEnabled = enabled;
+        this.deadlineUrgencyNanos = Math.max(0L, urgencyNanos);
+    }
 
     public DistributedTaskQueue(final int capacity) {
         this.capacity = Math.max(16, capacity);
@@ -233,6 +262,21 @@ public final class DistributedTaskQueue {
                              final long assignmentEpoch,
                              @NotNull final Priority priority,
                              @NotNull final Runnable body) {
+        return offer(homeSchedulerId, regionId, assignmentEpoch, priority, 0L, body);
+    }
+
+    /**
+     * 提交带截止时间的任务（EDF，见文档 §10.2）：
+     * {@code deadlineNanos} 为 nanoTime 截止时刻，0 = 无截止。
+     * 紧迫窗口内按最早截止优先领取；过期未领在领取扫描时
+     * abort 计数、不执行 —— 只对显式带截止时间的任务生效，
+     * 调用方以此表达「过期结果无价值/有害」。
+     */
+    public OfferResult offer(final int homeSchedulerId, final long regionId,
+                             final long assignmentEpoch,
+                             @NotNull final Priority priority,
+                             final long deadlineNanos,
+                             @NotNull final Runnable body) {
         Objects.requireNonNull(priority, "priority");
         Objects.requireNonNull(body, "body");
         synchronized (lock) {
@@ -244,9 +288,14 @@ public final class DistributedTaskQueue {
                 backpressure.increment();
                 return OfferResult.BACKPRESSURE;
             }
+            final long effectiveDeadline = deadlineEnabled ? deadlineNanos : 0L;
             queued.add(new Task(nextId.getAndIncrement(), homeSchedulerId, regionId,
-                    assignmentEpoch, priority, nextSeq.getAndIncrement(), body));
+                    assignmentEpoch, priority, effectiveDeadline,
+                    nextSeq.getAndIncrement(), body));
             offered.increment();
+            if (effectiveDeadline != 0L) {
+                deadlineOffered.increment();
+            }
             return OfferResult.ACCEPTED;
         }
     }
@@ -272,15 +321,36 @@ public final class DistributedTaskQueue {
                            final boolean allowUnbound,
                            final boolean allowSteal,
                            final int stealMinDepth) {
+        return claimNext(workerId, homeSchedulerId, regionId, allowUnbound,
+                allowSteal, stealMinDepth, Priority.LOW.rank);
+    }
+
+    /**
+     * 同 {@link #claimNext(String, int, long, boolean, boolean, int)}，
+     * 另带优先级上限：只领取 rank ≤ {@code maxPriorityRank}
+     * 的任务（过载降级时传 NORMAL.rank 延期 LOW，见 §10.1）。
+     * 扫描前先 purge 已过期截止时间任务（abort 计数）。
+     */
+    public Claim claimNext(@NotNull final String workerId,
+                           final int homeSchedulerId,
+                           final long regionId,
+                           final boolean allowUnbound,
+                           final boolean allowSteal,
+                           final int stealMinDepth,
+                           final int maxPriorityRank) {
         Objects.requireNonNull(workerId, "workerId");
         final long now = System.nanoTime();
         synchronized (lock) {
             if (closed) {
                 return null;
             }
+            purgeExpiredLocked(now);
             Task best = null;
             boolean bestIsSteal = false;
             for (final Task task : queued) {
+                if (task.priority.rank > maxPriorityRank) {
+                    continue;
+                }
                 final boolean bound = !task.isUnbound();
                 if (bound && task.regionId != regionId) {
                     continue; // 绑定任务只给该 region 的 tick 载体
@@ -305,7 +375,8 @@ public final class DistributedTaskQueue {
                 // 达到阈值且被窃任务为 HIGH 时才跨 home 领取，
                 // 避免负载均衡退化为无序抢占。
                 final boolean ownAvailable = queued.stream().anyMatch(t ->
-                        t.homeSchedulerId == homeSchedulerId
+                        t.priority.rank <= maxPriorityRank
+                                && t.homeSchedulerId == homeSchedulerId
                                 && (t.regionId == regionId
                                 || (t.isUnbound() && allowUnbound)));
                 if (ownAvailable
@@ -314,6 +385,9 @@ public final class DistributedTaskQueue {
                     // 退而领取自己最好的任务
                     best = null;
                     for (final Task task : queued) {
+                        if (task.priority.rank > maxPriorityRank) {
+                            continue;
+                        }
                         if (task.homeSchedulerId != homeSchedulerId) {
                             continue;
                         }
@@ -350,7 +424,39 @@ public final class DistributedTaskQueue {
      * 领取选择序：有效优先级（aging 提升）→ home 已服务
      * 计数（公平轮转）→ 入队序（FIFO）。
      */
+    /** purge 过期截止时间任务：abort 计数，永不执行过期任务。 */
+    private void purgeExpiredLocked(final long now) {
+        if (!deadlineEnabled) {
+            return;
+        }
+        final var it = queued.iterator();
+        while (it.hasNext()) {
+            final Task task = it.next();
+            if (task.hasDeadline() && now > task.deadlineNanos) {
+                it.remove();
+                task.state = State.ABORTED;
+                aborted.increment();
+                deadlineExpired.increment();
+            }
+        }
+    }
+
     private int compareForClaim(final Task a, final Task b, final long now) {
+        // EDF：紧迫窗口内的截止时间任务优先，按最早截止排序；
+        // 窗口外不抢占正常优先级/公平序，避免远期截止任务饿死他人。
+        final boolean aUrgent = a.hasDeadline()
+                && a.deadlineNanos - now <= deadlineUrgencyNanos;
+        final boolean bUrgent = b.hasDeadline()
+                && b.deadlineNanos - now <= deadlineUrgencyNanos;
+        if (aUrgent != bUrgent) {
+            return aUrgent ? -1 : 1;
+        }
+        if (aUrgent) {
+            final int byDeadline = Long.compare(a.deadlineNanos, b.deadlineNanos);
+            if (byDeadline != 0) {
+                return byDeadline;
+            }
+        }
         final int byPriority = Integer.compare(effectiveRank(a, now), effectiveRank(b, now));
         if (byPriority != 0) {
             return byPriority;
@@ -482,6 +588,10 @@ public final class DistributedTaskQueue {
         stats.put("task_failed", failed.sum());
         stats.put("task_aborted", aborted.sum());
         stats.put("task_requeued", requeued.sum());
+        stats.put("task_deadline_offered", deadlineOffered.sum());
+        stats.put("task_deadline_expired", deadlineExpired.sum());
+        stats.put("task_deadline_met", deadlineMet.sum());
+        stats.put("task_deadline_missed", deadlineMissed.sum());
         return stats;
     }
 

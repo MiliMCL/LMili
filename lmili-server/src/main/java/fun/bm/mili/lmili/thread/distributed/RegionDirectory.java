@@ -40,6 +40,7 @@ public final class RegionDirectory {
             new ConcurrentHashMap<>();
     private final DistributedTaskQueue taskQueue;
     private final GlobalLoadCoordinator coordinator;
+    private final CrossRegionTransfer transfers = new CrossRegionTransfer(this);
     /** 创建/销毁互斥（只护装配，不护 tick 热路径查找）。 */
     private final Object lifecycleLock = new Object();
 
@@ -53,7 +54,10 @@ public final class RegionDirectory {
                         DistributedSchedulingConfig.getImbalanceThreshold(),
                         DistributedSchedulingConfig.getMaxMigrationsPerRound(),
                         DistributedSchedulingConfig.getMigrationCooldownMs() * 1_000_000L,
-                        DistributedSchedulingConfig.getAssignmentLeaseMs() * 1_000_000L));
+                        DistributedSchedulingConfig.getAssignmentLeaseMs() * 1_000_000L,
+                        DistributedSchedulingConfig.healthCheckEnabled,
+                        DistributedSchedulingConfig.getDegradedThreshold(),
+                        DistributedSchedulingConfig.getDegradedRounds()));
     }
 
     /** 显式装配（测试/诊断）：不读全局配置。 */
@@ -62,6 +66,9 @@ public final class RegionDirectory {
                            final int stealMinDepth,
                            @NotNull final GlobalLoadCoordinator.Params params) {
         this.taskQueue = new DistributedTaskQueue(taskQueueCapacity);
+        this.taskQueue.setDeadlinePolicy(
+                DistributedSchedulingConfig.deadlineSchedulingEnabled,
+                DistributedSchedulingConfig.getDeadlineUrgencyNanos());
         final List<AutonomousScheduler> autonomous = new ArrayList<>();
         for (int i = 0; i < Math.max(1, schedulerCount); i++) {
             autonomous.add(new AutonomousScheduler(i, taskQueue, stealMinDepth));
@@ -113,6 +120,10 @@ public final class RegionDirectory {
                     DistributedSchedulingConfig.getDrainBudgetPerTick(),
                     DistributedSchedulingConfig.getMaxMessageAgeEpochs(),
                     DistributedSchedulingConfig.getMaxRetryAttempts());
+            created.configureOverload(
+                    DistributedSchedulingConfig.overloadProtectionEnabled,
+                    DistributedSchedulingConfig.getTickBudgetNanos(),
+                    DistributedSchedulingConfig.getOverloadDrainPercent());
             schedulers.put(regionId, created);
             coordinator.assignRegion(created);
             return created;
@@ -140,7 +151,17 @@ public final class RegionDirectory {
      */
     public void afterRegionTick(final long regionId) {
         coordinator.renewLease(regionId);
-        final int budget = DistributedSchedulingConfig.getUnboundClaimBudgetPerTick();
+        if (DistributedSchedulingConfig.transferProtocolEnabled) {
+            transfers.sweepTimeouts(regionId,
+                    DistributedSchedulingConfig.getTransferTimeoutNanos());
+        }
+        int budget = DistributedSchedulingConfig.getUnboundClaimBudgetPerTick();
+        final RegionLocalScheduler unit = schedulers.get(regionId);
+        if (budget > 0 && unit != null && unit.isOverloaded()) {
+            // 过载降级：暂停无绑定领取，tick 预算留给 phase 本体。
+            unit.noteOverloadUnboundSkipped();
+            budget = 0;
+        }
         if (budget > 0) {
             final AutonomousScheduler home = autonomousSchedulerOf(regionId);
             if (home != null) {
@@ -148,6 +169,29 @@ public final class RegionDirectory {
             }
         }
         coordinator.maybeRebalance();
+    }
+
+    /**
+     * 跨 region 转移协议入口（§10.4）：目标 accept →
+     * 源 release 两阶段，超时 abort/UNKNOWN 语义见
+     * {@link CrossRegionTransfer}。功能关闭时返回 -1
+     * 且不投递任何消息（调用方走旧路径）。
+     */
+    public long beginTransfer(final long sourceRegionId,
+                              final long targetRegionId,
+                              final String label,
+                              @NotNull final Runnable targetAccept,
+                              @NotNull final Runnable sourceRelease,
+                              @NotNull final Runnable onAbort) {
+        if (!DistributedSchedulingConfig.transferProtocolEnabled) {
+            return -1L;
+        }
+        return transfers.begin(sourceRegionId, targetRegionId, label,
+                targetAccept, sourceRelease, onAbort);
+    }
+
+    public CrossRegionTransfer transfers() {
+        return transfers;
     }
 
     /** 立即做一轮负载交换 + 再平衡（诊断/测试用）。 */
@@ -224,6 +268,15 @@ public final class RegionDirectory {
         stats.put("distributed_aborted_failed", failed);
         stats.put("distributed_duplicates", duplicates);
         stats.put("distributed_lease_conflicts", leaseConflicts);
+        long overloadTicks = 0, lowDeferred = 0;
+        for (final RegionLocalScheduler scheduler : schedulers.values()) {
+            final Map<String, Object> s = scheduler.getStats();
+            overloadTicks += ((Number) s.get("overload_ticks")).longValue();
+            lowDeferred += ((Number) s.get("low_deferred")).longValue();
+        }
+        stats.put("distributed_overload_ticks", overloadTicks);
+        stats.put("distributed_low_deferred", lowDeferred);
+        stats.putAll(transfers.getStats());
         return stats;
     }
 }

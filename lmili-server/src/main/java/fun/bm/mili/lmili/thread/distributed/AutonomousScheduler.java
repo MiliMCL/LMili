@@ -61,6 +61,17 @@ public final class AutonomousScheduler {
     private final LongAdder regionsGained = new LongAdder();
     private final LongAdder regionsLost = new LongAdder();
 
+    /** 健康熔断降级标记（C 层按负载交换判定，见 §10.3）。 */
+    private volatile boolean degraded;
+
+    public boolean isDegraded() {
+        return degraded;
+    }
+
+    void setDegraded(final boolean degraded) {
+        this.degraded = degraded;
+    }
+
     public AutonomousScheduler(final int schedulerId,
                                @NotNull final DistributedTaskQueue taskQueue,
                                final int stealMinDepth) {
@@ -148,16 +159,46 @@ public final class AutonomousScheduler {
      * 无 peer view 时只按 B 层实时深度判断对端积压。
      */
     public boolean shouldSteal() {
+        if (degraded) {
+            return false; // 熔断降级：不领对端任务，先消化自己
+        }
         if (taskQueue.depthForHome(schedulerId) >= stealMinDepth) {
             return false; // 自己已积压，先消化自己的
         }
         for (final LoadSnapshot.SchedulerLoad peer : peerLoads.values()) {
-            if (peer.schedulerId() != schedulerId
-                    && peer.queueDepth() >= stealMinDepth) {
+            if (peer.schedulerId() == schedulerId) {
+                continue;
+            }
+            // 对端降级时窃取阈值减半，更积极分担其无绑定任务。
+            final AutonomousScheduler peerScheduler = peerScheduler(peer.schedulerId());
+            final int threshold = peerScheduler != null && peerScheduler.isDegraded()
+                    ? Math.max(1, stealMinDepth / 2) : stealMinDepth;
+            if (peer.queueDepth() >= threshold) {
                 return true;
             }
         }
         return false;
+    }
+
+    /** peer 调度器引用（C 层装配时注入，供健康状态查询）。 */
+    private volatile java.util.Map<Integer, AutonomousScheduler> peers = Map.of();
+
+    void setPeers(@NotNull final java.util.Map<Integer, AutonomousScheduler> peers) {
+        this.peers = Map.copyOf(peers);
+    }
+
+    private AutonomousScheduler peerScheduler(final int id) {
+        return peers.get(id);
+    }
+
+    /** 有效窃取阈值：任一对端降级时减半（B 层领取纪律参数）。 */
+    int effectiveStealMinDepth() {
+        for (final AutonomousScheduler peer : peers.values()) {
+            if (peer.schedulerId != schedulerId && peer.isDegraded()) {
+                return Math.max(1, stealMinDepth / 2);
+            }
+        }
+        return stealMinDepth;
     }
 
     // ---- 任务分配与领取 ----
@@ -170,13 +211,22 @@ public final class AutonomousScheduler {
     public boolean submitRegionTask(final long regionId,
                                     @NotNull final DistributedTaskQueue.Priority priority,
                                     @NotNull final Runnable body) {
+        return submitRegionTask(regionId, priority, 0L, body);
+    }
+
+    /** 提交带截止时间的 region 绑定任务（§10.2）。 */
+    public boolean submitRegionTask(final long regionId,
+                                    @NotNull final DistributedTaskQueue.Priority priority,
+                                    final long deadlineNanos,
+                                    @NotNull final Runnable body) {
         final RegionLocalScheduler region = regions.get(regionId);
         if (region == null) {
             submitRejected.increment();
             return false;
         }
         final DistributedTaskQueue.OfferResult result = taskQueue.offer(
-                schedulerId, regionId, region.assignmentEpoch(), priority, body);
+                schedulerId, regionId, region.assignmentEpoch(), priority,
+                deadlineNanos, body);
         if (result == DistributedTaskQueue.OfferResult.ACCEPTED) {
             submittedRegionTasks.increment();
             return true;
@@ -192,8 +242,16 @@ public final class AutonomousScheduler {
      */
     public boolean submitUnboundTask(@NotNull final DistributedTaskQueue.Priority priority,
                                      @NotNull final Runnable body) {
+        return submitUnboundTask(priority, 0L, body);
+    }
+
+    /** 提交带截止时间的无绑定任务（§10.2）。 */
+    public boolean submitUnboundTask(@NotNull final DistributedTaskQueue.Priority priority,
+                                     final long deadlineNanos,
+                                     @NotNull final Runnable body) {
         final DistributedTaskQueue.OfferResult result = taskQueue.offer(
-                schedulerId, DistributedTaskQueue.UNBOUND_REGION, 0L, priority, body);
+                schedulerId, DistributedTaskQueue.UNBOUND_REGION, 0L, priority,
+                deadlineNanos, body);
         if (result == DistributedTaskQueue.OfferResult.ACCEPTED) {
             submittedUnboundTasks.increment();
             return true;
@@ -217,7 +275,7 @@ public final class AutonomousScheduler {
         while (remaining-- > 0) {
             final DistributedTaskQueue.Claim claim = taskQueue.claimNext(
                     workerId, schedulerId, DistributedTaskQueue.UNBOUND_REGION,
-                    true, steal, stealMinDepth);
+                    true, steal, effectiveStealMinDepth());
             if (claim == null) {
                 break;
             }
@@ -251,6 +309,7 @@ public final class AutonomousScheduler {
         stats.put("regions_gained", regionsGained.sum());
         stats.put("regions_lost", regionsLost.sum());
         stats.put("should_steal", shouldSteal());
+        stats.put("degraded", degraded);
         return stats;
     }
 }

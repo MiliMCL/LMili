@@ -280,6 +280,16 @@ TPS/MSPT 与计数。
 | `drain-budget-per-tick` | 1024 | 每 tick commit/本地任务/重投上限 |
 | `max-message-age-epochs` | 200 | 消息最大存活 epoch |
 | `max-retry-attempts` | 200 | 背压重试上限 |
+| `overload-protection-enabled` | true | §10.1 过载自适应预算 |
+| `tick-budget-ms` | 40 | 过载判定：tick EMA 阈值 |
+| `overload-drain-percent` | 25 | 过载时 drain 预算保留比例 |
+| `deadline-scheduling-enabled` | true | §10.2 B 层 EDF |
+| `deadline-urgency-ms` | 10 | 截止时间紧迫窗口 |
+| `health-check-enabled` | true | §10.3 健康熔断 |
+| `degraded-threshold-percent` | 50 | 熔断触发：负载超均值比例 |
+| `degraded-rounds` | 3 | 熔断所需连续超载轮数 |
+| `transfer-protocol-enabled` | true | §10.4 跨 region 转移协议 |
+| `transfer-timeout-ms` | 5000 | 转移 accept/ack 超时窗口 |
 
 默认 distributed 的理由：本分支的目的就是以分布式协调
 替代统一调度，默认旧模式等于新代码不跑、问题不暴露；
@@ -373,3 +383,91 @@ distributed 或 region 销毁时 abort 计数。**正式切换
 - 去重集有界淘汰：极端情况下超旧信封重试可能越过
   去重窗口重复执行；重试上限 200 次 << 去重容量
   8192，正常路径不可达。
+
+## 10. 补充功能（4 个）
+
+### 10.1 负载感知 tick 预算 / 过载降级（region 单元 + A 层）
+
+- **解决什么**：region tick 已超预算时，邮箱 commit/
+  本地任务/无绑定领取还在往 tick 里塞活，MSPT 尾部
+  被协调开销拉长。
+- **机制**：tick 耗时 EMA 超 `tick-budget-ms`（默认
+  40ms）判定过载；过载 tick 内 drain 预算按
+  `overload-drain-percent`（默认 25%，下限 16）缩减，
+  LOW 本地任务延期（不丢弃，负载回落自动执行），
+  tick 后无绑定任务领取暂停。phase 本体与 HIGH/NORMAL
+  落地不受影响 —— 降级的是协调附加活，不是模拟质量。
+- **配置**：`overload-protection-enabled` /
+  `tick-budget-ms` / `overload-drain-percent`。
+- **计数**：`overload_ticks`、`low_deferred`、
+  `overload_unbound_skipped`（region stats + 目录聚合）。
+- **风险**：EMA 滞后使降级进出慢半拍；LOW 任务在
+  持续过载下长期延期（可观测，计数暴露）。
+
+### 10.2 截止时间调度 EDF（B 层）
+
+- **解决什么**：时效性任务（过期结果无价值/有害）
+  在优先级/公平序下可能排队到过期还被执行。
+- **机制**：`offer/submit*` 可带 nanoTime 截止时刻；
+  距截止小于 `deadline-urgency-ms`（默认 10ms）的
+  任务按最早截止优先（EDF）抢占正常序；过期未领
+  任务在领取扫描时 abort 计数、永不执行。只对显式
+  带截止时间的任务生效，无截止任务语义不变。
+  入口：`DistributedTaskQueue.offer(..., deadline, ...)`、
+  `AutonomousScheduler.submit{Region,Unbound}Task(p, deadline, ...)`、
+  `RegionLocalScheduler.submitLocal(p, deadline, ...)`。
+- **配置**：`deadline-scheduling-enabled` /
+  `deadline-urgency-ms`（关闭时截止时间被忽略）。
+- **计数**：`task_deadline_offered/expired/met/missed`。
+- **风险**：调用方误标截止时间会丢任务 —— 语义即
+  「过期不执行」，文档与 API 注释已声明。
+
+### 10.3 调度器健康度 / 过载熔断（C 层判定 + A 层执行）
+
+- **解决什么**：某自治调度器持续过载时，再平衡
+  阈值判定可能因均值被拉高而不触发，新 region 还
+  继续往它身上分配。
+- **机制**：负载交换时判定，负载分超均值
+  `degraded-threshold-percent`（默认 50%）连续
+  `degraded-rounds`（默认 3）轮 → 降级：C 层停
+  分配新 region、再平衡优先迁出（绕过不均阈值）、
+  降级者不窃取、对端窃取其无绑定任务的阈值减半。
+  回落到均值 (1+阈值/2) 内恢复（迟滞防抖）。
+- **配置**：`health-check-enabled` /
+  `degraded-threshold-percent` / `degraded-rounds`。
+- **计数**：`scheduler_degraded_transitions`、
+  `scheduler_recovered_transitions`、`degraded_schedulers`，
+  每调度器 stats 带 `degraded`。
+- **风险**：负载分口径噪声导致误熔断；连续轮数 +
+  迟滞双重防抖，仍需运行时观察。
+
+### 10.4 跨 region 转移协议（region 邮箱两阶段）
+
+- **解决什么**：实体/所有权跨 region 转移需要
+  「目标先接、源后放」的恰好一次协议，裸消息
+  投递无法表达超时与复制防护。
+- **机制**：`RegionDirectory.beginTransfer(source,
+  target, label, targetAccept, sourceRelease, onAbort)`：
+  accept 消息经目标邮箱在目标 tick 执行 → ack 回源
+  邮箱 → 源 tick 执行 release。状态机
+  PREPARED→ACCEPTED→COMMITTED；accept 前超时
+  ABORTED（onAbort 在源 tick 执行，迟到 accept
+  跳过，不复制）；accept 后 ack 超时 UNKNOWN
+  （不回滚、不 release，所有权留在目标；迟到 ack
+  仍可 COMMITTED）。超时清扫由源 tick 后记账
+  机会式触发，无自建线程。
+- **配置**：`transfer-protocol-enabled`（关闭时
+  `beginTransfer` 返回 -1 不投递）/
+  `transfer-timeout-ms`（默认 5000）。
+- **计数**：`transfer_begun/accepted/committed/
+  aborted/unknown/late_accept_skipped/in_flight`。
+- **风险**：UNKNOWN 转移需调用方凭 stateOf/计数
+  人工对账；协议只保证不复制、不丢所有权，
+  不保证源副本及时释放。
+
+测试：`DistributedFeaturesTest` 覆盖四功能契约
+（过载延期/恢复、EDF 抢占/过期 abort、熔断停
+分配、转移 accept→release/超时 abort/UNKNOWN
+迟到 ack）。未验证：CI 编译、运行时过载判定与
+熔断触发频率、转移协议接入真实实体迁移路径
+（当前为协议层，生产调用方待迁移步骤接入）。

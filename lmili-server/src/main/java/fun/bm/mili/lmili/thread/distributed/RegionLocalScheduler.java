@@ -73,7 +73,8 @@ public final class RegionLocalScheduler {
         }
     }
 
-    private record LocalTask(LocalPriority priority, long seq, Runnable body)
+    private record LocalTask(LocalPriority priority, long seq,
+                             long deadlineNanos, Runnable body)
             implements Comparable<LocalTask> {
         @Override
         public int compareTo(@NotNull final LocalTask other) {
@@ -128,6 +129,42 @@ public final class RegionLocalScheduler {
     private final LongAdder localSubmitted = new LongAdder();
     private final LongAdder localExecuted = new LongAdder();
     private final LongAdder localRejected = new LongAdder();
+    private final LongAdder overloadTicks = new LongAdder();
+    private final LongAdder lowDeferred = new LongAdder();
+    private final LongAdder overloadUnboundSkipped = new LongAdder();
+    private final LongAdder localDeadlineExpired = new LongAdder();
+
+    // ---- 过载保护策略（目录按配置注入，见文档 §10.1）----
+    private volatile boolean overloadEnabled = true;
+    private volatile long tickBudgetNanos = 40_000_000L;
+    private volatile int overloadDrainPercent = 25;
+
+    /** 设置过载保护策略（tick EMA 阈值与过载 drain 保留比例）。 */
+    public void configureOverload(final boolean enabled,
+                                  final long tickBudgetNanos,
+                                  final int drainPercent) {
+        this.overloadEnabled = enabled;
+        this.tickBudgetNanos = Math.max(1_000_000L, tickBudgetNanos);
+        this.overloadDrainPercent = Math.max(1, Math.min(drainPercent, 100));
+    }
+
+    /** 过载判定：tick 耗时 EMA 超预算（EMA 为 0 = 尚无样本，不过载）。 */
+    public boolean isOverloaded() {
+        return overloadEnabled && tickEmaNanos > tickBudgetNanos;
+    }
+
+    /** 本 tick 有效 drain 预算：过载时按比例缩减，下限 16 防饿死。 */
+    int effectiveDrainBudget() {
+        if (!isOverloaded()) {
+            return drainBudgetPerTick;
+        }
+        return Math.max(16, drainBudgetPerTick * overloadDrainPercent / 100);
+    }
+
+    /** 目录因本 region 过载暂停无绑定领取时记账。 */
+    public void noteOverloadUnboundSkipped() {
+        overloadUnboundSkipped.increment();
+    }
 
     public RegionLocalScheduler(final long regionId,
                                 final int mailboxCapacity,
@@ -299,6 +336,16 @@ public final class RegionLocalScheduler {
      */
     public boolean submitLocal(@NotNull final LocalPriority priority,
                                @NotNull final Runnable body) {
+        return submitLocal(priority, 0L, body);
+    }
+
+    /**
+     * 提交带截止时间的本地任务（§10.2）：deadlineNanos 为
+     * nanoTime 截止时刻，0 = 无截止。过期未执行 abort 计数。
+     */
+    public boolean submitLocal(@NotNull final LocalPriority priority,
+                               final long deadlineNanos,
+                               @NotNull final Runnable body) {
         Objects.requireNonNull(priority, "priority");
         Objects.requireNonNull(body, "body");
         final DistributedTaskQueue queue = taskQueue;
@@ -312,7 +359,8 @@ public final class RegionLocalScheduler {
             }
             final DistributedTaskQueue.OfferResult result = queue.offer(
                     homeSchedulerId, regionId, assignmentEpoch,
-                    DistributedTaskQueue.Priority.valueOf(priority.name()), body);
+                    DistributedTaskQueue.Priority.valueOf(priority.name()),
+                    deadlineNanos, body);
             if (result == DistributedTaskQueue.OfferResult.ACCEPTED) {
                 localSubmitted.increment();
                 return true;
@@ -325,7 +373,8 @@ public final class RegionLocalScheduler {
                 localRejected.increment();
                 return false;
             }
-            localQueue.offer(new LocalTask(priority, nextLocalSeq.getAndIncrement(), body));
+            localQueue.offer(new LocalTask(priority, nextLocalSeq.getAndIncrement(),
+                    deadlineNanos, body));
             localSubmitted.increment();
             return true;
         }
@@ -356,6 +405,9 @@ public final class RegionLocalScheduler {
         final Thread current = Thread.currentThread();
         final long tickStartNanos = System.nanoTime();
         final boolean leaseHeld = claimLease(current);
+        if (isOverloaded()) {
+            overloadTicks.increment();
+        }
         try {
             if (leaseHeld) {
                 epoch.incrementAndGet();
@@ -405,7 +457,7 @@ public final class RegionLocalScheduler {
 
     /** 重投背压消息：每 tick 至多 drainBudget 条，仍背压则留队。 */
     private void retryOutbox(final RegionDirectory router) {
-        int budget = drainBudgetPerTick;
+        int budget = effectiveDrainBudget();
         while (budget-- > 0) {
             final RegionMessage message;
             synchronized (retryOutbox) {
@@ -444,7 +496,7 @@ public final class RegionLocalScheduler {
 
     /** commit 邮箱：预算内 FIFO，超龄 abort，单条异常不阻断。 */
     private void commitMailbox() {
-        int budget = drainBudgetPerTick;
+        int budget = effectiveDrainBudget();
         final long currentEpoch = epoch.get();
         RegionMessage message;
         while (budget-- > 0 && (message = mailbox.poll()) != null) {
@@ -475,14 +527,26 @@ public final class RegionLocalScheduler {
         if (queue != null) {
             drainDistributedTasks(queue);
         }
-        int budget = drainBudgetPerTick;
+        int budget = effectiveDrainBudget();
         while (budget-- > 0) {
             final LocalTask task;
             synchronized (localQueue) {
+                final LocalTask head = localQueue.peek();
+                if (head != null && isOverloaded()
+                        && head.priority() == LocalPriority.LOW) {
+                    // 过载降级：LOW 延期到负载回落，不丢弃。
+                    lowDeferred.increment();
+                    return;
+                }
                 task = localQueue.poll();
             }
             if (task == null) {
                 return;
+            }
+            if (task.deadlineNanos() != 0L
+                    && System.nanoTime() > task.deadlineNanos()) {
+                localDeadlineExpired.increment();
+                continue;
             }
             try {
                 task.body().run();
@@ -501,11 +565,14 @@ public final class RegionLocalScheduler {
      * 不执行 —— 所有权转移期间任务不丢、不重复执行。
      */
     private void drainDistributedTasks(final DistributedTaskQueue queue) {
-        int budget = drainBudgetPerTick;
+        int budget = effectiveDrainBudget();
         while (budget-- > 0) {
+            final int maxRank = isOverloaded()
+                    ? DistributedTaskQueue.Priority.NORMAL.rank
+                    : DistributedTaskQueue.Priority.LOW.rank;
             final DistributedTaskQueue.Claim claim = queue.claimNext(
                     Thread.currentThread().getName(), homeSchedulerId,
-                    regionId, false, false, Integer.MAX_VALUE);
+                    regionId, false, false, Integer.MAX_VALUE, maxRank);
             if (claim == null) {
                 return;
             }
@@ -592,6 +659,11 @@ public final class RegionLocalScheduler {
         stats.put("local_submitted", localSubmitted.sum());
         stats.put("local_executed", localExecuted.sum());
         stats.put("local_rejected", localRejected.sum());
+        stats.put("overloaded", isOverloaded());
+        stats.put("overload_ticks", overloadTicks.sum());
+        stats.put("low_deferred", lowDeferred.sum());
+        stats.put("overload_unbound_skipped", overloadUnboundSkipped.sum());
+        stats.put("local_deadline_expired", localDeadlineExpired.sum());
         return stats;
     }
 }

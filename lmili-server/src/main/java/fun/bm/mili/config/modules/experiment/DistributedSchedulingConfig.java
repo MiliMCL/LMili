@@ -147,6 +147,71 @@ public class DistributedSchedulingConfig implements IConfigModule {
             调度器 API 提交。默认 1。""", range = {0, 1024})
     public static int unboundClaimBudgetPerTick = 1;
 
+
+    // ---- 补充功能（§10）：过载保护 / 截止时间 / 健康熔断 / 转移协议 ----
+
+    @ConfigInfo(name = "overload-protection-enabled", comments = """
+            负载感知 tick 预算/降级：region tick EMA 超过
+            tick-budget-ms 时判定过载，邮箱/本地任务 drain
+            预算按 overload-drain-percent 缩减、LOW 任务
+            延期、无绑定任务领取暂停，保 phase 本体与
+            HIGH/NORMAL 落地。默认 true。""")
+    public static boolean overloadProtectionEnabled = true;
+
+    @ConfigInfo(name = "tick-budget-ms", comments = """
+            过载判定阈值：region tick 耗时 EMA 超过此毫秒数
+            视为过载。默认 40（50ms tick 周期留余量）。""",
+            range = {5, 1000})
+    public static int tickBudgetMs = 40;
+
+    @ConfigInfo(name = "overload-drain-percent", comments = """
+            过载时 drain 预算保留百分比（下限 16 条/tick，
+            邮箱 commit 不饿死）。默认 25。""", range = {1, 100})
+    public static int overloadDrainPercent = 25;
+
+    @ConfigInfo(name = "deadline-scheduling-enabled", comments = """
+            B 层截止时间调度（EDF）：带截止时间的任务在
+            紧迫窗口内优先领取，过期未领直接 abort 计数
+            不执行（仅对显式带截止时间的任务生效）。
+            默认 true。""")
+    public static boolean deadlineSchedulingEnabled = true;
+
+    @ConfigInfo(name = "deadline-urgency-ms", comments = """
+            截止时间紧迫窗口（毫秒）：距截止时间小于此值
+            的任务按最早截止优先。默认 10。""", range = {0, 60000})
+    public static int deadlineUrgencyMs = 10;
+
+    @ConfigInfo(name = "health-check-enabled", comments = """
+            A 层调度器健康熔断：自治调度器负载持续超均值
+            degraded-threshold-percent 达 degraded-rounds
+            轮后标记降级——C 层不再分配新 region、优先
+            迁出、对端更积极窃取其无绑定任务；回落到
+            recovery 阈值内自动恢复。默认 true。""")
+    public static boolean healthCheckEnabled = true;
+
+    @ConfigInfo(name = "degraded-threshold-percent", comments = """
+            健康熔断触发阈值（负载分超均值百分比）。
+            默认 50。""", range = {5, 500})
+    public static int degradedThresholdPercent = 50;
+
+    @ConfigInfo(name = "degraded-rounds", comments = """
+            健康熔断所需连续超载轮数（负载交换轮次）。
+            默认 3。""", range = {1, 100})
+    public static int degradedRounds = 3;
+
+    @ConfigInfo(name = "transfer-protocol-enabled", comments = """
+            跨 region 转移协议（实体/所有权转移）：目标
+            accept → 源 release 两阶段，超时 abort 且迟到
+            accept 跳过，accept 后 ack 超时标记 UNKNOWN
+            不回滚（防复制）。默认 true。""")
+    public static boolean transferProtocolEnabled = true;
+
+    @ConfigInfo(name = "transfer-timeout-ms", comments = """
+            转移协议超时（毫秒）：prepare 后未 accept 或
+            accept 后未 ack 的判定窗口。默认 5000。""",
+            range = {100, 300000})
+    public static int transferTimeoutMs = 5000;
+
     // 模式解析缓存：mode 字符串引用不变时不重复解析，
     // tick 热路径只付一次 volatile 读 + 引用比较。
     private static volatile String cachedModeRaw;
@@ -239,5 +304,29 @@ public class DistributedSchedulingConfig implements IConfigModule {
 
     public static int getUnboundClaimBudgetPerTick() {
         return Math.max(0, Math.min(unboundClaimBudgetPerTick, 1_024));
+    }
+
+    public static long getTickBudgetNanos() {
+        return Math.max(5, Math.min(tickBudgetMs, 1_000)) * 1_000_000L;
+    }
+
+    public static int getOverloadDrainPercent() {
+        return Math.max(1, Math.min(overloadDrainPercent, 100));
+    }
+
+    public static long getDeadlineUrgencyNanos() {
+        return Math.max(0, Math.min(deadlineUrgencyMs, 60_000)) * 1_000_000L;
+    }
+
+    public static double getDegradedThreshold() {
+        return Math.max(5, Math.min(degradedThresholdPercent, 500)) / 100.0;
+    }
+
+    public static int getDegradedRounds() {
+        return Math.max(1, Math.min(degradedRounds, 100));
+    }
+
+    public static long getTransferTimeoutNanos() {
+        return Math.max(100, Math.min(transferTimeoutMs, 300_000)) * 1_000_000L;
     }
 }

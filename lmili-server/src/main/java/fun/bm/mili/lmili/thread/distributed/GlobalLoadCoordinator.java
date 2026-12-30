@@ -66,13 +66,29 @@ public final class GlobalLoadCoordinator {
                          double imbalanceThreshold,
                          int maxMigrationsPerRound,
                          long migrationCooldownNanos,
-                         long assignmentLeaseNanos) {
+                         long assignmentLeaseNanos,
+                         boolean healthCheckEnabled,
+                         double degradedThreshold,
+                         int degradedRounds) {
         public Params {
             rebalanceIntervalNanos = Math.max(1_000_000L, rebalanceIntervalNanos);
             imbalanceThreshold = Math.max(0.05, imbalanceThreshold);
             maxMigrationsPerRound = Math.max(1, maxMigrationsPerRound);
             migrationCooldownNanos = Math.max(0L, migrationCooldownNanos);
             assignmentLeaseNanos = Math.max(1_000_000L, assignmentLeaseNanos);
+            degradedThreshold = Math.max(0.05, degradedThreshold);
+            degradedRounds = Math.max(1, degradedRounds);
+        }
+
+        /** 兼容旧构造：健康熔断默认开启（阈值 50%、连续 3 轮）。 */
+        public Params(final long rebalanceIntervalNanos,
+                      final double imbalanceThreshold,
+                      final int maxMigrationsPerRound,
+                      final long migrationCooldownNanos,
+                      final long assignmentLeaseNanos) {
+            this(rebalanceIntervalNanos, imbalanceThreshold,
+                    maxMigrationsPerRound, migrationCooldownNanos,
+                    assignmentLeaseNanos, true, 0.5, 3);
         }
     }
 
@@ -94,6 +110,11 @@ public final class GlobalLoadCoordinator {
     private final LongAdder rebalanceRounds = new LongAdder();
     private final LongAdder leaseRenewals = new LongAdder();
     private final LongAdder leaseExpiredSeen = new LongAdder();
+    private final LongAdder degradedTransitions = new LongAdder();
+    private final LongAdder recoveredTransitions = new LongAdder();
+    /** 健康熔断：连续超载轮数（schedulerId → 轮数）。 */
+    private final ConcurrentHashMap<Integer, Integer> overloadRounds =
+            new ConcurrentHashMap<>();
 
     public GlobalLoadCoordinator(@NotNull final List<AutonomousScheduler> schedulers,
                                  @NotNull final Params params) {
@@ -103,6 +124,13 @@ public final class GlobalLoadCoordinator {
         }
         this.schedulers = List.copyOf(schedulers);
         this.params = Objects.requireNonNull(params, "params");
+        final Map<Integer, AutonomousScheduler> byId = new HashMap<>();
+        for (final AutonomousScheduler scheduler : this.schedulers) {
+            byId.put(scheduler.schedulerId, scheduler);
+        }
+        for (final AutonomousScheduler scheduler : this.schedulers) {
+            scheduler.setPeers(byId);
+        }
         // 首次 tick 即可触发一轮负载交换（nanoTime 原点任意，
         // 不能假设 lastRebalanceNanos=0 已过期）。
         this.lastRebalanceNanos =
@@ -179,7 +207,13 @@ public final class GlobalLoadCoordinator {
     private AutonomousScheduler leastLoaded() {
         AutonomousScheduler best = null;
         double bestScore = Double.MAX_VALUE;
+        // 健康熔断：有非降级调度器时不向降级者分配新 region。
+        final boolean anyHealthy = schedulers.stream()
+                .anyMatch(scheduler -> !scheduler.isDegraded());
         for (final AutonomousScheduler scheduler : schedulers) {
+            if (anyHealthy && scheduler.isDegraded()) {
+                continue;
+            }
             final LoadSnapshot.SchedulerLoad load = lastLoads.get(scheduler.schedulerId);
             // 无快照时以 region 数为代理负载；有快照用统一负载分，
             // 并叠加 region 数小权重防空调度器被瞬间灌满。
@@ -208,10 +242,59 @@ public final class GlobalLoadCoordinator {
         }
         final Map<Integer, LoadSnapshot.SchedulerLoad> view = Map.copyOf(loads);
         lastLoads = view;
+        updateHealth(view);
         for (final AutonomousScheduler scheduler : schedulers) {
             scheduler.receivePeerLoads(view);
         }
         return view;
+    }
+
+    /**
+     * 健康熔断判定（§10.3）：负载分持续超均值阈值达
+     * degradedRounds 轮 → 降级（停分配、优先迁出、
+     * 对端积极窃取）；回落到均值 (1+阈值/2) 内恢复
+     * （迟滞防抖）。单调度器/零负载时不判定。
+     */
+    private void updateHealth(
+            final Map<Integer, LoadSnapshot.SchedulerLoad> loads) {
+        if (!params.healthCheckEnabled() || loads.size() < 2) {
+            return;
+        }
+        double total = 0;
+        for (final LoadSnapshot.SchedulerLoad load : loads.values()) {
+            total += load.score();
+        }
+        final double average = total / loads.size();
+        if (average <= 0) {
+            return;
+        }
+        for (final AutonomousScheduler scheduler : schedulers) {
+            final LoadSnapshot.SchedulerLoad load = loads.get(scheduler.schedulerId);
+            if (load == null) {
+                continue;
+            }
+            if (load.score() > average * (1.0 + params.degradedThreshold())) {
+                final int rounds = overloadRounds.merge(
+                        scheduler.schedulerId, 1, Integer::sum);
+                if (rounds >= params.degradedRounds() && !scheduler.isDegraded()) {
+                    scheduler.setDegraded(true);
+                    degradedTransitions.increment();
+                    LOGGER.warn("[DistributedScheduling] Scheduler #{} degraded "
+                                    + "(score {} vs avg {}, {} rounds)",
+                            scheduler.schedulerId, Math.round(load.score()),
+                            Math.round(average), rounds);
+                }
+            } else if (load.score()
+                    <= average * (1.0 + params.degradedThreshold() / 2.0)) {
+                overloadRounds.remove(scheduler.schedulerId);
+                if (scheduler.isDegraded()) {
+                    scheduler.setDegraded(false);
+                    recoveredTransitions.increment();
+                    LOGGER.info("[DistributedScheduling] Scheduler #{} recovered",
+                            scheduler.schedulerId);
+                }
+            }
+        }
     }
 
     public Map<Integer, LoadSnapshot.SchedulerLoad> lastLoads() {
@@ -278,9 +361,18 @@ public final class GlobalLoadCoordinator {
             final double average = total / loads.size();
             // 不均判定：最忙超过均值 (1+阈值) 且与最闲差
             // 超过均值阈值比例，避免低负载下无意义抖动。
-            if (busiest.score() <= average * (1.0 + params.imbalanceThreshold())
+            final AutonomousScheduler busiestScheduler =
+                    scheduler(busiest.schedulerId());
+            final AutonomousScheduler idlestScheduler =
+                    scheduler(idlest.schedulerId());
+            final boolean degradedDrain = busiestScheduler != null
+                    && busiestScheduler.isDegraded()
+                    && (idlestScheduler == null || !idlestScheduler.isDegraded())
+                    && busiest.score() > idlest.score();
+            if (!degradedDrain
+                    && (busiest.score() <= average * (1.0 + params.imbalanceThreshold())
                     || busiest.score() - idlest.score()
-                    <= average * params.imbalanceThreshold()) {
+                    <= average * params.imbalanceThreshold())) {
                 break;
             }
             final Long candidate = pickMigrationCandidate(busiest, idlest, nowNanos);
@@ -382,6 +474,10 @@ public final class GlobalLoadCoordinator {
         stats.put("rebalance_rounds", rebalanceRounds.sum());
         stats.put("lease_renewals", leaseRenewals.sum());
         stats.put("lease_expired_seen", leaseExpiredSeen.sum());
+        stats.put("scheduler_degraded_transitions", degradedTransitions.sum());
+        stats.put("scheduler_recovered_transitions", recoveredTransitions.sum());
+        stats.put("degraded_schedulers", schedulers.stream()
+                .filter(AutonomousScheduler::isDegraded).count());
         final List<Map<String, Object>> perScheduler = new ArrayList<>();
         for (final AutonomousScheduler scheduler : schedulers) {
             perScheduler.add(scheduler.getStats());
