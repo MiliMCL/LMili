@@ -14,52 +14,6 @@ index 1c8f11e..46b87b9 100644
          displayName = "paperweight $prefix"
          tags.set(listOf("paper", "minecraft"))
          op.execute(this)
-diff --git a/paperweight-core/src/main/kotlin/io/papermc/paperweight/core/tasks/RunNestedBuild.kt b/paperweight-core/src/main/kotlin/io/papermc/paperweight/core/tasks/RunNestedBuild.kt
-index 71a75ee..f1e20e9 100644
---- a/paperweight-core/src/main/kotlin/io/papermc/paperweight/core/tasks/RunNestedBuild.kt
-+++ b/paperweight-core/src/main/kotlin/io/papermc/paperweight/core/tasks/RunNestedBuild.kt
-@@ -38,6 +38,7 @@ import org.gradle.api.tasks.Internal
- import org.gradle.api.tasks.TaskAction
- import org.gradle.api.tasks.UntrackedTask
- import org.gradle.internal.build.NestedRootBuildRunner
-+import org.gradle.internal.classpath.ClassPath
- import org.gradle.internal.service.ServiceRegistry
- 
- @UntrackedTask(because = "Nested build does it's own up-to-date checking")
-@@ -68,11 +69,27 @@ abstract class RunNestedBuild : BaseTask() {
- 
-         params.systemPropertiesArgs[PAPERWEIGHT_DEBUG] = System.getProperty(PAPERWEIGHT_DEBUG, "false")
- 
--        NestedRootBuildRunner::class.java.getDeclaredMethod(
--            "runNestedRootBuild",
--            String::class.java,
--            StartParameterInternal::class.java,
--            ServiceRegistry::class.java
--        ).invoke(null, null, params, services)
-+        // Gradle 9.7 added a ClassPath parameter to runNestedRootBuild; older versions only take three.
-+        val method = try {
-+            NestedRootBuildRunner::class.java.getDeclaredMethod(
-+                "runNestedRootBuild",
-+                String::class.java,
-+                StartParameterInternal::class.java,
-+                ServiceRegistry::class.java,
-+                ClassPath::class.java
-+            )
-+        } catch (ignored: NoSuchMethodException) {
-+            NestedRootBuildRunner::class.java.getDeclaredMethod(
-+                "runNestedRootBuild",
-+                String::class.java,
-+                StartParameterInternal::class.java,
-+                ServiceRegistry::class.java
-+            )
-+        }
-+        if (method.parameterTypes.size == 4) {
-+            method.invoke(null, null, params, services, ClassPath.EMPTY)
-+        } else {
-+            method.invoke(null, null, params, services)
-+        }
-     }
- }
 diff --git a/paperweight-core/src/main/kotlin/io/papermc/paperweight/core/tasks/patching/ApplyFeaturePatches.kt b/paperweight-core/src/main/kotlin/io/papermc/paperweight/core/tasks/patching/ApplyFeaturePatches.kt
 index 1e5a51c..6a2ce5e 100644
 --- a/paperweight-core/src/main/kotlin/io/papermc/paperweight/core/tasks/patching/ApplyFeaturePatches.kt
