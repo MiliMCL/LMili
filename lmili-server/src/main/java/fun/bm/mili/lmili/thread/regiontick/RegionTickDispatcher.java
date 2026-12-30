@@ -1,7 +1,11 @@
 package fun.bm.mili.lmili.thread.regiontick;
 
 import com.mojang.logging.LogUtils;
+import fun.bm.mili.config.modules.experiment.DistributedSchedulingConfig;
 import fun.bm.mili.config.modules.experiment.RegionTickPoolConfig;
+import fun.bm.mili.lmili.thread.distributed.RegionDirectory;
+import fun.bm.mili.lmili.thread.distributed.RegionLocalScheduler;
+import fun.bm.mili.lmili.thread.distributed.RegionMessage;
 import fun.bm.mili.lmili.thread.regiontick.dag.Scope;
 import fun.bm.mili.lmili.thread.regiontick.dag.SystemProfile;
 import fun.bm.mili.lmili.thread.regiontick.executor.DagSchedulerUnavailableException;
@@ -58,6 +62,12 @@ public final class RegionTickDispatcher {
     private final RegionDiagnostics diagnostics;
     private final ModernDagTickExecutor dagExecutor;
     private final ConcurrentHashMap<Long, RegionTickContext> activeContexts = new ConcurrentHashMap<>();
+    // Mili start - distributed scheduling: 三层装配入口（C 全局负载
+    // 协调器 + A 多自治调度器 + B 分布式任务队列 + region 单元）。
+    // distributed 模式下 phase 协调与跨 region 转发走三层；
+    // unified 模式下本目录不参与 tick 路径（仅 stats 暴露模式）。
+    private final RegionDirectory regionDirectory = new RegionDirectory();
+    // Mili end
     private final AtomicBoolean shutdown = new AtomicBoolean(false);
 
     /** DAG 节点路由器（按 regionId 路由节点）。 */
@@ -119,8 +129,9 @@ public final class RegionTickDispatcher {
         // P1-1：把 per-region 清理统一收口到 RegionLifecycleManager（§6）
         registerLifecycleHooks();
 
-        LOGGER.info("[RegionTickPool] Dispatcher initialized (virtualThreads={}, workers={})",
-                useVirtualThreads, useVirtualThreads ? "unlimited" : workerCount);
+        LOGGER.info("[RegionTickPool] Dispatcher initialized (virtualThreads={}, workers={}, schedulingMode={})",
+                useVirtualThreads, useVirtualThreads ? "unlimited" : workerCount,
+                DistributedSchedulingConfig.mode().name().toLowerCase(java.util.Locale.ROOT));
     }
 
     /**
@@ -192,6 +203,15 @@ public final class RegionTickDispatcher {
                 if (sched != null) sched.onRegionDestroyed(regionId);
             }
         });
+        // Mili start - distributed scheduling: region 销毁时关闭其本地调度器
+        // （邮箱/重试中未结清消息 abort 计数，不串到同 id 重建的 region）。
+        lifecycle.registerHook(new fun.bm.mili.lmili.thread.runtime.lifecycle.RegionLifecycleManager.Hook() {
+            @Override public String name() { return "distributed-region-scheduler"; }
+            @Override public void onRegionDestroyed(long regionId) {
+                self.regionDirectory.remove(regionId);
+            }
+        });
+        // Mili end
         // C4：MiliTickRegionScheduler 静态 REGISTRY 清理
         lifecycle.registerHook(new fun.bm.mili.lmili.thread.runtime.lifecycle.RegionLifecycleManager.Hook() {
             @Override public String name() { return "mili-tick-region-scheduler-registry"; }
@@ -285,6 +305,15 @@ public final class RegionTickDispatcher {
         if (ops.pendingSize() == 0) return;
 
         final long currentRegionId = context.regionId;
+        // Mili start - distributed scheduling: 跨 region deferred op 经
+        // 目标 region 邮箱两阶段投递（prepare 入队、目标 tick 边界
+        // commit），不再经共享 MiliScheduler 转发；背压时留在发送方
+        // 本地重试队列。unified 模式走下方旧路径不变。
+        if (DistributedSchedulingConfig.isDistributed()) {
+            drainDeferredOpsDistributed(context, ops, currentRegionId);
+            return;
+        }
+        // Mili end
         final MiliScheduler scheduler = this.attachedScheduler;
         final java.util.ArrayDeque<DeferredChunkOps.DeferredChunkOp> buf = new java.util.ArrayDeque<>();
         ops.moveToAndClear(buf);
@@ -326,6 +355,61 @@ public final class RegionTickDispatcher {
         }
     }
 
+    // Mili start - distributed scheduling
+    /**
+     * distributed 模式的 deferred op drain：同 region 直接执行
+     * （与旧路径一致）；跨 region 构造 {@link RegionMessage}
+     * prepare 到目标邮箱。ACCEPTED/DUPLICATE 即结清；
+     * BACKPRESSURE 留发送方重试队列（仍计 drained —— 已被
+     * 本地调度器接管，不会静默丢失）；重试队列也满或目标
+     * REJECTED 时显式 recordRejected + warn。
+     */
+    private void drainDeferredOpsDistributed(final RegionTickContext context,
+                                             final DeferredChunkOps ops,
+                                             final long currentRegionId) {
+        final RegionLocalScheduler local = regionDirectory.getOrCreate(currentRegionId);
+        final java.util.ArrayDeque<DeferredChunkOps.DeferredChunkOp> buf =
+                new java.util.ArrayDeque<>();
+        ops.moveToAndClear(buf);
+        DeferredChunkOps.DeferredChunkOp op;
+        while ((op = buf.pollFirst()) != null) {
+            try {
+                if (op.ownerRegionId == currentRegionId) {
+                    op.op.run();
+                    ops.recordDrained();
+                    continue;
+                }
+                final RegionMessage message = local.newMessage(
+                        op.ownerRegionId,
+                        RegionMessage.Kind.DEFERRED_CHUNK_OP,
+                        op.category + "@" + op.chunkPos,
+                        op.op);
+                switch (regionDirectory.routePrepare(message)) {
+                    case ACCEPTED, DUPLICATE -> ops.recordDrained();
+                    case BACKPRESSURE -> {
+                        if (local.enqueueRetry(message)) {
+                            ops.recordDrained();
+                        } else {
+                            LOGGER.warn("[RegionTickDispatcher] Cross-region deferred op "
+                                    + "rejected (mailbox+retry full): {}", message);
+                            ops.recordRejected();
+                        }
+                    }
+                    case REJECTED -> {
+                        LOGGER.warn("[RegionTickDispatcher] Cross-region deferred op "
+                                + "rejected by target: {}", message);
+                        ops.recordRejected();
+                    }
+                }
+            } catch (Throwable t) {
+                LOGGER.error("[RegionTickDispatcher] Deferred op failed: chunkPos={}, owner={}, category={}",
+                        op.chunkPos, op.ownerRegionId, op.category, t);
+                ops.recordRejected();
+            }
+        }
+    }
+    // Mili end
+
     /**
      * 实体 tick 调度 —— 在 region tick 线程上同步执行。
      */
@@ -357,6 +441,20 @@ public final class RegionTickDispatcher {
             blockEntityPhase.run();
             return;
         }
+        // Mili start - distributed scheduling: distributed 模式下
+        // phase 顺序由 region 本地调度器自治推进（租约/epoch/
+        // 邮箱 commit/本地队列都在本地），不经中央 DAG 排序；
+        // phase 本体与旧路径完全相同。unified 模式走旧 DAG。
+        if (DistributedSchedulingConfig.isDistributed()) {
+            // 三层：region 单元本地推进 phase（B 层领取本地任务），
+            // tick 后续分配租约、领取无绑定任务、机会式 C 层再平衡。
+            regionDirectory.getOrCreate(context.regionId)
+                    .executeTickPhases(chunkPhase, entityPhase, blockEntityPhase,
+                            regionDirectory);
+            regionDirectory.afterRegionTick(context.regionId);
+            return;
+        }
+        // Mili end
         dagExecutor.executePhaseDag(context, chunkPhase, entityPhase, blockEntityPhase);
     }
     // Mili end
@@ -439,6 +537,21 @@ public final class RegionTickDispatcher {
         return dagNodeScheduler;
     }
 
+    // Mili start - distributed scheduling
+    /**
+     * region 目录（三层装配入口）：distributed 模式下跨 region
+     * 投递与本地任务提交的入口。插件 API 迁移点 —— 现有
+     * {@code Mili.scheduler()} 适配层不变，内部/未来 API 可经
+     * {@code getRegionDirectory().getOrCreate(regionId)} 取得
+     * region 本地调度器提交本地任务或构造跨 region 消息，
+     * 经 {@code autonomousSchedulerOf(regionId)} 提交无绑定任务，
+     * 经 {@code coordinator()} 查看分配/再平衡状态。
+     */
+    public RegionDirectory getRegionDirectory() {
+        return regionDirectory;
+    }
+    // Mili end
+
     /**
      * 获取当前接入的共享 scheduler（用于诊断 / 关闭时确认）。可能为 null。
      */
@@ -499,6 +612,9 @@ public final class RegionTickDispatcher {
         // Mili end
         // Mili start - adaptive slice parallelism decision stats
         stats.putAll(AdaptiveSliceParallelism.getStats());
+        // Mili end
+        // Mili start - distributed scheduling stats（模式 + 邮箱/背压/租约计数）
+        stats.putAll(regionDirectory.getStats());
         // Mili end
         stats.put("shutdown", this.shutdown.get());
         return stats;
@@ -639,6 +755,10 @@ public final class RegionTickDispatcher {
         this.activeContexts.clear();
         // 清理 AsyncCatcherManager 运行时状态
         AsyncCatcherManager.clearRuntimeState();
+        // Mili start - distributed scheduling: 关闭全部本地调度器
+        // （未结清消息 abort 计数）。
+        regionDirectory.closeAll();
+        // Mili end
         instance = null;
         LOGGER.info("[RegionTickPool] Shutdown complete");
     }

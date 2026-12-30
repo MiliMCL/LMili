@@ -1,0 +1,597 @@
+package fun.bm.mili.lmili.thread.distributed;
+
+import com.mojang.logging.LogUtils;
+import org.jetbrains.annotations.NotNull;
+import org.slf4j.Logger;
+
+import java.util.ArrayDeque;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.Map;
+import java.util.Objects;
+import java.util.PriorityQueue;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.LongAdder;
+
+/**
+ * Region 本地调度器 —— 分布式协调调度下的自治调度单元。
+ *
+ * <p>每个 region 一份，拥有并只拥有自己的协调状态：</p>
+ * <ul>
+ *   <li><b>epoch</b>：本地 tick 计数，每 tick 入口在租约内递增；
+ *       跨 region 消息以目标 epoch 判超龄，不依赖任何全局时钟。</li>
+ *   <li><b>租约（lease）</b>：tick 入口 CAS 认领（owner 线程 +
+ *       epoch），只有租约持有者能 drain 邮箱/本地队列并推进
+ *       phase；认领失败（同 region 并发 tick，正常不应发生）
+ *       时 fail-safe：照常跑 phase 本体，但不 drain 邮箱，
+ *       避免两条线程并发 commit 同一邮箱。租约不跨 tick
+ *       持有，不引入跨 region 锁序。</li>
+ *   <li><b>本地优先级队列</b>：本 region 的本地任务按优先级
+ *       在 tick 边界执行（有界、每 tick 有 drain 预算）。</li>
+ *   <li><b>邮箱（mailbox）</b>：跨 region 消息的有界 FIFO；
+ *       prepare 只入队校验，commit 在本 region tick 边界、
+ *       租约内、phase 本体之前执行 —— 与旧 deferred op
+ *       「目标 owner tick 线程执行」的语义对齐。</li>
+ *   <li><b>重试 outbox</b>：prepare 遇背压时消息留在发送方
+ *       本地，下一 tick 重投；超重试上限显式 abort 计数。</li>
+ *   <li><b>去重集</b>：有界 (source,seq) 已见集，保证背压
+ *       重试/重复投递不重复执行。</li>
+ * </ul>
+ *
+ * <p>本类不创建任何线程：tick 载体仍是既有 region tick 线程，
+ * phase 本体内部的 slice 并行仍走既有 slice worker 池
+ * （执行载体，不是协调者 —— 分区/公平队列不做跨 region
+ * 排序决策，见 DISTRIBUTED-SCHEDULING.md §5）。</p>
+ *
+ * <p>线程模型：{@link #offerPrepare} / {@link #submitLocal}
+ * 任意线程可调用；{@link #executeTickPhases} 必须由本 region
+ * 的 tick 线程调用（与旧 phase DAG 入口同一约束）。</p>
+ *
+ * <p>三层架构中的定位：本类是 region 单元，归属某个自治
+ * 调度器（A 层 {@link AutonomousScheduler}）管理；本地任务
+ * 经分布式任务队列（B 层 {@link DistributedTaskQueue}）
+ * 提交与领取，region 迁移（C 层再平衡）时本对象整体
+ * 转移归属，邮箱/重试/epoch 原样保留，消息不丢。</p>
+ */
+public final class RegionLocalScheduler {
+
+    private static final Logger LOGGER = LogUtils.getLogger();
+
+    /** 本地任务优先级（数值小者先执行，同级 FIFO）。 */
+    public enum LocalPriority {
+        /** 跨 region commit 之后、phase 之前必须落地的本地任务。 */
+        HIGH(0),
+        NORMAL(1),
+        LOW(2);
+
+        final int rank;
+
+        LocalPriority(final int rank) {
+            this.rank = rank;
+        }
+    }
+
+    private record LocalTask(LocalPriority priority, long seq, Runnable body)
+            implements Comparable<LocalTask> {
+        @Override
+        public int compareTo(@NotNull final LocalTask other) {
+            final int byPriority = Integer.compare(priority.rank, other.priority.rank);
+            return byPriority != 0 ? byPriority : Long.compare(seq, other.seq);
+        }
+    }
+
+    /** 去重集上限（每 region）：超出淘汰最旧条目。 */
+    private static final int SEEN_CAPACITY = 8192;
+
+    public final long regionId;
+
+    private final int mailboxCapacity;
+    private final int retryCapacity;
+    private final int drainBudgetPerTick;
+    private final int maxMessageAgeEpochs;
+    private final int maxRetryAttempts;
+
+    private final AtomicLong epoch = new AtomicLong();
+    private final AtomicLong nextSeq = new AtomicLong();
+    private final AtomicLong nextLocalSeq = new AtomicLong();
+    private final AtomicBoolean closed = new AtomicBoolean();
+
+    /** 租约持有线程；null = 无人持有。只在 tick 入口 CAS 认领/释放。 */
+    private volatile Thread leaseOwner;
+    private volatile long leaseEpoch = -1L;
+
+    private final ArrayBlockingQueue<RegionMessage> mailbox;
+    /** 发送方重试队列（背压保留）。synchronized(this.retryOutbox) 保护。 */
+    private final ArrayDeque<RegionMessage> retryOutbox = new ArrayDeque<>();
+    /** 本地优先级队列。synchronized(this.localQueue) 保护。 */
+    private final PriorityQueue<LocalTask> localQueue = new PriorityQueue<>();
+    /** (source,seq) 去重集。synchronized(this.seen) 保护。 */
+    private final LinkedHashSet<Long> seen = new LinkedHashSet<>();
+
+    // ---- 计数（LongAdder，stats 读取时 sum；静止态可对账）----
+    private final LongAdder ticksExecuted = new LongAdder();
+    private final LongAdder leaseConflicts = new LongAdder();
+    private final LongAdder preparedAccepted = new LongAdder();
+    private final LongAdder preparedDuplicates = new LongAdder();
+    private final LongAdder preparedBackpressure = new LongAdder();
+    private final LongAdder preparedRejected = new LongAdder();
+    private final LongAdder committed = new LongAdder();
+    private final LongAdder abortedStale = new LongAdder();
+    private final LongAdder abortedFailed = new LongAdder();
+    private final LongAdder abortedOnClose = new LongAdder();
+    private final LongAdder retryQueued = new LongAdder();
+    private final LongAdder retryAborted = new LongAdder();
+    private final LongAdder retryRejectedFull = new LongAdder();
+    private final LongAdder staleTaskEpoch = new LongAdder();
+    private final LongAdder localSubmitted = new LongAdder();
+    private final LongAdder localExecuted = new LongAdder();
+    private final LongAdder localRejected = new LongAdder();
+
+    public RegionLocalScheduler(final long regionId,
+                                final int mailboxCapacity,
+                                final int retryCapacity,
+                                final int drainBudgetPerTick,
+                                final int maxMessageAgeEpochs,
+                                final int maxRetryAttempts) {
+        this.regionId = regionId;
+        this.mailboxCapacity = Math.max(1, mailboxCapacity);
+        this.retryCapacity = Math.max(1, retryCapacity);
+        this.drainBudgetPerTick = Math.max(1, drainBudgetPerTick);
+        this.maxMessageAgeEpochs = Math.max(1, maxMessageAgeEpochs);
+        this.maxRetryAttempts = Math.max(1, maxRetryAttempts);
+        this.mailbox = new ArrayBlockingQueue<>(this.mailboxCapacity);
+    }
+
+    /** 当前 epoch（已开始的 tick 数）。 */
+    public long epoch() {
+        return epoch.get();
+    }
+
+    public boolean isClosed() {
+        return closed.get();
+    }
+
+    // ---- 三层接入：B 层任务队列归属 + 负载计量 ----
+    /** B 层共享任务池；null = 未接入（独立运行/单测，走本地队列）。 */
+    private volatile DistributedTaskQueue taskQueue;
+    private volatile int homeSchedulerId = -1;
+    /** C 层分配 epoch：迁移时递增，队列任务以此校验所有权。 */
+    private volatile long assignmentEpoch;
+    /** tick 耗时 EMA（纳秒），A/C 层负载交换的计量源。 */
+    private volatile long tickEmaNanos;
+    private volatile long lastTickNanos;
+
+    /**
+     * 接入 B 层任务队列（A 层分配/迁移 region 时调用）。
+     * 此后 submitLocal 走共享池，tick 边界由本 region 的
+     * tick 载体领取执行；迁移只更新 home/epoch，队列中
+     * 旧 epoch 任务领取时校验并以新 epoch 重入队，不丢。
+     */
+    public void attachTaskQueue(@NotNull final DistributedTaskQueue queue,
+                                final int homeSchedulerId,
+                                final long assignmentEpoch) {
+        this.taskQueue = Objects.requireNonNull(queue, "queue");
+        this.homeSchedulerId = homeSchedulerId;
+        this.assignmentEpoch = assignmentEpoch;
+    }
+
+    public int homeSchedulerId() {
+        return homeSchedulerId;
+    }
+
+    public long assignmentEpoch() {
+        return assignmentEpoch;
+    }
+
+    public long tickEmaNanos() {
+        return tickEmaNanos;
+    }
+
+    public long lastTickNanos() {
+        return lastTickNanos;
+    }
+
+    public int localQueueSize() {
+        synchronized (localQueue) {
+            return localQueue.size();
+        }
+    }
+
+    /** 本 region 负载快照（A 层 publishLoad 汇总用）。 */
+    public LoadSnapshot.RegionLoad loadSnapshot() {
+        final DistributedTaskQueue queue = taskQueue;
+        return new LoadSnapshot.RegionLoad(regionId, tickEmaNanos, lastTickNanos,
+                mailbox.size(), retrySize(),
+                localQueueSize() + (queue == null ? 0 : queue.depthForRegion(regionId)));
+    }
+
+    /**
+     * 构造一条以本 region 为发送方的跨 region 消息
+     * （seq/epoch 由本调度器本地分配，无全局协调）。
+     */
+    public RegionMessage newMessage(final long targetRegionId,
+                                    @NotNull final RegionMessage.Kind kind,
+                                    final String label,
+                                    @NotNull final Runnable payload) {
+        return new RegionMessage(regionId, targetRegionId,
+                nextSeq.getAndIncrement(), epoch.get(), kind, label, payload);
+    }
+
+    /**
+     * prepare：目标侧接受一条跨 region 消息（任意线程调用）。
+     *
+     * <p>只做去重 + 有界入队 + 记录目标 epoch，不执行 payload、
+     * 不触碰世界状态。邮箱满返回 BACKPRESSURE（发送方保留
+     * 重试），已关闭返回 REJECTED。</p>
+     */
+    public RegionMessage.PrepareResult offerPrepare(@NotNull final RegionMessage message) {
+        Objects.requireNonNull(message, "message");
+        if (message.targetRegionId != regionId) {
+            preparedRejected.increment();
+            return RegionMessage.PrepareResult.REJECTED;
+        }
+        if (closed.get()) {
+            preparedRejected.increment();
+            return RegionMessage.PrepareResult.REJECTED;
+        }
+        final long dedupeKey = dedupeKey(message.sourceRegionId, message.seq);
+        synchronized (seen) {
+            if (seen.contains(dedupeKey)) {
+                message.markDuplicate();
+                preparedDuplicates.increment();
+                return RegionMessage.PrepareResult.DUPLICATE;
+            }
+        }
+        message.markPreparedAt(epoch.get());
+        if (!mailbox.offer(message)) {
+            // 背压：不登记去重 —— 重试时同一信封必须能再次 prepare。
+            preparedBackpressure.increment();
+            return RegionMessage.PrepareResult.BACKPRESSURE;
+        }
+        synchronized (seen) {
+            seen.add(dedupeKey);
+            while (seen.size() > SEEN_CAPACITY) {
+                final var it = seen.iterator();
+                it.next();
+                it.remove();
+            }
+        }
+        preparedAccepted.increment();
+        return RegionMessage.PrepareResult.ACCEPTED;
+    }
+
+    private static long dedupeKey(final long sourceRegionId, final long seq) {
+        // source/seq 均为非负单调量级，混合后碰撞只会造成
+        // 「误判重复」—— 用 splitmix 风格混合把碰撞率压到可忽略，
+        // 且误判方向是丢弃一条消息并计数，不是重复执行。
+        long h = sourceRegionId * 0x9E3779B97F4A7C15L ^ (seq + 0x9E3779B97F4A7C15L);
+        h = (h ^ (h >>> 30)) * 0xBF58476D1CE4E5B9L;
+        h = (h ^ (h >>> 27)) * 0x94D049BB133111EBL;
+        return h ^ (h >>> 31);
+    }
+
+    /**
+     * 背压保留：把未被目标接受的消息留进本地重试队列。
+     *
+     * @return true = 已保留（下一 tick 重投）；false = 重试队列
+     *         已满，消息被显式拒绝（计数，调用方应记录）
+     */
+    public boolean enqueueRetry(@NotNull final RegionMessage message) {
+        synchronized (retryOutbox) {
+            if (closed.get() || retryOutbox.size() >= retryCapacity) {
+                retryRejectedFull.increment();
+                message.abort();
+                return false;
+            }
+            retryOutbox.addLast(message);
+            retryQueued.increment();
+            return true;
+        }
+    }
+
+    /**
+     * 提交本地任务（任意线程）：在本 region 下一 tick 边界、
+     * 邮箱 commit 之后、phase 本体之前按优先级执行。
+     *
+     * @return false = 已关闭或本地队列已满（有界，防洪泛）
+     */
+    public boolean submitLocal(@NotNull final LocalPriority priority,
+                               @NotNull final Runnable body) {
+        Objects.requireNonNull(priority, "priority");
+        Objects.requireNonNull(body, "body");
+        final DistributedTaskQueue queue = taskQueue;
+        if (queue != null) {
+            // B 层：本地任务进共享池，带 region 绑定与分配
+            // epoch，tick 边界由本 region 载体领取（见
+            // drainLocalQueue）。背压/关闭显式拒绝计数。
+            if (closed.get()) {
+                localRejected.increment();
+                return false;
+            }
+            final DistributedTaskQueue.OfferResult result = queue.offer(
+                    homeSchedulerId, regionId, assignmentEpoch,
+                    DistributedTaskQueue.Priority.valueOf(priority.name()), body);
+            if (result == DistributedTaskQueue.OfferResult.ACCEPTED) {
+                localSubmitted.increment();
+                return true;
+            }
+            localRejected.increment();
+            return false;
+        }
+        synchronized (localQueue) {
+            if (closed.get() || localQueue.size() >= mailboxCapacity) {
+                localRejected.increment();
+                return false;
+            }
+            localQueue.offer(new LocalTask(priority, nextLocalSeq.getAndIncrement(), body));
+            localSubmitted.increment();
+            return true;
+        }
+    }
+
+    /**
+     * 本 region 一 tick 的本地协调入口（tick 线程调用）：
+     * 认领租约 → epoch 递增 → 重投背压消息 → commit 邮箱
+     * （预算内）→ 本地优先级任务（预算内）→ chunk/entity/
+     * block-entity phase 本体（本地顺序，与旧串行屏障等价）
+     * → 释放租约。
+     *
+     * <p>phase 本体抛异常时租约仍释放、异常向上抛（与旧 DAG
+     * 路径一致，不吞 tick 异常）。邮箱 commit 的单条异常只
+     * abort 该条并计数，不阻断本 tick。</p>
+     *
+     * @param router 背压重试的投递口（目录路由；测试可注入）
+     */
+    public void executeTickPhases(@NotNull final Runnable chunkPhase,
+                                  @NotNull final Runnable entityPhase,
+                                  @NotNull final Runnable blockEntityPhase,
+                                  @NotNull final RegionDirectory router) {
+        Objects.requireNonNull(chunkPhase, "chunkPhase");
+        Objects.requireNonNull(entityPhase, "entityPhase");
+        Objects.requireNonNull(blockEntityPhase, "blockEntityPhase");
+        Objects.requireNonNull(router, "router");
+
+        final Thread current = Thread.currentThread();
+        final long tickStartNanos = System.nanoTime();
+        final boolean leaseHeld = claimLease(current);
+        try {
+            if (leaseHeld) {
+                epoch.incrementAndGet();
+                retryOutbox(router);
+                commitMailbox();
+                drainLocalQueue();
+            } else {
+                // 同 region 并发 tick（不应发生）：不 drain 邮箱，
+                // 只跑 phase 本体，避免并发 commit；计数暴露。
+                leaseConflicts.increment();
+                LOGGER.warn("[DistributedScheduling] Lease conflict on region #{} "
+                        + "(owner={}, current={}); mailbox drain skipped this tick",
+                        regionId, leaseOwner, current.getName());
+            }
+            chunkPhase.run();
+            entityPhase.run();
+            blockEntityPhase.run();
+            ticksExecuted.increment();
+        } finally {
+            // 负载计量：tick 耗时 EMA 供 A/C 层负载交换。
+            // 只写 volatile，不加锁、不进 phase 热路径内部。
+            final long elapsed = System.nanoTime() - tickStartNanos;
+            lastTickNanos = elapsed;
+            final long ema = tickEmaNanos;
+            tickEmaNanos = ema == 0 ? elapsed : ema + ((elapsed - ema) >> 3);
+            if (leaseHeld) {
+                releaseLease(current);
+            }
+        }
+    }
+
+    private synchronized boolean claimLease(final Thread current) {
+        if (leaseOwner == null || leaseOwner == current) {
+            leaseOwner = current;
+            leaseEpoch = epoch.get() + 1;
+            return true;
+        }
+        return false;
+    }
+
+    private synchronized void releaseLease(final Thread current) {
+        if (leaseOwner == current) {
+            leaseOwner = null;
+            leaseEpoch = -1L;
+        }
+    }
+
+    /** 重投背压消息：每 tick 至多 drainBudget 条，仍背压则留队。 */
+    private void retryOutbox(final RegionDirectory router) {
+        int budget = drainBudgetPerTick;
+        while (budget-- > 0) {
+            final RegionMessage message;
+            synchronized (retryOutbox) {
+                message = retryOutbox.pollFirst();
+            }
+            if (message == null) {
+                return;
+            }
+            if (message.incrementAttempts() > maxRetryAttempts) {
+                message.abort();
+                retryAborted.increment();
+                LOGGER.warn("[DistributedScheduling] Cross-region message aborted "
+                        + "after {} retries: {}", maxRetryAttempts, message);
+                continue;
+            }
+            final RegionMessage.PrepareResult result = router.routePrepare(message);
+            switch (result) {
+                case ACCEPTED, DUPLICATE -> {
+                    // 已结清（接受或目标已见过），不再保留。
+                }
+                case BACKPRESSURE -> {
+                    synchronized (retryOutbox) {
+                        retryOutbox.addLast(message);
+                    }
+                    // 目标仍满：本 tick 不再重试其余消息，
+                    // 避免对同一满邮箱空转（其余消息多半同目标）。
+                    return;
+                }
+                case REJECTED -> {
+                    message.abort();
+                    retryAborted.increment();
+                }
+            }
+        }
+    }
+
+    /** commit 邮箱：预算内 FIFO，超龄 abort，单条异常不阻断。 */
+    private void commitMailbox() {
+        int budget = drainBudgetPerTick;
+        final long currentEpoch = epoch.get();
+        RegionMessage message;
+        while (budget-- > 0 && (message = mailbox.poll()) != null) {
+            final long preparedAt = message.preparedTargetEpoch();
+            if (preparedAt >= 0 && currentEpoch - preparedAt > maxMessageAgeEpochs) {
+                if (message.abort()) {
+                    abortedStale.increment();
+                    LOGGER.warn("[DistributedScheduling] Stale cross-region message "
+                            + "aborted (age {} epochs > {}): {}",
+                            currentEpoch - preparedAt, maxMessageAgeEpochs, message);
+                }
+                continue;
+            }
+            try {
+                if (message.commit()) {
+                    committed.increment();
+                }
+            } catch (Throwable t) {
+                abortedFailed.increment();
+                LOGGER.error("[DistributedScheduling] Cross-region message commit "
+                        + "failed on region #{}: {}", regionId, message, t);
+            }
+        }
+    }
+
+    private void drainLocalQueue() {
+        final DistributedTaskQueue queue = taskQueue;
+        if (queue != null) {
+            drainDistributedTasks(queue);
+        }
+        int budget = drainBudgetPerTick;
+        while (budget-- > 0) {
+            final LocalTask task;
+            synchronized (localQueue) {
+                task = localQueue.poll();
+            }
+            if (task == null) {
+                return;
+            }
+            try {
+                task.body().run();
+                localExecuted.increment();
+            } catch (Throwable t) {
+                LOGGER.error("[DistributedScheduling] Local task failed on region #{}",
+                        regionId, t);
+            }
+        }
+    }
+
+    /**
+     * B 层领取：tick 载体从共享池领取绑定本 region 的任务
+     * （预算内）。epoch 校验：任务 epoch 与当前分配 epoch
+     * 不符（region 已迁移）时以新 epoch 重入队，本 tick
+     * 不执行 —— 所有权转移期间任务不丢、不重复执行。
+     */
+    private void drainDistributedTasks(final DistributedTaskQueue queue) {
+        int budget = drainBudgetPerTick;
+        while (budget-- > 0) {
+            final DistributedTaskQueue.Claim claim = queue.claimNext(
+                    Thread.currentThread().getName(), homeSchedulerId,
+                    regionId, false, false, Integer.MAX_VALUE);
+            if (claim == null) {
+                return;
+            }
+            if (claim.task.assignmentEpoch() != assignmentEpoch) {
+                staleTaskEpoch.increment();
+                queue.requeue(claim, assignmentEpoch, 16);
+                continue;
+            }
+            try {
+                if (claim.execute()) {
+                    localExecuted.increment();
+                }
+            } catch (Throwable t) {
+                LOGGER.error("[DistributedScheduling] Distributed task failed "
+                        + "on region #{}", regionId, t);
+            }
+        }
+    }
+
+    /**
+     * 关闭（region 销毁/关停）：邮箱与重试队列中未结清消息
+     * 全部 abort 并计数，不执行（目标 region 已不存在，
+     * 执行即写已销毁状态）。幂等。
+     */
+    public void close() {
+        if (!closed.compareAndSet(false, true)) {
+            return;
+        }
+        RegionMessage message;
+        while ((message = mailbox.poll()) != null) {
+            if (message.abort()) {
+                abortedOnClose.increment();
+            }
+        }
+        synchronized (retryOutbox) {
+            while ((message = retryOutbox.pollFirst()) != null) {
+                if (message.abort()) {
+                    abortedOnClose.increment();
+                }
+            }
+        }
+        synchronized (localQueue) {
+            localQueue.clear();
+        }
+        synchronized (seen) {
+            seen.clear();
+        }
+    }
+
+    public int mailboxSize() {
+        return mailbox.size();
+    }
+
+    public int retrySize() {
+        synchronized (retryOutbox) {
+            return retryOutbox.size();
+        }
+    }
+
+    public Map<String, Object> getStats() {
+        final Map<String, Object> stats = new LinkedHashMap<>();
+        stats.put("region_id", regionId);
+        stats.put("epoch", epoch.get());
+        stats.put("closed", closed.get());
+        stats.put("ticks_executed", ticksExecuted.sum());
+        stats.put("lease_conflicts", leaseConflicts.sum());
+        stats.put("mailbox_size", mailbox.size());
+        stats.put("retry_size", retrySize());
+        stats.put("prepared_accepted", preparedAccepted.sum());
+        stats.put("prepared_duplicates", preparedDuplicates.sum());
+        stats.put("prepared_backpressure", preparedBackpressure.sum());
+        stats.put("prepared_rejected", preparedRejected.sum());
+        stats.put("committed", committed.sum());
+        stats.put("aborted_stale", abortedStale.sum());
+        stats.put("aborted_failed", abortedFailed.sum());
+        stats.put("aborted_on_close", abortedOnClose.sum());
+        stats.put("retry_queued", retryQueued.sum());
+        stats.put("retry_aborted", retryAborted.sum());
+        stats.put("retry_rejected_full", retryRejectedFull.sum());
+        stats.put("home_scheduler_id", homeSchedulerId);
+        stats.put("assignment_epoch", assignmentEpoch);
+        stats.put("tick_ema_nanos", tickEmaNanos);
+        stats.put("stale_task_epoch", staleTaskEpoch.sum());
+        stats.put("local_submitted", localSubmitted.sum());
+        stats.put("local_executed", localExecuted.sum());
+        stats.put("local_rejected", localRejected.sum());
+        return stats;
+    }
+}
