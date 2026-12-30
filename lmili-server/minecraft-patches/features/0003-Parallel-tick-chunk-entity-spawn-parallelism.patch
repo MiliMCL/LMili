@@ -2912,7 +2912,7 @@ diff --git a/net/minecraft/world/level/NaturalSpawner.java b/net/minecraft/world
 index 94c1d9c2..c2ea0bea 100644
 --- a/net/minecraft/world/level/NaturalSpawner.java
 +++ b/net/minecraft/world/level/NaturalSpawner.java
-@@ -55,6 +55,547 @@ import org.jspecify.annotations.Nullable;
+@@ -55,6 +55,645 @@ import org.jspecify.annotations.Nullable;
  import org.slf4j.Logger;
  
  public final class NaturalSpawner {
@@ -3193,12 +3193,39 @@ index 94c1d9c2..c2ea0bea 100644
 +        // strictly fresher than BiomeManager's ~1s cache, which the
 +        // first resolution still goes through. It never substitutes a
 +        // neighbouring/quart biome: coordinates must match exactly.
-+        private Level lastBiomeLevel;
-+        private int lastBiomeX;
-+        private int lastBiomeY;
-+        private int lastBiomeZ;
-+        private long lastBiomeTick;
-+        private Holder<Biome> lastBiome;
++        // Spark 2026-12-30 (2d21f9a1, 50/100 bots): the 1-entry
++        // memo missed most canSpawnMobAt checks (cluster attempts
++        // scatter to neighbouring positions, interleaving other
++        // positions between getRandomSpawnMobAt and the contains
++        // check), so mili$biomeAt under canSpawnMobAt still cost
++        // ~121-129s inclusive vs ~57-60s under getRandomSpawnMobAt.
++        // 256 direct slots (level+exact pos+tick) keep the whole
++        // attempt neighbourhood resident in ~4KiB; validity is
++        // unchanged (exact position, same tick, this thread only).
++        private static final int BIOME_MEMO_SIZE = 256;
++        private final Level[] biomeMemoLevels = new Level[BIOME_MEMO_SIZE];
++        private final long[] biomeMemoPos = new long[BIOME_MEMO_SIZE];
++        private final long[] biomeMemoTicks = new long[BIOME_MEMO_SIZE];
++        @SuppressWarnings("unchecked")
++        private final Holder<Biome>[] biomeMemoValues = new Holder[BIOME_MEMO_SIZE];
++        // mobsAt result memo (same spark): getRandomSpawnMobAt
++        // resolves the list at pos, then isValidSpawnPostitionForType
++        // -> canSpawnMobAt re-runs the whole mili$mobsAt chain at
++        // the same pos/category just to contains()-check the entry
++        // it came from (~149-159s inclusive under canSpawnMobAt).
++        // One entry keyed level+generator+structureManager+exact
++        // pos+category+tick returns that same list; every input to
++        // mili$mobsAt is in the key, so the result is identical.
++        // Only the vanilla-generator path stores (custom generators
++        // keep the upstream call, fortress/structure-override
++        // returns are not stored).
++        private Level mobsMemoLevel;
++        private Object mobsMemoGenerator;
++        private Object mobsMemoStructureManager;
++        private long mobsMemoPos;
++        private MobCategory mobsMemoCategory;
++        private long mobsMemoTick;
++        private WeightedList<MobSpawnSettings.SpawnerData> mobsMemoList;
 +        // Structure references memo: getAllStructuresAt does a
 +        // level.getChunk(STRUCTURE_REFERENCES) lookup per spawn
 +        // attempt; attempts cluster in one chunk per tick, and the
@@ -3245,13 +3272,40 @@ index 94c1d9c2..c2ea0bea 100644
 +    // already resolved this exact position this tick (see the memo
 +    // fields); otherwise the upstream zoom, remembered for the rest
 +    // of the attempt/counting pass at this position.
++    // Exact-position pack for the biome/mobs memos; coordinates
++    // outside the packable range (see BiomeManager.packablePos)
++    // return Long.MIN_VALUE and bypass both memos rather than
++    // aliasing a wrapped key.
++    private static long mili$packMemoPos(final BlockPos pos) {
++        final int x = pos.getX();
++        final int y = pos.getY();
++        final int z = pos.getZ();
++        if (x < -(1 << 25) || x >= (1 << 25) || z < -(1 << 25) || z >= (1 << 25)
++                || y < -(1 << 11) || y >= (1 << 11)) {
++            return Long.MIN_VALUE;
++        }
++        return ((long) (x & 0x3FFFFFF) << 38) | ((long) (z & 0x3FFFFFF) << 12) | (y & 0xFFF);
++    }
++
++    private static int mili$biomeMemoSlot(final long packedPos) {
++        long hash = packedPos * 0x9E3779B97F4A7C15L;
++        hash ^= hash >>> 29;
++        return (int) hash & (SpawnSettingsCache.BIOME_MEMO_SIZE - 1);
++    }
++
 +    private static Holder<Biome> mili$biomeAt(final Level level, final BlockPos pos,
 +            final long tick, final SpawnSettingsCache cache) {
-+        if (cache.lastBiome != null && cache.lastBiomeLevel == level
-+                && cache.lastBiomeTick == tick
-+                && cache.lastBiomeX == pos.getX() && cache.lastBiomeY == pos.getY()
-+                && cache.lastBiomeZ == pos.getZ()) {
-+            return cache.lastBiome;
++        final long packedPos = mili$packMemoPos(pos);
++        if (packedPos != Long.MIN_VALUE) {
++            final int slot = mili$biomeMemoSlot(packedPos);
++            if (cache.biomeMemoLevels[slot] == level
++                    && cache.biomeMemoTicks[slot] == tick
++                    && cache.biomeMemoPos[slot] == packedPos) {
++                final Holder<Biome> memoised = cache.biomeMemoValues[slot];
++                if (memoised != null) {
++                    return memoised;
++                }
++            }
 +        }
 +        final Holder<Biome> biome = level.getBiome(pos);
 +        mili$rememberBiome(level, pos, tick, cache, biome);
@@ -3260,12 +3314,15 @@ index 94c1d9c2..c2ea0bea 100644
 +
 +    private static void mili$rememberBiome(final Level level, final BlockPos pos,
 +            final long tick, final SpawnSettingsCache cache, final Holder<Biome> biome) {
-+        cache.lastBiomeLevel = level;
-+        cache.lastBiomeX = pos.getX();
-+        cache.lastBiomeY = pos.getY();
-+        cache.lastBiomeZ = pos.getZ();
-+        cache.lastBiomeTick = tick;
-+        cache.lastBiome = biome;
++        final long packedPos = mili$packMemoPos(pos);
++        if (packedPos == Long.MIN_VALUE) {
++            return;
++        }
++        final int slot = mili$biomeMemoSlot(packedPos);
++        cache.biomeMemoLevels[slot] = level;
++        cache.biomeMemoPos[slot] = packedPos;
++        cache.biomeMemoTicks[slot] = tick;
++        cache.biomeMemoValues[slot] = biome;
 +    }
 +
 +    // Merged NATURAL_MOB_SPAWNS settings for an already-resolved biome
@@ -3344,12 +3401,30 @@ index 94c1d9c2..c2ea0bea 100644
 +        }
 +        final SpawnSettingsCache cache = SPAWN_SETTINGS_CACHE.get();
 +        final long tick = level.getGameTime();
++        final long memoPos = mili$packMemoPos(pos);
++        if (memoPos != Long.MIN_VALUE && cache.mobsMemoList != null
++                && cache.mobsMemoLevel == level
++                && cache.mobsMemoGenerator == generator
++                && cache.mobsMemoStructureManager == structureManager
++                && cache.mobsMemoPos == memoPos
++                && cache.mobsMemoCategory == mobCategory
++                && cache.mobsMemoTick == tick) {
++            return cache.mobsMemoList;
++        }
 +        final int structureChunkX = pos.getX() >> 4;
 +        final int structureChunkZ = pos.getZ() >> 4;
 +        final long structureChunkKey = ((long) structureChunkX << 32)
 +                | (structureChunkZ & 0xffffffffL);
-+        final int structureSlot = (int) ((structureChunkKey ^ (structureChunkKey >>> 33))
-+                & (SpawnSettingsCache.STRUCTURE_CACHE_SIZE - 1));
++        // Splitmix-style mix: chunk keys are highly structured
++        // (region grid spacing), and the old xor-shift left most
++        // entropy out of the low slot bits, so direct-mapped
++        // collisions evicted entries within the tick (spark
++        // 2026-12-30: getAllStructuresAt still ~29-31s inclusive
++        // despite the 16384-slot cache).
++        long structureHash = structureChunkKey * 0x9E3779B97F4A7C15L;
++        structureHash ^= structureHash >>> 29;
++        final int structureSlot = (int) structureHash
++                & (SpawnSettingsCache.STRUCTURE_CACHE_SIZE - 1);
 +        final java.util.Map.Entry<Structure, it.unimi.dsi.fastutil.longs.LongSet>[] structureEntries;
 +        if (cache.structureRefs[structureSlot] != null
 +                && cache.structureLevels[structureSlot] == level
@@ -3451,16 +3526,39 @@ index 94c1d9c2..c2ea0bea 100644
 +                list = settings.getMobsToSpawn(mobCategory);
 +                lists[mobCategory.ordinal()] = list;
 +            }
++            mili$rememberMobs(cache, level, generator, structureManager,
++                    memoPos, mobCategory, tick, list);
 +            return list;
 +        }
-+        return settings.getMobsToSpawn(mobCategory);
++        final WeightedList<MobSpawnSettings.SpawnerData> list =
++                settings.getMobsToSpawn(mobCategory);
++        mili$rememberMobs(cache, level, generator, structureManager,
++                memoPos, mobCategory, tick, list);
++        return list;
++    }
++
++    private static void mili$rememberMobs(final SpawnSettingsCache cache,
++            final ServerLevel level, final ChunkGenerator generator,
++            final StructureManager structureManager, final long memoPos,
++            final MobCategory mobCategory, final long tick,
++            final WeightedList<MobSpawnSettings.SpawnerData> list) {
++        if (memoPos == Long.MIN_VALUE) {
++            return;
++        }
++        cache.mobsMemoLevel = level;
++        cache.mobsMemoGenerator = generator;
++        cache.mobsMemoStructureManager = structureManager;
++        cache.mobsMemoPos = memoPos;
++        cache.mobsMemoCategory = mobCategory;
++        cache.mobsMemoTick = tick;
++        cache.mobsMemoList = list;
 +    }
 +    // Mili end
 +    // Mili end
      private static final Logger LOGGER = LogUtils.getLogger();
      private static final int MIN_SPAWN_DISTANCE = 24;
      public static final int SPAWN_DISTANCE_CHUNK = 8;
-@@ -82,46 +623,306 @@ public final class NaturalSpawner {
+@@ -82,46 +721,306 @@ public final class NaturalSpawner {
      ) {
          // Paper end - Optional per player mob spawns
          Iterable<Entity> entities = level.getCurrentWorldData().getLoadedEntities(); // Folia - region threading
@@ -3796,7 +3894,7 @@ index 94c1d9c2..c2ea0bea 100644
      public static Biome getRoughBiome(final BlockPos pos, final ChunkAccess chunk) { // Mili - private -> public
          return chunk.getNoiseBiome(QuartPos.fromBlock(pos.getX()), QuartPos.fromBlock(pos.getY()), QuartPos.fromBlock(pos.getZ())).value();
      }
-@@ -161,7 +962,7 @@ public final class NaturalSpawner {
+@@ -161,7 +1060,7 @@ public final class NaturalSpawner {
      ) {
          ProfilerFiller profiler = Profiler.get();
          profiler.push("spawner");
@@ -3805,7 +3903,7 @@ index 94c1d9c2..c2ea0bea 100644
          for (MobCategory mobCategory : spawningCategories) {
              // Paper start - Optional per player mob spawns
              final boolean canSpawn;
-@@ -191,13 +992,49 @@ public final class NaturalSpawner {
+@@ -191,13 +1090,49 @@ public final class NaturalSpawner {
                  canSpawn = state.canSpawnForCategoryLocal(mobCategory, chunk.getPos());
              }
              if (canSpawn) {
@@ -3858,7 +3956,7 @@ index 94c1d9c2..c2ea0bea 100644
      }
  
      // Paper start - Add mobcaps commands
-@@ -317,6 +1154,7 @@ public final class NaturalSpawner {
+@@ -317,6 +1252,7 @@ public final class NaturalSpawner {
                                  && extraTest.test(currentSpawnData.type(), level, pos, chunk)) {
                                  Mob mob = getMobForSpawn(level, currentSpawnData.type());
                                  if (mob == null) {
@@ -3866,7 +3964,7 @@ index 94c1d9c2..c2ea0bea 100644
                                      return;
                                  }
  
-@@ -327,11 +1165,41 @@ public final class NaturalSpawner {
+@@ -327,11 +1263,41 @@ public final class NaturalSpawner {
                                      );
                                      // CraftBukkit start
                                      // SPIGOT-7045: Give ocelot babies back their special spawn reason. Note: This is the only modification required as ocelots count as monsters which means they only spawn during normal chunk ticking and do not spawn during chunk generation as starter mobs.
@@ -3910,7 +4008,7 @@ index 94c1d9c2..c2ea0bea 100644
 +                                        if (trackEntity != null && mili$pendingEntry == null) {
 +                                            // Pending path: merger tracks on tick thread.
                                              trackEntity.accept(mob);
-@@ -339,6 +1207,15 @@ public final class NaturalSpawner {
+@@ -339,6 +1305,15 @@ public final class NaturalSpawner {
                                          // Paper end - Optional per player mob spawns
                                      }
                                      // CraftBukkit end
@@ -3926,7 +4024,7 @@ index 94c1d9c2..c2ea0bea 100644
                                      if (clusterSize >= maxSpawns || clusterSize >= mob.getMaxSpawnClusterSize()) { // Paper - Optional per player mob spawns
                                          return;
                                      }
-@@ -346,6 +1223,10 @@ public final class NaturalSpawner {
+@@ -346,6 +1321,10 @@ public final class NaturalSpawner {
                                      if (mob.isMaxGroupSizeReached(groupSize)) {
                                          break;
                                      }
@@ -3937,7 +4035,7 @@ index 94c1d9c2..c2ea0bea 100644
                                  }
                              }
                          }
-@@ -391,6 +1272,11 @@ public final class NaturalSpawner {
+@@ -391,6 +1370,11 @@ public final class NaturalSpawner {
      ) {
          // Paper start - PreCreatureSpawnEvent
          EntityType<?> type = currentSpawnData.type();
@@ -3949,7 +4047,7 @@ index 94c1d9c2..c2ea0bea 100644
          // Lmili start - Do not fire pre creature spawn event unless some plugin is listening it
          if (com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent.getHandlerList().getRegisteredListeners().length != 0) {
              com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent event = new com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent(
-@@ -450,7 +1336,15 @@ public final class NaturalSpawner {
+@@ -450,7 +1434,15 @@ public final class NaturalSpawner {
      ) {
 +        // Mili perf: only the water-ambient tag check needs the biome
 +        // before the fortress/structure checks inside mili$mobsAt;
@@ -3967,13 +4065,13 @@ index 94c1d9c2..c2ea0bea 100644
 +            : mili$mobsAt(level, structureManager, generator, mobCategory, pos, biome).getRandom(random); // Mili perf: pass resolved biome, cached settings
      }
  
-@@ -464,4 +1358,4 @@ public final class NaturalSpawner {
+@@ -464,4 +1456,4 @@ public final class NaturalSpawner {
      ) {
 -        return mobsAt(level, structureManager, generator, mobCategory, pos).contains(spawnerData);
 +        return mili$mobsAt(level, structureManager, generator, mobCategory, pos, null).contains(spawnerData); // Mili perf: cached biome settings, structure/fortress still per-pos
      }
  
-@@ -470,6 +1364,6 @@ public final class NaturalSpawner {
+@@ -470,6 +1462,6 @@ public final class NaturalSpawner {
      ) {
 -        return isInNetherFortressBounds(pos, level, mobCategory, structureManager)
 -            ? NetherFortressStructure.FORTRESS_ENEMIES
@@ -3983,7 +4081,7 @@ index 94c1d9c2..c2ea0bea 100644
 +        return mili$mobsAt(level, structureManager, generator, mobCategory, pos, null);
      }
  
-@@ -606,96 +1500,485 @@ public final class NaturalSpawner {
+@@ -606,96 +1598,485 @@ public final class NaturalSpawner {
      @FunctionalInterface
      public interface AfterSpawnCallback {
          void run(final Mob mob, final ChunkAccess levelChunk);
@@ -4775,7 +4873,7 @@ diff --git a/net/minecraft/world/level/biome/BiomeManager.java b/net/minecraft/w
 index ed0bb913..ba1658f3 100644
 --- a/net/minecraft/world/level/biome/BiomeManager.java
 +++ b/net/minecraft/world/level/biome/BiomeManager.java
-@@ -29,12 +29,203 @@ public class BiomeManager {
+@@ -29,12 +29,238 @@ public class BiomeManager {
          return new BiomeManager(biomeSource, this.biomeZoomSeed);
      }
  
@@ -4827,6 +4925,18 @@ index ed0bb913..ba1658f3 100644
 +    // is arbitrary and may be negative, so a zero stamp could suppress
 +    // the first expiry (and the staleness bound above) indefinitely.
 +
++    // Splitmix-style slot mix: packPos keys are highly structured
++    // (grid-spaced regions, quart corners), and xor-shift left most
++    // entropy out of the low slot bits, so direct-mapped collisions
++    // evicted exact/corner entries before reuse (spark 2026-12-30:
++    // getBiome self ~49s + getNoiseBiome ~48s inclusive at 50 bots
++    // despite 65536-slot tables).
++    private static int mili$slotHash(final long key) {
++        long hash = key * 0x9E3779B97F4A7C15L;
++        hash ^= hash >>> 29;
++        return (int) hash;
++    }
++
 +    private static long packPos(final int x, final int y, final int z) {
 +        return ((long) (x & 0x3FFFFFF) << 38) | ((long) (z & 0x3FFFFFF) << 12) | (y & 0xFFF);
 +    }
@@ -4866,6 +4976,17 @@ index ed0bb913..ba1658f3 100644
 +    // on, and the chosen corner is still one of the same 8
 +    // neighbouring quart cells resolved through the same
 +    // corner cache / noiseBiomeSource as before.
++    // LCG prefix sharing (spark 2026-12-30, 2d21f9a1): the zoom
++    // was ~100s self across tick+slice at both tiers, the largest
++    // single busy method. The 8 corners share their first three
++    // LCG steps pairwise (xx in {x,x+1}, then yy, then zz), so
++    // the shared prefixes are computed once (2+4+8 steps) and
++    // each corner only runs its remaining 5 steps: 54 LCG steps
++    // instead of 64, identical seeds/distances/corner choice.
++    private static long mili$lcgStep(final long seed, final long add) {
++        return seed * (seed * 6364136223846793005L + 1442695040888963407L) + add;
++    }
++
 +    private Holder<Biome> mili$getBiomeZoom(final int blockX, final int blockY,
 +            final int blockZ, final BiomeCache cache) {
 +        final int xMinus2 = blockX - 2;
@@ -4878,6 +4999,21 @@ index ed0bb913..ba1658f3 100644
 +        final int ky = yMinus2 & 3;
 +        final int kz = zMinus2 & 3;
 +        final long zoomSeed = this.biomeZoomSeed;
++        // Shared prefixes: state after (xx), (xx,yy), (xx,yy,zz)
++        // for each low/high combination; index bit4=xHigh etc.,
++        // matching the corner numbering below.
++        final long sx0 = mili$lcgStep(zoomSeed, x);
++        final long sx1 = mili$lcgStep(zoomSeed, x + 1);
++        final long sxy0 = mili$lcgStep(sx0, y);
++        final long sxy1 = mili$lcgStep(sx0, y + 1);
++        final long sxy2 = mili$lcgStep(sx1, y);
++        final long sxy3 = mili$lcgStep(sx1, y + 1);
++        final long[] prefix = {
++            mili$lcgStep(sxy0, z), mili$lcgStep(sxy0, z + 1),
++            mili$lcgStep(sxy1, z), mili$lcgStep(sxy1, z + 1),
++            mili$lcgStep(sxy2, z), mili$lcgStep(sxy2, z + 1),
++            mili$lcgStep(sxy3, z), mili$lcgStep(sxy3, z + 1)
++        };
 +        int smallest = 0;
 +        int smallestDist = Integer.MAX_VALUE;
 +        for (int corner = 0; corner < 8; corner++) {
@@ -4887,17 +5023,14 @@ index ed0bb913..ba1658f3 100644
 +            final int xx = xLow ? x : x + 1;
 +            final int yy = yLow ? y : y + 1;
 +            final int zz = zLow ? z : z + 1;
-+            long seed = zoomSeed;
-+            seed = seed * (seed * 6364136223846793005L + 1442695040888963407L) + xx;
-+            seed = seed * (seed * 6364136223846793005L + 1442695040888963407L) + yy;
-+            seed = seed * (seed * 6364136223846793005L + 1442695040888963407L) + zz;
-+            seed = seed * (seed * 6364136223846793005L + 1442695040888963407L) + xx;
-+            seed = seed * (seed * 6364136223846793005L + 1442695040888963407L) + yy;
-+            seed = seed * (seed * 6364136223846793005L + 1442695040888963407L) + zz;
++            long seed = prefix[corner];
++            seed = mili$lcgStep(seed, xx);
++            seed = mili$lcgStep(seed, yy);
++            seed = mili$lcgStep(seed, zz);
 +            final int mx = (int) ((seed >> 24) & 1023L) - 512;
-+            seed = seed * (seed * 6364136223846793005L + 1442695040888963407L) + zoomSeed;
++            seed = mili$lcgStep(seed, zoomSeed);
 +            final int my = (int) ((seed >> 24) & 1023L) - 512;
-+            seed = seed * (seed * 6364136223846793005L + 1442695040888963407L) + zoomSeed;
++            seed = mili$lcgStep(seed, zoomSeed);
 +            final int mz = (int) ((seed >> 24) & 1023L) - 512;
 +            final int nx = 2560 * (xLow ? kx : kx - 4) + 9 * mx;
 +            final int ny = 2560 * (yLow ? ky : ky - 4) + 9 * my;
@@ -4913,7 +5046,7 @@ index ed0bb913..ba1658f3 100644
 +        final int cornerZ = (smallest & 1) == 0 ? z : z + 1;
 +        if (cache != null && packablePos(cornerX << 2, cornerY << 2, cornerZ << 2)) {
 +            final long cornerKey = packPos(cornerX, cornerY, cornerZ);
-+            final int slot = (int) ((cornerKey ^ (cornerKey >>> 33)) & 65535);
++            final int slot = mili$slotHash(cornerKey) & 65535;
 +            if (cache.cornerKeys[slot] == cornerKey) {
 +                final Holder<Biome> cachedCorner = cache.cornerValues[slot];
 +                if (cachedCorner != null) {
@@ -4940,7 +5073,7 @@ index ed0bb913..ba1658f3 100644
 +            return this.getBiomeUncached(blockX, blockY, blockZ);
 +        }
 +        final long key = packPos(blockX, blockY, blockZ);
-+        final int slot = (int) ((key ^ (key >>> 33)) & (BIOME_CACHE_SIZE - 1));
++        final int slot = mili$slotHash(key) & (BIOME_CACHE_SIZE - 1);
 +        final BiomeCache cache = this.biomeCache.get();
 +        final Holder<Biome>[] values = cache.values;
 +        if ((++cache.queries & 1023) == 0) {
@@ -4980,7 +5113,7 @@ index ed0bb913..ba1658f3 100644
          int xMinus2 = blockX - 2;
          int yMinus2 = blockY - 2;
          int zMinus2 = blockZ - 2;
-@@ -85,6 +276,19 @@ public class BiomeManager {
+@@ -85,6 +311,19 @@ public class BiomeManager {
 -        return this.noiseBiomeSource.getNoiseBiome(
 -            (smallestX & 4) == 0 ? x : x + 1,
 -            (smallestX & 2) == 0 ? y : y + 1,
@@ -4991,7 +5124,7 @@ index ed0bb913..ba1658f3 100644
 +        final int cornerZ = (smallestX & 1) == 0 ? z : z + 1;
 +        if (cache != null && packablePos(cornerX << 2, cornerY << 2, cornerZ << 2)) {
 +            final long cornerKey = packPos(cornerX, cornerY, cornerZ);
-+            final int slot = (int) ((cornerKey ^ (cornerKey >>> 33)) & 65535);
++            final int slot = mili$slotHash(cornerKey) & 65535;
 +            if (cache.cornerKeys[slot] == cornerKey) {
 +                final Holder<Biome> cachedCorner = cache.cornerValues[slot];
 +                if (cachedCorner != null) {
