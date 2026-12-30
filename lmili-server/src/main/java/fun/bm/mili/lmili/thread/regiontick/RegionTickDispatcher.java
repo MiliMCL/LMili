@@ -1,7 +1,11 @@
 package fun.bm.mili.lmili.thread.regiontick;
 
 import com.mojang.logging.LogUtils;
+import fun.bm.mili.config.modules.experiment.DistributedSchedulingConfig;
 import fun.bm.mili.config.modules.experiment.RegionTickPoolConfig;
+import fun.bm.mili.lmili.thread.distributed.RegionDirectory;
+import fun.bm.mili.lmili.thread.distributed.RegionLocalScheduler;
+import fun.bm.mili.lmili.thread.distributed.RegionMessage;
 import fun.bm.mili.lmili.thread.regiontick.dag.Scope;
 import fun.bm.mili.lmili.thread.regiontick.dag.SystemProfile;
 import fun.bm.mili.lmili.thread.regiontick.executor.DagSchedulerUnavailableException;
@@ -13,7 +17,10 @@ import fun.bm.mili.lmili.thread.regiontick.executor.SameRegionNodeScheduler;
 import fun.bm.mili.lmili.thread.scheduler.api.MiliScheduler;
 import fun.bm.mili.lmili.thread.runtime.generation.TickGeneration;
 import io.papermc.paper.threadedregions.RegionizedWorldData;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.LocalMobCapCalculator;
+import net.minecraft.world.level.PotentialCalculator;
 import org.jetbrains.annotations.NotNull;
 import org.slf4j.Logger;
 
@@ -55,6 +62,12 @@ public final class RegionTickDispatcher {
     private final RegionDiagnostics diagnostics;
     private final ModernDagTickExecutor dagExecutor;
     private final ConcurrentHashMap<Long, RegionTickContext> activeContexts = new ConcurrentHashMap<>();
+    // Mili start - distributed scheduling: 三层装配入口（C 全局负载
+    // 协调器 + A 多自治调度器 + B 分布式任务队列 + region 单元）。
+    // distributed 模式下 phase 协调与跨 region 转发走三层；
+    // unified 模式下本目录不参与 tick 路径（仅 stats 暴露模式）。
+    private final RegionDirectory regionDirectory = new RegionDirectory();
+    // Mili end
     private final AtomicBoolean shutdown = new AtomicBoolean(false);
 
     /** DAG 节点路由器（按 regionId 路由节点）。 */
@@ -90,6 +103,14 @@ public final class RegionTickDispatcher {
         // 后续可在其上叠加显式依赖/多节点，形成可控的 tick 阶段编排。
         this.dagExecutor.registerSliceExecutionSystem(
                 MiliGameSystems.CHUNK_TICK.name(), MiliGameSystems.CHUNK_TICK);
+        // Mili start - DAG phase wiring: entity/block-entity/random-tick
+        // profile 接入 phase 图（chunk_random_tick -> entity_tick ->
+        // block_entity_tick 显式串行边），mili$tickRegion 经
+        // executePhaseDag 执行三个 phase，顺序与旧串行屏障等价。
+        this.dagExecutor.registerPhaseSystems(
+                MiliGameSystems.CHUNK_RANDOM_TICK,
+                MiliGameSystems.ENTITY_TICK,
+                MiliGameSystems.BLOCK_ENTITY_TICK);
         // Mili end
 
         // Mili start - fix: P0-3 接线修复 —— RegionTickExecutor 注册表断链。
@@ -108,8 +129,9 @@ public final class RegionTickDispatcher {
         // P1-1：把 per-region 清理统一收口到 RegionLifecycleManager（§6）
         registerLifecycleHooks();
 
-        LOGGER.info("[RegionTickPool] Dispatcher initialized (virtualThreads={}, workers={})",
-                useVirtualThreads, useVirtualThreads ? "unlimited" : workerCount);
+        LOGGER.info("[RegionTickPool] Dispatcher initialized (virtualThreads={}, workers={}, schedulingMode={})",
+                useVirtualThreads, useVirtualThreads ? "unlimited" : workerCount,
+                DistributedSchedulingConfig.mode().name().toLowerCase(java.util.Locale.ROOT));
     }
 
     /**
@@ -181,6 +203,15 @@ public final class RegionTickDispatcher {
                 if (sched != null) sched.onRegionDestroyed(regionId);
             }
         });
+        // Mili start - distributed scheduling: region 销毁时关闭其本地调度器
+        // （邮箱/重试中未结清消息 abort 计数，不串到同 id 重建的 region）。
+        lifecycle.registerHook(new fun.bm.mili.lmili.thread.runtime.lifecycle.RegionLifecycleManager.Hook() {
+            @Override public String name() { return "distributed-region-scheduler"; }
+            @Override public void onRegionDestroyed(long regionId) {
+                self.regionDirectory.remove(regionId);
+            }
+        });
+        // Mili end
         // C4：MiliTickRegionScheduler 静态 REGISTRY 清理
         lifecycle.registerHook(new fun.bm.mili.lmili.thread.runtime.lifecycle.RegionLifecycleManager.Hook() {
             @Override public String name() { return "mili-tick-region-scheduler-registry"; }
@@ -274,6 +305,15 @@ public final class RegionTickDispatcher {
         if (ops.pendingSize() == 0) return;
 
         final long currentRegionId = context.regionId;
+        // Mili start - distributed scheduling: 跨 region deferred op 经
+        // 目标 region 邮箱两阶段投递（prepare 入队、目标 tick 边界
+        // commit），不再经共享 MiliScheduler 转发；背压时留在发送方
+        // 本地重试队列。unified 模式走下方旧路径不变。
+        if (DistributedSchedulingConfig.isDistributed()) {
+            drainDeferredOpsDistributed(context, ops, currentRegionId);
+            return;
+        }
+        // Mili end
         final MiliScheduler scheduler = this.attachedScheduler;
         final java.util.ArrayDeque<DeferredChunkOps.DeferredChunkOp> buf = new java.util.ArrayDeque<>();
         ops.moveToAndClear(buf);
@@ -315,6 +355,61 @@ public final class RegionTickDispatcher {
         }
     }
 
+    // Mili start - distributed scheduling
+    /**
+     * distributed 模式的 deferred op drain：同 region 直接执行
+     * （与旧路径一致）；跨 region 构造 {@link RegionMessage}
+     * prepare 到目标邮箱。ACCEPTED/DUPLICATE 即结清；
+     * BACKPRESSURE 留发送方重试队列（仍计 drained —— 已被
+     * 本地调度器接管，不会静默丢失）；重试队列也满或目标
+     * REJECTED 时显式 recordRejected + warn。
+     */
+    private void drainDeferredOpsDistributed(final RegionTickContext context,
+                                             final DeferredChunkOps ops,
+                                             final long currentRegionId) {
+        final RegionLocalScheduler local = regionDirectory.getOrCreate(currentRegionId);
+        final java.util.ArrayDeque<DeferredChunkOps.DeferredChunkOp> buf =
+                new java.util.ArrayDeque<>();
+        ops.moveToAndClear(buf);
+        DeferredChunkOps.DeferredChunkOp op;
+        while ((op = buf.pollFirst()) != null) {
+            try {
+                if (op.ownerRegionId == currentRegionId) {
+                    op.op.run();
+                    ops.recordDrained();
+                    continue;
+                }
+                final RegionMessage message = local.newMessage(
+                        op.ownerRegionId,
+                        RegionMessage.Kind.DEFERRED_CHUNK_OP,
+                        op.category + "@" + op.chunkPos,
+                        op.op);
+                switch (regionDirectory.routePrepare(message)) {
+                    case ACCEPTED, DUPLICATE -> ops.recordDrained();
+                    case BACKPRESSURE -> {
+                        if (local.enqueueRetry(message)) {
+                            ops.recordDrained();
+                        } else {
+                            LOGGER.warn("[RegionTickDispatcher] Cross-region deferred op "
+                                    + "rejected (mailbox+retry full): {}", message);
+                            ops.recordRejected();
+                        }
+                    }
+                    case REJECTED -> {
+                        LOGGER.warn("[RegionTickDispatcher] Cross-region deferred op "
+                                + "rejected by target: {}", message);
+                        ops.recordRejected();
+                    }
+                }
+            } catch (Throwable t) {
+                LOGGER.error("[RegionTickDispatcher] Deferred op failed: chunkPos={}, owner={}, category={}",
+                        op.chunkPos, op.ownerRegionId, op.category, t);
+                ops.recordRejected();
+            }
+        }
+    }
+    // Mili end
+
     /**
      * 实体 tick 调度 —— 在 region tick 线程上同步执行。
      */
@@ -327,12 +422,42 @@ public final class RegionTickDispatcher {
         // entity tick（及栅栏未清期间每 tick 的 entity tick）整段跳过，
         // 不与未结束 slice 并发写同一批 chunk/实体。调用方以
         // dispatcher 非 null 判定已接管，不会回退串行 entity tick。
-        // straggler 栅栏扩到 entity 阶段（同 26.3）：chunk 阶段超时后
-        // entity tick 整段跳过，不与未结束 slice 并发写同一批 chunk/实体。
-        // 调用方以 dispatcher 非 null 判定已接管，不会回退串行 entity tick。
         if (ChunkTickDispatcher.stragglerFenceBlocks(regionId, "entity")) return;
         entityDispatcher.dispatch(regionId, context, level, regionizedWorldData);
     }
+
+    // Mili start - DAG phase wiring
+    /**
+     * 经 phase DAG 执行本 region tick 的 chunk/entity/block-entity
+     * 三个 phase（顺序由 DAG 边保证，与旧串行屏障等价）。
+     */
+    public void executePhaseDag(@NotNull final RegionTickContext context,
+                                @NotNull final Runnable chunkPhase,
+                                @NotNull final Runnable entityPhase,
+                                @NotNull final Runnable blockEntityPhase) {
+        if (this.shutdown.get()) {
+            chunkPhase.run();
+            entityPhase.run();
+            blockEntityPhase.run();
+            return;
+        }
+        // Mili start - distributed scheduling: distributed 模式下
+        // phase 顺序由 region 本地调度器自治推进（租约/epoch/
+        // 邮箱 commit/本地队列都在本地），不经中央 DAG 排序；
+        // phase 本体与旧路径完全相同。unified 模式走旧 DAG。
+        if (DistributedSchedulingConfig.isDistributed()) {
+            // 三层：region 单元本地推进 phase（B 层领取本地任务），
+            // tick 后续分配租约、领取无绑定任务、机会式 C 层再平衡。
+            regionDirectory.getOrCreate(context.regionId)
+                    .executeTickPhases(chunkPhase, entityPhase, blockEntityPhase,
+                            regionDirectory);
+            regionDirectory.afterRegionTick(context.regionId);
+            return;
+        }
+        // Mili end
+        dagExecutor.executePhaseDag(context, chunkPhase, entityPhase, blockEntityPhase);
+    }
+    // Mili end
 
     public void registerDagSystem(@NotNull final String name,
                                    @NotNull final SystemProfile profile,
@@ -412,6 +537,21 @@ public final class RegionTickDispatcher {
         return dagNodeScheduler;
     }
 
+    // Mili start - distributed scheduling
+    /**
+     * region 目录（三层装配入口）：distributed 模式下跨 region
+     * 投递与本地任务提交的入口。插件 API 迁移点 —— 现有
+     * {@code Mili.scheduler()} 适配层不变，内部/未来 API 可经
+     * {@code getRegionDirectory().getOrCreate(regionId)} 取得
+     * region 本地调度器提交本地任务或构造跨 region 消息，
+     * 经 {@code autonomousSchedulerOf(regionId)} 提交无绑定任务，
+     * 经 {@code coordinator()} 查看分配/再平衡状态。
+     */
+    public RegionDirectory getRegionDirectory() {
+        return regionDirectory;
+    }
+    // Mili end
+
     /**
      * 获取当前接入的共享 scheduler（用于诊断 / 关闭时确认）。可能为 null。
      */
@@ -427,6 +567,7 @@ public final class RegionTickDispatcher {
         stats.put("worker_count", poolManager.isVirtualThreadMode() ? "unlimited (virtual)" : poolManager.getWorkerCount());
         stats.put("use_virtual_threads", poolManager.isVirtualThreadMode());
         stats.put("dag_systems", dagExecutor.getSystemCount());
+        stats.put("dag_phase_systems", dagExecutor.getPhaseSystemCount());
         // Mili start - fix: DAG 编译失败此前只进日志，指标不可见；暴露计数与最近原因。
         stats.put("dag_compile_failures", dagExecutor.getCompilationFailureCount());
         final String lastDagFailure = dagExecutor.getLastCompilationFailure();
@@ -446,11 +587,70 @@ public final class RegionTickDispatcher {
         stats.put("uncovered_random_tick_claims", ChunkTickDispatcher.uncoveredClaimCount());
         stats.put("straggler_fenced_regions", ChunkTickDispatcher.activeStragglerRegionCount());
         stats.put("async_catcher_refs", asyncCatcherManager.getRefCount());
+        // Mili start - spawn lock stats: FairSlice pool counters plus the
+        // three striped-lock counters from the parallel spawn patch
+        // (ChunkMap per-player, LocalMobCapCalculator, PotentialCalculator),
+        // read on demand here so /miperf shows them beside the entity
+        // stats above. Each getter is five LongAdder sums; the per-player
+        // one aggregates every level's ChunkMap. Nothing is sampled or
+        // logged per tick, so the hot path pays nothing for this outlet.
+        stats.put("slice_pool", ChunkTickDispatcher.slicePoolStats());
+        stats.put("spawn_lock_per_player", spawnPerPlayerLockStats());
+        stats.put("spawn_lock_local_mob_cap",
+                SpawnLockStripes.lockStatsSnapshot(LocalMobCapCalculator.mili$lockStats()));
+        stats.put("spawn_lock_potential",
+                SpawnLockStripes.lockStatsSnapshot(PotentialCalculator.mili$lockStats()));
+        // Mili end
         // Mili start - empty world stripper: 剥离决策/跳过计数（默认关闭时全为 0）
         stats.putAll(EmptyWorldStripper.getStats());
         // Mili end
+        // Mili start - aux phase (raid / world-border collect) parallel stats
+        stats.putAll(AuxPhaseTickDispatcher.getStats());
+        // Mili end
+        // Mili start - block phase (block entity / scheduled / block event) parallel stats
+        stats.putAll(BlockPhaseTickDispatcher.getStats());
+        // Mili end
+        // Mili start - adaptive slice parallelism decision stats
+        stats.putAll(AdaptiveSliceParallelism.getStats());
+        // Mili end
+        // Mili start - distributed scheduling stats（模式 + 邮箱/背压/租约计数）
+        stats.putAll(regionDirectory.getStats());
+        // Mili end
         stats.put("shutdown", this.shutdown.get());
         return stats;
+    }
+
+    /**
+     * Per-player mob-count stripe lock stats summed over every level's
+     * {@code ChunkMap} (the counters are per-level instance state, unlike
+     * the two static calculator aggregates). Returns an "unavailable"
+     * marker instead of failing the whole stats read when no server is
+     * running yet (early startup / unit tests).
+     */
+    private static Object spawnPerPlayerLockStats() {
+        final MinecraftServer server;
+        try {
+            server = MinecraftServer.getServer();
+        } catch (final RuntimeException noServer) {
+            return "unavailable (no server)";
+        }
+        if (server == null) {
+            return "unavailable (no server)";
+        }
+        final long[] total = new long[5];
+        int levels = 0;
+        for (final ServerLevel level : server.getAllLevels()) {
+            if (level == null || level.getChunkSource() == null
+                    || level.getChunkSource().chunkMap == null) {
+                continue;
+            }
+            SpawnLockStripes.addLockStats(total,
+                    level.getChunkSource().chunkMap.mili$perPlayerLockStats());
+            levels++;
+        }
+        final Map<String, Object> snapshot = SpawnLockStripes.lockStatsSnapshot(total);
+        snapshot.put("levels", levels);
+        return snapshot;
     }
 
     /**
@@ -555,6 +755,10 @@ public final class RegionTickDispatcher {
         this.activeContexts.clear();
         // 清理 AsyncCatcherManager 运行时状态
         AsyncCatcherManager.clearRuntimeState();
+        // Mili start - distributed scheduling: 关闭全部本地调度器
+        // （未结清消息 abort 计数）。
+        regionDirectory.closeAll();
+        // Mili end
         instance = null;
         LOGGER.info("[RegionTickPool] Shutdown complete");
     }

@@ -1,0 +1,497 @@
+package fun.bm.mili.lmili.thread.distributed;
+
+import org.jetbrains.annotations.NotNull;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.LongAdder;
+
+/**
+ * 分布式任务队列 —— 三层分布式协调调度的 B 层
+ * （见 DISTRIBUTED-SCHEDULING.md §3）。
+ *
+ * <p>多个工作线程（既有 region tick 线程与 slice worker，
+ * 本类不创建任何线程）共享一个有界任务池，动态领取任务：</p>
+ * <ul>
+ *   <li><b>任务归属</b>：每条任务带 home 自治调度器 id、
+ *       regionId（{@code -1} = 无绑定任务，任意 worker 可领）
+ *       与分配 epoch。region 绑定任务只能被该 region 的
+ *       tick 载体领取（领取方以 region 过滤声明自己能跑
+ *       哪些 region），保证世界状态只在目标 region 的
+ *       tick 上下文被触碰。</li>
+ *   <li><b>所有权/epoch 校验</b>：region 迁移（C 层再平衡）
+ *       时分配 epoch 递增；队列中旧 epoch 的任务被领取时
+ *       由领取方校验并以新 epoch 重入队（不丢、不重复执行，
+ *       状态机 CAS 保证恰好一次结清）。</li>
+ *   <li><b>背压</b>：池有界，满时 offer 返回
+ *       {@link OfferResult#BACKPRESSURE}，提交方显式处理，
+ *       不无界堆积、不静默丢弃。</li>
+ *   <li><b>优先级 + 公平性下限</b>：HIGH/NORMAL/LOW 三级；
+ *       等待超过 aging 阈值的任务有效优先级提升一级
+ *       （防低优先级饿死）；同有效优先级下按 home 调度器
+ *       已服务计数轮转（防单个调度器的任务洪泛挤占全池）。</li>
+ *   <li><b>窃取</b>：worker 先领自己 home 调度器的任务；
+ *       自己无任务（或对端积压达到窃取阈值）时可领对端
+ *       的无绑定任务 —— A 层负载交换决定是否开启窃取，
+ *       本类只执行领取语义。</li>
+ * </ul>
+ *
+ * <p>实现：单锁保护的任务表 + 领取时线性扫描选优。
+ * 任务池的典型深度是「每 region 本地任务 + 无绑定任务」，
+ * 远小于 slice 分区量级；扫描换取的是选择语义的确定性
+ * （优先级/aging/公平/窃取一处判定），且领取发生在
+ * tick 边界而非 slice 热路径。若深度长期破万，应换
+ * 分桶堆并保持同一选择语义（见文档迁移步骤）。</p>
+ */
+public final class DistributedTaskQueue {
+
+    /** 任务优先级（数值小者先领取，同级 FIFO）。 */
+    public enum Priority {
+        HIGH(0),
+        NORMAL(1),
+        LOW(2);
+
+        final int rank;
+
+        Priority(final int rank) {
+            this.rank = rank;
+        }
+    }
+
+    /** offer 结果：提交方据此决定保留/拒绝，永不静默丢弃。 */
+    public enum OfferResult {
+        ACCEPTED,
+        /** 池满：背压，提交方保留或显式拒绝并计数。 */
+        BACKPRESSURE,
+        /** 队列已关闭。 */
+        REJECTED
+    }
+
+    /** 任务状态（单向推进，恰好一次结清）。 */
+    public enum State {
+        QUEUED,
+        CLAIMED,
+        DONE,
+        FAILED,
+        ABORTED
+    }
+
+    /** 无绑定任务的 regionId（任意 worker 可领取）。 */
+    public static final long UNBOUND_REGION = -1L;
+
+    /** aging 阈值：等待超过此纳秒数的任务有效优先级提升一级。 */
+    static final long AGING_NANOS = 50_000_000L; // 50ms
+
+    /** 队列中的一条任务。body 只在领取校验通过后执行一次。 */
+    public static final class Task {
+        public final long id;
+        public final int homeSchedulerId;
+        public final long regionId;
+        public final Priority priority;
+        final long seq;
+        final long enqueuedNanos;
+        private final Runnable body;
+
+        private volatile State state = State.QUEUED;
+        private volatile long assignmentEpoch;
+        private volatile String claimedBy;
+        private volatile int requeues;
+
+        private Task(final long id, final int homeSchedulerId, final long regionId,
+                     final long assignmentEpoch, final Priority priority,
+                     final long seq, final Runnable body) {
+            this.id = id;
+            this.homeSchedulerId = homeSchedulerId;
+            this.regionId = regionId;
+            this.assignmentEpoch = assignmentEpoch;
+            this.priority = priority;
+            this.seq = seq;
+            this.enqueuedNanos = System.nanoTime();
+            this.body = body;
+        }
+
+        public State state() {
+            return state;
+        }
+
+        public long assignmentEpoch() {
+            return assignmentEpoch;
+        }
+
+        public String claimedBy() {
+            return claimedBy;
+        }
+
+        public int requeues() {
+            return requeues;
+        }
+
+        public boolean isUnbound() {
+            return regionId == UNBOUND_REGION;
+        }
+    }
+
+    /**
+     * 一次成功领取的凭证。领取方先做 epoch/所有权校验，
+     * 通过后 {@link #execute()}，不通过则
+     * {@link DistributedTaskQueue#requeue(Claim, long)} 以
+     * 新 epoch 重入队。凭证不可复用：execute/abort 后
+     * 再次调用返回 false。
+     */
+    public static final class Claim {
+        private final DistributedTaskQueue queue;
+        public final Task task;
+        private boolean settled;
+
+        private Claim(final DistributedTaskQueue queue, final Task task) {
+            this.queue = queue;
+            this.task = task;
+        }
+
+        /**
+         * 执行任务 body（恰好一次）。body 抛异常时状态转
+         * FAILED 并向上抛，领取方计数后继续下一条。
+         *
+         * @return true = 本次执行了 body
+         */
+        public boolean execute() {
+            synchronized (queue.lock) {
+                if (settled || task.state != State.CLAIMED) {
+                    return false;
+                }
+                settled = true;
+                queue.claimed.remove(task.id);
+            }
+            try {
+                task.body.run();
+                task.state = State.DONE;
+                queue.executed.increment();
+                return true;
+            } catch (RuntimeException | Error t) {
+                task.state = State.FAILED;
+                queue.failed.increment();
+                throw t;
+            }
+        }
+
+        /** 不执行直接结清为 ABORTED（关闭/超限时）。 */
+        public boolean abort() {
+            synchronized (queue.lock) {
+                if (settled || task.state != State.CLAIMED) {
+                    return false;
+                }
+                settled = true;
+                queue.claimed.remove(task.id);
+                task.state = State.ABORTED;
+                queue.aborted.increment();
+                return true;
+            }
+        }
+    }
+
+    private final int capacity;
+    private final Object lock = new Object();
+    /** QUEUED 任务（lock 保护）。 */
+    private final List<Task> queued = new ArrayList<>();
+    /** CLAIMED 未结清任务（lock 保护），关停时 abort。 */
+    private final Map<Long, Task> claimed = new HashMap<>();
+    /** 每 home 调度器已服务计数（公平轮转，lock 保护）。 */
+    private final Map<Integer, Long> servedByHome = new HashMap<>();
+    private boolean closed;
+
+    private final AtomicLong nextId = new AtomicLong();
+    private final AtomicLong nextSeq = new AtomicLong();
+
+    private final LongAdder offered = new LongAdder();
+    private final LongAdder backpressure = new LongAdder();
+    private final LongAdder rejected = new LongAdder();
+    private final LongAdder claimedCount = new LongAdder();
+    private final LongAdder stolen = new LongAdder();
+    private final LongAdder executed = new LongAdder();
+    private final LongAdder failed = new LongAdder();
+    private final LongAdder aborted = new LongAdder();
+    private final LongAdder requeued = new LongAdder();
+
+    public DistributedTaskQueue(final int capacity) {
+        this.capacity = Math.max(16, capacity);
+    }
+
+    /**
+     * 提交任务到共享池。
+     *
+     * @param homeSchedulerId 提交方所属自治调度器（公平/窃取归属）
+     * @param regionId        绑定 region；{@link #UNBOUND_REGION} 为无绑定
+     * @param assignmentEpoch 提交时 region 的分配 epoch（无绑定传 0）
+     */
+    public OfferResult offer(final int homeSchedulerId, final long regionId,
+                             final long assignmentEpoch,
+                             @NotNull final Priority priority,
+                             @NotNull final Runnable body) {
+        Objects.requireNonNull(priority, "priority");
+        Objects.requireNonNull(body, "body");
+        synchronized (lock) {
+            if (closed) {
+                rejected.increment();
+                return OfferResult.REJECTED;
+            }
+            if (queued.size() + claimed.size() >= capacity) {
+                backpressure.increment();
+                return OfferResult.BACKPRESSURE;
+            }
+            queued.add(new Task(nextId.getAndIncrement(), homeSchedulerId, regionId,
+                    assignmentEpoch, priority, nextSeq.getAndIncrement(), body));
+            offered.increment();
+            return OfferResult.ACCEPTED;
+        }
+    }
+
+    /**
+     * 领取一条任务（动态领取语义，见类注释）。
+     *
+     * @param workerId        领取 worker 标识（诊断/所有权记录）
+     * @param homeSchedulerId 领取方所属自治调度器
+     * @param regionId        领取方能执行的绑定 region；
+     *                        {@link #UNBOUND_REGION} 表示只领无绑定任务
+     * @param allowUnbound    是否可领无绑定任务
+     * @param allowSteal      是否可领对端 home 的无绑定任务
+     *                        （A 层据负载交换决定）
+     * @param stealMinDepth   对端积压达到此深度时，即使自己
+     *                        有任务也可窃取对端 HIGH 任务；
+     *                        自己无任务时窃取不受此阈值限制
+     * @return 领取凭证；无可领任务返回 null
+     */
+    public Claim claimNext(@NotNull final String workerId,
+                           final int homeSchedulerId,
+                           final long regionId,
+                           final boolean allowUnbound,
+                           final boolean allowSteal,
+                           final int stealMinDepth) {
+        Objects.requireNonNull(workerId, "workerId");
+        final long now = System.nanoTime();
+        synchronized (lock) {
+            if (closed) {
+                return null;
+            }
+            Task best = null;
+            boolean bestIsSteal = false;
+            for (final Task task : queued) {
+                final boolean bound = !task.isUnbound();
+                if (bound && task.regionId != regionId) {
+                    continue; // 绑定任务只给该 region 的 tick 载体
+                }
+                if (!bound && !allowUnbound) {
+                    continue;
+                }
+                final boolean steal = task.homeSchedulerId != homeSchedulerId;
+                if (steal && !allowSteal) {
+                    continue;
+                }
+                if (best == null || compareForClaim(task, best, now) < 0) {
+                    best = task;
+                    bestIsSteal = steal;
+                }
+            }
+            if (best == null) {
+                return null;
+            }
+            if (bestIsSteal) {
+                // 窃取纪律：自己有可领任务时，只在对端积压
+                // 达到阈值且被窃任务为 HIGH 时才跨 home 领取，
+                // 避免负载均衡退化为无序抢占。
+                final boolean ownAvailable = queued.stream().anyMatch(t ->
+                        t.homeSchedulerId == homeSchedulerId
+                                && (t.regionId == regionId
+                                || (t.isUnbound() && allowUnbound)));
+                if (ownAvailable
+                        && (depthForHomeLocked(best.homeSchedulerId) < stealMinDepth
+                        || best.priority != Priority.HIGH)) {
+                    // 退而领取自己最好的任务
+                    best = null;
+                    for (final Task task : queued) {
+                        if (task.homeSchedulerId != homeSchedulerId) {
+                            continue;
+                        }
+                        if (!task.isUnbound() && task.regionId != regionId) {
+                            continue;
+                        }
+                        if (task.isUnbound() && !allowUnbound) {
+                            continue;
+                        }
+                        if (best == null || compareForClaim(task, best, now) < 0) {
+                            best = task;
+                        }
+                    }
+                    if (best == null) {
+                        return null;
+                    }
+                    bestIsSteal = false;
+                }
+            }
+            queued.remove(best);
+            best.state = State.CLAIMED;
+            best.claimedBy = workerId;
+            claimed.put(best.id, best);
+            servedByHome.merge(best.homeSchedulerId, 1L, Long::sum);
+            claimedCount.increment();
+            if (bestIsSteal) {
+                stolen.increment();
+            }
+            return new Claim(this, best);
+        }
+    }
+
+    /**
+     * 领取选择序：有效优先级（aging 提升）→ home 已服务
+     * 计数（公平轮转）→ 入队序（FIFO）。
+     */
+    private int compareForClaim(final Task a, final Task b, final long now) {
+        final int byPriority = Integer.compare(effectiveRank(a, now), effectiveRank(b, now));
+        if (byPriority != 0) {
+            return byPriority;
+        }
+        final long servedA = servedByHome.getOrDefault(a.homeSchedulerId, 0L);
+        final long servedB = servedByHome.getOrDefault(b.homeSchedulerId, 0L);
+        final int byFairness = Long.compare(servedA, servedB);
+        if (byFairness != 0) {
+            return byFairness;
+        }
+        return Long.compare(a.seq, b.seq);
+    }
+
+    private static int effectiveRank(final Task task, final long now) {
+        final int rank = task.priority.rank;
+        if (rank > 0 && now - task.enqueuedNanos > AGING_NANOS) {
+            return rank - 1; // aging：防低优先级饿死（公平性下限）
+        }
+        return rank;
+    }
+
+    /**
+     * epoch 校验不通过时以新 epoch 重入队（region 迁移后
+     * 旧 epoch 任务不丢、不重复执行）。重入队次数超限
+     * （{@code maxRequeues}）则 abort 并计数。
+     *
+     * @return true = 已重入队；false = 已 abort 结清
+     */
+    public boolean requeue(@NotNull final Claim claim, final long newAssignmentEpoch,
+                           final int maxRequeues) {
+        Objects.requireNonNull(claim, "claim");
+        synchronized (lock) {
+            final Task task = claim.task;
+            if (claim.settled || task.state != State.CLAIMED) {
+                return false;
+            }
+            claim.settled = true;
+            claimed.remove(task.id);
+            if (closed || task.requeues >= maxRequeues) {
+                task.state = State.ABORTED;
+                aborted.increment();
+                return false;
+            }
+            task.requeues++;
+            task.assignmentEpoch = newAssignmentEpoch;
+            task.claimedBy = null;
+            task.state = State.QUEUED;
+            queued.add(task);
+            requeued.increment();
+            return true;
+        }
+    }
+
+    /** 当前 QUEUED 深度。 */
+    public int depth() {
+        synchronized (lock) {
+            return queued.size();
+        }
+    }
+
+    public int depthForHome(final int homeSchedulerId) {
+        synchronized (lock) {
+            return depthForHomeLocked(homeSchedulerId);
+        }
+    }
+
+    private int depthForHomeLocked(final int homeSchedulerId) {
+        int depth = 0;
+        for (final Task task : queued) {
+            if (task.homeSchedulerId == homeSchedulerId) {
+                depth++;
+            }
+        }
+        return depth;
+    }
+
+    public int depthForRegion(final long regionId) {
+        synchronized (lock) {
+            int depth = 0;
+            for (final Task task : queued) {
+                if (task.regionId == regionId) {
+                    depth++;
+                }
+            }
+            return depth;
+        }
+    }
+
+    public boolean isClosed() {
+        synchronized (lock) {
+            return closed;
+        }
+    }
+
+    /** 关闭：QUEUED 与 CLAIMED 未结清任务全部 abort 计数。幂等。 */
+    public void close() {
+        synchronized (lock) {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            for (final Task task : queued) {
+                task.state = State.ABORTED;
+                aborted.increment();
+            }
+            queued.clear();
+            for (final Task task : claimed.values()) {
+                task.state = State.ABORTED;
+                aborted.increment();
+            }
+            claimed.clear();
+        }
+    }
+
+    public Map<String, Object> getStats() {
+        final Map<String, Object> stats = new LinkedHashMap<>();
+        synchronized (lock) {
+            stats.put("task_queue_depth", queued.size());
+            stats.put("task_queue_claimed", claimed.size());
+            stats.put("task_queue_capacity", capacity);
+            stats.put("task_queue_closed", closed);
+        }
+        stats.put("task_offered", offered.sum());
+        stats.put("task_backpressure", backpressure.sum());
+        stats.put("task_rejected", rejected.sum());
+        stats.put("task_claimed", claimedCount.sum());
+        stats.put("task_stolen", stolen.sum());
+        stats.put("task_executed", executed.sum());
+        stats.put("task_failed", failed.sum());
+        stats.put("task_aborted", aborted.sum());
+        stats.put("task_requeued", requeued.sum());
+        return stats;
+    }
+
+    /** 测试/诊断：QUEUED 任务按领取序快照（不改变状态）。 */
+    List<Task> queuedSnapshot() {
+        synchronized (lock) {
+            final long now = System.nanoTime();
+            final List<Task> copy = new ArrayList<>(queued);
+            copy.sort(Comparator.comparingInt(t -> effectiveRank(t, now)));
+            return copy;
+        }
+    }
+}

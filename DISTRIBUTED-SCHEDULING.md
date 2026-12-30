@@ -1,0 +1,375 @@
+# LMili 分布式协调调度（Distributed Coordination Scheduling）
+
+> 新分支设计与实现说明。按三层架构组织：
+>
+> - **A. 多调度器自治协调**：每个调度器独立管理一部分
+>   Region，通过协调机制交换负载信息、分配任务。
+> - **B. 分布式任务队列**：多个工作线程共享任务池，
+>   由协调机制动态领取任务。
+> - **C. 分层调度**：上层负责全局负载协调，下层调度器
+>   独立执行局部任务。
+>
+> 状态：三层核心路径已落地并接进 region tick（默认启用，
+> `experiment.distributed_scheduling.mode` 可回退 `unified`）。
+> 未经 CI 编译与运行时验证，见 §9。
+
+## 1. 旧统一调度长什么样（改造前）
+
+region tick 入口是 `ServerLevel.mili$tickRegion`（patch 0001），
+0003 把 chunk / entity / block-entity 三个 phase 包成 Runnable，
+交给 `RegionTickDispatcher.executePhaseDag`。中央协调点有三处：
+
+| 中央协调点 | 位置 | 做什么 |
+|---|---|---|
+| 中央 phase DAG | `ModernDagTickExecutor` / `DagExecutionEngine` | 全局系统图编译、phase 节点排序与派发 |
+| 共享 scheduler 转发 | `RegionTickDispatcher.drainDeferredOps` → `MiliScheduler` | 跨 region deferred chunk op 提交为 `RegionTask` 路由到目标 owner |
+| 全局 slice 公平队列 | `ChunkTickDispatcher.FairSliceExecutor`（SLICE_POOL） | slice worker 载体池 + per-region 队列轮转派发 + 配额 |
+
+问题不在性能数字本身，而在结构：phase 顺序、跨 region
+投递、公平份额都收敛到全局组件，region 之间没有对等的
+协调协议；全局队列/锁的争抢随 region 数放大，且新功能
+只能继续往中央调度器里加。三层架构把「全局协调」收窄
+为只做负载分配（C），把执行决策下放给自治调度器（A）
+与 region 单元，把任务分发变成共享池动态领取（B）。
+
+## 2. 设计目标与红线
+
+目标：
+
+- C 层只协调负载：收集负载、分配/再平衡 region，
+  不执行 tick、不决定 phase 顺序、不领取任务。
+- A 层自治：每个调度器独立管理一部分 region，本地
+  决策任务分配与窃取，彼此交换负载信息。
+- B 层共享领取：工作线程从共享任务池动态领取，
+  带所有权/epoch 校验、背压、优先级、公平性下限。
+- region 单元自治：本地 phase 顺序、邮箱两阶段
+  prepare/commit、epoch/租约、背压重试归 region 自己。
+
+红线（不变）：
+
+- **不自建线程**：tick 载体仍是既有 region tick 线程，
+  slice 并行仍走既有 slice worker 池。三层代码零线程创建；
+  C 层再平衡由 tick 路径机会式触发。
+- **lmili.json / 插件 API 不变**：`Mili.scheduler()` 适配层
+  原样保留（见 §7 迁移点）。
+- **世界状态安全不牺牲**：region 绑定任务与跨 region
+  消息只在目标 region 的 tick 线程、tick 边界执行；
+  prepare 不触碰世界状态；abort 只发生在执行前或以
+  异常暴露，不假装可回滚。
+- **不抄 Folia/Canvas 实现**：协议为 LMili 自有设计
+  （负载交换 + 分配 epoch/租约 + 邮箱两阶段），
+  phase 本体与 slice 分区逻辑未动。
+- 并行恒开：分布式模式不引入 serial 回退；phase 本体
+  内部的 chunk/entity/spawn/block 并行与旧模式相同。
+
+## 3. 三层架构
+
+```
+┌─ C 上层：全局负载协调 ──────────────────────────────────┐
+│ GlobalLoadCoordinator                                    │
+│ 周期收集负载 → 广播 peer view → 分配/再平衡/迁移决策    │
+│ （epoch/租约保护；不执行 tick、不领任务、不排 phase）    │
+└──────────────▲──────────────────────────┬────────────────┘
+        负载快照│                          │分配/迁移
+┌──────────────┴──────────────────────────▼────────────────┐
+│ A 中层：多调度器自治协调                                  │
+│ AutonomousScheduler × N，各管一部分 Region                │
+│ 本地决策：任务分配、窃取开关、负载发布、peer view 决策   │
+└──────────────┬──────────────────────────┬────────────────┘
+        提交任务│                          │领取/窃取
+┌──────────────▼──────────────────────────▼────────────────┐
+│ B 下层：分布式任务队列                                    │
+│ DistributedTaskQueue（有界共享池）                        │
+│ tick/slice 载体动态领取：优先级/aging/公平/背压/epoch    │
+└──────────────┬───────────────────────────────────────────┘
+               │ region 绑定任务由该 region 载体领取
+┌──────────────▼───────────────────────────────────────────┐
+│ region 单元：RegionLocalScheduler                         │
+│ 本地 phase 顺序、邮箱两阶段、epoch/租约、背压重试        │
+│ 跨 region 消息经 RegionDirectory 路由到目标邮箱           │
+└──────────────────────────────────────────────────────────┘
+```
+
+组件（`fun.bm.mili.lmili.thread.distributed`）：
+
+| 层 | 类 | 职责 |
+|---|---|---|
+| C | `GlobalLoadCoordinator` | 负载收集/广播、region 分配、再平衡、迁移、分配租约 |
+| A | `AutonomousScheduler` | 管一部分 region、发布负载、任务分配、窃取决策、无绑定任务领取 |
+| B | `DistributedTaskQueue` | 有界共享任务池、动态领取、优先级/aging/公平、背压、epoch 重入队 |
+| — | `LoadSnapshot` | 负载交换格式（SchedulerLoad / RegionLoad 值对象） |
+| — | `RegionLocalScheduler` | region 单元：phase 本地顺序、邮箱、重试、去重、tick 计量 |
+| — | `RegionMessage` | 跨 region 信封，两阶段状态机、幂等键 |
+| — | `RegionDirectory` | 三层装配 + regionId 路由表 + prepare 投递 |
+| — | `DistributedSchedulingConfig` | `experiment.distributed_scheduling.*` 配置 |
+
+接入点（`RegionTickDispatcher`，仅两处分流 + tick 后记账）：
+
+1. `executePhaseDag`：distributed 时走 region 单元
+   `executeTickPhases(...)`（本地 phase 顺序，B 层领取
+   本地任务），不经中央 DAG；tick 后 `afterRegionTick`
+   续分配租约、按预算领取无绑定任务、机会式 C 层再平衡。
+2. `drainDeferredOps`：distributed 时跨 region op 构造
+   `RegionMessage` prepare 到目标邮箱（背压留发送方重试），
+   不经共享 `MiliScheduler` 转发；同 region 直接执行不变。
+
+生命周期：region 销毁钩子摘除 C 层分配并关闭其单元
+（未结清消息 abort 计数）；dispatcher 关停时 `closeAll`
+关闭全部单元与 B 层队列。统计经 `getStats()` 并入
+`/miperf` 出口（三层计数 + region 单元聚合）。
+
+### slice 载体池的定位
+
+`FairSliceExecutor`（SLICE_POOL）保留。它是**执行载体**，
+不是协调者：不决定 phase 顺序、不协调跨 region 语义，
+只把各 region 已决定要跑的 slice 分发给既有 worker。
+B 层队列承载的是 region 本地任务与无绑定任务；
+slice 分区任务的本地队列化 + 窃取列入 §8 迁移步骤，
+不在本轮强行替换已验证的 slice 路径。
+
+## 4. 层间协议
+
+### 4.1 C↔A 负载交换格式
+
+A 层周期性发布 `LoadSnapshot.SchedulerLoad`（不可变值对象）：
+
+| 字段 | 含义 |
+|---|---|
+| `schedulerId` / `regionCount` | 调度器 id、所管 region 数 |
+| `totalTickEmaNanos` | 所管 region 的 tick 耗时 EMA 之和 |
+| `queueDepth` | B 层队列中归属本调度器的深度 |
+| `mailboxBacklog` / `retryBacklog` | 邮箱/重试总积压 |
+| `publishedNanos` | 发布时刻（新鲜度判定） |
+| `regions[]` | 每 region 明细：tick EMA、邮箱、重试、排队任务 |
+
+负载分口径三层共用：`tickEma + queueDepth×10µs +
+(mailbox+retry)×1µs`（等效纳秒）。C 层 `exchangeLoads()`
+收集全部快照并广播 peer view 给每个 A 层调度器
+（调度器之间不直接互连，交换经协调机制完成）；
+A 层据 peer view 做窃取决策，C 层据同一批快照做
+分配/再平衡，避免两层对「谁忙」判断不一致。
+
+### 4.2 C 层分配、再平衡与迁移
+
+- **分配**：新 region 分配给负载分最低的自治调度器
+  （无快照时以 region 数为代理），分配记录带
+  `epoch=1` 与租约过期时间；重复分配幂等。
+- **再平衡触发**：tick 路径机会式调用 `maybeRebalance()`
+  （默认间隔 5s，CAS 保证同时只有一个 tick 线程执行，
+  其余跳过，不阻塞 tick）。判定：最忙负载分超过均值
+  `(1+阈值)` 且与最闲差超过均值阈值比例（默认 25%）。
+- **迁移选择**：最忙调度器上负载分最小、冷却期外
+  （默认 30s）、租约未过期、且迁走后目标不超过最忙
+  当前负载的 region；每轮限量（默认 4）。
+- **迁移协议（不丢消息）**：epoch 递增 → 归属从源
+  调度器切到目标调度器 → region 单元更新 B 层
+  home/epoch。邮箱、重试队列、本地 epoch、去重集都在
+  region 单元对象内，整体转移不丢失；B 层队列中旧
+  epoch 任务领取时校验失败并以新 epoch 重入队
+  （不丢、不重复执行）。
+- **租约**：分配租约由 region tick 续租（默认 30s）；
+  过期 region 不参与迁移（可能已销毁/停滞，先观察），
+  不中断 tick —— 世界状态安全优先于协调新鲜度。
+
+### 4.3 A 层任务分配与窃取
+
+- **任务分配**：region 绑定任务进 B 层并标记
+  home = 所属自治调度器 + regionId + 分配 epoch，
+  只能由该 region 的 tick 载体领取；无绑定任务标记
+  home 后任意 worker 可领，home 决定公平轮转与
+  窃取归属。提交到不归自己管的 region 直接拒绝计数。
+- **窃取决策（本地决策，不问 C 层）**：自己队列深度
+  低于窃取阈值（默认 8）且 peer view 显示某对端深度
+  达到阈值时开启窃取。窃取只针对无绑定任务 ——
+  region 绑定任务的所有权随 region 分配走，不被窃取。
+- **窃取纪律（B 层执行）**：worker 先领自己 home 的
+  任务；自己无任务时可窃取对端；自己有任务时只在
+  对端积压达到阈值且被窃任务为 HIGH 时才跨 home 领取，
+  避免负载均衡退化为无序抢占。
+
+### 4.4 B 层任务领取语义
+
+- **动态领取**：`claimNext(worker, home, region, allowUnbound,
+  allowSteal, stealMinDepth)` 返回领取凭证 `Claim`；
+  领取方先做 epoch/所有权校验，通过后 `execute()`
+  （恰好一次，凭证不可复用），不通过则 `requeue`
+  以新 epoch 重入队（超限 abort 计数）。
+- **选择序**：有效优先级（HIGH/NORMAL/LOW，等待超
+  50ms aging 提升一级，防低优先级饿死）→ home 已
+  服务计数（公平轮转，防单调度器洪泛挤占全池，
+  公平性下限）→ 入队序 FIFO。
+- **背压**：池有界（默认 65536），满时 offer 返回
+  `BACKPRESSURE`，提交方显式拒绝并计数，不无界堆积、
+  不静默丢弃；关闭后 offer 返回 `REJECTED`，队列中
+  未结清任务全部 abort 计数。
+- **失败隔离**：任务 body 抛异常转 FAILED 并向上抛，
+  领取方计数后继续下一条，不阻断 worker/tick。
+- **实现注记**：单锁任务表 + 领取时线性扫描选优。
+  典型深度是「每 region 本地任务 + 无绑定任务」，
+  远小于 slice 分区量级，领取发生在 tick 边界而非
+  slice 热路径；深度长期破万时换分桶堆并保持同一
+  选择语义（§8）。
+
+### 4.5 region 单元与跨 region 两阶段协议
+
+1. **prepare**（发送方 tick 内，任意线程可调）：构造信封
+   （本地 seq + 发送方 epoch），经目录投递到目标邮箱。
+   目标侧只做关闭检查 → 去重检查 → 记录目标 epoch →
+   有界入队，不执行 payload、不触碰世界状态。结果四态：
+   `ACCEPTED` / `DUPLICATE` / `BACKPRESSURE`（发送方
+   本地保留重试）/ `REJECTED`（显式计数）。
+2. **commit**（目标 region tick 边界、租约内、phase 本体
+   之前）：FIFO 取出（每 tick drain 预算），超龄判定
+   通过后 CAS `PREPARED→COMMITTED` 并在目标 tick 线程
+   执行 payload；单条异常 abort 该条并计数，不阻断 tick。
+3. **epoch 超龄**：每 region epoch = 本地 tick 数；
+   `当前 epoch - prepare epoch > max-message-age-epochs`
+   （默认 200）则 abort 不执行，过期操作不落地。
+4. **租约**：tick 入口认领，只有持有者能 drain 邮箱/
+   领取本地任务并递增 epoch；认领失败（同 region 并发
+   tick，不应发生）fail-safe：照常跑 phase 本体、跳过
+   drain、计数 + warn。租约不跨 tick、不跨 region 持有，
+   无跨 region 锁序与死锁面。
+5. **背压重试**：邮箱有界（默认 4096/region），满则
+   发送方留本地重试 outbox（有界），每 tick 重投；
+   超上限 abort + 计数 + warn。每条消息结局都落在
+   committed / duplicate / aborted / rejected 计数之一，
+   静止态可对账。
+6. **本地任务**：`submitLocal` 进 B 层共享池（绑定
+   region + 分配 epoch），tick 边界由本 region 载体
+   领取执行（邮箱 commit 之后、phase 之前，预算内）。
+
+## 5. 与旧统一调度的差异
+
+| 维度 | unified（旧） | distributed 三层（新，默认） |
+|---|---|---|
+| 全局协调 | 中央 DAG 排序 + 共享 scheduler 转发 | C 层只做负载分配/再平衡，不执行 tick |
+| region 归属 | 无（全局组件统一管） | A 层多调度器各管一部分，负载交换 |
+| phase 顺序 | 中央 DAG 系统图排序派发 | region 本地顺序（与旧串行屏障等价） |
+| 本地任务 | 无统一入口 | B 层共享池，tick 载体动态领取 |
+| 无绑定任务 | 共享 scheduler 队列 | B 层领取 + A 层窃取决策 |
+| 跨 region 投递 | 共享 MiliScheduler RegionTask 转发 | 目标邮箱两阶段 prepare/commit |
+| 背压 | 共享队列无界/拒绝语义分散 | 邮箱/任务池有界 + 显式背压/拒绝计数 |
+| 顺序保证 | 经共享队列，无 FIFO 保证 | 目标邮箱 FIFO；任务池优先级/公平序 |
+| 超龄/幂等 | 无 | epoch 超龄 abort；(source,seq) 去重 |
+| slice 执行 | SLICE_POOL 公平队列 | 不变（执行载体，非协调者） |
+| 插件 API | Mili.scheduler() | 不变（适配层保留，见 §7） |
+
+phase 本体、slice 分区、spawn/entity/block 并行逻辑
+两模式完全相同；切换模式只换协调层，可直接 A/B 对照
+TPS/MSPT 与计数。
+
+## 6. 配置
+
+`lmili_config.toml` → `[experiment.distributed_scheduling]`：
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `mode` | `distributed` | `distributed` / `unified`；非法值回退 unified。改后建议重启 |
+| `scheduler-count` | 0（自动） | A 层自治调度器数；0 = 核心数/2 钳制 2..8。改后建议重启 |
+| `task-queue-capacity` | 65536 | B 层共享任务池容量。改后建议重启 |
+| `rebalance-interval-ms` | 5000 | C 层再平衡间隔（tick 路径机会式触发） |
+| `imbalance-threshold-percent` | 25 | 再平衡触发阈值（负载分不均比例） |
+| `max-migrations-per-round` | 4 | 每轮最多迁移 region 数 |
+| `migration-cooldown-ms` | 30000 | 同一 region 两次迁移最小间隔 |
+| `assignment-lease-ms` | 30000 | 分配租约时长（tick 续租） |
+| `steal-min-depth` | 8 | A 层窃取阈值（对端队列积压） |
+| `unbound-claim-budget-per-tick` | 1 | 每 tick 领取无绑定任务上限（0 = 不领取） |
+| `mailbox-capacity` | 4096 | 每 region 邮箱容量 |
+| `retry-capacity` | 4096 | 每 region 发送方重试队列容量 |
+| `drain-budget-per-tick` | 1024 | 每 tick commit/本地任务/重投上限 |
+| `max-message-age-epochs` | 200 | 消息最大存活 epoch |
+| `max-retry-attempts` | 200 | 背压重试上限 |
+
+默认 distributed 的理由：本分支的目的就是以分布式协调
+替代统一调度，默认旧模式等于新代码不跑、问题不暴露；
+回退路径保留且一键可切（`mode = "unified"`），
+phase 本体不变使回退风险只限于协调层本身。
+
+运行中改 mode：下一 tick 起按新模式协调；已在邮箱/重试
+队列的消息仍按分布式协议在目标 tick 边界结清
+（切回 unified 后邮箱不再 drain，未结清消息滞留到切回
+distributed 或 region 销毁时 abort 计数。**正式切换
+请重启**，避免此滞留窗口；配置注释已声明。）
+
+## 7. 插件 API 兼容与迁移点
+
+- `Mili.scheduler()` / `UnifiedSchedulerAPI` / lmili.json
+  声明方式：**不变**。插件任务仍经既有适配层与共享
+  scheduler 路由，两模式行为一致。
+- 内部迁移点：`RegionTickDispatcher.getRegionDirectory()`
+  暴露三层装配；内部代码可经 `getOrCreate(regionId)`
+  提交本地任务/跨 region 消息，经
+  `autonomousSchedulerOf(regionId)` 提交无绑定任务，
+  经 `coordinator()` 查看分配/再平衡状态。未来插件 API
+  若要暴露分布式调度，应在此之上加适配，不直接暴露
+  信封/任务类型。
+- DAG 系统注册（`registerDagSystem`）：unified 模式下
+  仍生效；distributed 模式下 phase 不经 DAG，注册的
+  自定义系统不会被 phase 路径驱动（slice 执行系统仍由
+  ChunkTickDispatcher 内部路径使用）。依赖自定义 DAG
+  系统的内部功能应留在 unified 模式，或迁移为本地任务/
+  跨 region 消息。启动日志打印 `schedulingMode`，
+  stats 暴露模式，不是静默失效。
+
+## 8. 迁移步骤（后续）
+
+1. **本分支（已落地）**：三层协调（C 分配/再平衡、
+   A 自治/窃取、B 共享领取）+ region 单元两阶段；
+   旧模式可切换；计数进 /miperf。
+2. 插件 RegionTask 路由改走邮箱/B 层（适配层内部切换，
+   API 不变），共享 scheduler 只剩 global/async 任务。
+3. slice 分区任务进 B 层本地队列化 + worker 窃取，
+   FairSliceExecutor 退化为纯载体池或移除轮转；
+   B 层深度破万时换分桶堆（保持选择语义）。
+4. UnifiedRuntime 成本预测改为 A 层负载快照上报
+   （只读聚合），去掉全局运行时装配。
+5. 验证充分后删除 unified 路径与 DAG phase 接线
+   （保留 DAG 代码供 slice 系统或整体移除，另行决策）。
+
+每步独立可回退，不要求一次到位。
+
+## 9. 验证状态与风险
+
+已做：
+
+- 纯逻辑单测：`RegionLocalSchedulerTest`（phase 顺序、
+  commit 时机、去重、背压、超龄、关闭结清）、
+  `DistributedTaskQueueTest`（B 层领取隔离、优先级、
+  公平轮转、窃取纪律、背压、epoch 重入队、失败隔离）、
+  `ThreeLayerSchedulingTest`（C 分配分散、负载交换广播、
+  本地任务经 B 层、窃取决策、迁移不丢消息、再平衡
+  迁移、销毁重建、unified 可切换）、
+  `DistributedSchedulingConfigTest`（模式解析）。
+  CI 不跑测试时这些用例是契约文档，手动跑
+  `:lmili-server:test` 可验证。
+- 静态自查：括号平衡、引用完整、文件尾换行、
+  分布式包零线程创建；未改任何 patch 文件
+  （接入点全在 Java 侧），无 hunk 账目问题。
+
+未验证（按顺序）：
+
+1. **CI 编译**是第一道（本地未编译，用户确认后推送）。
+2. 运行时：distributed 默认模式下 region tick 是否正常
+   推进、跨 region deferred op 是否按预期 commit、
+   再平衡迁移是否抖动、/miperf 三层计数是否对账、
+   与 unified 的 TPS/MSPT A/B。
+3. 长时间/多 region 下负载分口径是否合理（tick EMA
+   与积压折算权重）、迁移频率、窃取是否真减等待、
+   B 层扫描深度与领取开销。
+4. region 销毁/重建、关停时未结清消息/任务的 abort
+   计数；模式运行中切换的滞留窗口（§6）。
+
+主要风险：
+
+- 再平衡抖动：负载分噪声导致 region 来回迁移。
+  已有阈值、每轮限量、冷却、目标不超载四重防抖，
+  仍需运行时观察迁移计数与 TPS 曲线。
+- commit 时机变化：跨 region op 从「共享 scheduler
+  择机执行」变为「目标下一 tick 边界、phase 前执行」。
+  时序更确定，但依赖旧时序的隐含假设需运行时观察。
+- 邮箱/任务池洪泛：异常路径大量投递时背压重试与
+  领取占用 tick 预算；预算与容量可调，计数可观测。
+- 去重集有界淘汰：极端情况下超旧信封重试可能越过
+  去重窗口重复执行；重试上限 200 次 << 去重容量
+  8192，正常路径不可达。
