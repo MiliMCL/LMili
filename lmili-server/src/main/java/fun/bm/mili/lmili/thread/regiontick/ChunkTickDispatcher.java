@@ -1640,9 +1640,30 @@ public final class ChunkTickDispatcher {
                     Math.max(8, (total + sliceCount * 4 - 1) / (sliceCount * 4))));
             RegionTickSlice firstSlice = null;
             int firstChunks = 0;
+            // Tick-thread pull quota (slice 0 only, adaptive
+            // controller on): claim at most an equal executor
+            // share of the ranges (aligned to a range boundary),
+            // leaving the
+            // rest for the slice tasks even if they start late in
+            // the fair queue. Without it the tick thread pulled
+            // every range while its slice task queued, the task
+            // then found the cursor exhausted, and slice workers
+            // starved between phase bursts (2026-12-31 spark, 50
+            // regions tick4+slice2: slice waiting 36%, tick
+            // waiting 35%; 100 regions slice waiting 9%). Worker
+            // slices stay unrestricted -- including one help-run
+            // on this tick thread in the join below, which is how
+            // the quota share is settled if no worker started.
+            // Controller off keeps the unrestricted legacy pull.
+            final int tickPullLimit = AdaptiveSliceParallelism.isEnabled()
+                    && sliceCount > 1
+                    ? Math.min(total, (((total + sliceCount - 1) / sliceCount
+                            + pullRangeSize - 1) / pullRangeSize) * pullRangeSize)
+                    : Integer.MAX_VALUE;
             for (int i = 0; i < sliceCount; i++) {
                 RegionTickSlice slice = RegionTickSlice.pullSlice(
-                        context, chunkArray, i, generationId, pullCursor, pullRangeSize);
+                        context, chunkArray, i, generationId, pullCursor, pullRangeSize,
+                        i == 0 ? tickPullLimit : Integer.MAX_VALUE);
                 final int sliceIndex = i;
                 final int chunksInSlice = actualSliceSize;
 

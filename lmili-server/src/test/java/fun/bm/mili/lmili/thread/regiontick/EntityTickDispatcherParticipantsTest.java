@@ -15,11 +15,15 @@ class EntityTickDispatcherParticipantsTest {
     @Test
     void multiRegionSteadyStateUsesTickPlusOneSlice() {
         // 4 核 tick4+slice2、50 region、Q=2（未饱和未空闲）：
-        // 参与者 2（tick + 1 slice，配额 tick:slice=1:2）。
-        assertEquals(2, EntityTickDispatcher.adaptiveParticipants(
+        // 参与者 3（tick + 2 slice，配额 1:2:2；下限含跨
+        // phase 续喂 +1，见 AdaptiveSliceParallelism）。
+        assertEquals(3, EntityTickDispatcher.adaptiveParticipants(
                 70, 4, 50, 4, 2, 2, true));
-        assertEquals(2, EntityTickDispatcher.adaptiveParticipants(
+        assertEquals(3, EntityTickDispatcher.adaptiveParticipants(
                 70, 4, 100, 4, 2, 2, true));
+        // 队列饱和（Q=7 过线卸 +1）：回 2 参与者（1:2）。
+        assertEquals(2, EntityTickDispatcher.adaptiveParticipants(
+                70, 4, 100, 4, 2, 7, true));
         // 最小可并行量（下限 24）也不收敛成串行：仍 2 参与者。
         assertEquals(2, EntityTickDispatcher.adaptiveParticipants(
                 24, 2, 100, 4, 2, 2, true));
@@ -40,15 +44,15 @@ class EntityTickDispatcherParticipantsTest {
 
     @Test
     void sliceHeavyConfigKeepsFairShareFloor() {
-        // tick2+slice8、50 region、Q=8：下限 1+ceil(8/2)=5，
-        // 聚合 slice 参与者 2x4=8 恰喂饱 slice 池。
-        assertEquals(5, EntityTickDispatcher.adaptiveParticipants(
+        // tick2+slice8、50 region、Q=8：下限 1+ceil(8/2)+1=6，
+        // 聚合 slice 参与者 2x5=10（8 运行 + 2 排队续喂）。
+        assertEquals(6, EntityTickDispatcher.adaptiveParticipants(
                 200, 16, 50, 2, 8, 8, true));
         // 队列深度饱和（Q=40）：下限斜坡回落到 2，不堆任务。
         assertEquals(2, EntityTickDispatcher.adaptiveParticipants(
                 200, 16, 50, 2, 8, 40, true));
-        // 轻微饱和（Q=11，超出 1）：下限 5->4 逐级回落。
-        assertEquals(4, EntityTickDispatcher.adaptiveParticipants(
+        // 轻微饱和（Q=11，超出 1）：下限 6->5 逐级回落。
+        assertEquals(5, EntityTickDispatcher.adaptiveParticipants(
                 200, 16, 50, 2, 8, 11, true));
     }
 

@@ -707,10 +707,13 @@ public final class EntityTickDispatcher {
      *       排队风险）或队列未满（queueDepth &lt; sliceWorkers，
      *       worker 当下空闲）时，参与者可借到工作量上限；
      *       否则封顶在份额下限，避免每 region 提交满池任务
-     *       互相排队。例：4 核 tick4+slice2、50 region →
-     *       参与者 2（tick + 1 slice，配额 tick:slice=1:2）；
-     *       单 region → 3（满池）；tick2+slice8、50 region →
-     *       下限 1+ceil(8/2)=5。</li>
+     *       互相排队。例：4 核 tick4+slice2、50 region、队列
+     *       未饱和 → 参与者 3（tick + 2 slice，配额 1:2:2，
+     *       下限含跨 phase 续喂的 +1，见
+     *       AdaptiveSliceParallelism）；队列饱和卸荷后回 2
+     *       （tick + 1 slice，配额 1:2）；单 region → 3
+     *       （满池）；tick2+slice8、50 region → 下限
+     *       1+ceil(8/2)+1=6。</li>
      * </ul>
      *
      * <p>不做「多 region 小实体直接串行」：那会把工作全压回

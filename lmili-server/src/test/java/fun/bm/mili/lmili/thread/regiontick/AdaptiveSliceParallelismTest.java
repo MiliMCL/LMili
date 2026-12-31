@@ -23,12 +23,14 @@ class AdaptiveSliceParallelismTest {
     @Test
     void regionShareTableWhenWorkersSaturated() {
         // Q=W=2：worker 刚饱和、无排队无空闲，纯 region 份额；
-        // floor=1+ceil(2/min(R,4))，R>=2 时为 2。
+        // floor=1+ceil(2/min(R,4))+(并发>1 的跨 phase +1)，
+        // R>=2 时为 3（50 region slice/tick 双等待约 35% 的
+        // 续喂修正，见 AdaptiveSliceParallelism 类注释）。
         assertEquals(8, cap(8, 2, 1, 2, 289));
         assertEquals(4, cap(8, 2, 4, 2, 289));
-        assertEquals(2, cap(8, 2, 20, 2, 289));
-        assertEquals(2, cap(8, 2, 50, 2, 289));
-        assertEquals(2, cap(8, 2, 100, 2, 289));
+        assertEquals(3, cap(8, 2, 20, 2, 289));
+        assertEquals(3, cap(8, 2, 50, 2, 289));
+        assertEquals(3, cap(8, 2, 100, 2, 289));
     }
 
     @Test
@@ -43,29 +45,36 @@ class AdaptiveSliceParallelismTest {
 
     @Test
     void queuedSlicesConvergeByPressure() {
-        // Q=6：4 个 slice 已在公平队列排队，按 W/Q 比例收敛，
-        // 且队列饱和（Q > W+并发数）时硬下限放宽回 2。
+        // Q=6：4 个 slice 已在公平队列排队，份额按 W/Q 收敛；
+        // 并发 region 时饱和线为 Q>W+4=6，Q=6 未过线、跨
+        // phase +1 保留（floor=3）；Q=7 过线先卸 +1 回 2，
+        // 100 region 深队列行为与旧下限一致。
         assertEquals(2, cap(8, 2, 1, 6, 289));
-        assertEquals(2, cap(8, 2, 4, 6, 289));
-        assertEquals(2, cap(8, 2, 50, 6, 289));
-        assertEquals(2, cap(8, 2, 100, 6, 289));
+        assertEquals(3, cap(8, 2, 4, 6, 289));
+        assertEquals(3, cap(8, 2, 50, 6, 289));
+        assertEquals(3, cap(8, 2, 100, 6, 289));
+        assertEquals(2, cap(8, 2, 50, 7, 289));
+        assertEquals(2, cap(8, 2, 100, 7, 289));
     }
 
     @Test
     void parallelismFloorFeedsSliceWorkers() {
         // tick=2、W=8、50 region：份额收敛到 2，但硬下限
-        // 1+ceil(8/2)=5 抬回，聚合在飞 2x4=8 恰喂饱 slice 池。
-        assertEquals(5, AdaptiveSliceParallelism.parallelismFloor(8, 50, 2, 8));
-        assertEquals(5, AdaptiveSliceParallelism.computeCap(
+        // 1+ceil(8/2)+1=6 抬回，聚合在飞 2x5=10（8 运行 +
+        // 2 排队跨 phase 续喂）。
+        assertEquals(6, AdaptiveSliceParallelism.parallelismFloor(8, 50, 2, 8));
+        assertEquals(6, AdaptiveSliceParallelism.computeCap(
                 32, 8, 50, 8, 289, 2, 4, 512, 2));
         // 单 region：floor=1+W 满池宽度。
         assertEquals(3, AdaptiveSliceParallelism.parallelismFloor(2, 1, 4, 0));
         // 队列饱和（Q > W+并发数）：floor 放宽回 2，不堆任务。
         assertEquals(2, AdaptiveSliceParallelism.parallelismFloor(8, 50, 2, 20));
         // entity slice 下限 = floor-1，饱和时仍至少 1（不归零）。
-        assertEquals(4, AdaptiveSliceParallelism.entitySliceFloor(8, 50, 2, 8));
+        assertEquals(5, AdaptiveSliceParallelism.entitySliceFloor(8, 50, 2, 8));
         assertEquals(1, AdaptiveSliceParallelism.entitySliceFloor(8, 50, 2, 20));
-        assertEquals(1, AdaptiveSliceParallelism.entitySliceFloor(2, 50, 4, 2));
+        // tick4+slice2、50 region 未饱和：2 个 entity slice 参与者。
+        assertEquals(2, AdaptiveSliceParallelism.entitySliceFloor(2, 50, 4, 2));
+        assertEquals(1, AdaptiveSliceParallelism.entitySliceFloor(2, 50, 4, 7));
     }
 
     @Test
@@ -101,8 +110,8 @@ class AdaptiveSliceParallelismTest {
         // maxPerWorker=2：单 region 天花板 2x2=4（主动收敛单 region）。
         assertEquals(4, AdaptiveSliceParallelism.computeCap(
                 8, 2, 1, 2, 289, 2, 2, 512, 4));
-        // minSlices 配成 1 也被并行恒开下限 2 挡住。
-        assertEquals(2, AdaptiveSliceParallelism.computeCap(
+        // minSlices 配成 1 也被并行度硬下限 3 挡住（未饱和）。
+        assertEquals(3, AdaptiveSliceParallelism.computeCap(
                 8, 2, 100, 2, 289, 1, 4, 512, 4));
     }
 
@@ -196,16 +205,35 @@ class AdaptiveSliceParallelismTest {
 
     @Test
     void parallelismFloorSaturationRamp() {
-        // tick=2、W=8、50 region：baseFloor=5，饱和线 Q>10，
-        // 超出量逐级回落而非阶跃到 2（防振荡）。
-        assertEquals(5, AdaptiveSliceParallelism.parallelismFloor(8, 50, 2, 10));
-        assertEquals(4, AdaptiveSliceParallelism.parallelismFloor(8, 50, 2, 11));
-        assertEquals(3, AdaptiveSliceParallelism.parallelismFloor(8, 50, 2, 12));
-        assertEquals(2, AdaptiveSliceParallelism.parallelismFloor(8, 50, 2, 13));
+        // tick=2、W=8、50 region：baseFloor=6（含跨 phase +1），
+        // 饱和线 Q>10，超出量逐级回落而非阶跃到 2（防振荡）；
+        // 刚过线先卸 +1。
+        assertEquals(6, AdaptiveSliceParallelism.parallelismFloor(8, 50, 2, 10));
+        assertEquals(5, AdaptiveSliceParallelism.parallelismFloor(8, 50, 2, 11));
+        assertEquals(4, AdaptiveSliceParallelism.parallelismFloor(8, 50, 2, 12));
+        assertEquals(3, AdaptiveSliceParallelism.parallelismFloor(8, 50, 2, 13));
+        assertEquals(2, AdaptiveSliceParallelism.parallelismFloor(8, 50, 2, 14));
         assertEquals(2, AdaptiveSliceParallelism.parallelismFloor(8, 50, 2, 40));
         // entity slice 下限随斜坡同步（饱和时仍至少 1）。
-        assertEquals(3, AdaptiveSliceParallelism.entitySliceFloor(8, 50, 2, 11));
+        assertEquals(4, AdaptiveSliceParallelism.entitySliceFloor(8, 50, 2, 11));
         assertEquals(1, AdaptiveSliceParallelism.entitySliceFloor(8, 50, 2, 40));
+    }
+
+    @Test
+    void spawnSliceTasksSharePlusCrossPhaseTask() {
+        // tick4+slice2、50 region（并发 4）：份额 ceil(2/4)=1，
+        // 队列未饱和（Q<=W+并发=6）时 +1 跨 phase 续喂任务，
+        // 封顶 W=2；饱和（100 region 深队列）回旧份额 1。
+        assertEquals(2, AdaptiveSliceParallelism.spawnSliceTasks(2, 4, 0));
+        assertEquals(2, AdaptiveSliceParallelism.spawnSliceTasks(2, 4, 6));
+        assertEquals(1, AdaptiveSliceParallelism.spawnSliceTasks(2, 4, 7));
+        assertEquals(1, AdaptiveSliceParallelism.spawnSliceTasks(2, 4, 40));
+        // 单 region 并发 1：满池份额，无 +1。
+        assertEquals(2, AdaptiveSliceParallelism.spawnSliceTasks(2, 1, 0));
+        // tick2+slice8、50 region（并发 2）：份额 4，未饱和 +1，
+        // 饱和线 Q>8+2=10。
+        assertEquals(5, AdaptiveSliceParallelism.spawnSliceTasks(8, 2, 10));
+        assertEquals(4, AdaptiveSliceParallelism.spawnSliceTasks(8, 2, 11));
     }
 
     @Test

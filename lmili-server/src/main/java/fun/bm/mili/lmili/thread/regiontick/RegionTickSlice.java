@@ -55,6 +55,22 @@ public final class RegionTickSlice {
      */
     private final java.util.concurrent.atomic.@org.jetbrains.annotations.Nullable AtomicInteger pullCursor;
     private final int pullRangeSize;
+    /**
+     * Pull quota: this executor may only claim ranges starting
+     * below this chunk index (Integer.MAX_VALUE = unrestricted).
+     * The tick thread's slice 0 is quota-limited to an equal
+     * executor share of the ranges so a slice task delayed in the fair
+     * queue still has its share left when it starts -- without
+     * the quota the tick thread pulled every range itself and
+     * the slice task found the cursor exhausted (2026-12-31
+     * spark, 50 regions tick4+slice2: slice waiting 36% while
+     * tick waiting 35%). Worker slices (including a queued
+     * slice help-run on the tick thread) are unrestricted, so
+     * coverage is unchanged: ranges at/after the quota are
+     * claimed by them, or by the tick thread help-running the
+     * queued slice task in the join if none started.
+     */
+    private final int pullLimit;
     /** Chunks actually executed by this slice's executor (pull mode:
      *  the pulled share, known only after execution). */
     private volatile int executedChunks;
@@ -102,7 +118,7 @@ public final class RegionTickSlice {
                            final long generationId,
                            final SliceOwnershipContract ownershipContract) {
         this(context, chunkPositions, 0, chunkPositions.length, sliceIndex, generationId,
-                ownershipContract, null, 0);
+                ownershipContract, null, 0, Integer.MAX_VALUE);
     }
 
     /** Range view over a shared backing array (no copy). */
@@ -113,7 +129,7 @@ public final class RegionTickSlice {
                            final int sliceIndex,
                            final long generationId) {
         this(context, chunkPositions, chunkOffset, chunkLength, sliceIndex, generationId,
-                SliceOwnershipContract.defaults(), null, 0);
+                SliceOwnershipContract.defaults(), null, 0, Integer.MAX_VALUE);
     }
 
     private RegionTickSlice(final RegionTickContext context,
@@ -124,7 +140,8 @@ public final class RegionTickSlice {
                             final long generationId,
                             final SliceOwnershipContract ownershipContract,
                             final java.util.concurrent.atomic.@org.jetbrains.annotations.Nullable AtomicInteger pullCursor,
-                            final int pullRangeSize) {
+                            final int pullRangeSize,
+                            final int pullLimit) {
         this.context = Objects.requireNonNull(context, "context");
         this.chunkPositions = Objects.requireNonNull(chunkPositions, "chunkPositions");
         Objects.checkFromIndexSize(chunkOffset, chunkLength, chunkPositions.length);
@@ -135,6 +152,7 @@ public final class RegionTickSlice {
         this.ownershipContract = Objects.requireNonNull(ownershipContract, "ownershipContract");
         this.pullCursor = pullCursor;
         this.pullRangeSize = pullRangeSize;
+        this.pullLimit = pullLimit;
     }
 
     /**
@@ -150,10 +168,23 @@ public final class RegionTickSlice {
                                             final long generationId,
                                             final java.util.concurrent.atomic.AtomicInteger pullCursor,
                                             final int pullRangeSize) {
+        return pullSlice(context, chunkPositions, sliceIndex, generationId,
+                pullCursor, pullRangeSize, Integer.MAX_VALUE);
+    }
+
+    /** Pull slice with a claim quota (see {@link #pullLimit}). */
+    public static RegionTickSlice pullSlice(final RegionTickContext context,
+                                            final long @NotNull [] chunkPositions,
+                                            final int sliceIndex,
+                                            final long generationId,
+                                            final java.util.concurrent.atomic.AtomicInteger pullCursor,
+                                            final int pullRangeSize,
+                                            final int pullLimit) {
         return new RegionTickSlice(context, chunkPositions, 0, chunkPositions.length,
                 sliceIndex, generationId, SliceOwnershipContract.defaults(),
                 Objects.requireNonNull(pullCursor, "pullCursor"),
-                Math.max(1, pullRangeSize));
+                Math.max(1, pullRangeSize),
+                Math.max(0, pullLimit));
     }
 
     public boolean isPullSlice() {
@@ -171,8 +202,24 @@ public final class RegionTickSlice {
         if (cursor == null) {
             return -1;
         }
-        final int from = cursor.getAndAdd(this.pullRangeSize);
-        return from < this.chunkLength ? from : -1;
+        final int limit = Math.min(this.chunkLength, this.pullLimit);
+        if (limit >= this.chunkLength) {
+            final int from = cursor.getAndAdd(this.pullRangeSize);
+            return from < this.chunkLength ? from : -1;
+        }
+        // Quota-limited claim must not consume a range at/after
+        // the limit (that range belongs to the slice share), so
+        // CAS-claim instead of getAndAdd: a failed CAS means a
+        // worker claimed that range, retry from the new cursor.
+        while (true) {
+            final int from = cursor.get();
+            if (from >= limit) {
+                return -1;
+            }
+            if (cursor.compareAndSet(from, from + this.pullRangeSize)) {
+                return from;
+            }
+        }
     }
 
     public int pullRangeSize() {

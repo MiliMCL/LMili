@@ -42,7 +42,7 @@ import java.util.concurrent.atomic.LongAdder;
  * Q &lt; W : share = share + (W − Q)             // worker 空闲：借用空闲槽位
  * share   = max(share, min(W+1, ceil(chunks / largeRegionChunks)))
  *                                               // 超大 region 工作量保底
- * floor   = 1 + ceil(W / min(R, T))             // 并行度硬下限（见下）
+ * floor   = 1 + ceil(W / min(R, T)) + (min(R,T)&gt;1 ? 1 : 0)  // 硬下限（见下）
  * cap     = clamp(share, min(legacy, max(2, minSlicesPerRegion, floor)), legacy)
  * </pre>
  *
@@ -53,7 +53,15 @@ import java.util.concurrent.atomic.LongAdder;
  * （slice 0 在 tick 线程），聚合在飞 = T×(cap−1)。要喂饱
  * W 个 slice worker 须 T×(cap−1) ≥ W，即
  * cap ≥ 1+ceil(W/T)（R&lt;T 时并发 region 只有 R 个，
- * 分母取 min(R,T)）。控制器只能在 [floor, legacy] 内调，
+ * 分母取 min(R,T)）。2026-12-31 spark（tick4+slice2、50
+ * region、TPS~17.5）：cap=2（每 region 1 个 slice 任务）时
+ * slice 等待 36%、tick 等待 35%——phase 是屏障串联的，
+ * 聚合任务数恰等于 W 时 phase 间串行段一到队列即排空、
+ * slice 饿闲，下一 phase 又突发排队。故并发 region &gt;1
+ * 时下限再 +1 个任务（每 region 多排 1 个，队列跨 phase
+ * 保持非空；100 region 时 slice 等待仅 9%、队列本就深，
+ * 饱和卸荷斜坡会把这 +1 先卸掉，见下）。控制器只能在
+ * [floor, legacy] 内调，
  * 收敛目标不得低于 floor——份额公式再收敛也不能把并行度
  * 压到 slice 饿闲。例外：队列已饱和（Q &gt; W+T，即每个
  * 并发 region 平均已排队超过 1 个任务）时 floor 随超出量
@@ -73,12 +81,13 @@ import java.util.concurrent.atomic.LongAdder;
  * 全部 tick，不砍模拟质量。</p>
  *
  * <p>取值示例（4 核新预算 tick=4、W=2，legacy=8，chunks=289
- * 不触发保底，floor=1+ceil(2/min(R,4))：R≥2 时 floor=2）：
- * Q=2 时 R=1/4/20/50/100 → cap=8/4/2/2/2；Q=0 时
+ * 不触发保底，floor=1+ceil(2/min(R,4))+(并发&gt;1 的 +1)：
+ * R≥2 时 floor=3）：
+ * Q=2 时 R=1/4/20/50/100 → cap=8/4/3/3/3；Q=0 时
  * → 8/6/4/4/3。tick 少、slice 多时 floor 才咬合：如
  * tick=2、W=8、R=50、Q=8，份额收敛到 2，但
- * floor=1+ceil(8/2)=5，cap=5，聚合在飞 2×4=8 恰喂饱
- * 8 个 slice worker。</p>
+ * floor=1+ceil(8/2)+1=6，cap=6，聚合在飞 2×5=10
+ * （8 个运行 + 2 个排队跨 phase 续喂）。</p>
  *
  * <p><b>entity 并行阈值聚合自适应</b>（{@link #entityCandidateThreshold}
  * / {@link #entityParallelFloor}）：旧固定阈值（候选 128 实体、
@@ -355,10 +364,16 @@ public final class AdaptiveSliceParallelism {
      * {@code concurrent = min(activeRegions, tickThreads)} 个，
      * 每 region 提交 {@code floor-1} 个 slice 任务，聚合在飞
      * {@code concurrent × (floor-1)}。喂饱 W 个 slice worker
-     * 须 {@code concurrent × (floor-1) ≥ W}，取最小整数
-     * {@code floor = 1 + ceil(W / concurrent)}。不写死常数：
-     * tick 越多、每 region 份额越小；slice 越多、份额越大；
-     * 单 region 时 floor = 1+W（满池宽度）。</p>
+     * 须 {@code concurrent × (floor-1) ≥ W}，最小整数为
+     * {@code 1 + ceil(W / concurrent)}；并发 region &gt;1 时
+     * 再 +1（2026-12-31 spark：50 region tick4+slice2 时
+     * cap=2 使 slice/tick 双双等待约 35%——聚合任务恰等于
+     * W 时 phase 间串行段排空队列、slice 饿闲，多排 1 个
+     * 任务/region 让队列跨 phase 非空，tick 侧 pull 配额
+     * 保证这份额不被 tick 线程拉走，见 ChunkTickDispatcher
+     * 与 spawn pull 配额）。不写死常数：tick 越多、每 region
+     * 份额越小；slice 越多、份额越大；单 region 时
+     * floor = 1+W（满池宽度，无 +1）。</p>
      *
      * <p>队列饱和卸荷（斜坡，非阶跃）：{@code queueDepth >
      * W + concurrent}（在飞已满 W 且每个并发 region 平均排队
@@ -368,7 +383,8 @@ public final class AdaptiveSliceParallelism {
      * 但刚过线时只回落 1 级，避免 Q 在阈值附近抖动时下限
      * 在满值与 2 之间横跳（防振荡，见类注释）。深度饱和
      * （excess ≥ baseFloor-2）时回到 2，仅保留并行恒开下限。
-     * tick=4、W=2 时 baseFloor 本就是 2，斜坡不咬合。</p>
+     * tick=4、W=2 时 baseFloor=3，Q≥7 先卸掉跨 phase 的
+     * +1 回到 2——100 region 队列深时行为与旧下限一致。</p>
      */
     static int parallelismFloor(final int sliceWorkers,
                                 final int activeRegions,
@@ -377,7 +393,8 @@ public final class AdaptiveSliceParallelism {
         final int workers = Math.max(1, sliceWorkers);
         final int concurrent = Math.max(1,
                 Math.min(Math.max(1, activeRegions), Math.max(1, tickThreads)));
-        final int baseFloor = 1 + (workers + concurrent - 1) / concurrent;
+        final int baseFloor = 1 + (workers + concurrent - 1) / concurrent
+                + (concurrent > 1 ? 1 : 0);
         final int excess = Math.max(0, queueDepth) - (workers + concurrent);
         if (excess > 0) {
             return Math.max(2, baseFloor - excess);
@@ -415,7 +432,7 @@ public final class AdaptiveSliceParallelism {
      * <p><b>推导</b>。设单实体 tick 成本 c、每 phase 固定成本 F
      * （提交 slice 任务 + 上下文/队列安装 + latch join + 分类
      * 增量，量级数十 µs），slice 配额份额 f=2s/(1+2s)
-     * （s=entitySliceFloor，配额 tick:slice=1:2）。并行对 tick
+     * （s=entitySliceFloor，每 slice 参与者权重 2）。并行对 tick
      * 线程的净收益 ≈ f·parallelCount·c − F。旧下限 64 是
      * 「单 region 独占 tick 线程」口径的保守值（2 参与者 ×
      * 每参与者 32 实体的粒度偏好，见 adaptiveParticipants）：
@@ -453,7 +470,8 @@ public final class AdaptiveSliceParallelism {
      * 上限旧值 64）。slice worker 多、tick 少时 s 大
      * （如 tick=2、W=8、50 region 时 s=4），小 phase 切给
      * 5 个参与者每人只摊数个实体、提交成本×s 不划算，
-     * 下限抬到 40；s=1 的常见配置下该项为 16、不咬合。
+     * 下限抬到 40；tick4+slice2 未饱和时 s=2、该项为 24，
+     * 与 minParallel 齐平不额外抬高（饱和卸荷 s=1 时为 16）。
      * <b>队列饱和卸荷</b>（斜坡）：Q &gt; W+min(R,T)（与
      * parallelismFloor 同一饱和判据）时下限随超出量逐级
      * 抬高，每超出 1 抬 4、封顶 32——slice 队列已满，小
@@ -554,11 +572,21 @@ public final class AdaptiveSliceParallelism {
     /**
      * spawn 阶段每 region 提交的 slice 任务数：原实现恒提交
      * 满池 W 个任务，多 region 时聚合提交 concurrent×W、
-     * 队列饱和、tick 线程 help-run 空任务。改为份额
-     * {@code ceil(W / concurrent)}（与下限同一推导，聚合
-     * 恰喂饱 slice 池），至少 1。控制器关闭时原样返回 W，
-     * 行为与原实现一致。活跃 region 取本类观测估计（chunk
-     * dispatch 打点，spawn phase 在同一 tick 内、估计新鲜）。
+     * 队列饱和、tick 线程 help-run 空任务。份额为
+     * {@code ceil(W / concurrent)}，并发 region &gt;1 且队列
+     * 未饱和时再 +1（与 {@link #parallelismFloor} 同一跨
+     * phase 续喂理由：2026-12-31 spark 50 region 时每 region
+     * 1 个 spawn slice 任务、tick 无配额 pull，slice 等待
+     * 36%；多排 1 个任务 + tick pull 等份额配额，份额真正
+     * 落到 slice 上），封顶 W、至少 1。队列饱和
+     * （平滑 Q &gt; W+concurrent，与下限卸荷同一判据）时
+     * 不加——100 region 队列深、slice 等待仅 9%，保持旧
+     * 份额不堆任务。控制器关闭时原样返回 W，行为与原
+     * 实现一致。活跃 region 取本类观测估计（chunk
+     * dispatch 打点，spawn phase 在同一 tick 内、估计新鲜）；
+     * Q 取平滑值（与 decideSliceCap 同一 EMA，防横跳）。
+     * collect/createState/broadcast 经 ParallelPhaseThresholds
+     * 共用本份额，口径一致。
      */
     public static int spawnSliceTasks(final int sliceWorkers) {
         final int workers = Math.max(1, sliceWorkers);
@@ -569,7 +597,22 @@ public final class AdaptiveSliceParallelism {
                 Math.max(1, currentActiveRegionEstimate()),
                 fun.bm.mili.config.modules.experiment.RegionTickPoolConfig
                         .tickThreadCount()));
-        return Math.max(1, (workers + concurrent - 1) / concurrent);
+        final int queue = smoothedQueueDepth(
+                ChunkTickDispatcher.sliceQueueDepth());
+        return spawnSliceTasks(workers, concurrent, queue);
+    }
+
+    /** 纯函数版（供单测验证取值表）：份额 + 未饱和跨 phase +1。 */
+    static int spawnSliceTasks(final int sliceWorkers,
+                               final int concurrentRegions,
+                               final int queueDepth) {
+        final int workers = Math.max(1, sliceWorkers);
+        final int concurrent = Math.max(1, concurrentRegions);
+        int tasks = Math.max(1, (workers + concurrent - 1) / concurrent);
+        if (concurrent > 1 && Math.max(0, queueDepth) <= workers + concurrent) {
+            tasks++;
+        }
+        return Math.min(workers, tasks);
     }
 
     // ---- 指标 getter ----

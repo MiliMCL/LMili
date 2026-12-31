@@ -47,7 +47,8 @@ public class AdaptiveSliceParallelismConfig implements IConfigModule {
     @ConfigInfo(name = "min-slices-per-region", comments = """
             每 region 本 tick 的 slice 分区数配置下限。
             实际下限 = max(本值, 并行度硬下限
-            1+ceil(slice worker 数/并发 region 数))，保证
+            1+ceil(slice worker 数/并发 region 数)
+            +(并发 region 数>1 时的跨 phase 续喂 1))，保证
             聚合在飞 slice 喂饱 slice worker、收敛不把
             并行度压到 slice 饿闲（队列已饱和时硬下限
             放宽回本值）；原固定分区数更小时以原值为准。

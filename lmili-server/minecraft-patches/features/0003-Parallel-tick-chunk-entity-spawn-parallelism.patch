@@ -827,7 +827,7 @@ index b3b39f18..f65e6b5b 100644
          int chunkCount = this.distanceManager.getNaturalSpawnChunkCount();
          // Paper start - Optional per player mob spawns
          NaturalSpawner.SpawnState spawnCookie;
-@@ -654,30 +824,387 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+@@ -654,30 +824,411 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
  
              foliaProfiler.startTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.SPAWN_TICK); try { // Folia - profiler
              foliaProfiler.addCounter(ca.spottedleaf.leafprofiler.LProfilerRegistry.SPAWN_CHUNK_COUNT, (long)spawningChunks.size()); // Folia - profiler
@@ -1060,9 +1060,33 @@ index b3b39f18..f65e6b5b 100644
 +                            mili$task.run();
 +                        }
 +                    }
++                    // Tick-thread pull quota: at most an equal
++                    // executor share of the ranges, leaving the
++                    // rest for
++                    // the slice task(s) even if they start late
++                    // in the fair queue (spark 2026-12-31, 50
++                    // regions tick4+slice2: spawn ~47% of busy,
++                    // slice waiting 36% / tick waiting 35% --
++                    // unrestricted pull let the tick thread take
++                    // nearly every range while its slice task
++                    // queued, then both waited at the barrier).
++                    // CAS claim so a quota-exhausted tick thread
++                    // never consumes a slice-share range; ranges
++                    // at/after the quota are pulled by the slice
++                    // tasks, or by this thread help-running the
++                    // queued task in the join below if none
++                    // started, so coverage/cap accounting are
++                    // unchanged; controller off = legacy pull.
++                    final int mili$tickQuota =
++                            fun.bm.mili.lmili.thread.regiontick.AdaptiveSliceParallelism.isEnabled()
++                                    ? (mili$ranges + mili$workers) / (mili$workers + 1)
++                                    : mili$ranges;
 +                    int mili$tickRangeIndex;
-+                    while ((mili$tickRangeIndex = mili$cursor.getAndIncrement()) < mili$ranges) {
-+                        mili$runRange.accept(spawnCookie, mili$tickRangeIndex);
++                    while ((mili$tickRangeIndex = mili$cursor.get()) < mili$tickQuota) {
++                        if (mili$cursor.compareAndSet(mili$tickRangeIndex,
++                                mili$tickRangeIndex + 1)) {
++                            mili$runRange.accept(spawnCookie, mili$tickRangeIndex);
++                        }
 +                    }
 +                } catch (Throwable t) {
 +                    mili$primary = t;
@@ -1609,7 +1633,7 @@ index 656fab48..cf7308fa 100644
 +                : fun.bm.mili.lmili.thread.regiontick.RandomTickIndexSource.cursor();
          final io.papermc.paper.threadedregions.util.SimpleThreadLocalRandomSource simpleRandom = this.simpleRandom; // Folia - region threading
          final boolean doubleTickFluids = !ca.spottedleaf.moonrise.common.PlatformHooks.get().configFixMC224294();
-@@ -1367,8 +1626,10 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1367,8 +1619,10 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
          // Mili end
  
          for (int sectionIndex = 0, sectionsLen = sections.length; sectionIndex < sectionsLen; sectionIndex++) {
@@ -1622,7 +1646,7 @@ index 656fab48..cf7308fa 100644
                  break;
              }
              // Mili end
-@@ -1385,10 +1646,22 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1385,10 +1639,22 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
 +            // Mili perf: tickList.size() hoisted out of the attempt
 +            // loop (ShortList.size ~5s self in spark 2026-12-30,
 +            // db2872ff, plus call overhead in optimiseRandomTick's
@@ -1653,7 +1677,7 @@ index 656fab48..cf7308fa 100644
 +                    miliTickListDirty = true;
 +                }
  
-@@ -1411,19 +1692,26 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1411,19 +1677,26 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
                      }
                  }
              }
@@ -1686,7 +1710,7 @@ index 656fab48..cf7308fa 100644
          final io.papermc.paper.threadedregions.util.SimpleThreadLocalRandomSource simpleRandom = this.simpleRandom; // Paper - optimise random ticking // Folia - region threading
          ChunkPos chunkPos = chunk.getPos();
          int minX = chunkPos.getMinBlockX();
-@@ -1441,7 +1729,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1441,7 +1714,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
  
          profiler.popPush("tickBlocks");
          if (tickSpeed > 0) {
@@ -1695,7 +1719,7 @@ index 656fab48..cf7308fa 100644
          }
  
          profiler.pop();
-@@ -2140,6 +2428,15 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -2140,6 +2413,15 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
      }
  
      private void addPlayer(final ServerPlayer player) {
@@ -1711,7 +1735,7 @@ index 656fab48..cf7308fa 100644
          Entity existing = this.getEntity(player.getUUID());
          if (existing != null) {
              LOGGER.warn("Force-added player with duplicate UUID {}", player.getUUID());
-@@ -2152,6 +2449,153 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -2152,6 +2434,153 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
  
      // CraftBukkit start
      private boolean addEntity(final Entity entity, final org.bukkit.event.entity.CreatureSpawnEvent.@Nullable SpawnReason spawnReason) {
@@ -1865,7 +1889,7 @@ index 656fab48..cf7308fa 100644
          org.spigotmc.AsyncCatcher.catchOp("entity add"); // Spigot
          entity.generation = false; // Paper - Don't fire sync event during generation; Reset flag if it was added during a ServerLevel generation process
          // Paper start - extra debug info
-@@ -2192,6 +2636,18 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -2192,6 +2621,18 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
          if (entity.getSelfAndPassengers().map(Entity::getUUID).anyMatch(this.moonrise$getEntityLookup()::hasEntity)) { // Paper - rewrite chunk system
              return false;
          }
@@ -1884,7 +1908,7 @@ index 656fab48..cf7308fa 100644
  
          this.addFreshEntityWithPassengers(entity, reason); // CraftBukkit
          return true;
-@@ -3007,7 +3463,34 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -3007,7 +3448,34 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
  
      @Override
      public @Nullable Entity getEntity(final int id) {
@@ -2928,7 +2952,7 @@ diff --git a/net/minecraft/world/level/NaturalSpawner.java b/net/minecraft/world
 index 94c1d9c2..c2ea0bea 100644
 --- a/net/minecraft/world/level/NaturalSpawner.java
 +++ b/net/minecraft/world/level/NaturalSpawner.java
-@@ -55,6 +55,809 @@ import org.jspecify.annotations.Nullable;
+@@ -55,6 +55,817 @@ import org.jspecify.annotations.Nullable;
  import org.slf4j.Logger;
  
  public final class NaturalSpawner {
@@ -3215,10 +3239,15 @@ index 94c1d9c2..c2ea0bea 100644
 +        // positions between getRandomSpawnMobAt and the contains
 +        // check), so mili$biomeAt under canSpawnMobAt still cost
 +        // ~121-129s inclusive vs ~57-60s under getRandomSpawnMobAt.
-+        // 256 direct slots (level+exact pos+tick) keep the whole
-+        // attempt neighbourhood resident in ~4KiB; validity is
-+        // unchanged (exact position, same tick, this thread only).
-+        private static final int BIOME_MEMO_SIZE = 256;
++        // 1024 direct slots (level+exact pos+tick; was 256 --
++        // spark 2026-12-31 mili$mobsAt still ~29s self at 50
++        // bots, the live attempt neighbourhood across a spawn
++        // range evicted 256-slot entries before their same-tick
++        // reuse) keep the neighbourhood resident in ~24KiB;
++        // validity is unchanged (exact position, same tick,
++        // this thread only). MOBS_MEMO_SIZE must stay equal:
++        // mili$biomeMemoSlot masks with BIOME_MEMO_SIZE for both.
++        private static final int BIOME_MEMO_SIZE = 1024;
 +        private final Level[] biomeMemoLevels = new Level[BIOME_MEMO_SIZE];
 +        private final long[] biomeMemoPos = new long[BIOME_MEMO_SIZE];
 +        private final long[] biomeMemoTicks = new long[BIOME_MEMO_SIZE];
@@ -3240,10 +3269,11 @@ index 94c1d9c2..c2ea0bea 100644
 +        // tick+slice -- the 1-entry memo is overwritten by the
 +        // cluster attempts at neighbouring positions between
 +        // getRandomSpawnMobAt and the contains check, exactly the
-+        // failure the biome memo had at 1 entry. 256 direct slots
-+        // (same size/hash family as the biome memo) keep the whole
-+        // attempt neighbourhood resident; validity unchanged.
-+        private static final int MOBS_MEMO_SIZE = 256;
++        // failure the biome memo had at 1 entry. 1024 direct slots
++        // (same size/hash family as the biome memo, enlarged with
++        // it) keep the whole attempt neighbourhood resident;
++        // validity unchanged.
++        private static final int MOBS_MEMO_SIZE = 1024;
 +        private final Level[] mobsMemoLevels = new Level[MOBS_MEMO_SIZE];
 +        private final Object[] mobsMemoGenerators = new Object[MOBS_MEMO_SIZE];
 +        private final Object[] mobsMemoStructureManagers = new Object[MOBS_MEMO_SIZE];
@@ -3554,13 +3584,15 @@ index 94c1d9c2..c2ea0bea 100644
 +        final int mobsMemoSlot = memoPos == Long.MIN_VALUE ? -1
 +                : mili$biomeMemoSlot(memoPos
 +                        + mobCategory.ordinal() * 0x9E3779B97F4A7C15L);
-+        if (mobsMemoSlot >= 0 && cache.mobsMemoLists[mobsMemoSlot] != null
++        // Validation order: pos/tick/category first (the fields
++        // that differ on a slot collision), identity fields last.
++        if (mobsMemoSlot >= 0 && cache.mobsMemoPos[mobsMemoSlot] == memoPos
++                && cache.mobsMemoTicks[mobsMemoSlot] == tick
++                && cache.mobsMemoCategories[mobsMemoSlot] == mobCategory
++                && cache.mobsMemoLists[mobsMemoSlot] != null
 +                && cache.mobsMemoLevels[mobsMemoSlot] == level
 +                && cache.mobsMemoGenerators[mobsMemoSlot] == generator
-+                && cache.mobsMemoStructureManagers[mobsMemoSlot] == structureManager
-+                && cache.mobsMemoPos[mobsMemoSlot] == memoPos
-+                && cache.mobsMemoCategories[mobsMemoSlot] == mobCategory
-+                && cache.mobsMemoTicks[mobsMemoSlot] == tick) {
++                && cache.mobsMemoStructureManagers[mobsMemoSlot] == structureManager) {
 +            return cache.mobsMemoLists[mobsMemoSlot];
 +        }
 +        final int structureChunkX = pos.getX() >> 4;
@@ -3738,7 +3770,7 @@ index 94c1d9c2..c2ea0bea 100644
      private static final Logger LOGGER = LogUtils.getLogger();
      private static final int MIN_SPAWN_DISTANCE = 24;
      public static final int SPAWN_DISTANCE_CHUNK = 8;
-@@ -82,46 +885,306 @@ public final class NaturalSpawner {
+@@ -82,46 +893,306 @@ public final class NaturalSpawner {
      ) {
          // Paper end - Optional per player mob spawns
          Iterable<Entity> entities = level.getCurrentWorldData().getLoadedEntities(); // Folia - region threading
@@ -4074,7 +4106,7 @@ index 94c1d9c2..c2ea0bea 100644
      public static Biome getRoughBiome(final BlockPos pos, final ChunkAccess chunk) { // Mili - private -> public
          return chunk.getNoiseBiome(QuartPos.fromBlock(pos.getX()), QuartPos.fromBlock(pos.getY()), QuartPos.fromBlock(pos.getZ())).value();
      }
-@@ -161,7 +1224,7 @@ public final class NaturalSpawner {
+@@ -161,7 +1232,7 @@ public final class NaturalSpawner {
      ) {
          ProfilerFiller profiler = Profiler.get();
          profiler.push("spawner");
@@ -4083,7 +4115,7 @@ index 94c1d9c2..c2ea0bea 100644
          for (MobCategory mobCategory : spawningCategories) {
              // Paper start - Optional per player mob spawns
              final boolean canSpawn;
-@@ -191,13 +1254,49 @@ public final class NaturalSpawner {
+@@ -191,13 +1262,49 @@ public final class NaturalSpawner {
                  canSpawn = state.canSpawnForCategoryLocal(mobCategory, chunk.getPos());
              }
              if (canSpawn) {
@@ -4136,7 +4168,7 @@ index 94c1d9c2..c2ea0bea 100644
      }
  
      // Paper start - Add mobcaps commands
-@@ -317,6 +1416,7 @@ public final class NaturalSpawner {
+@@ -317,6 +1424,7 @@ public final class NaturalSpawner {
                                  && extraTest.test(currentSpawnData.type(), level, pos, chunk)) {
                                  Mob mob = getMobForSpawn(level, currentSpawnData.type());
                                  if (mob == null) {
@@ -4144,7 +4176,7 @@ index 94c1d9c2..c2ea0bea 100644
                                      return;
                                  }
  
-@@ -327,11 +1427,41 @@ public final class NaturalSpawner {
+@@ -327,11 +1435,41 @@ public final class NaturalSpawner {
                                      );
                                      // CraftBukkit start
                                      // SPIGOT-7045: Give ocelot babies back their special spawn reason. Note: This is the only modification required as ocelots count as monsters which means they only spawn during normal chunk ticking and do not spawn during chunk generation as starter mobs.
@@ -4188,7 +4220,7 @@ index 94c1d9c2..c2ea0bea 100644
 +                                        if (trackEntity != null && mili$pendingEntry == null) {
 +                                            // Pending path: merger tracks on tick thread.
                                              trackEntity.accept(mob);
-@@ -339,6 +1469,15 @@ public final class NaturalSpawner {
+@@ -339,6 +1477,15 @@ public final class NaturalSpawner {
                                          // Paper end - Optional per player mob spawns
                                      }
                                      // CraftBukkit end
@@ -4204,7 +4236,7 @@ index 94c1d9c2..c2ea0bea 100644
                                      if (clusterSize >= maxSpawns || clusterSize >= mob.getMaxSpawnClusterSize()) { // Paper - Optional per player mob spawns
                                          return;
                                      }
-@@ -346,6 +1485,10 @@ public final class NaturalSpawner {
+@@ -346,6 +1493,10 @@ public final class NaturalSpawner {
                                      if (mob.isMaxGroupSizeReached(groupSize)) {
                                          break;
                                      }
@@ -4215,7 +4247,7 @@ index 94c1d9c2..c2ea0bea 100644
                                  }
                              }
                          }
-@@ -391,6 +1534,11 @@ public final class NaturalSpawner {
+@@ -391,6 +1542,11 @@ public final class NaturalSpawner {
      ) {
          // Paper start - PreCreatureSpawnEvent
          EntityType<?> type = currentSpawnData.type();
@@ -4227,7 +4259,7 @@ index 94c1d9c2..c2ea0bea 100644
          // Lmili start - Do not fire pre creature spawn event unless some plugin is listening it
          if (com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent.getHandlerList().getRegisteredListeners().length != 0) {
              com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent event = new com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent(
-@@ -450,7 +1598,15 @@ public final class NaturalSpawner {
+@@ -450,7 +1606,15 @@ public final class NaturalSpawner {
      ) {
 +        // Mili perf: only the water-ambient tag check needs the biome
 +        // before the fortress/structure checks inside mili$mobsAt;
@@ -4245,13 +4277,13 @@ index 94c1d9c2..c2ea0bea 100644
 +            : mili$mobsAt(level, structureManager, generator, mobCategory, pos, biome).getRandom(random); // Mili perf: pass resolved biome, cached settings
      }
  
-@@ -464,4 +1620,4 @@ public final class NaturalSpawner {
+@@ -464,4 +1628,4 @@ public final class NaturalSpawner {
      ) {
 -        return mobsAt(level, structureManager, generator, mobCategory, pos).contains(spawnerData);
 +        return mili$mobsAt(level, structureManager, generator, mobCategory, pos, null).contains(spawnerData); // Mili perf: cached biome settings, structure/fortress still per-pos
      }
  
-@@ -470,6 +1626,6 @@ public final class NaturalSpawner {
+@@ -470,6 +1634,6 @@ public final class NaturalSpawner {
      ) {
 -        return isInNetherFortressBounds(pos, level, mobCategory, structureManager)
 -            ? NetherFortressStructure.FORTRESS_ENEMIES
@@ -4261,7 +4293,7 @@ index 94c1d9c2..c2ea0bea 100644
 +        return mili$mobsAt(level, structureManager, generator, mobCategory, pos, null);
      }
  
-@@ -606,96 +1762,485 @@ public final class NaturalSpawner {
+@@ -606,96 +1770,485 @@ public final class NaturalSpawner {
      @FunctionalInterface
      public interface AfterSpawnCallback {
          void run(final Mob mob, final ChunkAccess levelChunk);
@@ -5053,7 +5085,7 @@ diff --git a/net/minecraft/world/level/biome/BiomeManager.java b/net/minecraft/w
 index ed0bb913..ba1658f3 100644
 --- a/net/minecraft/world/level/biome/BiomeManager.java
 +++ b/net/minecraft/world/level/biome/BiomeManager.java
-@@ -29,12 +29,468 @@ public class BiomeManager {
+@@ -29,12 +29,492 @@ public class BiomeManager {
          return new BiomeManager(biomeSource, this.biomeZoomSeed);
      }
  
@@ -5099,17 +5131,23 @@ index ed0bb913..ba1658f3 100644
 +        // 524288-entry table plus a scattered entry dereference).
 +        // Spawn attempts cluster (same chunk, cluster offsets of
 +        // a few blocks), so the same quart corners repeat on one
-+        // thread within a short window; 512 direct slots in this
-+        // thread-owned cache (~10KiB, cache-resident) serve those
-+        // repeats without touching the shared table. Manager
++        // thread within a short window; 4096 direct slots in this
++        // thread-owned cache (~80KiB, L2-resident; was 512 --
++        // spark 2026-12-31 mili$cornerBiome still ~43-44s self
++        // and PalettedContainer.get ~17s at 50 bots: a spawn
++        // range touches hundreds of distinct corners, so 512
++        // direct slots evicted most entries before reuse and
++        // probes fell through to the shared table / noise biome)
++        // serve those repeats without touching the shared table.
++        // Manager
 +        // identity is implicit (this cache is per manager per
 +        // thread); age validation is the same 1s bound, and a
 +        // memo entry populated from a shared-table hit keeps the
 +        // shared entry's fillMillis, so staleness never extends.
-+        final long[] cornerMemoKeys = new long[512];
++        final long[] cornerMemoKeys = new long[4096];
 +        @SuppressWarnings("unchecked")
-+        final Holder<Biome>[] cornerMemoValues = new Holder[512];
-+        final long[] cornerMemoFillMillis = new long[512];
++        final Holder<Biome>[] cornerMemoValues = new Holder[4096];
++        final long[] cornerMemoFillMillis = new long[4096];
 +        // NOTE: a quart-uniform shortcut (remember cells whose 8
 +        // corners share one Holder, skip the zoom) was tried in
 +        // 749b504a and reverted: spark 2026-12-30 showed getBiome
@@ -5119,6 +5157,10 @@ index ed0bb913..ba1658f3 100644
 +        // misses into getNoiseBiome) and still ran the zoom.
 +    }
 +    private final ThreadLocal<BiomeCache> biomeCache = ThreadLocal.withInitial(BiomeCache::new);
++    // Manager identity mixed into shared corner slots, computed
++    // once (identityHashCode per probe was on the hot path).
++    private final long mili$identityMix =
++            System.identityHashCode(this) * 0x9E3779B97F4A7C15L;
 +
 +    // Thread-slot fast path for the per-manager BiomeCache
 +    // (spark 2026-12-30, 5314059b: ThreadLocal.get ~2s
@@ -5279,6 +5321,12 @@ index ed0bb913..ba1658f3 100644
 +    // prefix long[8] + loop branches cost the rest of the zoom's
 +    // ~69s self. Unrolled corners + this helper keep the exact
 +    // seed chain, numerators and earliest-corner tie-breaking.
++    // bound is the best distance so far: a partial sum already
++    // >= bound can never strictly beat it, so the remaining LCG
++    // steps are skipped and the partial sum returned (callers
++    // only update on strict <, so choice/ties are identical;
++    // simulation: ~13% fewer LCG steps, spark 2026-12-31
++    // mili$cornerDist ~15s self at 50 bots).
 +    // Squared lower bound of |base + 9m| for m in [-512, 511]
 +    // (see the pruning note in mili$getBiomeZoom).
 +    private static int mili$axisLowerBound(final int base) {
@@ -5295,16 +5343,24 @@ index ed0bb913..ba1658f3 100644
 +
 +    private static int mili$cornerDist(long seed, final int xx, final int yy,
 +            final int zz, final long zoomSeed, final int baseX,
-+            final int baseY, final int baseZ) {
++            final int baseY, final int baseZ, final int bound) {
 +        seed = seed * (seed * 6364136223846793005L + 1442695040888963407L) + xx;
 +        seed = seed * (seed * 6364136223846793005L + 1442695040888963407L) + yy;
 +        seed = seed * (seed * 6364136223846793005L + 1442695040888963407L) + zz;
 +        final int nx = baseX + 9 * ((int) ((seed >> 24) & 1023L) - 512);
++        final int distX = nx * nx;
++        if (distX >= bound) {
++            return distX;
++        }
 +        seed = seed * (seed * 6364136223846793005L + 1442695040888963407L) + zoomSeed;
 +        final int ny = baseY + 9 * ((int) ((seed >> 24) & 1023L) - 512);
++        final int distXY = distX + ny * ny;
++        if (distXY >= bound) {
++            return distXY;
++        }
 +        seed = seed * (seed * 6364136223846793005L + 1442695040888963407L) + zoomSeed;
 +        final int nz = baseZ + 9 * ((int) ((seed >> 24) & 1023L) - 512);
-+        return nx * nx + ny * ny + nz * nz;
++        return distXY + nz * nz;
 +    }
 +
 +    private Holder<Biome> mili$getBiomeZoom(final int blockX, final int blockY,
@@ -5353,40 +5409,40 @@ index ed0bb913..ba1658f3 100644
 +        final int lbZHigh = mili$axisLowerBound(baseZHigh);
 +        int smallest = 0;
 +        int smallestDist = mili$cornerDist(mili$lcgStep(sxy0, z), x, y, z,
-+                zoomSeed, baseXLow, baseYLow, baseZLow);
++                zoomSeed, baseXLow, baseYLow, baseZLow, Integer.MAX_VALUE);
 +        if (lbXLow + lbYLow + lbZHigh < smallestDist) {
 +            final int dist = mili$cornerDist(mili$lcgStep(sxy0, z + 1), x, y, z + 1,
-+                    zoomSeed, baseXLow, baseYLow, baseZHigh);
++                    zoomSeed, baseXLow, baseYLow, baseZHigh, smallestDist);
 +            if (dist < smallestDist) { smallestDist = dist; smallest = 1; }
 +        }
 +        if (lbXLow + lbYHigh + lbZLow < smallestDist) {
 +            final int dist = mili$cornerDist(mili$lcgStep(sxy1, z), x, y + 1, z,
-+                    zoomSeed, baseXLow, baseYHigh, baseZLow);
++                    zoomSeed, baseXLow, baseYHigh, baseZLow, smallestDist);
 +            if (dist < smallestDist) { smallestDist = dist; smallest = 2; }
 +        }
 +        if (lbXLow + lbYHigh + lbZHigh < smallestDist) {
 +            final int dist = mili$cornerDist(mili$lcgStep(sxy1, z + 1), x, y + 1, z + 1,
-+                    zoomSeed, baseXLow, baseYHigh, baseZHigh);
++                    zoomSeed, baseXLow, baseYHigh, baseZHigh, smallestDist);
 +            if (dist < smallestDist) { smallestDist = dist; smallest = 3; }
 +        }
 +        if (lbXHigh + lbYLow + lbZLow < smallestDist) {
 +            final int dist = mili$cornerDist(mili$lcgStep(sxy2, z), x + 1, y, z,
-+                    zoomSeed, baseXHigh, baseYLow, baseZLow);
++                    zoomSeed, baseXHigh, baseYLow, baseZLow, smallestDist);
 +            if (dist < smallestDist) { smallestDist = dist; smallest = 4; }
 +        }
 +        if (lbXHigh + lbYLow + lbZHigh < smallestDist) {
 +            final int dist = mili$cornerDist(mili$lcgStep(sxy2, z + 1), x + 1, y, z + 1,
-+                    zoomSeed, baseXHigh, baseYLow, baseZHigh);
++                    zoomSeed, baseXHigh, baseYLow, baseZHigh, smallestDist);
 +            if (dist < smallestDist) { smallestDist = dist; smallest = 5; }
 +        }
 +        if (lbXHigh + lbYHigh + lbZLow < smallestDist) {
 +            final int dist = mili$cornerDist(mili$lcgStep(sxy3, z), x + 1, y + 1, z,
-+                    zoomSeed, baseXHigh, baseYHigh, baseZLow);
++                    zoomSeed, baseXHigh, baseYHigh, baseZLow, smallestDist);
 +            if (dist < smallestDist) { smallestDist = dist; smallest = 6; }
 +        }
 +        if (lbXHigh + lbYHigh + lbZHigh < smallestDist) {
 +            final int dist = mili$cornerDist(mili$lcgStep(sxy3, z + 1), x + 1, y + 1, z + 1,
-+                    zoomSeed, baseXHigh, baseYHigh, baseZHigh);
++                    zoomSeed, baseXHigh, baseYHigh, baseZHigh, smallestDist);
 +            if (dist < smallestDist) { smallestDist = dist; smallest = 7; }
 +        }
 +        final int cornerX = (smallest & 4) == 0 ? x : x + 1;
@@ -5405,7 +5461,7 @@ index ed0bb913..ba1658f3 100644
 +            final int cornerX, final int cornerY, final int cornerZ) {
 +        if (packablePos(cornerX << 2, cornerY << 2, cornerZ << 2)) {
 +            final long cornerKey = packPos(cornerX, cornerY, cornerZ);
-+            final int memoSlot = mili$slotHash(cornerKey) & 511;
++            final int memoSlot = mili$slotHash(cornerKey) & 4095;
 +            if (cache.cornerMemoValues[memoSlot] != null
 +                    && cache.cornerMemoKeys[memoSlot] == cornerKey) {
 +                final long memoAge = cache.millisApprox
@@ -5418,7 +5474,7 @@ index ed0bb913..ba1658f3 100644
 +            // levels do not evict each other's corners; the
 +            // entry still validates identity exactly.
 +            final int slot = mili$slotHash(cornerKey
-+                    ^ System.identityHashCode(this) * 0x9E3779B97F4A7C15L)
++                    ^ this.mili$identityMix)
 +                    & (CORNER_CACHE_SIZE - 1);
 +            final CornerEntry entry = CORNER_CACHE[slot];
 +            if (entry != null && entry.manager == this
@@ -5523,7 +5579,7 @@ index ed0bb913..ba1658f3 100644
          int xMinus2 = blockX - 2;
          int yMinus2 = blockY - 2;
          int zMinus2 = blockZ - 2;
-@@ -85,6 +541,8 @@ public class BiomeManager {
+@@ -85,6 +565,8 @@ public class BiomeManager {
 -        return this.noiseBiomeSource.getNoiseBiome(
 -            (smallestX & 4) == 0 ? x : x + 1,
 -            (smallestX & 2) == 0 ? y : y + 1,
