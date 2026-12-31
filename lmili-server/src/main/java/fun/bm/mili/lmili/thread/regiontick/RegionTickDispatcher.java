@@ -20,7 +20,9 @@ import io.papermc.paper.threadedregions.RegionizedWorldData;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.LocalMobCapCalculator;
+import net.minecraft.world.level.NaturalSpawner;
 import net.minecraft.world.level.PotentialCalculator;
+import net.minecraft.world.level.biome.BiomeManager;
 import org.jetbrains.annotations.NotNull;
 import org.slf4j.Logger;
 
@@ -608,6 +610,15 @@ public final class RegionTickDispatcher {
         stats.put("spawn_lock_potential",
                 SpawnLockStripes.lockStatsSnapshot(PotentialCalculator.mili$lockStats()));
         // Mili end
+        // Mili start - spawn memo hit/miss stats: corner (BiomeManager),
+        // biome + mobs (NaturalSpawner) per-thread memos. Counters are
+        // plain per-thread pending counts flushed to LongAdders every
+        // 1024 probes, so totals lag by <1024 probes per thread and the
+        // hot path pays no atomic per probe. Read on demand here so
+        // /miperf shows hit rates beside the spawn lock stats; memo
+        // sizing decisions should use these rates, not spark self time.
+        stats.put("spawn_memo", spawnMemoStats());
+        // Mili end
         // Mili start - empty world stripper: 剥离决策/跳过计数（默认关闭时全为 0）
         stats.putAll(EmptyWorldStripper.getStats());
         // Mili end
@@ -634,6 +645,33 @@ public final class RegionTickDispatcher {
      * marker instead of failing the whole stats read when no server is
      * running yet (early startup / unit tests).
      */
+    /**
+     * Corner/biome/mobs memo hit/miss totals from the parallel spawn
+     * patch, with hit rates. A corner miss includes probes then served
+     * by the shared corner table; biome/mobs misses are probes that
+     * fell through to the zoom / full mobsAt chain. Rates are
+     * "n/a" until the first per-thread flush lands (1024 probes).
+     */
+    private static Map<String, Object> spawnMemoStats() {
+        final long[] corner = BiomeManager.mili$cornerMemoStats();
+        final long[] memo = NaturalSpawner.mili$memoStats();
+        final Map<String, Object> snapshot = new LinkedHashMap<>();
+        putMemoStats(snapshot, "corner", corner[0], corner[1]);
+        putMemoStats(snapshot, "biome", memo[0], memo[1]);
+        putMemoStats(snapshot, "mobs", memo[2], memo[3]);
+        return snapshot;
+    }
+
+    private static void putMemoStats(final Map<String, Object> snapshot,
+            final String name, final long hits, final long misses) {
+        snapshot.put(name + "_hits", hits);
+        snapshot.put(name + "_misses", misses);
+        final long probes = hits + misses;
+        snapshot.put(name + "_hit_rate", probes == 0L ? "n/a"
+                : String.format(java.util.Locale.ROOT, "%.1f%%",
+                        100.0 * hits / probes));
+    }
+
     private static Object spawnPerPlayerLockStats() {
         final MinecraftServer server;
         try {
