@@ -194,6 +194,57 @@ public class DistributedSchedulingConfig implements IConfigModule {
             默认 20。""", range = {1, 100000})
     public static int commitGateForceAgeEpochs = 20;
 
+    // ---- 预防机制（§14）：报告合并 / 状态序号 / 调度震荡 / 异常通道 ----
+
+    @ConfigInfo(name = "report-merge-window-ms", comments = """
+            hybrid 非关键上行报告合并窗口（毫秒）：过载未
+            翻转、背压未激增、积压未跨加成线、home 未变的
+            报告在此窗口内聚合（积压/背压取 max），不单独
+            触发计划重算；关键报告立即上递。0 = 不合并。
+            默认 200。""", range = {0, 60000})
+    public static int reportMergeWindowMs = 200;
+
+    @ConfigInfo(name = "backpressure-surge-threshold", comments = """
+            背压增量达到此值视为关键报告立即上递（不进
+            合并窗口）。默认 1（任何新增背压都关键）。""",
+            range = {1, 1000000})
+    public static int backpressureSurgeThreshold = 1;
+
+    @ConfigInfo(name = "policy-cooldown-ms", comments = """
+            hybrid 策略反向调整冷却（毫秒）：预算放松、
+            降级解除、窃取开关翻转、再平衡同向重复/反向
+            指令在冷却期内抑制并计数，防调度震荡；收紧/
+            降级触发等恶化方向立即生效。0 = 无冷却。
+            默认 3000。""", range = {0, 300000})
+    public static int policyCooldownMs = 3000;
+
+    @ConfigInfo(name = "policy-hysteresis-percent", comments = """
+            全局预算策略滞回带宽（百分点）：进入收紧
+            阈值 25%/50% 过载比例，退出阈值各低此值，
+            比例在阈值附近抖动不反复调整。默认 7。""",
+            range = {0, 24})
+    public static int policyHysteresisPercent = 7;
+
+    @ConfigInfo(name = "exception-isolation-threshold", comments = """
+            异常隔离阈值：region 在 exception-window-ms
+            窗口内异常（phase/commit/本地/B 层任务/租约
+            冲突，经独立通道上递不合并）达到此数时隔离
+            一段时间——协调预算收紧、LOW/unbound/窃取
+            关闭，phase 本体照常。默认 3。""",
+            range = {1, 1000})
+    public static int exceptionIsolationThreshold = 3;
+
+    @ConfigInfo(name = "exception-window-ms", comments = """
+            异常计数窗口（毫秒）。默认 10000。""",
+            range = {100, 3600000})
+    public static int exceptionWindowMs = 10000;
+
+    @ConfigInfo(name = "exception-isolation-ms", comments = """
+            异常隔离时长（毫秒），到期自动解除；隔离期内
+            新异常延长隔离。默认 30000。""",
+            range = {0, 3600000})
+    public static int exceptionIsolationMs = 30000;
+
     // ---- 补充功能（§10）：过载保护 / 截止时间 / 健康熔断 / 转移协议 ----
 
     @ConfigInfo(name = "overload-protection-enabled", comments = """
@@ -400,6 +451,34 @@ public class DistributedSchedulingConfig implements IConfigModule {
 
     public static int getDegradedRounds() {
         return Math.max(1, Math.min(degradedRounds, 100));
+    }
+
+    public static long getReportMergeWindowNanos() {
+        return Math.max(0, Math.min(reportMergeWindowMs, 60_000)) * 1_000_000L;
+    }
+
+    public static long getBackpressureSurgeThreshold() {
+        return Math.max(1, Math.min(backpressureSurgeThreshold, 1_000_000));
+    }
+
+    public static long getPolicyCooldownNanos() {
+        return Math.max(0, Math.min(policyCooldownMs, 300_000)) * 1_000_000L;
+    }
+
+    public static double getPolicyHysteresisRatio() {
+        return Math.max(0, Math.min(policyHysteresisPercent, 24)) / 100.0;
+    }
+
+    public static int getExceptionThreshold() {
+        return Math.max(1, Math.min(exceptionIsolationThreshold, 1_000));
+    }
+
+    public static long getExceptionWindowNanos() {
+        return Math.max(100, Math.min(exceptionWindowMs, 3_600_000)) * 1_000_000L;
+    }
+
+    public static long getExceptionIsolationNanos() {
+        return Math.max(0, Math.min(exceptionIsolationMs, 3_600_000)) * 1_000_000L;
     }
 
     public static long getTransferTimeoutNanos() {

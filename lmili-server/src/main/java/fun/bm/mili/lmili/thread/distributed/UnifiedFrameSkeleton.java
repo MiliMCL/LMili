@@ -118,6 +118,18 @@ public final class UnifiedFrameSkeleton {
      * @param degradedRounds     降级所需连续超载计划轮数
      * @param stealMinDepth      窃取阈值基准（对端降级时减半）
      * @param healthCheckEnabled 健康/降级判定开关
+     * @param reportMergeWindowNanos 非关键报告合并窗口（§14.1；
+     *                           0 = 不合并）
+     * @param backpressureSurgeThreshold 背压增量达到此值视为
+     *                           关键报告立即上递（§14.1）
+     * @param policyCooldownNanos 策略反向调整冷却（§14.3；
+     *                           0 = 无冷却）
+     * @param policyHysteresisRatio 全局预算策略进入/退出
+     *                           阈值的滞回带宽（比例点，§14.3）
+     * @param exceptionThreshold 异常隔离阈值：窗口内异常
+     *                           达到此数隔离 region（§14.5）
+     * @param exceptionWindowNanos 异常计数窗口
+     * @param exceptionIsolationNanos 异常隔离时长
      */
     public record Params(long framePeriodNanos,
                          long maxSkewFrames,
@@ -133,7 +145,14 @@ public final class UnifiedFrameSkeleton {
                          double degradedThreshold,
                          int degradedRounds,
                          int stealMinDepth,
-                         boolean healthCheckEnabled) {
+                         boolean healthCheckEnabled,
+                         long reportMergeWindowNanos,
+                         long backpressureSurgeThreshold,
+                         long policyCooldownNanos,
+                         double policyHysteresisRatio,
+                         int exceptionThreshold,
+                         long exceptionWindowNanos,
+                         long exceptionIsolationNanos) {
         public Params {
             framePeriodNanos = Math.max(1_000_000L, framePeriodNanos);
             maxSkewFrames = Math.max(0L, maxSkewFrames);
@@ -148,6 +167,46 @@ public final class UnifiedFrameSkeleton {
             degradedThreshold = Math.max(0.05, degradedThreshold);
             degradedRounds = Math.max(1, degradedRounds);
             stealMinDepth = Math.max(1, stealMinDepth);
+            reportMergeWindowNanos = Math.max(0L, reportMergeWindowNanos);
+            backpressureSurgeThreshold =
+                    Math.max(1L, backpressureSurgeThreshold);
+            policyCooldownNanos = Math.max(0L, policyCooldownNanos);
+            policyHysteresisRatio =
+                    Math.max(0.0, Math.min(policyHysteresisRatio, 0.24));
+            exceptionThreshold = Math.max(1, exceptionThreshold);
+            exceptionWindowNanos = Math.max(1_000_000L, exceptionWindowNanos);
+            exceptionIsolationNanos =
+                    Math.max(0L, exceptionIsolationNanos);
+        }
+
+        /**
+         * 兼容 §13 构造：§14 预防参数取默认——非关键报告
+         * 合并窗 200ms、背压增量 ≥1 即关键、策略反向调整
+         * 冷却 3s、预算滞回 0.07、异常 10s 内 3 次隔离 30s。
+         */
+        public Params(final long framePeriodNanos,
+                      final long maxSkewFrames,
+                      final long planIntervalNanos,
+                      final long activeWindowNanos,
+                      final int baseDrainBudget,
+                      final int baseUnboundBudget,
+                      final int commitGateForceAgeEpochs,
+                      final long tickBudgetNanos,
+                      final boolean overloadEnabled,
+                      final int overloadDrainPercent,
+                      final double imbalanceThreshold,
+                      final double degradedThreshold,
+                      final int degradedRounds,
+                      final int stealMinDepth,
+                      final boolean healthCheckEnabled) {
+            this(framePeriodNanos, maxSkewFrames, planIntervalNanos,
+                    activeWindowNanos, baseDrainBudget, baseUnboundBudget,
+                    commitGateForceAgeEpochs, tickBudgetNanos,
+                    overloadEnabled, overloadDrainPercent,
+                    imbalanceThreshold, degradedThreshold, degradedRounds,
+                    stealMinDepth, healthCheckEnabled,
+                    200_000_000L, 1L, 3_000_000_000L, 0.07,
+                    3, 10_000_000_000L, 30_000_000_000L);
         }
 
         /**
@@ -188,13 +247,29 @@ public final class UnifiedFrameSkeleton {
      *
      * @param homeSchedulerId 归属自治调度器 id（骨架按此
      *                        分组算各调度器负载；-1 = 未分配）
+     * @param reportSeq       region 级单调报告序号（§14.2；
+     *                        0 = 未编号旧构造，骨架不做
+     *                        序号丢弃；生产快照从 1 起递增）
+     * @param basedOnPlanGeneration 本报告所依据的帧许可
+     *                        计划代号（对账状态版本）
      */
     public record RegionReport(int mailboxSize,
                                int retrySize,
                                int localQueued,
                                long tickEmaNanos,
                                long backpressureTotal,
-                               int homeSchedulerId) {
+                               int homeSchedulerId,
+                               long reportSeq,
+                               long basedOnPlanGeneration) {
+        /** 兼容旧构造：未编号报告（reportSeq=0）。 */
+        public RegionReport(final int mailboxSize, final int retrySize,
+                            final int localQueued, final long tickEmaNanos,
+                            final long backpressureTotal,
+                            final int homeSchedulerId) {
+            this(mailboxSize, retrySize, localQueued, tickEmaNanos,
+                    backpressureTotal, homeSchedulerId, 0L, -1L);
+        }
+
         /** 协调积压总量（邮箱 + 重试 + 本地队列）。 */
         public int backlog() {
             return mailboxSize + retrySize + localQueued;
@@ -203,6 +278,15 @@ public final class UnifiedFrameSkeleton {
         public static RegionReport empty() {
             return new RegionReport(0, 0, 0, 0L, 0L, -1);
         }
+    }
+
+    /** 异常报告类别（§14.5 独立通道，不合并、不节流）。 */
+    public enum ExceptionKind {
+        PHASE,
+        MAILBOX_COMMIT,
+        LOCAL_TASK,
+        DISTRIBUTED_TASK,
+        LEASE_CONFLICT
     }
 
     /**
@@ -300,6 +384,9 @@ public final class UnifiedFrameSkeleton {
         public final int commitGateForceAgeEpochs;
         /** 本许可出自的预算计划代号。 */
         public final long planGeneration;
+        /** region 是否因异常被骨架隔离（§14.5：协调预算
+         *  收紧到下限、LOW/unbound/窃取关闭，phase 照常）。 */
+        public final boolean regionIsolated;
 
         private final UnifiedFrameSkeleton skeleton;
         private int nextPhaseOrdinal;
@@ -315,7 +402,8 @@ public final class UnifiedFrameSkeleton {
                             final boolean schedulerDegraded,
                             final long commitWatermarkFrame,
                             final int commitGateForceAgeEpochs,
-                            final long planGeneration) {
+                            final long planGeneration,
+                            final boolean regionIsolated) {
             this.skeleton = skeleton;
             this.regionId = regionId;
             this.frameId = frameId;
@@ -330,6 +418,7 @@ public final class UnifiedFrameSkeleton {
             this.commitWatermarkFrame = commitWatermarkFrame;
             this.commitGateForceAgeEpochs = commitGateForceAgeEpochs;
             this.planGeneration = planGeneration;
+            this.regionIsolated = regionIsolated;
         }
 
         /**
@@ -358,6 +447,16 @@ public final class UnifiedFrameSkeleton {
         volatile long permitSeq;
         volatile long backpressureBaseline;
         volatile boolean baselineInitialized;
+        // §14.1 合并：待合并的非关键报告聚合 + 上次接受时刻
+        volatile RegionReport pendingMerged;
+        volatile long lastAcceptedReportNanos = Long.MIN_VALUE / 2;
+        volatile boolean reportAcceptedOnce;
+        // §14.2 序号：已接受的最大报告序号
+        volatile long lastReportSeq;
+        // §14.5 异常通道：窗口计数与隔离截止时刻
+        volatile long exceptionWindowStartNanos;
+        volatile int exceptionCountInWindow;
+        volatile long isolatedUntilNanos;
     }
 
     /** 按 home 分组的上递聚合（计划重算时临时构造）。 */
@@ -392,6 +491,28 @@ public final class UnifiedFrameSkeleton {
             new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Integer, Boolean> degradedSchedulers =
             new ConcurrentHashMap<>();
+    // ---- §14 预防计数 ----
+    private final LongAdder reportsAccepted = new LongAdder();
+    private final LongAdder reportsMerged = new LongAdder();
+    private final LongAdder reportsCritical = new LongAdder();
+    private final LongAdder staleReportsDropped = new LongAdder();
+    private final LongAdder stalePermitsDropped = new LongAdder();
+    private final LongAdder oscillationSuppressed = new LongAdder();
+    private final LongAdder exceptionsReported = new LongAdder();
+    private final LongAdder exceptionIsolations = new LongAdder();
+    // ---- §14.3 策略震荡状态（只由计划重算线程写）----
+    /** 全局预算等级：0 正常 / 1 收紧 / 2 严收紧。 */
+    private volatile int budgetLevel;
+    private volatile long lastBudgetLevelChangeNanos = Long.MIN_VALUE / 2;
+    private final ConcurrentHashMap<Integer, Long> lastDegradedChangeNanos =
+            new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Integer, Boolean> lastStealAllowed =
+            new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Integer, Long> lastStealChangeNanos =
+            new ConcurrentHashMap<>();
+    private volatile int lastRebalanceSource = -1;
+    private volatile int lastRebalanceTarget = -1;
+    private volatile long lastRebalanceIssuedNanos = Long.MIN_VALUE / 2;
 
     /** 生产装配：系统 nanoTime 时钟。 */
     public UnifiedFrameSkeleton(@NotNull final Params params) {
@@ -481,24 +602,47 @@ public final class UnifiedFrameSkeleton {
 
         final SchedulerDirective directive =
                 current.schedulerDirectives().get(report.homeSchedulerId());
-        final boolean lowAdmitted = current.lowAdmitted() && !overloaded;
-        final int unbound = overloaded ? 0 : current.unboundBudget();
+        // §14.5 异常隔离：协调预算收紧到下限、LOW/unbound/
+        // 窃取关闭，phase 本体照常（隔离的是协调面，
+        // 不是模拟；到期自动解除）。
+        final boolean isolated = now < state.isolatedUntilNanos;
+        if (isolated) {
+            drainBudget = Math.min(drainBudget, 16);
+        }
+        final boolean lowAdmitted =
+                current.lowAdmitted() && !overloaded && !isolated;
+        final int unbound = overloaded || isolated
+                ? 0 : current.unboundBudget();
         framesIssued.increment();
         return new FramePermit(this, regionId, frameId,
                 ++state.permitSeq, drainBudget, unbound, lowAdmitted,
                 overloaded,
-                directive != null && directive.stealAllowed(),
+                !isolated && directive != null && directive.stealAllowed(),
                 directive != null ? directive.stealMinDepth()
                         : params.stealMinDepth(),
                 directive != null && directive.degraded(),
                 watermark, params.commitGateForceAgeEpochs(),
-                current.generation());
+                current.generation(), isolated);
     }
 
     /**
      * 帧完成上递（底层 → 骨架，每 tick 唯一一次上递）：
      * 更新 frontier 输入、背压差分与上一报告，并机会式
      * 重算下一周期预算计划。
+     *
+     * <p>§14.1 上报合并：非关键报告（过载未翻转、背压
+     * 增量未达激增阈值、积压未跨 256 加成线、home 未变）
+     * 在合并窗口内只聚合进 pending（积压/背压取 max、
+     * EMA/home/序号取最新），不替换已接受报告、不单独
+     * 触发计划重算；窗口到期、关键报告到达或计划重算
+     * 时 flush。frontier/活跃时刻每 tick 照常推进——
+     * 合并的是决策输入，不是帧完成事实。关键报告立即
+     * 接受。计数 frame_reports_accepted/merged/critical
+     * 可见合并了多少。</p>
+     *
+     * <p>§14.2 状态过期：许可序号小于已发放最新序号
+     * （旧许可迟到上递）或报告序号 ≤ 已接受最大序号时
+     * 丢弃并计数，不覆盖更新的状态。</p>
      *
      * @return 本次是否重算了计划（目录据此应用降级/
      *         再平衡指令，见 RegionDirectory）
@@ -510,24 +654,164 @@ public final class UnifiedFrameSkeleton {
         final long now = nanoClock.getAsLong();
         final RegionState state = regions.computeIfAbsent(
                 permit.regionId, id -> new RegionState());
-        state.lastReport = report;
+        if (permit.permitSeq < state.permitSeq) {
+            stalePermitsDropped.increment();
+            return false;
+        }
+        if (report.reportSeq() > 0
+                && report.reportSeq() <= state.lastReportSeq) {
+            staleReportsDropped.increment();
+            return false;
+        }
         state.lastReportNanos = now;
         if (permit.frameId > state.lastCompletedFrame) {
             state.lastCompletedFrame = permit.frameId;
         }
+        framesCompleted.increment();
+
+        final boolean critical = isCriticalReport(state, report);
+        if (!critical && state.reportAcceptedOnce
+                && now - state.lastAcceptedReportNanos
+                        < params.reportMergeWindowNanos()) {
+            state.pendingMerged = aggregateMerged(state.pendingMerged, report);
+            if (report.reportSeq() > 0) {
+                state.lastReportSeq = report.reportSeq();
+            }
+            reportsMerged.increment();
+            // 合并报告不单独触发重算；但计划间隔已到时
+            // 照常机会式重算（重算前 flush pending）。
+            return maybeRecomputePlan(now);
+        }
+        acceptReport(state, report, now);
+        if (critical) {
+            reportsCritical.increment();
+        }
+        return maybeRecomputePlan(now);
+    }
+
+    /** 关键报告判定（§14.1）：立即上递，不进合并窗口。 */
+    private boolean isCriticalReport(final RegionState state,
+                                     final RegionReport report) {
+        if (!state.reportAcceptedOnce) {
+            return true; // 首份报告建立基线
+        }
+        final RegionReport last = state.lastReport;
+        if (isOverloaded(report) != isOverloaded(last)) {
+            return true; // 过载翻转
+        }
+        if (report.homeSchedulerId() != last.homeSchedulerId()) {
+            return true; // 迁移后归属变化，分组口径变了
+        }
+        if (report.backpressureTotal() - last.backpressureTotal()
+                >= params.backpressureSurgeThreshold()) {
+            return true; // 背压激增
+        }
+        // 积压跨 drain 加成线（256）任一方向
+        return (last.backlog() >= 256) != (report.backlog() >= 256);
+    }
+
+    /** 合并聚合：积压分量/背压取 max（不低估压力），
+     *  EMA/home/序号/计划代号取最新。 */
+    private static RegionReport aggregateMerged(final RegionReport pending,
+                                                final RegionReport report) {
+        if (pending == null) {
+            return report;
+        }
+        return new RegionReport(
+                Math.max(pending.mailboxSize(), report.mailboxSize()),
+                Math.max(pending.retrySize(), report.retrySize()),
+                Math.max(pending.localQueued(), report.localQueued()),
+                report.tickEmaNanos(),
+                Math.max(pending.backpressureTotal(),
+                        report.backpressureTotal()),
+                report.homeSchedulerId(),
+                Math.max(pending.reportSeq(), report.reportSeq()),
+                report.basedOnPlanGeneration());
+    }
+
+    /** 接受一份报告为最新决策输入（合并 pending 一并 flush）。 */
+    private void acceptReport(final RegionState state,
+                              final RegionReport report,
+                              final long now) {
+        final RegionReport effective =
+                aggregateMerged(state.pendingMerged, report);
+        state.pendingMerged = null;
+        state.lastReport = effective;
+        state.lastAcceptedReportNanos = now;
+        state.reportAcceptedOnce = true;
+        if (effective.reportSeq() > 0) {
+            state.lastReportSeq = effective.reportSeq();
+        }
         if (!state.baselineInitialized) {
-            state.backpressureBaseline = report.backpressureTotal();
+            state.backpressureBaseline = effective.backpressureTotal();
             state.baselineInitialized = true;
         } else {
             final long backpressureDelta =
-                    report.backpressureTotal() - state.backpressureBaseline;
+                    effective.backpressureTotal() - state.backpressureBaseline;
             if (backpressureDelta > 0) {
                 backpressureWindow.addAndGet(backpressureDelta);
             }
-            state.backpressureBaseline = report.backpressureTotal();
+            state.backpressureBaseline = effective.backpressureTotal();
         }
-        framesCompleted.increment();
-        return maybeRecomputePlan(now);
+        reportsAccepted.increment();
+    }
+
+    /** 计划重算前 flush 全部 pending 合并报告（聚合窗口到期语义）。 */
+    private void flushPendingReports(final long now) {
+        for (final RegionState state : regions.values()) {
+            final RegionReport pending = state.pendingMerged;
+            if (pending != null) {
+                acceptReport(state, pending, now);
+            }
+        }
+    }
+
+    /**
+     * 异常报告独立通道（§14.5）：不合并、不节流、不受
+     * 报告序号/合并窗口影响，每次调用立即计数并更新
+     * region 异常窗口；窗口内达到阈值则隔离该 region
+     * 一段时间（许可协调预算收紧，见 beginFrame），
+     * 到期自动解除。异常通道本身永不抛异常——报告失败
+     * 不能掩盖原始异常。
+     *
+     * @return 本次是否触发（或延长）隔离
+     */
+    public boolean reportException(final long regionId,
+                                   @NotNull final ExceptionKind kind) {
+        Objects.requireNonNull(kind, "kind");
+        final long now = nanoClock.getAsLong();
+        final RegionState state = regions.computeIfAbsent(regionId, id -> {
+            final RegionState created = new RegionState();
+            created.lastReportNanos = now;
+            return created;
+        });
+        exceptionsReported.increment();
+        synchronized (state) {
+            if (now - state.exceptionWindowStartNanos
+                    > params.exceptionWindowNanos()) {
+                state.exceptionWindowStartNanos = now;
+                state.exceptionCountInWindow = 0;
+            }
+            state.exceptionCountInWindow++;
+            if (state.exceptionCountInWindow >= params.exceptionThreshold()) {
+                final boolean newlyIsolated =
+                        now >= state.isolatedUntilNanos;
+                state.isolatedUntilNanos =
+                        now + params.exceptionIsolationNanos();
+                if (newlyIsolated) {
+                    exceptionIsolations.increment();
+                }
+                return true;
+            }
+            return false;
+        }
+    }
+
+    /** region 当前是否处于异常隔离期。 */
+    public boolean isRegionIsolated(final long regionId) {
+        final RegionState state = regions.get(regionId);
+        return state != null
+                && nanoClock.getAsLong() < state.isolatedUntilNanos;
     }
 
     private void onPhaseReport(final FramePermit permit, final Phase phase) {
@@ -598,6 +882,7 @@ public final class UnifiedFrameSkeleton {
      * </ul>
      */
     private BudgetPlan computePlan(final long nowNanos) {
+        flushPendingReports(nowNanos);
         final long currentFrame = frameAt(nowNanos);
         long frontier = currentFrame;
         int active = 0;
@@ -640,24 +925,39 @@ public final class UnifiedFrameSkeleton {
                 ? 0.0 : (double) overloaded / active;
         final long backpressure = backpressureWindow.getAndSet(0L);
 
-        // 全局预算策略：过载面越大，协调类预算收得越紧；
-        // 背压洪泛同样暂停无绑定领取。phase 本体不受影响。
-        final int drainScale;
-        final int unbound;
-        final boolean lowAdmitted;
-        if (overloadedRatio >= 0.5) {
-            drainScale = 50;
-            unbound = 0;
-            lowAdmitted = false;
-        } else if (overloadedRatio >= 0.25 || backpressure > 0) {
-            drainScale = 75;
-            unbound = backpressure > 0 ? 0 : params.baseUnboundBudget();
-            lowAdmitted = true;
+        // 全局预算策略（§14.3 滞回 + 冷却）：等级进入
+        // 阈值 0.5/0.25，退出阈值各低一个滞回带宽，
+        // 比例在阈值附近抖动不反复收紧/放松；收紧
+        // （恶化）立即生效，放松（反向调整）在冷却期内
+        // 抑制并计数。背压洪泛至少收紧到 1 级且暂停
+        // 无绑定领取。phase 本体不受影响。
+        final double hysteresis = params.policyHysteresisRatio();
+        int desiredLevel;
+        if (overloadedRatio >= 0.5
+                || (budgetLevel >= 2 && overloadedRatio >= 0.5 - hysteresis)) {
+            desiredLevel = 2;
+        } else if (overloadedRatio >= 0.25 || backpressure > 0
+                || (budgetLevel >= 1
+                        && overloadedRatio >= 0.25 - hysteresis)) {
+            desiredLevel = 1;
         } else {
-            drainScale = 100;
-            unbound = params.baseUnboundBudget();
-            lowAdmitted = true;
+            desiredLevel = 0;
         }
+        if (desiredLevel < budgetLevel
+                && nowNanos - lastBudgetLevelChangeNanos
+                        < params.policyCooldownNanos()) {
+            oscillationSuppressed.increment();
+            desiredLevel = budgetLevel;
+        }
+        if (desiredLevel != budgetLevel) {
+            budgetLevel = desiredLevel;
+            lastBudgetLevelChangeNanos = nowNanos;
+        }
+        final int drainScale = budgetLevel == 2 ? 50
+                : budgetLevel == 1 ? 75 : 100;
+        final int unbound = budgetLevel == 2 || backpressure > 0
+                ? 0 : params.baseUnboundBudget();
+        final boolean lowAdmitted = budgetLevel < 2;
 
         // ---- 按 home 分组的调度器指令 ----
         // 已无活跃上递的调度器清掉迟滞状态，避免陈旧
@@ -698,13 +998,27 @@ public final class UnifiedFrameSkeleton {
                 if (score > averageScore * (1.0 + params.degradedThreshold())) {
                     final int rounds = overloadRounds.merge(
                             schedulerId, 1, Integer::sum);
-                    if (rounds >= params.degradedRounds()) {
+                    if (rounds >= params.degradedRounds()
+                            && !degradedSchedulers.getOrDefault(
+                                    schedulerId, false)) {
                         degradedSchedulers.put(schedulerId, true);
+                        lastDegradedChangeNanos.put(schedulerId, nowNanos);
                     }
                 } else if (score <= averageScore
                         * (1.0 + params.degradedThreshold() / 2.0)) {
                     overloadRounds.remove(schedulerId);
-                    degradedSchedulers.remove(schedulerId);
+                    // §14.3：降级解除是反向调整，冷却期内
+                    // 抑制（降级触发本身立即生效）。无降级
+                    // 记录时直接清。
+                    if (degradedSchedulers.getOrDefault(schedulerId, false)
+                            && nowNanos - lastDegradedChangeNanos
+                                    .getOrDefault(schedulerId,
+                                            Long.MIN_VALUE / 2)
+                                    < params.policyCooldownNanos()) {
+                        oscillationSuppressed.increment();
+                    } else if (degradedSchedulers.remove(schedulerId) != null) {
+                        lastDegradedChangeNanos.put(schedulerId, nowNanos);
+                    }
                 }
             }
         }
@@ -730,9 +1044,34 @@ public final class UnifiedFrameSkeleton {
             final int effectiveStealMinDepth = peerDegraded
                     ? Math.max(1, params.stealMinDepth() / 2)
                     : params.stealMinDepth();
-            final boolean stealAllowed = !degraded
+            // §14.3 窃取开关滞回 + 冷却：开启需对端积压
+            // 达阈值，关闭需跌破阈值减滞回深度；开关
+            // 翻转在冷却期内抑制（降级强制关闭除外，
+            // 安全优先立即生效）。
+            final boolean wasStealAllowed =
+                    lastStealAllowed.getOrDefault(schedulerId, false);
+            final int stealHysteresisDepth =
+                    Math.max(1, effectiveStealMinDepth / 4);
+            boolean stealAllowed = !degraded
                     && aggregate.totalBacklog < params.stealMinDepth()
-                    && peerBacklog >= effectiveStealMinDepth;
+                    && peerBacklog >= (wasStealAllowed
+                            ? Math.max(1, effectiveStealMinDepth
+                                    - stealHysteresisDepth)
+                            : effectiveStealMinDepth);
+            if (stealAllowed != wasStealAllowed && !degraded
+                    && lastStealChangeNanos.containsKey(schedulerId)
+                    && nowNanos - lastStealChangeNanos.get(schedulerId)
+                            < params.policyCooldownNanos()) {
+                oscillationSuppressed.increment();
+                stealAllowed = wasStealAllowed;
+            }
+            if (stealAllowed != wasStealAllowed
+                    || !lastStealChangeNanos.containsKey(schedulerId)) {
+                lastStealAllowed.put(schedulerId, stealAllowed);
+                if (stealAllowed != wasStealAllowed) {
+                    lastStealChangeNanos.put(schedulerId, nowNanos);
+                }
+            }
             directives.put(schedulerId, new SchedulerDirective(
                     schedulerId, degraded, stealAllowed,
                     effectiveStealMinDepth, aggregate.loadScore,
@@ -757,6 +1096,26 @@ public final class UnifiedFrameSkeleton {
             if (degradedDrain || imbalanced) {
                 rebalanceSource = busiestId;
                 rebalanceTarget = idlestId;
+                // §14.3：同方向指令冷却期内不重复下发
+                // （上一迁移尚未沉降），反方向指令冷却期
+                // 内抑制（防来回迁），计数暴露。
+                final boolean sameDirection =
+                        rebalanceSource == lastRebalanceSource
+                                && rebalanceTarget == lastRebalanceTarget;
+                final boolean reverseDirection =
+                        rebalanceSource == lastRebalanceTarget
+                                && rebalanceTarget == lastRebalanceSource;
+                if ((sameDirection || reverseDirection)
+                        && nowNanos - lastRebalanceIssuedNanos
+                                < params.policyCooldownNanos()) {
+                    oscillationSuppressed.increment();
+                    rebalanceSource = -1;
+                    rebalanceTarget = -1;
+                } else {
+                    lastRebalanceSource = rebalanceSource;
+                    lastRebalanceTarget = rebalanceTarget;
+                    lastRebalanceIssuedNanos = nowNanos;
+                }
             }
         }
 
@@ -777,6 +1136,12 @@ public final class UnifiedFrameSkeleton {
         regions.clear();
         overloadRounds.clear();
         degradedSchedulers.clear();
+        lastDegradedChangeNanos.clear();
+        lastStealAllowed.clear();
+        lastStealChangeNanos.clear();
+        budgetLevel = 0;
+        lastRebalanceSource = -1;
+        lastRebalanceTarget = -1;
     }
 
     /** 当前预算计划快照。 */
@@ -817,6 +1182,21 @@ public final class UnifiedFrameSkeleton {
                 .values().stream().filter(SchedulerDirective::stealAllowed).count());
         stats.put("frame_rebalance_source", current.rebalanceSourceSchedulerId());
         stats.put("frame_rebalance_target", current.rebalanceTargetSchedulerId());
+        // §14 预防计数：报告合并/关键/过期丢弃、震荡
+        // 抑制、异常通道与当前隔离 region 数
+        stats.put("frame_reports_accepted", reportsAccepted.sum());
+        stats.put("frame_reports_merged", reportsMerged.sum());
+        stats.put("frame_reports_critical", reportsCritical.sum());
+        stats.put("frame_stale_reports_dropped", staleReportsDropped.sum());
+        stats.put("frame_stale_permits_dropped", stalePermitsDropped.sum());
+        stats.put("frame_oscillation_suppressed",
+                oscillationSuppressed.sum());
+        stats.put("frame_budget_level", budgetLevel);
+        stats.put("frame_exceptions_reported", exceptionsReported.sum());
+        stats.put("frame_exception_isolations", exceptionIsolations.sum());
+        final long now = nanoClock.getAsLong();
+        stats.put("frame_isolated_regions", regions.values().stream()
+                .filter(state -> now < state.isolatedUntilNanos).count());
         return stats;
     }
 }

@@ -25,10 +25,14 @@ import java.util.concurrent.atomic.LongAdder;
  *       tick 载体领取（领取方以 region 过滤声明自己能跑
  *       哪些 region），保证世界状态只在目标 region 的
  *       tick 上下文被触碰。</li>
- *   <li><b>所有权/epoch 校验</b>：region 迁移（C 层再平衡）
- *       时分配 epoch 递增；队列中旧 epoch 的任务被领取时
- *       由领取方校验并以新 epoch 重入队（不丢、不重复执行，
- *       状态机 CAS 保证恰好一次结清）。</li>
+ *   <li><b>所有权/epoch 校验</b>（§14.4）：region 迁移
+ *       （C 层再平衡）时分配 epoch 递增；队列中旧 epoch
+ *       的任务被领取时由领取方校验并以新 epoch 重入队
+ *       （不丢、不重复执行）。每次领取发唯一所有权令牌
+ *       （单调递增），execute/abort/requeue 必须令牌与
+ *       任务当前所有者一致——旧凭证（重入队后被他人
+ *       重新领取、已结清后复用）一律拒绝并计数，
+ *       body 恰好执行一次。</li>
  *   <li><b>背压</b>：池有界，满时 offer 返回
  *       {@link OfferResult#BACKPRESSURE}，提交方显式处理，
  *       不无界堆积、不静默丢弃。</li>
@@ -104,6 +108,8 @@ public final class DistributedTaskQueue {
         private volatile long assignmentEpoch;
         private volatile String claimedBy;
         private volatile int requeues;
+        /** 当前所有权令牌（§14.4）：每次领取换新，0 = 无所有者。 */
+        private volatile long ownerToken;
 
         private Task(final long id, final int homeSchedulerId, final long regionId,
                      final long assignmentEpoch, final Priority priority,
@@ -143,6 +149,11 @@ public final class DistributedTaskQueue {
         public boolean hasDeadline() {
             return deadlineNanos != 0L;
         }
+
+        /** 当前所有权令牌（0 = 无所有者/已结清）。 */
+        public long ownerToken() {
+            return ownerToken;
+        }
     }
 
     /**
@@ -155,11 +166,21 @@ public final class DistributedTaskQueue {
     public static final class Claim {
         private final DistributedTaskQueue queue;
         public final Task task;
+        /** 本次领取的所有权令牌（与任务当前令牌比对）。 */
+        public final long ownerToken;
         private boolean settled;
 
-        private Claim(final DistributedTaskQueue queue, final Task task) {
+        private Claim(final DistributedTaskQueue queue, final Task task,
+                      final long ownerToken) {
             this.queue = queue;
             this.task = task;
+            this.ownerToken = ownerToken;
+        }
+
+        /** 令牌校验（调用方须持 queue.lock）：仍是当前所有者。 */
+        private boolean ownsTaskLocked() {
+            return !settled && task.state == State.CLAIMED
+                    && task.ownerToken == ownerToken;
         }
 
         /**
@@ -170,10 +191,12 @@ public final class DistributedTaskQueue {
          */
         public boolean execute() {
             synchronized (queue.lock) {
-                if (settled || task.state != State.CLAIMED) {
+                if (!ownsTaskLocked()) {
+                    queue.duplicateExecutionPrevented.increment();
                     return false;
                 }
                 settled = true;
+                task.ownerToken = 0L;
                 queue.claimed.remove(task.id);
             }
             try {
@@ -211,10 +234,12 @@ public final class DistributedTaskQueue {
         /** 不执行直接结清为 ABORTED（关闭/超限时）。 */
         public boolean abort() {
             synchronized (queue.lock) {
-                if (settled || task.state != State.CLAIMED) {
+                if (!ownsTaskLocked()) {
+                    queue.duplicateExecutionPrevented.increment();
                     return false;
                 }
                 settled = true;
+                task.ownerToken = 0L;
                 queue.claimed.remove(task.id);
                 task.state = State.ABORTED;
                 queue.aborted.increment();
@@ -263,6 +288,10 @@ public final class DistributedTaskQueue {
     private final LongAdder deadlineExpired = new LongAdder();
     private final LongAdder deadlineMet = new LongAdder();
     private final LongAdder deadlineMissed = new LongAdder();
+    /** §14.4 旧凭证/重复结清被令牌校验拒绝次数。 */
+    private final LongAdder duplicateExecutionPrevented = new LongAdder();
+    /** 所有权令牌单调分配（lock 内递增亦可，原子保唯一）。 */
+    private final AtomicLong nextOwnerToken = new AtomicLong();
 
     /** 截止时间调度策略（目录按配置注入；默认开启）。 */
     private volatile boolean deadlineEnabled = true;
@@ -448,13 +477,14 @@ public final class DistributedTaskQueue {
             queuedMirror = queued.size();
             best.state = State.CLAIMED;
             best.claimedBy = workerId;
+            best.ownerToken = nextOwnerToken.incrementAndGet();
             claimed.put(best.id, best);
             servedByHome.merge(best.homeSchedulerId, 1L, Long::sum);
             claimedCount.increment();
             if (bestIsSteal) {
                 stolen.increment();
             }
-            return new Claim(this, best);
+            return new Claim(this, best, best.ownerToken);
         }
     }
 
@@ -529,10 +559,12 @@ public final class DistributedTaskQueue {
         Objects.requireNonNull(claim, "claim");
         synchronized (lock) {
             final Task task = claim.task;
-            if (claim.settled || task.state != State.CLAIMED) {
+            if (!claim.ownsTaskLocked()) {
+                duplicateExecutionPrevented.increment();
                 return false;
             }
             claim.settled = true;
+            task.ownerToken = 0L;
             claimed.remove(task.id);
             if (closed || task.requeues >= maxRequeues) {
                 task.state = State.ABORTED;
@@ -608,6 +640,7 @@ public final class DistributedTaskQueue {
             queuedMirror = 0;
             for (final Task task : claimed.values()) {
                 task.state = State.ABORTED;
+                task.ownerToken = 0L;
                 aborted.increment();
             }
             claimed.clear();
@@ -633,6 +666,8 @@ public final class DistributedTaskQueue {
         stats.put("task_requeued", requeued.sum());
         stats.put("task_deadline_offered", deadlineOffered.sum());
         stats.put("task_deadline_expired", deadlineExpired.sum());
+        stats.put("task_duplicate_execution_prevented",
+                duplicateExecutionPrevented.sum());
         stats.put("task_deadline_met", deadlineMet.sum());
         stats.put("task_deadline_missed", deadlineMissed.sum());
         return stats;

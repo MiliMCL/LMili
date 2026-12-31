@@ -154,4 +154,31 @@ class DistributedTaskQueueTest {
                 true, false, 1).execute();
         assertEquals(1, runs.get());
     }
+
+    @Test
+    void ownershipTokenRejectsStaleClaimExactlyOnce() {
+        DistributedTaskQueue queue = new DistributedTaskQueue(16);
+        AtomicInteger runs = new AtomicInteger();
+        queue.offer(0, 7L, 1L, DistributedTaskQueue.Priority.NORMAL,
+                runs::incrementAndGet);
+        DistributedTaskQueue.Claim first =
+                queue.claimNext("w1", 0, 7L, false, false, 1);
+        assertNotNull(first);
+        // 迁移 epoch 变化：重入队，所有权转移
+        assertTrue(queue.requeue(first, 2L, 16));
+        DistributedTaskQueue.Claim second =
+                queue.claimNext("w2", 1, 7L, false, false, 1);
+        assertNotNull(second);
+        assertTrue(second.ownerToken != first.ownerToken);
+        assertEquals(second.ownerToken, second.task.ownerToken());
+        // 旧凭证执行/结清一律拒绝，body 不重复执行
+        assertFalse(first.execute());
+        assertFalse(first.abort());
+        assertEquals(0, runs.get());
+        assertTrue(second.execute());
+        assertFalse(second.execute());
+        assertEquals(1, runs.get());
+        assertTrue((Long) queue.getStats()
+                .get("task_duplicate_execution_prevented") >= 3L);
+    }
 }

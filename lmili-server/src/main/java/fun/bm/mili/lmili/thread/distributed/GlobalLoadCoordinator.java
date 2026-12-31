@@ -476,6 +476,14 @@ public final class GlobalLoadCoordinator {
      * 转移不丢失；B 层队列中旧 epoch 任务领取时校验
      * 并以新 epoch 重入队。
      *
+     * <p>§14.4 所有权转移原子性：全程持 assignmentLock，
+     * 分配表 MIGRATING → 源摘除 → 目标接入（单元
+     * home/epoch 同步更新）→ ACTIVE 在同一临界区完成，
+     * 并发分配/迁移/摘除看不到中间态；任一时刻 region
+     * 只归属一个自治调度器。B 层已领取任务的所有权
+     * 令牌不受迁移影响（领取者结清），未领取旧 epoch
+     * 任务领取时重入队换新令牌，不重复执行。</p>
+     *
      * @return true = 已迁移；false = 无分配/已在目标/单元缺失
      */
     public boolean migrate(final long regionId, final int targetSchedulerId,

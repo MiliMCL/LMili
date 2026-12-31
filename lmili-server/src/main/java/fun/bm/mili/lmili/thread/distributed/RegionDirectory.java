@@ -92,7 +92,15 @@ public final class RegionDirectory {
                         DistributedSchedulingConfig.getDegradedThreshold(),
                         DistributedSchedulingConfig.getDegradedRounds(),
                         DistributedSchedulingConfig.getStealMinDepth(),
-                        DistributedSchedulingConfig.healthCheckEnabled));
+                        DistributedSchedulingConfig.healthCheckEnabled,
+                        // §14 预防参数（合并/序号/震荡/异常通道）
+                        DistributedSchedulingConfig.getReportMergeWindowNanos(),
+                        DistributedSchedulingConfig.getBackpressureSurgeThreshold(),
+                        DistributedSchedulingConfig.getPolicyCooldownNanos(),
+                        DistributedSchedulingConfig.getPolicyHysteresisRatio(),
+                        DistributedSchedulingConfig.getExceptionThreshold(),
+                        DistributedSchedulingConfig.getExceptionWindowNanos(),
+                        DistributedSchedulingConfig.getExceptionIsolationNanos()));
     }
 
     /** 全显式装配（测试注入骨架参数/假时钟骨架时用）。 */
@@ -172,6 +180,9 @@ public final class RegionDirectory {
                     DistributedSchedulingConfig.getDrainBudgetPerTick(),
                     DistributedSchedulingConfig.getMaxMessageAgeEpochs(),
                     DistributedSchedulingConfig.getMaxRetryAttempts());
+            // §14.5 异常独立通道：单元异常直达骨架，不合并
+            created.setExceptionReporter(
+                    kind -> skeleton.reportException(regionId, kind));
             created.configureOverload(
                     DistributedSchedulingConfig.overloadProtectionEnabled,
                     DistributedSchedulingConfig.getTickBudgetNanos(),
@@ -224,6 +235,12 @@ public final class RegionDirectory {
             unit.executeTickPhases(chunkPhase, entityPhase,
                     blockEntityPhase, this, permit);
             completed = true;
+        } catch (Throwable t) {
+            // §14.5 phase 异常走独立通道立即上递骨架
+            // （不被报告合并吞掉），原样向上抛。
+            skeleton.reportException(regionId,
+                    UnifiedFrameSkeleton.ExceptionKind.PHASE);
+            throw t;
         } finally {
             planRecomputed = skeleton.endFrame(
                     permit, unit.coordinationSnapshot());
@@ -431,13 +448,20 @@ public final class RegionDirectory {
         stats.put("distributed_lease_conflicts", leaseConflicts);
         long overloadTicks = 0, lowDeferred = 0;
         long gateHeld = 0, gateForced = 0;
+        long stalePermitsRejected = 0, exceptionsReported = 0;
         for (final RegionLocalScheduler scheduler : schedulers.values()) {
             final Map<String, Object> s = scheduler.getStats();
             overloadTicks += ((Number) s.get("overload_ticks")).longValue();
             lowDeferred += ((Number) s.get("low_deferred")).longValue();
             gateHeld += ((Number) s.get("commit_gate_held")).longValue();
             gateForced += ((Number) s.get("commit_gate_forced")).longValue();
+            stalePermitsRejected +=
+                    ((Number) s.get("stale_permits_rejected")).longValue();
+            exceptionsReported +=
+                    ((Number) s.get("exceptions_reported")).longValue();
         }
+        stats.put("distributed_stale_permits_rejected", stalePermitsRejected);
+        stats.put("distributed_exceptions_reported", exceptionsReported);
         stats.put("distributed_overload_ticks", overloadTicks);
         stats.put("distributed_low_deferred", lowDeferred);
         stats.put("distributed_commit_gate_held", gateHeld);

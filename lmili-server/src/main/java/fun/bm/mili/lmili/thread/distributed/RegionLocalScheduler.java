@@ -157,6 +157,10 @@ public final class RegionLocalScheduler {
     /** hybrid commit 门：被水位扣住的 tick 数 / 逃生阀强制放行数。 */
     private final LongAdder commitGateHeld = new LongAdder();
     private final LongAdder commitGateForced = new LongAdder();
+    /** §14.2 过期帧许可被拒绝次数（序号/计划代号落后）。 */
+    private final LongAdder stalePermitsRejected = new LongAdder();
+    /** §14.5 经独立通道上递的异常次数。 */
+    private final LongAdder exceptionsReported = new LongAdder();
 
     // ---- 过载保护策略（目录按配置注入，见文档 §10.1）----
     private volatile boolean overloadEnabled = true;
@@ -211,7 +215,9 @@ public final class RegionLocalScheduler {
         return new UnifiedFrameSkeleton.RegionReport(
                 mailboxCount.get(), retrySize(), localCount,
                 tickEmaNanos, preparedBackpressure.sum(),
-                homeSchedulerId);
+                homeSchedulerId,
+                nextReportSeq.incrementAndGet(),
+                lastPermitPlanGeneration);
     }
 
     /** 目录因本 region 过载暂停无绑定领取时记账。 */
@@ -247,6 +253,40 @@ public final class RegionLocalScheduler {
     /** B 层共享任务池；null = 未接入（独立运行/单测，走本地队列）。 */
     private volatile DistributedTaskQueue taskQueue;
     private volatile int homeSchedulerId = -1;
+    /** §14.2 上行报告单调序号（每份快照递增）。 */
+    private final AtomicLong nextReportSeq = new AtomicLong();
+    /** 最近执行帧许可的序号/计划代号（过期许可判定）。 */
+    private volatile long lastPermitSeq;
+    private volatile long lastPermitPlanGeneration = -1L;
+    /**
+     * §14.5 异常独立通道（目录装配注入骨架 reportException）：
+     * commit/本地/B 层任务异常不经报告合并、立即上递。
+     * null = 未接入（纯 distributed 独立运行），异常仍
+     * 本地计数与日志。
+     */
+    private volatile java.util.function.Consumer<
+            UnifiedFrameSkeleton.ExceptionKind> exceptionReporter;
+
+    /** 接入异常独立通道（目录创建单元时注入）。 */
+    public void setExceptionReporter(
+            final java.util.function.Consumer<
+                    UnifiedFrameSkeleton.ExceptionKind> reporter) {
+        this.exceptionReporter = reporter;
+    }
+
+    /** 上递异常（通道故障不掩盖原始异常）。 */
+    private void reportException(
+            final UnifiedFrameSkeleton.ExceptionKind kind) {
+        exceptionsReported.increment();
+        final var reporter = exceptionReporter;
+        if (reporter != null) {
+            try {
+                reporter.accept(kind);
+            } catch (Throwable ignored) {
+                // 异常通道自身故障只计数（已计），不向上抛
+            }
+        }
+    }
     /** C 层分配 epoch：迁移时递增，队列任务以此校验所有权。 */
     private volatile long assignmentEpoch;
     /** tick 耗时 EMA（纳秒），A/C 层负载交换的计量源。 */
@@ -472,7 +512,19 @@ public final class RegionLocalScheduler {
                                   @NotNull final Runnable entityPhase,
                                   @NotNull final Runnable blockEntityPhase,
                                   @NotNull final RegionDirectory router,
-                                  final UnifiedFrameSkeleton.FramePermit permit) {
+                                  UnifiedFrameSkeleton.FramePermit permit) {
+        // §14.2 过期许可拒绝：序号或计划代号落后于已执行
+        // 许可时不按旧预算/水位执行（phase 本体照常，
+        // 协调面回退本地口径），计数暴露。同一许可重复
+        // 使用（序号相等）同样拒绝。
+        if (permit != null && (permit.permitSeq <= lastPermitSeq
+                || permit.planGeneration < lastPermitPlanGeneration)) {
+            stalePermitsRejected.increment();
+            permit = null;
+        } else if (permit != null) {
+            lastPermitSeq = permit.permitSeq;
+            lastPermitPlanGeneration = permit.planGeneration;
+        }
         Objects.requireNonNull(chunkPhase, "chunkPhase");
         Objects.requireNonNull(entityPhase, "entityPhase");
         Objects.requireNonNull(blockEntityPhase, "blockEntityPhase");
@@ -507,6 +559,8 @@ public final class RegionLocalScheduler {
                 // 只跑 phase 本体，避免并发 commit；计数暴露。
                 // COMMIT phase 槽位仍上报（已消费），骨架序不乱。
                 leaseConflicts.increment();
+                reportException(
+                        UnifiedFrameSkeleton.ExceptionKind.LEASE_CONFLICT);
                 LOGGER.warn("[DistributedScheduling] Lease conflict on region #{} "
                         + "(owner={}, current={}); mailbox drain skipped this tick",
                         regionId, leaseOwner.get(), current.getName());
@@ -644,6 +698,8 @@ public final class RegionLocalScheduler {
                 }
             } catch (Throwable t) {
                 abortedFailed.increment();
+                reportException(
+                        UnifiedFrameSkeleton.ExceptionKind.MAILBOX_COMMIT);
                 LOGGER.error("[DistributedScheduling] Cross-region message commit "
                         + "failed on region #{}: {}", regionId, message, t);
             }
@@ -688,6 +744,8 @@ public final class RegionLocalScheduler {
                 task.body().run();
                 localExecuted.increment();
             } catch (Throwable t) {
+                reportException(
+                        UnifiedFrameSkeleton.ExceptionKind.LOCAL_TASK);
                 LOGGER.error("[DistributedScheduling] Local task failed on region #{}",
                         regionId, t);
             }
@@ -701,7 +759,7 @@ public final class RegionLocalScheduler {
      * 不执行 —— 所有权转移期间任务不丢、不重复执行。
      */
     private void drainDistributedTasks(final DistributedTaskQueue queue,
-                                       final UnifiedFrameSkeleton.FramePermit permit) {
+                                       UnifiedFrameSkeleton.FramePermit permit) {
         int budget = effectiveDrainBudget(permit);
         final boolean lowAdmitted = permit != null
                 ? permit.lowTasksAdmitted : !isOverloaded();
@@ -725,6 +783,8 @@ public final class RegionLocalScheduler {
                     localExecuted.increment();
                 }
             } catch (Throwable t) {
+                reportException(
+                        UnifiedFrameSkeleton.ExceptionKind.DISTRIBUTED_TASK);
                 LOGGER.error("[DistributedScheduling] Distributed task failed "
                         + "on region #{}", regionId, t);
             }
@@ -806,6 +866,8 @@ public final class RegionLocalScheduler {
         stats.put("local_deadline_expired", localDeadlineExpired.sum());
         stats.put("commit_gate_held", commitGateHeld.sum());
         stats.put("commit_gate_forced", commitGateForced.sum());
+        stats.put("stale_permits_rejected", stalePermitsRejected.sum());
+        stats.put("exceptions_reported", exceptionsReported.sum());
         return stats;
     }
 }

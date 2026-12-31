@@ -213,7 +213,15 @@ class UnifiedFrameSkeletonTest {
         UnifiedFrameSkeleton.BudgetPlan plan = skeleton.recomputePlanNow();
         assertEquals(0, plan.unboundBudget());
         assertEquals(75, plan.drainScalePercent());
-        // 背压窗口已消费：下一计划恢复
+        // §14.3 冷却：背压窗口已消费，但预算放松是反向
+        // 调整，冷却期内抑制并计数
+        UnifiedFrameSkeleton.BudgetPlan suppressed =
+                skeleton.recomputePlanNow();
+        assertEquals(75, suppressed.drainScalePercent());
+        assertTrue((Long) skeleton.getStats()
+                .get("frame_oscillation_suppressed") >= 1L);
+        // 冷却过后恢复
+        clock.set(3_200 * MS);
         UnifiedFrameSkeleton.BudgetPlan next = skeleton.recomputePlanNow();
         assertEquals(2, next.unboundBudget());
         assertEquals(100, next.drainScalePercent());
@@ -267,7 +275,8 @@ class UnifiedFrameSkeletonTest {
         assertTrue(permit.stealAllowed);
         assertEquals(8, permit.stealMinDepth);
         assertFalse(permit.schedulerDegraded);
-        // 对端无积压时不对端开启窃取
+        // 对端无积压时关闭窃取（§14.3 开关翻转冷却过后）
+        clock.set(3_200 * MS);
         seedReport(skeleton, 2, report(10 * MS, 0, 0, 1));
         UnifiedFrameSkeleton.BudgetPlan balanced = skeleton.recomputePlanNow();
         assertFalse(balanced.schedulerDirectives().get(0).stealAllowed());
@@ -302,7 +311,13 @@ class UnifiedFrameSkeletonTest {
         assertTrue(skeleton.beginFrame(1).schedulerDegraded);
         assertEquals(1L, skeleton.getStats().get("frame_degraded_schedulers"));
 
-        // 负载回落到恢复阈值内：降级解除（迟滞）
+        // 负载回落：冷却期内降级解除被抑制（§14.3），
+        // 冷却过后解除（迟滞恢复阈值不变）
+        seedReport(skeleton, 1, report(10 * MS, 0, 0, 0));
+        assertTrue(skeleton.recomputePlanNow()
+                .schedulerDirectives().get(0).degraded(),
+                "degraded recovery suppressed within cooldown");
+        clock.set(3_200 * MS);
         seedReport(skeleton, 1, report(10 * MS, 0, 0, 0));
         UnifiedFrameSkeleton.BudgetPlan recovered = skeleton.recomputePlanNow();
         assertFalse(recovered.schedulerDirectives().get(0).degraded());
@@ -326,5 +341,104 @@ class UnifiedFrameSkeletonTest {
         UnifiedFrameSkeleton.BudgetPlan balanced = skeleton.recomputePlanNow();
         assertEquals(-1, balanced.rebalanceSourceSchedulerId());
         assertEquals(-1, balanced.rebalanceTargetSchedulerId());
+    }
+
+    @Test
+    void nonCriticalReportsMergedCriticalImmediate() {
+        AtomicLong clock = new AtomicLong(0);
+        UnifiedFrameSkeleton skeleton = new UnifiedFrameSkeleton(params(), clock::get);
+        // 首份报告关键（建基线）
+        seedReport(skeleton, 1, report(false, 10, 0));
+        // 窗口内两份非关键报告合并，不替换已接受报告
+        clock.set(50 * MS);
+        seedReport(skeleton, 1, report(false, 20, 0));
+        clock.set(100 * MS);
+        seedReport(skeleton, 1, report(false, 30, 0));
+        assertEquals(2L, skeleton.getStats().get("frame_reports_merged"));
+        assertEquals(1L, skeleton.getStats().get("frame_reports_accepted"));
+        // 过载翻转是关键报告：立即接受，下一帧许可收紧
+        clock.set(120 * MS);
+        seedReport(skeleton, 1, report(true, 30, 0));
+        assertTrue(skeleton.beginFrame(1).overloaded);
+        assertTrue((Long) skeleton.getStats()
+                .get("frame_reports_critical") >= 2L);
+        // 合并的积压在计划重算时 flush（取 max 不低估）
+        UnifiedFrameSkeleton.BudgetPlan plan = skeleton.recomputePlanNow();
+        assertEquals(30, plan.totalBacklog());
+    }
+
+    @Test
+    void staleReportSeqAndStalePermitDropped() {
+        AtomicLong clock = new AtomicLong(0);
+        UnifiedFrameSkeleton skeleton = new UnifiedFrameSkeleton(params(), clock::get);
+        UnifiedFrameSkeleton.RegionReport seq5 =
+                new UnifiedFrameSkeleton.RegionReport(
+                        0, 0, 0, 50 * MS, 0L, 0, 5L, 0L);
+        UnifiedFrameSkeleton.FramePermit first = skeleton.beginFrame(1);
+        skeleton.endFrame(first, seq5);
+        assertTrue(skeleton.beginFrame(1).overloaded);
+        // 旧序号报告（seq 3 < 5）丢弃，不覆盖过载状态
+        UnifiedFrameSkeleton.FramePermit second = skeleton.beginFrame(1);
+        skeleton.endFrame(second, new UnifiedFrameSkeleton.RegionReport(
+                0, 0, 0, 10 * MS, 0L, 0, 3L, 0L));
+        assertEquals(1L, skeleton.getStats()
+                .get("frame_stale_reports_dropped"));
+        assertTrue(skeleton.beginFrame(1).overloaded);
+        // 旧许可迟到上递丢弃
+        skeleton.endFrame(first, new UnifiedFrameSkeleton.RegionReport(
+                0, 0, 0, 10 * MS, 0L, 0, 9L, 0L));
+        assertEquals(1L, skeleton.getStats()
+                .get("frame_stale_permits_dropped"));
+        assertTrue(skeleton.beginFrame(1).overloaded);
+    }
+
+    @Test
+    void exceptionChannelIsolatesAndExpires() {
+        AtomicLong clock = new AtomicLong(0);
+        UnifiedFrameSkeleton skeleton = new UnifiedFrameSkeleton(params(), clock::get);
+        seedReport(skeleton, 1, report(false, 0, 0));
+        // 异常不合并：同窗口连续 3 次立即计数并触发隔离
+        assertFalse(skeleton.reportException(1,
+                UnifiedFrameSkeleton.ExceptionKind.PHASE));
+        assertFalse(skeleton.reportException(1,
+                UnifiedFrameSkeleton.ExceptionKind.MAILBOX_COMMIT));
+        assertTrue(skeleton.reportException(1,
+                UnifiedFrameSkeleton.ExceptionKind.LOCAL_TASK));
+        assertEquals(3L, skeleton.getStats()
+                .get("frame_exceptions_reported"));
+        assertEquals(1L, skeleton.getStats()
+                .get("frame_exception_isolations"));
+        assertTrue(skeleton.isRegionIsolated(1));
+        UnifiedFrameSkeleton.FramePermit isolated = skeleton.beginFrame(1);
+        assertTrue(isolated.regionIsolated);
+        assertEquals(0, isolated.unboundClaimBudget);
+        assertFalse(isolated.lowTasksAdmitted);
+        assertFalse(isolated.stealAllowed);
+        assertTrue(isolated.drainBudget <= 16);
+        // 隔离到期自动解除
+        clock.set(31_000 * MS);
+        assertFalse(skeleton.isRegionIsolated(1));
+        assertFalse(skeleton.beginFrame(1).regionIsolated);
+    }
+
+    @Test
+    void rebalanceRepeatSuppressedWithinCooldown() {
+        AtomicLong clock = new AtomicLong(0);
+        UnifiedFrameSkeleton skeleton = new UnifiedFrameSkeleton(params(), clock::get);
+        seedReport(skeleton, 1, report(100 * MS, 0, 0, 0));
+        seedReport(skeleton, 2, report(10 * MS, 0, 0, 1));
+        UnifiedFrameSkeleton.BudgetPlan first = skeleton.recomputePlanNow();
+        assertEquals(0, first.rebalanceSourceSchedulerId());
+        // 同方向指令冷却期内不重复下发
+        UnifiedFrameSkeleton.BudgetPlan repeat = skeleton.recomputePlanNow();
+        assertEquals(-1, repeat.rebalanceSourceSchedulerId());
+        assertTrue((Long) skeleton.getStats()
+                .get("frame_oscillation_suppressed") >= 1L);
+        // 冷却过后可再次下发
+        clock.set(3_200 * MS);
+        seedReport(skeleton, 1, report(100 * MS, 0, 0, 0));
+        seedReport(skeleton, 2, report(10 * MS, 0, 0, 1));
+        assertEquals(0, skeleton.recomputePlanNow()
+                .rebalanceSourceSchedulerId());
     }
 }

@@ -8,6 +8,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -240,5 +241,57 @@ class HybridSchedulingTest {
         // 无效源/目标与同源目标不迁移
         assertFalse(dir.coordinator().migrateBest(1, 1, System.nanoTime()));
         assertFalse(dir.coordinator().migrateBest(9, 1, System.nanoTime()));
+    }
+
+    @Test
+    void phaseExceptionReportedViaIndependentChannelAndIsolates() {
+        AtomicLong clock = new AtomicLong(0);
+        // 异常阈值 1：一次 phase 异常即隔离
+        UnifiedFrameSkeleton skeleton = new UnifiedFrameSkeleton(
+                new UnifiedFrameSkeleton.Params(
+                        50 * MS, 4, 1_000 * MS, 5_000 * MS, 100, 2, 20,
+                        40 * MS, true, 50, 0.25, 0.5, 3, 8, true,
+                        200 * MS, 1L, 3_000 * MS, 0.07,
+                        1, 10_000 * MS, 30_000 * MS),
+                clock::get);
+        RegionDirectory dir = directory(skeleton);
+        // phase 异常原样向上抛，同时经独立通道上递骨架
+        assertThrows(IllegalStateException.class, () ->
+                dir.executeHybridTick(1,
+                        () -> { throw new IllegalStateException("boom"); },
+                        () -> { }, () -> { }));
+        assertEquals(1L, dir.getStats().get("frame_exceptions_reported"));
+        assertTrue(skeleton.isRegionIsolated(1));
+        // 下一帧许可带隔离收紧，phase 本体照常执行
+        AtomicInteger runs = new AtomicInteger();
+        dir.executeHybridTick(1, runs::incrementAndGet,
+                () -> { }, () -> { });
+        assertEquals(1, runs.get());
+        assertEquals(1L, dir.getStats().get("frame_isolated_regions"));
+    }
+
+    @Test
+    void stalePermitRejectedByRegionUnit() {
+        AtomicLong clock = new AtomicLong(0);
+        UnifiedFrameSkeleton skeleton = skeleton(clock, 4, 20);
+        RegionDirectory dir = directory(skeleton);
+        RegionLocalScheduler unit = dir.getOrCreate(1);
+        UnifiedFrameSkeleton.FramePermit permit = skeleton.beginFrame(1);
+        AtomicInteger runs = new AtomicInteger();
+        unit.executeTickPhases(runs::incrementAndGet,
+                () -> { }, () -> { }, dir, permit);
+        // 同一许可重复使用：过期拒绝（phase 照常跑，
+        // 不按旧许可预算执行），计数暴露
+        unit.executeTickPhases(runs::incrementAndGet,
+                () -> { }, () -> { }, dir, permit);
+        assertEquals(2, runs.get());
+        assertEquals(1L, dir.getStats()
+                .get("distributed_stale_permits_rejected"));
+        // 报告带单调序号与所依据计划代号
+        UnifiedFrameSkeleton.RegionReport report =
+                unit.coordinationSnapshot();
+        assertTrue(report.reportSeq() > 0);
+        assertEquals(permit.planGeneration,
+                report.basedOnPlanGeneration());
     }
 }

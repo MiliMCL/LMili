@@ -274,6 +274,13 @@ TPS/MSPT 与计数。
 | `frame-plan-interval-ms` | 1000 | §12 全局预算计划重算间隔 |
 | `frame-active-window-ms` | 5000 | §12 region 活跃窗口（frontier 输入） |
 | `commit-gate-force-age-epochs` | 20 | §12 commit 门逃生阀 epoch 数 |
+| `report-merge-window-ms` | 200 | §14.1 非关键上行报告合并窗口（0 = 不合并） |
+| `backpressure-surge-threshold` | 1 | §14.1 背压增量达此值视为关键报告立即上递 |
+| `policy-cooldown-ms` | 3000 | §14.3 策略反向调整冷却（0 = 无冷却） |
+| `policy-hysteresis-percent` | 7 | §14.3 全局预算进入/退出阈值滞回带宽（百分点） |
+| `exception-isolation-threshold` | 3 | §14.5 窗口内异常达此数隔离 region |
+| `exception-window-ms` | 10000 | §14.5 异常计数窗口 |
+| `exception-isolation-ms` | 30000 | §14.5 异常隔离时长（到期自动解除） |
 | `scheduler-count` | 0（自动） | A 层自治调度器数；0 = 核心数/2 钳制 2..8。改后建议重启 |
 | `task-queue-capacity` | 65536 | B 层共享任务池容量。改后建议重启 |
 | `rebalance-interval-ms` | 5000 | C 层再平衡间隔（tick 路径机会式触发） |
@@ -741,3 +748,121 @@ tick EMA 原始值、背压累计、home 调度器 id。去掉
   调用同样计一轮。
 - 未编译/未压测验证前不下性能结论；需 CI 单测
   与 spark 复测确认热路径削减无回归。
+
+## 14. hybrid 五项预防：上报 / 过期 / 震荡 / 重复 / 异常
+
+hybrid 把决策收拢到骨架后（§13），五类风险随之
+集中：上行报告过多、状态过期、策略震荡、任务重复
+执行、异常被合并吞掉。本节逐项落实，纯
+`distributed` 路径只受 §14.4 所有权令牌影响
+（语义强化，行为不变）。
+
+### 14.1 上报过多：合并非关键报告
+
+`endFrame` 区分关键/非关键报告。关键报告立即接受：
+首份（建基线）、过载翻转、home 变化（迁移）、
+背压增量 ≥ `backpressure-surge-threshold`（默认 1，
+任何新增背压都关键）、积压跨 256 drain 加成线。
+非关键报告在 `report-merge-window-ms`（默认 200ms）
+窗口内只聚合进 pending（积压分量/背压取 max 不
+低估压力，EMA/home/序号取最新），不替换已接受
+报告、不单独触发计划重算；窗口到期、关键报告到达
+或计划重算时 flush。frontier/活跃时刻每 tick 照常
+推进——合并的是决策输入，不是帧完成事实。
+计数：`frame_reports_accepted/merged/critical`。
+
+### 14.2 状态过期：报告序号 + 计划代号
+
+- 上行报告带 region 级单调 `reportSeq`（生产快照
+  从 1 递增）与所依据许可的 `basedOnPlanGeneration`；
+  骨架丢弃序号 ≤ 已接受最大值的报告并计数
+  （`frame_stale_reports_dropped`）。未编号旧构造
+  （seq=0）不做序号丢弃，兼容诊断/测试注入。
+- 帧许可带 `permitSeq` + `planGeneration`（§12 已有）；
+  旧许可迟到 `endFrame` 被骨架丢弃
+  （`frame_stale_permits_dropped`）；region 单元拒绝
+  序号 ≤ 已执行许可或计划代号落后的许可
+  （`distributed_stale_permits_rejected`）——phase
+  本体照常跑，协调面回退本地口径，不按旧预算/水位
+  执行。
+
+### 14.3 调度震荡：滞回阈值 + 反向调整冷却
+
+统一原则：恶化方向（收紧/降级触发/窃取开启/
+再平衡首发）立即生效；反向调整（放松/降级解除/
+窃取关闭/再平衡同向重复与反向指令）在
+`policy-cooldown-ms`（默认 3000）冷却期内抑制并
+计数（`frame_oscillation_suppressed`）。
+
+- 全局预算等级（0 正常/1 收紧/2 严收紧）：进入
+  阈值过载比例 0.25/0.5，退出阈值各低
+  `policy-hysteresis-percent`（默认 7 个百分点），
+  比例在阈值附近抖动不反复收紧/放松；背压至少
+  收紧到 1 级。当前等级 `frame_budget_level`。
+- 降级：原迟滞（触发阈值/恢复半阈值/连续轮数）
+  不变，解除额外受冷却约束。
+- 窃取开关：开启需对端积压达阈值，关闭需跌破
+  阈值减滞回深度（阈值/4）；翻转受冷却约束，
+  降级强制关闭除外（安全优先）。
+- 再平衡：同方向指令冷却期内不重复下发（上一
+  迁移尚未沉降），反方向指令冷却期内抑制，
+  防 region 来回迁。
+
+### 14.4 重复执行：明确任务所有权
+
+- B 层每次领取发唯一所有权令牌（单调递增，
+  `Claim.ownerToken` 与任务当前令牌比对）；
+  execute/abort/requeue 令牌不符（旧凭证在重入队
+  被他人重新领取后复用、已结清后复用）一律拒绝
+  并计数（`task_duplicate_execution_prevented`），
+  body 恰好执行一次。region 绑定任务所有权由
+  regionId 决定、home 只是提交归属（§3 不变）；
+  旧分配 epoch 任务领取时重入队换新令牌。
+- 跨 region 消息 exactly-once 不变：幂等键
+  (source,seq) 去重 + 信封状态机 CAS 单向结清
+  （PREPARED→COMMITTED/ABORTED/DUPLICATE），
+  同一信封重复投递不改其状态（去重误杀修复）。
+- 迁移所有权转移原子性：`GlobalLoadCoordinator.
+  migrate` 全程持 assignmentLock，分配表
+  MIGRATING→源摘除→目标接入（单元 home/epoch
+  同步）→ACTIVE 同一临界区完成，任一时刻 region
+  只归属一个自治调度器；已领取任务令牌不受迁移
+  影响，未领取旧 epoch 任务重入队。
+
+### 14.5 异常无法上递：独立异常通道
+
+异常不走报告合并：`UnifiedFrameSkeleton.
+reportException(regionId, kind)` 独立通道立即计数
+（`frame_exceptions_reported`），不受合并窗口/
+报告序号影响，通道本身永不抛异常。来源：phase
+本体异常（目录捕获后原样上抛）、邮箱 commit、
+本地任务、B 层任务、租约冲突（单元经目录注入的
+回调直达骨架；纯 distributed 下同样计数）。
+region 在 `exception-window-ms`（默认 10s）内
+异常达 `exception-isolation-threshold`（默认 3）
+则隔离 `exception-isolation-ms`（默认 30s）：
+许可协调预算收紧到下限 16、LOW/unbound/窃取
+关闭，phase 本体照常；隔离期内新异常延长隔离，
+到期自动解除。计数 `frame_exception_isolations/
+frame_isolated_regions`，单元侧
+`distributed_exceptions_reported`。
+
+### 14.6 配置与测试
+
+新配置键（§6 表）：`report-merge-window-ms`、
+`backpressure-surge-threshold`、`policy-cooldown-ms`、
+`policy-hysteresis-percent`、
+`exception-isolation-threshold`、`exception-window-ms`、
+`exception-isolation-ms`，目录注入骨架 `Params`。
+单测：骨架合并/关键立即、序号与旧许可丢弃、异常
+隔离与到期、再平衡重复抑制，预算/窃取/降级冷却
+语义更新既有用例；hybrid phase 异常上递隔离、
+单元过期许可拒绝；B 层所有权令牌恰好一次。
+
+风险：合并窗口内许可基于至多 200ms 前的已接受
+报告（关键变化立即穿透，积压取 max 不低估）；
+冷却期内预算放松/降级解除最长延迟 3s（恶化方向
+不受影响）；异常隔离收紧协调面可能让邮箱积压
+在隔离期增长（drain 下限 16 保底、到期恢复）；
+未编译/未压测前不下性能结论，需 CI 单测与
+spark 复测。
