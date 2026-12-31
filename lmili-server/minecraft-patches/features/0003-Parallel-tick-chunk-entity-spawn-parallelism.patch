@@ -1646,7 +1646,7 @@ index 656fab48..cf7308fa 100644
                  break;
              }
              // Mili end
-@@ -1385,10 +1639,22 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1385,10 +1639,34 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
 +            // Mili perf: tickList.size() hoisted out of the attempt
 +            // loop (ShortList.size ~5s self in spark 2026-12-30,
 +            // db2872ff, plus call overhead in optimiseRandomTick's
@@ -1655,6 +1655,18 @@ index 656fab48..cf7308fa 100644
 +            // after any attempt that ran one -- identical bound
 +            // semantics to re-reading it every attempt.
 +            int tickingBlocks = tickList.size();
++            // Mili perf: a section with no random-ticking blocks
++            // cannot tick anything; skip its attempt loop (and
++            // its cursor draws) entirely. Most sections in a
++            // superflat/empty column are in this state. The
++            // shared index cursor advances fewer steps, so the
++            // exact index sequence for later sections shifts;
++            // each attempt still draws a uniform index in
++            // [0,4096) and ticks iff index < tickingBlocks, so
++            // the per-block random-tick probability is unchanged.
++            if (tickingBlocks == 0) {
++                continue;
++            }
 +            boolean miliTickListDirty = false;
              for (int i = 0; i < tickSpeed; ++i) {
 -                // Mili start - check time budget periodically within each section
@@ -2952,7 +2964,7 @@ diff --git a/net/minecraft/world/level/NaturalSpawner.java b/net/minecraft/world
 index 94c1d9c2..c2ea0bea 100644
 --- a/net/minecraft/world/level/NaturalSpawner.java
 +++ b/net/minecraft/world/level/NaturalSpawner.java
-@@ -55,6 +55,971 @@ import org.jspecify.annotations.Nullable;
+@@ -55,6 +55,1090 @@ import org.jspecify.annotations.Nullable;
  import org.slf4j.Logger;
  
  public final class NaturalSpawner {
@@ -3761,6 +3773,13 @@ index 94c1d9c2..c2ea0bea 100644
 +                & (STRUCTURE_CACHE_SIZE - 1);
 +        // Chunk key first: attempts in a new chunk fail on
 +        // one compare instead of identity + window arithmetic.
++        final SpawnChunkContext chunkContext = SPAWN_CHUNK_CONTEXT.get();
++        final boolean contextStructureHit = chunkContext != null
++                && chunkContext.level == level
++                && chunkContext.category == mobCategory
++                && chunkContext.chunkPos.x() == structureChunkX
++                && chunkContext.chunkPos.z() == structureChunkZ
++                && chunkContext.structureEntries != null;
 +        final boolean lastStructureHit = cache.lastStructureEntries != null
 +                && cache.lastStructureChunkKey == structureChunkKey
 +                && cache.lastStructureLevel == level
@@ -3772,7 +3791,9 @@ index 94c1d9c2..c2ea0bea 100644
 +        final StructureOverrideEntry cachedStructure = lastStructureHit
 +                ? null : STRUCTURE_OVERRIDE_CACHE[structureSlot];
 +        final java.util.Map.Entry<Structure, it.unimi.dsi.fastutil.longs.LongSet>[] structureEntries;
-+        if (lastStructureHit) {
++        if (contextStructureHit) {
++            structureEntries = chunkContext.structureEntries;
++        } else if (lastStructureHit) {
 +            structureEntries = cache.lastStructureEntries;
 +        } else if (cachedStructure != null
 +                && cachedStructure.chunkKey == structureChunkKey
@@ -3832,6 +3853,12 @@ index 94c1d9c2..c2ea0bea 100644
 +            cache.lastStructureFillTick = tick;
 +            cache.lastStructureEntries = structureEntries;
 +        }
++        if (chunkContext != null && chunkContext.level == level
++                && chunkContext.category == mobCategory
++                && chunkContext.chunkPos.x() == structureChunkX
++                && chunkContext.chunkPos.z() == structureChunkZ) {
++            chunkContext.structureEntries = structureEntries;
++        }
 +        for (final java.util.Map.Entry<Structure, it.unimi.dsi.fastutil.longs.LongSet> entry
 +                : structureEntries) {
 +            final net.minecraft.world.level.levelgen.structure.StructureSpawnOverride override =
@@ -3860,6 +3887,24 @@ index 94c1d9c2..c2ea0bea 100644
 +        // this position do not zoom again; no re-remember.
 +        final Holder<Biome> biome = knownBiome != null ? knownBiome
 +                : mili$biomeAt(level, pos, tick, cache, memoPos);
++        // Per-chunk context list reuse: same level/category/
++        // chunk and identical biome Holder as the list was
++        // resolved for; fortress/structure checks above have
++        // already run for this exact position.
++        if (chunkContext != null && chunkContext.level == level
++                && chunkContext.category == mobCategory
++                && chunkContext.chunkPos.x() == structureChunkX
++                && chunkContext.chunkPos.z() == structureChunkZ
++                && chunkContext.listBiome == biome
++                && chunkContext.mobsList != null) {
++            if (memoPos != Long.MIN_VALUE && chunkContext.mobsSettings != null) {
++                cache.lastAttemptLevel = level;
++                cache.lastAttemptPos = memoPos;
++                cache.lastAttemptTick = tick;
++                cache.lastAttemptSettings = chunkContext.mobsSettings;
++            }
++            return chunkContext.mobsList;
++        }
 +        final MobSpawnSettings settings =
 +                mili$settingsForBiome(level, pos, biome, envSystem, tick, cache);
 +        // Hand the resolution to extraTest's cost lookup
@@ -3903,6 +3948,14 @@ index 94c1d9c2..c2ea0bea 100644
 +                cache.mobsMemoTicks[mobsMemoSlot] = tick;
 +                cache.mobsMemoLists[mobsMemoSlot] = list;
 +            }
++            if (chunkContext != null && chunkContext.level == level
++                    && chunkContext.category == mobCategory
++                    && chunkContext.chunkPos.x() == structureChunkX
++                    && chunkContext.chunkPos.z() == structureChunkZ) {
++                chunkContext.listBiome = biome;
++                chunkContext.mobsList = list;
++                chunkContext.mobsSettings = settings;
++            }
 +            return list;
 +        }
 +        final WeightedList<MobSpawnSettings.SpawnerData> list =
@@ -3916,9 +3969,87 @@ index 94c1d9c2..c2ea0bea 100644
 +            cache.mobsMemoTicks[mobsMemoSlot] = tick;
 +            cache.mobsMemoLists[mobsMemoSlot] = list;
 +        }
++        if (chunkContext != null && chunkContext.level == level
++                && chunkContext.category == mobCategory
++                && chunkContext.chunkPos.x() == structureChunkX
++                && chunkContext.chunkPos.z() == structureChunkZ) {
++            chunkContext.listBiome = biome;
++            chunkContext.mobsList = list;
++            chunkContext.mobsSettings = settings;
++        }
 +        return list;
 +    }
 +
++    // Mili perf: per-chunk spawn context. spawnForChunk
++    // computes the chunk-invariant inputs once per
++    // (chunk, category) and hands them down through this
++    // ThreadLocal (spawnCategoryForChunk and the attempt
++    // chain below it run on the calling thread; parallel
++    // workers each set their own): the Bukkit spawn limit
++    // (was recomputed per attempt in SpawnState.canSpawn's
++    // per-player branch), the chunk's structure-override
++    // entries (mili$mobsAt re-probed the shared structure
++    // cache per attempt), the resolved category mobs list
++    // for the chunk's biome (re-resolved through the
++    // settings slot per attempt), and the nearest player to
++    // the chunk centre as an advisory bound. Nothing here
++    // consumes RNG or changes attempt counts/order: every
++    // consumer validates level/category/chunk (and biome,
++    // for the list) identity before use and falls back to
++    // the previous per-attempt computation on any mismatch
++    // (cluster attempts in a neighbouring chunk, other
++    // callers). The mobs list is only reused after the
++    // per-position fortress/structure checks in mili$mobsAt
++    // have run, exactly as before. Nearest-player is
++    // advisory only: it is recorded for the bound check
++    // below and never substitutes for the exact per-position
++    // nearest-player query upstream performs.
++    private static final class SpawnChunkContext {
++        final ServerLevel level;
++        final ChunkPos chunkPos;
++        final MobCategory category;
++        final int spawnLimit;
++        final @org.jetbrains.annotations.Nullable net.minecraft.server.level.ServerPlayer nearestPlayer;
++        // Lazily filled on first mili$mobsAt for this chunk.
++        java.util.Map.Entry<Structure, it.unimi.dsi.fastutil.longs.LongSet>[] structureEntries;
++        Holder<Biome> listBiome;
++        WeightedList<MobSpawnSettings.SpawnerData> mobsList;
++        MobSpawnSettings mobsSettings;
++
++        SpawnChunkContext(final ServerLevel level, final ChunkPos chunkPos,
++                final MobCategory category, final int spawnLimit,
++                final @org.jetbrains.annotations.Nullable net.minecraft.server.level.ServerPlayer nearestPlayer) {
++            this.level = level;
++            this.chunkPos = chunkPos;
++            this.category = category;
++            this.spawnLimit = spawnLimit;
++            this.nearestPlayer = nearestPlayer;
++        }
++    }
++
++    private static final ThreadLocal<SpawnChunkContext> SPAWN_CHUNK_CONTEXT =
++            new ThreadLocal<>();
++
++    private static SpawnChunkContext mili$beginSpawnChunkContext(
++            final ServerLevel level, final ChunkAccess chunk,
++            final MobCategory category) {
++        int limit = category.getMaxInstancesPerChunk();
++        final org.bukkit.entity.SpawnCategory spawnCategory =
++                org.bukkit.craftbukkit.util.CraftSpawnCategory.toBukkit(category);
++        if (org.bukkit.craftbukkit.util.CraftSpawnCategory.isValidForLimits(spawnCategory)) {
++            limit = level.getWorld().getSpawnLimit(spawnCategory);
++        }
++        final ChunkPos chunkPos = chunk.getPos();
++        final net.minecraft.world.entity.player.Player nearest = level.getNearestPlayer(
++                chunkPos.getMiddleBlockX(), 64.0, chunkPos.getMiddleBlockZ(),
++                128.0, null);
++        final SpawnChunkContext context = new SpawnChunkContext(level, chunkPos,
++                category, limit,
++                nearest instanceof net.minecraft.server.level.ServerPlayer serverPlayer
++                        ? serverPlayer : null);
++        SPAWN_CHUNK_CONTEXT.set(context);
++        return context;
++    }
 +    // Mili end
 +    // Mili end
      private static final Logger LOGGER = LogUtils.getLogger();
@@ -4269,7 +4400,7 @@ index 94c1d9c2..c2ea0bea 100644
          for (MobCategory mobCategory : spawningCategories) {
              // Paper start - Optional per player mob spawns
              final boolean canSpawn;
-@@ -191,13 +1416,49 @@ public final class NaturalSpawner {
+@@ -191,13 +1416,54 @@ public final class NaturalSpawner {
                  canSpawn = state.canSpawnForCategoryLocal(mobCategory, chunk.getPos());
              }
              if (canSpawn) {
@@ -4308,8 +4439,13 @@ index 94c1d9c2..c2ea0bea 100644
 +                        return state.capturePending(mob, reason, chk);
 +                    }
 +                };
++                mili$beginSpawnChunkContext(level, chunk, mobCategory);
++                try {
 +                spawnCategoryForChunk(mobCategory, level, chunk, miliPredicate, miliCallback,
                      maxSpawns, level.paperConfig().entities.spawning.perPlayerMobSpawns ? level.getChunkSource().chunkMap::updatePlayerMobTypeMap : null);
++                } finally {
++                    SPAWN_CHUNK_CONTEXT.remove();
++                }
 +                // Mili end
                  // Paper end - Optional per player mob spawns
              }
@@ -4456,7 +4592,7 @@ index 94c1d9c2..c2ea0bea 100644
 +        return mili$mobsAt(level, structureManager, generator, mobCategory, pos, null);
      }
  
-@@ -606,96 +1933,523 @@ public final class NaturalSpawner {
+@@ -606,96 +1933,534 @@ public final class NaturalSpawner {
      @FunctionalInterface
      public interface AfterSpawnCallback {
          void run(final Mob mob, final ChunkAccess levelChunk);
@@ -4764,11 +4900,22 @@ index 94c1d9c2..c2ea0bea 100644
 +            // Limit computation mirrors spawnForChunk exactly.
 +            if (level instanceof ServerLevel serverLevel
 +                    && serverLevel.paperConfig().entities.spawning.perPlayerMobSpawns) {
-+                int limit = category.getMaxInstancesPerChunk();
-+                final org.bukkit.entity.SpawnCategory spawnCategory =
-+                        org.bukkit.craftbukkit.util.CraftSpawnCategory.toBukkit(category);
-+                if (org.bukkit.craftbukkit.util.CraftSpawnCategory.isValidForLimits(spawnCategory)) {
-+                    limit = serverLevel.getWorld().getSpawnLimit(spawnCategory);
++                // Per-chunk context limit (computed once in
++                // spawnForChunk) when it matches this attempt;
++                // otherwise compute exactly as before.
++                final SpawnChunkContext chunkContext = SPAWN_CHUNK_CONTEXT.get();
++                int limit;
++                if (chunkContext != null && chunkContext.level == serverLevel
++                        && chunkContext.category == category
++                        && chunkContext.chunkPos.equals(chunk.getPos())) {
++                    limit = chunkContext.spawnLimit;
++                } else {
++                    limit = category.getMaxInstancesPerChunk();
++                    final org.bukkit.entity.SpawnCategory spawnCategory =
++                            org.bukkit.craftbukkit.util.CraftSpawnCategory.toBukkit(category);
++                    if (org.bukkit.craftbukkit.util.CraftSpawnCategory.isValidForLimits(spawnCategory)) {
++                        limit = serverLevel.getWorld().getSpawnLimit(spawnCategory);
++                    }
 +                }
 +                final java.util.List<net.minecraft.server.level.ServerPlayer> players =
 +                        new java.util.ArrayList<>();
@@ -5286,7 +5433,7 @@ diff --git a/net/minecraft/world/level/biome/BiomeManager.java b/net/minecraft/w
 index ed0bb913..ba1658f3 100644
 --- a/net/minecraft/world/level/biome/BiomeManager.java
 +++ b/net/minecraft/world/level/biome/BiomeManager.java
-@@ -29,12 +29,548 @@ public class BiomeManager {
+@@ -29,12 +29,716 @@ public class BiomeManager {
          return new BiomeManager(biomeSource, this.biomeZoomSeed);
      }
  
@@ -5710,7 +5857,7 @@ index ed0bb913..ba1658f3 100644
 +                    && cache.cornerMemoValues[memoSlot] != null) {
 +                final long memoAge = cache.millisApprox
 +                        - cache.cornerMemoFillMillis[memoSlot];
-+                if (memoAge >= 0L && memoAge < 1000L) {
++                if (memoAge >= 0L && memoAge < 60000L) {
 +                    cache.cornerMemoHits++;
 +                    if ((++cache.cornerStatsProbes & 1023) == 0) {
 +                        MILI$CORNER_MEMO_HITS.add(cache.cornerMemoHits);
@@ -5737,7 +5884,7 @@ index ed0bb913..ba1658f3 100644
 +            if (entry != null && entry.cornerKey == cornerKey
 +                    && entry.manager == this) {
 +                final long age = cache.millisApprox - entry.fillMillis;
-+                if (age >= 0L && age < 1000L) {
++                if (age >= 0L && age < 60000L) {
 +                    cache.cornerMemoKeys[memoSlot] = cornerKey;
 +                    cache.cornerMemoValues[memoSlot] = entry.biome;
 +                    cache.cornerMemoFillMillis[memoSlot] = entry.fillMillis;
@@ -5756,6 +5903,168 @@ index ed0bb913..ba1658f3 100644
 +        return this.noiseBiomeSource.getNoiseBiome(cornerX, cornerY, cornerZ);
 +    }
 +
++    // Mili perf: uniform-section biome fast path. A chunk
++    // section whose biome palette holds a single Holder (the
++    // common case away from biome borders, and every section
++    // of a superflat world) makes the zoom outcome known
++    // without evaluating it: every quart corner the zoom can
++    // pick lies in this section -- or, for block positions
++    // within 2 blocks of a section face, in the neighbouring
++    // section across that face, which must then also be
++    // uniform with the same Holder. Anything else (mixed
++    // palette, neighbour mixed/different, chunk not loaded,
++    // uncacheable coordinates) falls back to the exact zoom,
++    // so the result is identical to the zoom's, never an
++    // approximation. This is not the reverted quart shortcut
++    // (749b504a): uniformity is read from the section palette
++    // itself (getAll over palette values; a stale unused
++    // palette entry only yields a false MIXED), not inferred
++    // from corner probes, and a hit costs one direct-mapped
++    // probe instead of up to 8 corner probes.
++    //
++    // Shared direct-mapped table, 65536 slots, key =
++    // manager identity (validated exactly, mixed into the
++    // slot hash) + chunkX/chunkZ/sectionY packed. Entries
++    // are immutable, published by plain reference store like
++    // CORNER_CACHE; collision/expiry/delayed visibility is a
++    // miss or a refill, never a wrong hit. TTL 60s (corner
++    // table TTL raised to match): chunk biome data only
++    // changes via /fillbiome, so staleness is bounded by
++    // 60s plus the querying thread's millisApprox refresh
++    // lag (<=63 queries). A section that becomes mixed or
++    // uniform is picked up within that bound.
++    private static final class UniformSectionEntry {
++        final BiomeManager manager;
++        final long sectionKey;
++        final long fillMillis;
++        // Null biome = MIXED palette (zoom required).
++        final @org.jetbrains.annotations.Nullable Holder<Biome> biome;
++
++        UniformSectionEntry(final BiomeManager manager, final long sectionKey,
++                final long fillMillis,
++                final @org.jetbrains.annotations.Nullable Holder<Biome> biome) {
++            this.manager = manager;
++            this.sectionKey = sectionKey;
++            this.fillMillis = fillMillis;
++            this.biome = biome;
++        }
++    }
++
++    private static final int UNIFORM_SECTION_CACHE_SIZE = 65536;
++    private static final UniformSectionEntry[] UNIFORM_SECTION_CACHE =
++            new UniformSectionEntry[UNIFORM_SECTION_CACHE_SIZE];
++    private static final long UNIFORM_SECTION_TTL_MILLIS = 60000L;
++
++    // Entry for one section, filling from the loaded chunk's
++    // palette on a miss/expiry. Null when the section cannot
++    // be classified (not a server level, chunk not loaded,
++    // sectionY out of range): caller falls back to the zoom
++    // and nothing is cached, so a later loaded chunk fills.
++    private @org.jetbrains.annotations.Nullable UniformSectionEntry mili$uniformSectionEntry(
++            final BiomeCache cache, final int chunkX, final int sectionY,
++            final int chunkZ) {
++        if (chunkX < -(1 << 25) || chunkX >= (1 << 25)
++                || chunkZ < -(1 << 25) || chunkZ >= (1 << 25)
++                || sectionY < -512 || sectionY >= 512) {
++            return null;
++        }
++        final long sectionKey = packPos(chunkX, sectionY, chunkZ);
++        final int slot = mili$slotHash(sectionKey ^ this.mili$identityMix)
++                & (UNIFORM_SECTION_CACHE_SIZE - 1);
++        final UniformSectionEntry entry = UNIFORM_SECTION_CACHE[slot];
++        if (entry != null && entry.sectionKey == sectionKey
++                && entry.manager == this) {
++            final long age = cache.millisApprox - entry.fillMillis;
++            if (age >= 0L && age < UNIFORM_SECTION_TTL_MILLIS) {
++                return entry;
++            }
++        }
++        if (!(this.noiseBiomeSource
++                instanceof net.minecraft.server.level.ServerLevel serverLevel)) {
++            return null;
++        }
++        final net.minecraft.world.level.chunk.LevelChunk chunk = serverLevel
++                .getChunkSource().getChunkAtIfLoadedImmediately(chunkX, chunkZ);
++        if (chunk == null) {
++            return null;
++        }
++        final int sectionIndex = chunk.getSectionIndexFromSectionY(sectionY);
++        if (sectionIndex < 0 || sectionIndex >= chunk.getSectionsCount()) {
++            return null;
++        }
++        final net.minecraft.world.level.chunk.LevelChunkSection section =
++                chunk.getSection(sectionIndex);
++        if (section == null) {
++            return null;
++        }
++        // Palette values only: one distinct Holder = uniform.
++        // A second distinct value (including a stale unused
++        // palette entry) classifies MIXED, which is safe.
++        final Holder<Biome>[] seen = new Holder[1];
++        final boolean[] mixed = {false};
++        section.getBiomes().getAll(holder -> {
++            if (seen[0] == null) {
++                seen[0] = holder;
++            } else if (seen[0] != holder) {
++                mixed[0] = true;
++            }
++        });
++        final UniformSectionEntry filled = new UniformSectionEntry(this,
++                sectionKey, cache.millisApprox, mixed[0] ? null : seen[0]);
++        UNIFORM_SECTION_CACHE[slot] = filled;
++        return filled;
++    }
++
++    // Uniform biome for a block position, or null to run the
++    // exact zoom. Interior positions (local coord 2..13 on
++    // every axis) can only zoom-pick quart corners inside
++    // this section; edge positions additionally require every
++    // neighbouring section a corner could fall into (across
++    // each face within 2 blocks, including edge/corner
++    // combinations) to be uniform with the identical Holder.
++    private @org.jetbrains.annotations.Nullable Holder<Biome> mili$uniformSectionBiome(
++            final BiomeCache cache, final int blockX, final int blockY,
++            final int blockZ) {
++        final int chunkX = blockX >> 4;
++        final int chunkZ = blockZ >> 4;
++        final int sectionY = blockY >> 4;
++        final UniformSectionEntry entry = this.mili$uniformSectionEntry(
++                cache, chunkX, sectionY, chunkZ);
++        if (entry == null || entry.biome == null) {
++            return null;
++        }
++        final int localX = blockX & 15;
++        final int localY = blockY & 15;
++        final int localZ = blockZ & 15;
++        final int dx = localX < 2 ? -1 : localX > 13 ? 1 : 0;
++        final int dy = localY < 2 ? -1 : localY > 13 ? 1 : 0;
++        final int dz = localZ < 2 ? -1 : localZ > 13 ? 1 : 0;
++        if (dx == 0 && dy == 0 && dz == 0) {
++            return entry.biome;
++        }
++        for (int ox = 0; ox <= 1; ox++) {
++            for (int oy = 0; oy <= 1; oy++) {
++                for (int oz = 0; oz <= 1; oz++) {
++                    if (ox == 0 && oy == 0 && oz == 0) {
++                        continue;
++                    }
++                    final int nx = dx * ox;
++                    final int ny = dy * oy;
++                    final int nz = dz * oz;
++                    if (nx == 0 && ny == 0 && nz == 0) {
++                        continue;
++                    }
++                    final UniformSectionEntry neighbour =
++                            this.mili$uniformSectionEntry(cache,
++                                    chunkX + nx, sectionY + ny, chunkZ + nz);
++                    if (neighbour == null || neighbour.biome != entry.biome) {
++                        return null;
++                    }
++                }
++            }
++        }
++        return entry.biome;
++    }
 +    // Zoom + corner cache without the exact-position table, for
 +    // callers that already memoise exact repeats themselves
 +    // (NaturalSpawner's per-tick biome memo): attempt positions
@@ -5779,7 +6088,10 @@ index ed0bb913..ba1658f3 100644
 +                }
 +            }
 +        }
-+        return this.mili$getBiomeZoom(blockX, blockY, blockZ, cache);
++        final Holder<Biome> uniform =
++                this.mili$uniformSectionBiome(cache, blockX, blockY, blockZ);
++        return uniform != null ? uniform
++                : this.mili$getBiomeZoom(blockX, blockY, blockZ, cache);
 +    }
 +
      public Holder<Biome> getBiome(final BlockPos pos) {
@@ -5819,7 +6131,10 @@ index ed0bb913..ba1658f3 100644
 +                return cached;
 +            }
 +        }
-+        final Holder<Biome> result = this.mili$getBiomeZoom(blockX, blockY, blockZ, cache);
++        final Holder<Biome> uniform =
++                this.mili$uniformSectionBiome(cache, blockX, blockY, blockZ);
++        final Holder<Biome> result = uniform != null ? uniform
++                : this.mili$getBiomeZoom(blockX, blockY, blockZ, cache);
 +        cache.keys[slot] = key;
 +        values[slot] = result;
 +        return result;
@@ -5993,7 +6308,7 @@ diff --git a/net/minecraft/world/ticks/LevelTicks.java b/net/minecraft/world/tic
 index 8b739e01e15c7cb8a1620b1469c69d35d96f7fe9..a5ee71f615ee4b3f9f2f5920388abc99d14ea82f 100644
 --- a/net/minecraft/world/ticks/LevelTicks.java
 +++ b/net/minecraft/world/ticks/LevelTicks.java
-@@ -135,7 +135,9 @@ public class LevelTicks<T> implements LevelTickAccess<T> {
+@@ -135,6 +135,8 @@ public class LevelTicks<T> implements LevelTickAccess<T> {
      }
  
      @Override
