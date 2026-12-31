@@ -2952,7 +2952,7 @@ diff --git a/net/minecraft/world/level/NaturalSpawner.java b/net/minecraft/world
 index 94c1d9c2..c2ea0bea 100644
 --- a/net/minecraft/world/level/NaturalSpawner.java
 +++ b/net/minecraft/world/level/NaturalSpawner.java
-@@ -55,6 +55,886 @@ import org.jspecify.annotations.Nullable;
+@@ -55,6 +55,971 @@ import org.jspecify.annotations.Nullable;
  import org.slf4j.Logger;
  
  public final class NaturalSpawner {
@@ -3355,6 +3355,41 @@ index 94c1d9c2..c2ea0bea 100644
 +        long mobsMemoHits;
 +        long mobsMemoMisses;
 +        int memoStatsProbes;
++        // Last-pair slot/cost caches (2026-12-31): one attempt
++        // resolves settings then the per-category list for the
++        // same (envSystem, biome) pair, and cluster attempts
++        // repeat the same (settings, type) cost lookup, so the
++        // identityHashCode pair behind each slot computation
++        // was paid two-plus times per attempt. Identity-pair
++        // compares serve the repeats; the slot arrays and
++        // their validity are unchanged.
++        private Object lastSlotEnvSystem;
++        private Holder<Biome> lastSlotBiome;
++        private int lastSlot;
++        private MobSpawnSettings lastCostSettings;
++        private EntityType<?> lastCostType;
++        private MobSpawnSettings.MobSpawnCost lastCostValue;
++        private boolean lastCostPresent;
++        // Last level -> structure-table hash mix: attempts on
++        // one thread stay in one level for long stretches, so
++        // identityHashCode(level) per mili$mobsAt miss is
++        // cached by level identity (mix value identical).
++        private Level lastStructureHashLevel;
++        private long lastStructureHashMix;
++        // Last biome-list resolution handed from mili$mobsAt
++        // to SpawnState.canSpawn's cost lookup: isValid checks
++        // resolve the list at the attempt position, then
++        // extraTest re-probed the biome memo and the settings
++        // slot at the same position. Keyed level + exact
++        // packed pos + tick (same validity as the settings
++        // cache itself: same tick only), so the stash can
++        // only return the settings this thread resolved at
++        // that position this tick. Fortress/structure-
++        // override returns never stash (no biome resolved).
++        private Level lastAttemptLevel;
++        private long lastAttemptPos = Long.MIN_VALUE;
++        private long lastAttemptTick;
++        private MobSpawnSettings lastAttemptSettings;
 +    }
 +
 +    // Memo hit/miss totals for /miperf (spawn_memo), aggregated
@@ -3473,10 +3508,19 @@ index 94c1d9c2..c2ea0bea 100644
 +        return SPAWN_SETTINGS_CACHE.get();
 +    }
 +
-+    private static int mili$spawnCacheSlot(final Object envSystem, final Holder<Biome> biome) {
++    private static int mili$spawnCacheSlot(final SpawnSettingsCache cache,
++            final Object envSystem, final Holder<Biome> biome) {
++        if (cache.lastSlotBiome != null && cache.lastSlotBiome == biome
++                && cache.lastSlotEnvSystem == envSystem) {
++            return cache.lastSlot;
++        }
 +        int hash = System.identityHashCode(envSystem) * 31 + System.identityHashCode(biome);
 +        hash ^= hash >>> 16;
-+        return hash & (SpawnSettingsCache.SIZE - 1);
++        final int slot = hash & (SpawnSettingsCache.SIZE - 1);
++        cache.lastSlotEnvSystem = envSystem;
++        cache.lastSlotBiome = biome;
++        cache.lastSlot = slot;
++        return slot;
 +    }
 +
 +    // Biome at pos, served from the last-biome memo when this thread
@@ -3504,14 +3548,21 @@ index 94c1d9c2..c2ea0bea 100644
 +        return (int) hash & (SpawnSettingsCache.BIOME_MEMO_SIZE - 1);
 +    }
 +
++    // packedPos is mili$packMemoPos(pos), computed by the
++    // caller: mili$mobsAt and mili$mobSpawnCostAt already
++    // pack the attempt position for their own memo/stash
++    // probes, and re-packing here paid the getters and
++    // bounds checks a second time per attempt.
 +    private static Holder<Biome> mili$biomeAt(final Level level, final BlockPos pos,
-+            final long tick, final SpawnSettingsCache cache) {
-+        final long packedPos = mili$packMemoPos(pos);
++            final long tick, final SpawnSettingsCache cache, final long packedPos) {
 +        final int slot = packedPos == Long.MIN_VALUE ? -1
 +                : mili$biomeMemoSlot(packedPos);
-+        if (slot >= 0 && cache.biomeMemoLevels[slot] == level
++        // Validation order: packed pos first (the field that
++        // differs on a slot collision; level/tick usually
++        // match), so a collision fails on one array load.
++        if (slot >= 0 && cache.biomeMemoPos[slot] == packedPos
 +                && cache.biomeMemoTicks[slot] == tick
-+                && cache.biomeMemoPos[slot] == packedPos) {
++                && cache.biomeMemoLevels[slot] == level) {
 +            final Holder<Biome> memoised = cache.biomeMemoValues[slot];
 +            if (memoised != null) {
 +                cache.biomeMemoHits++;
@@ -3538,9 +3589,10 @@ index 94c1d9c2..c2ea0bea 100644
 +        // mili$getBiomeZoomOnly), fresher than the exact table.
 +        final Holder<Biome> biome = level.getBiomeManager()
 +                .mili$getBiomeZoomOnly(pos.getX(), pos.getY(), pos.getZ());
-+        // Store inline reusing packedPos/slot (mili$rememberBiome
-+        // recomputed both; spark 2026-12-30 remember* helpers were
-+        // ~15s self each at 50/100 bots, not inlined by the JIT).
++        // Store inline reusing packedPos/slot (a remember*
++        // helper recomputed both; spark 2026-12-30 remember*
++        // helpers were ~15s self each at 50/100 bots, not
++        // inlined by the JIT).
 +        if (slot >= 0) {
 +            cache.biomeMemoLevels[slot] = level;
 +            cache.biomeMemoPos[slot] = packedPos;
@@ -3548,19 +3600,6 @@ index 94c1d9c2..c2ea0bea 100644
 +            cache.biomeMemoValues[slot] = biome;
 +        }
 +        return biome;
-+    }
-+
-+    private static void mili$rememberBiome(final Level level, final BlockPos pos,
-+            final long tick, final SpawnSettingsCache cache, final Holder<Biome> biome) {
-+        final long packedPos = mili$packMemoPos(pos);
-+        if (packedPos == Long.MIN_VALUE) {
-+            return;
-+        }
-+        final int slot = mili$biomeMemoSlot(packedPos);
-+        cache.biomeMemoLevels[slot] = level;
-+        cache.biomeMemoPos[slot] = packedPos;
-+        cache.biomeMemoTicks[slot] = tick;
-+        cache.biomeMemoValues[slot] = biome;
 +    }
 +
 +    // Merged NATURAL_MOB_SPAWNS settings for an already-resolved biome
@@ -3571,8 +3610,10 @@ index 94c1d9c2..c2ea0bea 100644
 +    private static MobSpawnSettings mili$settingsForBiome(final Level level, final BlockPos pos,
 +            final Holder<Biome> biome, final Object envSystem, final long tick,
 +            final SpawnSettingsCache cache) {
-+        final int slot = mili$spawnCacheSlot(envSystem, biome);
-+        if (cache.envSystems[slot] == envSystem && cache.biomes[slot] == biome
++        final int slot = mili$spawnCacheSlot(cache, envSystem, biome);
++        // Biome first: on a slot collision the env system
++        // usually still matches, the biome does not.
++        if (cache.biomes[slot] == biome && cache.envSystems[slot] == envSystem
 +                && cache.ticks[slot] == tick) {
 +            return cache.settings[slot];
 +        }
@@ -3589,18 +3630,30 @@ index 94c1d9c2..c2ea0bea 100644
 +    private static MobSpawnSettings.@Nullable MobSpawnCost mili$mobSpawnCost(
 +            final MobSpawnSettings settings, final EntityType<?> type,
 +            final SpawnSettingsCache cache) {
++        // Last-pair fast path (see SpawnSettingsCache):
++        // cluster attempts repeat one (settings, type) pair.
++        if (cache.lastCostPresent && cache.lastCostSettings == settings
++                && cache.lastCostType == type) {
++            return cache.lastCostValue;
++        }
 +        int hash = System.identityHashCode(settings) * 31 + System.identityHashCode(type);
 +        hash ^= hash >>> 16;
 +        final int slot = hash & (SpawnSettingsCache.SIZE - 1);
++        final MobSpawnSettings.MobSpawnCost cost;
 +        if (cache.costPresent[slot] && cache.costSettings[slot] == settings
 +                && cache.costTypes[slot] == type) {
-+            return cache.costs[slot];
++            cost = cache.costs[slot];
++        } else {
++            cost = settings.getMobSpawnCost(type);
++            cache.costSettings[slot] = settings;
++            cache.costTypes[slot] = type;
++            cache.costs[slot] = cost;
++            cache.costPresent[slot] = true;
 +        }
-+        final MobSpawnSettings.MobSpawnCost cost = settings.getMobSpawnCost(type);
-+        cache.costSettings[slot] = settings;
-+        cache.costTypes[slot] = type;
-+        cache.costs[slot] = cost;
-+        cache.costPresent[slot] = true;
++        cache.lastCostSettings = settings;
++        cache.lastCostType = type;
++        cache.lastCostValue = cost;
++        cache.lastCostPresent = true;
 +        return cost;
 +    }
 +
@@ -3612,9 +3665,24 @@ index 94c1d9c2..c2ea0bea 100644
 +            final Level level, final BlockPos pos, final EntityType<?> type) {
 +        final SpawnSettingsCache cache = mili$spawnSettingsCache();
 +        final long tick = level.getGameTime();
-+        final Holder<Biome> biome = mili$biomeAt(level, pos, tick, cache);
-+        final MobSpawnSettings settings = mili$settingsForBiome(level, pos, biome,
-+                level.environmentAttributes(), tick, cache);
++        final long packedPos = mili$packMemoPos(pos);
++        // Attempt stash (see SpawnSettingsCache): the
++        // isValid check just resolved these settings at this
++        // exact position this tick, so extraTest skips the
++        // biome-memo probe and the settings-slot lookup.
++        // countEntity positions simply miss the stash and
++        // take the normal path with the pack reused.
++        final MobSpawnSettings settings;
++        if (packedPos != Long.MIN_VALUE && cache.lastAttemptPos == packedPos
++                && cache.lastAttemptTick == tick
++                && cache.lastAttemptLevel == level
++                && cache.lastAttemptSettings != null) {
++            settings = cache.lastAttemptSettings;
++        } else {
++            final Holder<Biome> biome = mili$biomeAt(level, pos, tick, cache, packedPos);
++            settings = mili$settingsForBiome(level, pos, biome,
++                    level.environmentAttributes(), tick, cache);
++        }
 +        return mili$mobSpawnCost(settings, type, cache);
 +    }
 +
@@ -3676,18 +3744,29 @@ index 94c1d9c2..c2ea0bea 100644
 +        // despite the 16384-slot cache). Level identity is mixed
 +        // in so different levels do not evict each other's chunks;
 +        // the entry still validates identity exactly.
-+        long structureHash = (structureChunkKey
-+                ^ System.identityHashCode(level) * 0x9E3779B97F4A7C15L)
++        // Level mix cached by identity (see
++        // SpawnSettingsCache); hash value identical.
++        long levelMix;
++        if (cache.lastStructureHashLevel == level) {
++            levelMix = cache.lastStructureHashMix;
++        } else {
++            levelMix = System.identityHashCode(level) * 0x9E3779B97F4A7C15L;
++            cache.lastStructureHashLevel = level;
++            cache.lastStructureHashMix = levelMix;
++        }
++        long structureHash = (structureChunkKey ^ levelMix)
 +                * 0x9E3779B97F4A7C15L;
 +        structureHash ^= structureHash >>> 29;
 +        final int structureSlot = (int) structureHash
 +                & (STRUCTURE_CACHE_SIZE - 1);
++        // Chunk key first: attempts in a new chunk fail on
++        // one compare instead of identity + window arithmetic.
 +        final boolean lastStructureHit = cache.lastStructureEntries != null
++                && cache.lastStructureChunkKey == structureChunkKey
 +                && cache.lastStructureLevel == level
 +                && cache.lastStructureManager == structureManager
 +                && tick - cache.lastStructureFillTick >= 0
-+                && tick - cache.lastStructureFillTick < 20
-+                && cache.lastStructureChunkKey == structureChunkKey;
++                && tick - cache.lastStructureFillTick < 20;
 +        // Shared-table probe only on a last-entry miss: the random
 +        // access into the entry table is the cost being avoided.
 +        final StructureOverrideEntry cachedStructure = lastStructureHit
@@ -3696,11 +3775,11 @@ index 94c1d9c2..c2ea0bea 100644
 +        if (lastStructureHit) {
 +            structureEntries = cache.lastStructureEntries;
 +        } else if (cachedStructure != null
++                && cachedStructure.chunkKey == structureChunkKey
 +                && cachedStructure.level == level
 +                && cachedStructure.structureManager == structureManager
 +                && tick - cachedStructure.tick >= 0
-+                && tick - cachedStructure.tick < 20
-+                && cachedStructure.chunkKey == structureChunkKey) {
++                && tick - cachedStructure.tick < 20) {
 +            structureEntries = cachedStructure.entries;
 +            cache.lastStructureLevel = level;
 +            cache.lastStructureManager = structureManager;
@@ -3775,23 +3854,29 @@ index 94c1d9c2..c2ea0bea 100644
 +            }
 +        }
 +        final Object envSystem = level.environmentAttributes();
-+        final Holder<Biome> biome;
-+        if (knownBiome != null) {
-+            // Caller already resolved it at pos (water-ambient check);
-+            // remember it so canSpawnMobAt / canSpawn at this position
-+            // do not zoom again.
-+            biome = knownBiome;
-+            mili$rememberBiome(level, pos, tick, cache, biome);
-+        } else {
-+            biome = mili$biomeAt(level, pos, tick, cache);
-+        }
++        // knownBiome comes from getRandomSpawnMobAt's
++        // mili$biomeAt (water-ambient check), which already
++        // memoised it at pos, so canSpawnMobAt / canSpawn at
++        // this position do not zoom again; no re-remember.
++        final Holder<Biome> biome = knownBiome != null ? knownBiome
++                : mili$biomeAt(level, pos, tick, cache, memoPos);
 +        final MobSpawnSettings settings =
 +                mili$settingsForBiome(level, pos, biome, envSystem, tick, cache);
++        // Hand the resolution to extraTest's cost lookup
++        // (attempt stash, see SpawnSettingsCache).
++        if (memoPos != Long.MIN_VALUE) {
++            cache.lastAttemptLevel = level;
++            cache.lastAttemptPos = memoPos;
++            cache.lastAttemptTick = tick;
++            cache.lastAttemptSettings = settings;
++        }
 +        // Per-category list memo in the settings slot (same ThreadLocal,
 +        // same tick/biome validity as the settings it came from). The
 +        // slot is re-validated by identity: on a slot collision with a
 +        // different biome the memo is skipped, never misread.
-+        final int slot = mili$spawnCacheSlot(envSystem, biome);
++        // Same (envSystem, biome) pair mili$settingsForBiome
++        // just resolved: last-pair hit, no identity hashes.
++        final int slot = mili$spawnCacheSlot(cache, envSystem, biome);
 +        if (cache.settings[slot] == settings && cache.biomes[slot] == biome
 +                && cache.ticks[slot] == tick) {
 +            @SuppressWarnings("unchecked")
@@ -3839,7 +3924,7 @@ index 94c1d9c2..c2ea0bea 100644
      private static final Logger LOGGER = LogUtils.getLogger();
      private static final int MIN_SPAWN_DISTANCE = 24;
      public static final int SPAWN_DISTANCE_CHUNK = 8;
-@@ -82,46 +962,306 @@ public final class NaturalSpawner {
+@@ -82,46 +1047,306 @@ public final class NaturalSpawner {
      ) {
          // Paper end - Optional per player mob spawns
          Iterable<Entity> entities = level.getCurrentWorldData().getLoadedEntities(); // Folia - region threading
@@ -4175,7 +4260,7 @@ index 94c1d9c2..c2ea0bea 100644
      public static Biome getRoughBiome(final BlockPos pos, final ChunkAccess chunk) { // Mili - private -> public
          return chunk.getNoiseBiome(QuartPos.fromBlock(pos.getX()), QuartPos.fromBlock(pos.getY()), QuartPos.fromBlock(pos.getZ())).value();
      }
-@@ -161,7 +1301,7 @@ public final class NaturalSpawner {
+@@ -161,7 +1386,7 @@ public final class NaturalSpawner {
      ) {
          ProfilerFiller profiler = Profiler.get();
          profiler.push("spawner");
@@ -4184,7 +4269,7 @@ index 94c1d9c2..c2ea0bea 100644
          for (MobCategory mobCategory : spawningCategories) {
              // Paper start - Optional per player mob spawns
              final boolean canSpawn;
-@@ -191,13 +1331,49 @@ public final class NaturalSpawner {
+@@ -191,13 +1416,49 @@ public final class NaturalSpawner {
                  canSpawn = state.canSpawnForCategoryLocal(mobCategory, chunk.getPos());
              }
              if (canSpawn) {
@@ -4237,7 +4322,7 @@ index 94c1d9c2..c2ea0bea 100644
      }
  
      // Paper start - Add mobcaps commands
-@@ -317,6 +1493,7 @@ public final class NaturalSpawner {
+@@ -317,6 +1578,7 @@ public final class NaturalSpawner {
                                  && extraTest.test(currentSpawnData.type(), level, pos, chunk)) {
                                  Mob mob = getMobForSpawn(level, currentSpawnData.type());
                                  if (mob == null) {
@@ -4245,7 +4330,7 @@ index 94c1d9c2..c2ea0bea 100644
                                      return;
                                  }
  
-@@ -327,11 +1504,41 @@ public final class NaturalSpawner {
+@@ -327,11 +1589,41 @@ public final class NaturalSpawner {
                                      );
                                      // CraftBukkit start
                                      // SPIGOT-7045: Give ocelot babies back their special spawn reason. Note: This is the only modification required as ocelots count as monsters which means they only spawn during normal chunk ticking and do not spawn during chunk generation as starter mobs.
@@ -4289,7 +4374,7 @@ index 94c1d9c2..c2ea0bea 100644
 +                                        if (trackEntity != null && mili$pendingEntry == null) {
 +                                            // Pending path: merger tracks on tick thread.
                                              trackEntity.accept(mob);
-@@ -339,6 +1546,15 @@ public final class NaturalSpawner {
+@@ -339,6 +1631,15 @@ public final class NaturalSpawner {
                                          // Paper end - Optional per player mob spawns
                                      }
                                      // CraftBukkit end
@@ -4305,7 +4390,7 @@ index 94c1d9c2..c2ea0bea 100644
                                      if (clusterSize >= maxSpawns || clusterSize >= mob.getMaxSpawnClusterSize()) { // Paper - Optional per player mob spawns
                                          return;
                                      }
-@@ -346,6 +1562,10 @@ public final class NaturalSpawner {
+@@ -346,6 +1647,10 @@ public final class NaturalSpawner {
                                      if (mob.isMaxGroupSizeReached(groupSize)) {
                                          break;
                                      }
@@ -4316,7 +4401,7 @@ index 94c1d9c2..c2ea0bea 100644
                                  }
                              }
                          }
-@@ -391,6 +1611,11 @@ public final class NaturalSpawner {
+@@ -391,6 +1696,11 @@ public final class NaturalSpawner {
      ) {
          // Paper start - PreCreatureSpawnEvent
          EntityType<?> type = currentSpawnData.type();
@@ -4328,7 +4413,7 @@ index 94c1d9c2..c2ea0bea 100644
          // Lmili start - Do not fire pre creature spawn event unless some plugin is listening it
          if (com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent.getHandlerList().getRegisteredListeners().length != 0) {
              com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent event = new com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent(
-@@ -450,7 +1675,15 @@ public final class NaturalSpawner {
+@@ -450,7 +1760,24 @@ public final class NaturalSpawner {
      ) {
 +        // Mili perf: only the water-ambient tag check needs the biome
 +        // before the fortress/structure checks inside mili$mobsAt;
@@ -4337,22 +4422,31 @@ index 94c1d9c2..c2ea0bea 100644
 +        // never pay a biome zoom. Random consumption and judgement
 +        // order are unchanged: the nextFloat below still runs exactly
 +        // when it did upstream, and biome resolution has no observable
-+        // effect beyond filling the biome cache.
++        // effect beyond filling the biome cache. Water-ambient
++        // resolves through mili$biomeAt (same zoom/corner cache,
++        // fresher than the exact-position table) so the result is
++        // already in the attempt memo for canSpawnMobAt/canSpawn
++        // instead of paying the exact table plus a re-remember.
 -        Holder<Biome> biome = level.getBiome(pos);
-+        Holder<Biome> biome = mobCategory == MobCategory.WATER_AMBIENT ? level.getBiome(pos) : null;
++        Holder<Biome> biome = null;
++        if (mobCategory == MobCategory.WATER_AMBIENT) {
++            final SpawnSettingsCache cache = mili$spawnSettingsCache();
++            biome = mili$biomeAt(level, pos, level.getGameTime(), cache,
++                    mili$packMemoPos(pos));
++        }
          return mobCategory == MobCategory.WATER_AMBIENT && biome.is(BiomeTags.REDUCED_WATER_AMBIENT_SPAWNS) && random.nextFloat() < 0.98F
              ? Optional.empty()
 -            : mobsAt(level, structureManager, generator, mobCategory, pos).getRandom(random);
 +            : mili$mobsAt(level, structureManager, generator, mobCategory, pos, biome).getRandom(random); // Mili perf: pass resolved biome, cached settings
      }
  
-@@ -464,4 +1697,4 @@ public final class NaturalSpawner {
+@@ -464,4 +1791,4 @@ public final class NaturalSpawner {
      ) {
 -        return mobsAt(level, structureManager, generator, mobCategory, pos).contains(spawnerData);
 +        return mili$mobsAt(level, structureManager, generator, mobCategory, pos, null).contains(spawnerData); // Mili perf: cached biome settings, structure/fortress still per-pos
      }
  
-@@ -470,6 +1703,6 @@ public final class NaturalSpawner {
+@@ -470,6 +1797,6 @@ public final class NaturalSpawner {
      ) {
 -        return isInNetherFortressBounds(pos, level, mobCategory, structureManager)
 -            ? NetherFortressStructure.FORTRESS_ENEMIES
@@ -4362,7 +4456,7 @@ index 94c1d9c2..c2ea0bea 100644
 +        return mili$mobsAt(level, structureManager, generator, mobCategory, pos, null);
      }
  
-@@ -606,96 +1839,485 @@ public final class NaturalSpawner {
+@@ -606,96 +1933,523 @@ public final class NaturalSpawner {
      @FunctionalInterface
      public interface AfterSpawnCallback {
          void run(final Mob mob, final ChunkAccess levelChunk);
@@ -4468,6 +4562,14 @@ index 94c1d9c2..c2ea0bea 100644
 +                return this.counts.get(category.ordinal());
 +            }
 +
++            // Advisory cap-full probe for canSpawn's early exit:
++            // tryReserve stays the exact enforcement point.
++            private boolean isAtLimit(final MobCategory category) {
++                final int index = category.ordinal();
++                final int limit = this.limits.get(index);
++                return limit >= 0 && this.counts.get(index) >= limit;
++            }
++
 +            // Atomic check-and-increment: fails without counting when the
 +            // recorded limit is already reached.
 +            private boolean tryReserve(final MobCategory category) {
@@ -4551,6 +4653,29 @@ index 94c1d9c2..c2ea0bea 100644
 +            // or released by the failure paths; release defensively so a
 +            // missed path cannot stack reservations on this copy.
 +            this.releaseReservation();
++            final MobCategory category = type.getCategory();
++            // Mili perf: global-cap-full early exit (parallel
++            // phase only; serial keeps vanilla semantics
++            // below). The per-chunk category gate reads a
++            // snapshot, so under parallel workers the cap
++            // routinely fills between the gate and this
++            // attempt; those attempts paid the biome/settings/
++            // cost chain and the potential-energy sum (plus a
++            // charge append + removal) before tryReserve
++            // rejected them. canSpawn consumes no RNG, so the
++            // random sequence and spawn distribution are
++            // unchanged; the only race difference is an attempt
++            // rejected here that a concurrent release during
++            // the cost lookup would have let through -- cap
++            // exactness (never exceed) is preserved, and
++            // tryReserve below remains the enforcement point.
++            // lastCheckedType is cleared so chargeFor cannot
++            // reuse a stale charge for this attempt.
++            final boolean reservationEnforced = this.sharedCounts.reservationEnforced;
++            if (reservationEnforced && this.sharedCounts.isAtLimit(category)) {
++                this.lastCheckedType = null;
++                return false;
++            }
 +            this.lastCheckedPos = testPos.immutable(); // caller may reuse a MutableBlockPos
              this.lastCheckedType = type;
 -            MobSpawnSettings naturalMobSpawns = level.environmentAttributes().getValue(EnvironmentAttributes.NATURAL_MOB_SPAWNS, testPos);
@@ -4568,7 +4693,7 @@ index 94c1d9c2..c2ea0bea 100644
 -                return energyChange <= mobSpawnCost.energyBudget();
 +            final double charge = mobSpawnCost != null ? mobSpawnCost.charge() : 0.0;
 +            this.lastCharge = charge;
-+            if (!this.sharedCounts.reservationEnforced) {
++            if (!reservationEnforced) {
 +                // Serial spawning: vanilla semantics. Only the potential
 +                // energy is checked here; counts and charge are taken in
 +                // afterSpawn, and the global/local caps are the once-per-
@@ -4579,35 +4704,42 @@ index 94c1d9c2..c2ea0bea 100644
 +            // Parallel phase: reserve everything up front, atomically per
 +            // component, so concurrent workers see this attempt in the
 +            // potential energy, the global count and the local cap before
-+            // the mob exists. Potential first (its failure holds nothing),
-+            // then global, then local; unwind in reverse on failure.
-+            final BlockPos pos = testPos.immutable();
-+            if (mobSpawnCost != null
-+                    && !this.spawnPotential.tryReserveCharge(pos, charge, mobSpawnCost.energyBudget())) {
-+                return false;
-+            }
-+            final MobCategory category = type.getCategory();
++            // the mob exists. Global first, then potential, then
++            // local/per-player; unwind in reverse on failure.
++            // (Potential used to go first: a cap-full attempt
++            // then paid the O(charges) energy sum, the write
++            // lock, a charge append and its O(charges) removal
++            // before the global check rejected it. Holding the
++            // global slot during the potential check only makes
++            // this attempt visible to other workers sooner;
++            // every component's exactness is unchanged.)
++            final BlockPos pos = this.lastCheckedPos;
 +            final ChunkPos chunkPos = ChunkPos.containing(testPos);
 +            // Mili fix: unwind in reverse if a later reservation step
 +            // throws; the reservation fields are not set yet, so without
 +            // this the already-taken global/potential slots leak.
 +            boolean globalReserved = false;
++            boolean potentialReserved = false;
 +            boolean localReserved = false;
 +            java.util.List<net.minecraft.server.level.ServerPlayer> perPlayerPlayers = null;
 +            net.minecraft.server.level.ChunkMap perPlayerChunkMap = null;
 +            try {
 +            if (!this.sharedCounts.tryReserve(category)) {
-+                if (charge != 0.0) {
-+                    this.spawnPotential.removeCharge(pos, charge);
-+                }
 +                return false;
 +            }
 +            globalReserved = true;
++            if (mobSpawnCost != null
++                    && !this.spawnPotential.tryReserveCharge(pos, charge, mobSpawnCost.energyBudget())) {
++                this.sharedCounts.release(category);
++                globalReserved = false;
++                return false;
++            }
++            potentialReserved = charge != 0.0;
 +            if (this.localMobCapCalculator != null && !SharedConstants.DEBUG_IGNORE_LOCAL_MOB_CAP
 +                    && !this.localMobCapCalculator.tryReserve(chunkPos, category)) {
 +                this.sharedCounts.release(category);
 +                globalReserved = false;
-+                if (charge != 0.0) {
++                if (potentialReserved) {
 +                    this.spawnPotential.removeCharge(pos, charge);
 +                }
 +                return false;
@@ -4649,7 +4781,7 @@ index 94c1d9c2..c2ea0bea 100644
 +                    }
 +                    this.sharedCounts.release(category);
 +                    globalReserved = false;
-+                    if (charge != 0.0) {
++                    if (potentialReserved) {
 +                        this.spawnPotential.removeCharge(pos, charge);
 +                    }
 +                    return false;
@@ -4667,7 +4799,7 @@ index 94c1d9c2..c2ea0bea 100644
 +                if (globalReserved) {
 +                    this.sharedCounts.release(category);
 +                }
-+                if (charge != 0.0) {
++                if (potentialReserved) {
 +                    this.spawnPotential.removeCharge(pos, charge);
 +                }
 +                throw reserveFailure;
@@ -5154,7 +5286,7 @@ diff --git a/net/minecraft/world/level/biome/BiomeManager.java b/net/minecraft/w
 index ed0bb913..ba1658f3 100644
 --- a/net/minecraft/world/level/biome/BiomeManager.java
 +++ b/net/minecraft/world/level/biome/BiomeManager.java
-@@ -29,12 +29,533 @@ public class BiomeManager {
+@@ -29,12 +29,548 @@ public class BiomeManager {
          return new BiomeManager(biomeSource, this.biomeZoomSeed);
      }
  
@@ -5555,11 +5687,27 @@ index ed0bb913..ba1658f3 100644
 +    // thread's approximate millis for age validation.
 +    private Holder<Biome> mili$cornerBiome(final BiomeCache cache,
 +            final int cornerX, final int cornerY, final int cornerZ) {
-+        if (packablePos(cornerX << 2, cornerY << 2, cornerZ << 2)) {
++        // Corner-range form of packablePos(corner << 2):
++        // block x/z in [-(1<<25), 1<<25) is corner x/z in
++        // [-(1<<23), 1<<23), block y in [-(1<<11), 1<<11)
++        // is corner y in [-(1<<9), 1<<9). Same cacheable
++        // set, no shifts, and no <<2 wrap aliasing at
++        // extreme coordinates.
++        if (cornerX >= -(1 << 23) && cornerX < (1 << 23)
++                && cornerZ >= -(1 << 23) && cornerZ < (1 << 23)
++                && cornerY >= -(1 << 9) && cornerY < (1 << 9)) {
 +            final long cornerKey = packPos(cornerX, cornerY, cornerZ);
-+            final int memoSlot = mili$slotHash(cornerKey) & 511;
-+            if (cache.cornerMemoValues[memoSlot] != null
-+                    && cache.cornerMemoKeys[memoSlot] == cornerKey) {
++            // One hash for both tables: the memo slot takes
++            // bits above the shared table's 19 slot bits, so
++            // memo and shared collisions stay decorrelated
++            // while a memo miss no longer pays a second
++            // slotHash multiply for the shared probe.
++            final int hash = mili$slotHash(cornerKey ^ this.mili$identityMix);
++            final int memoSlot = (hash >>> 19) & 511;
++            // Key first: on a collision the value slot is
++            // usually occupied, the key is what differs.
++            if (cache.cornerMemoKeys[memoSlot] == cornerKey
++                    && cache.cornerMemoValues[memoSlot] != null) {
 +                final long memoAge = cache.millisApprox
 +                        - cache.cornerMemoFillMillis[memoSlot];
 +                if (memoAge >= 0L && memoAge < 1000L) {
@@ -5580,15 +5728,14 @@ index ed0bb913..ba1658f3 100644
 +                cache.cornerMemoHits = 0L;
 +                cache.cornerMemoMisses = 0L;
 +            }
-+            // Manager identity mixed into the slot so different
-+            // levels do not evict each other's corners; the
-+            // entry still validates identity exactly.
-+            final int slot = mili$slotHash(cornerKey
-+                    ^ this.mili$identityMix)
-+                    & (CORNER_CACHE_SIZE - 1);
++            // Manager identity is mixed into the hash above
++            // so different levels do not evict each other's
++            // corners; the entry still validates identity
++            // exactly. Corner key first, as in the memo.
++            final int slot = hash & (CORNER_CACHE_SIZE - 1);
 +            final CornerEntry entry = CORNER_CACHE[slot];
-+            if (entry != null && entry.manager == this
-+                    && entry.cornerKey == cornerKey) {
++            if (entry != null && entry.cornerKey == cornerKey
++                    && entry.manager == this) {
 +                final long age = cache.millisApprox - entry.fillMillis;
 +                if (age >= 0L && age < 1000L) {
 +                    cache.cornerMemoKeys[memoSlot] = cornerKey;
@@ -5689,7 +5836,7 @@ index ed0bb913..ba1658f3 100644
          int xMinus2 = blockX - 2;
          int yMinus2 = blockY - 2;
          int zMinus2 = blockZ - 2;
-@@ -85,6 +606,8 @@ public class BiomeManager {
+@@ -85,6 +621,8 @@ public class BiomeManager {
 -        return this.noiseBiomeSource.getNoiseBiome(
 -            (smallestX & 4) == 0 ? x : x + 1,
 -            (smallestX & 2) == 0 ? y : y + 1,
