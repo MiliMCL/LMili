@@ -309,7 +309,7 @@ public final class RegionTickDispatcher {
         // 目标 region 邮箱两阶段投递（prepare 入队、目标 tick 边界
         // commit），不再经共享 MiliScheduler 转发；背压时留在发送方
         // 本地重试队列。unified 模式走下方旧路径不变。
-        if (DistributedSchedulingConfig.isDistributed()) {
+        if (DistributedSchedulingConfig.usesDistributedBottom()) {
             drainDeferredOpsDistributed(context, ops, currentRegionId);
             return;
         }
@@ -441,10 +441,17 @@ public final class RegionTickDispatcher {
             blockEntityPhase.run();
             return;
         }
-        // Mili start - distributed scheduling: distributed 模式下
-        // phase 顺序由 region 本地调度器自治推进（租约/epoch/
-        // 邮箱 commit/本地队列都在本地），不经中央 DAG 排序；
-        // phase 本体与旧路径完全相同。unified 模式走旧 DAG。
+        // Mili start - hybrid scheduling: hybrid 模式下统一
+        // 调度作顶层骨架发帧许可（帧/phase 序/预算/水位），
+        // 分布式三层作底层自治执行并上报，上下层闭环耦合
+        // （§12）。distributed 模式 phase 顺序由 region 本地
+        // 调度器自治推进，不经中央 DAG 排序；phase 本体三
+        // 模式完全相同。unified 模式走旧 DAG。
+        if (DistributedSchedulingConfig.isHybrid()) {
+            regionDirectory.executeHybridTick(context.regionId,
+                    chunkPhase, entityPhase, blockEntityPhase);
+            return;
+        }
         if (DistributedSchedulingConfig.isDistributed()) {
             // 三层：region 单元本地推进 phase（B 层领取本地任务），
             // tick 后续分配租约、领取无绑定任务、机会式 C 层再平衡。

@@ -9,7 +9,10 @@ import fun.bm.mili.lmili.enums.EnumConfigCategory;
 /**
  * 分布式协调调度配置（见仓库根 {@code DISTRIBUTED-SCHEDULING.md}）。
  *
- * <p>新分支默认 {@code distributed}：三层分布式协调调度——
+ * <p>默认 {@code hybrid}：统一调度顶层骨架（全局帧/phase 序/
+ * 预算/一致性水位）+ 三层分布式协调调度底层（见
+ * DISTRIBUTED-SCHEDULING.md §12）。{@code distributed} 为
+ * 纯三层（无顶层骨架）：三层分布式协调调度——
  * C 层全局负载协调器做 region 分配/再平衡（不执行 tick），
  * A 层多个自治调度器各管一部分 region 并交换负载，
  * B 层分布式任务队列供 tick/slice 载体动态领取；
@@ -29,8 +32,9 @@ import fun.bm.mili.lmili.enums.EnumConfigCategory;
 @ConfigClassInfo(category = EnumConfigCategory.EXPERIMENT, name = "distributed_scheduling")
 public class DistributedSchedulingConfig implements IConfigModule {
 
-    /** 调度模式：分布式协调（新）或统一调度（旧）。 */
+    /** 调度模式：混合（统一顶层骨架+分布式底层，默认）、纯分布式、旧统一。 */
     public enum Mode {
+        HYBRID,
         DISTRIBUTED,
         UNIFIED
     }
@@ -38,7 +42,15 @@ public class DistributedSchedulingConfig implements IConfigModule {
     @HotReloadUnsupported
     @ConfigInfo(name = "mode", comments = """
             region tick 协调模式。
-            distributed（默认，新分支）：三层分布式协调调度——
+            hybrid（默认）：统一调度顶层骨架 + 分布式底层——
+            顶层定义全局帧节奏、phase 顺序、全局预算与跨
+            region 一致性水位，底层三层分布式协调自治执行
+            （C 全局负载协调、A 多自治调度器、B 分布式任务
+            队列、region 邮箱两阶段），上下层经帧许可/负载
+            上报闭环耦合。A/B 已证明分布式优于统一
+            （17.8/8.6 对 17.3/7.6 TPS），骨架在此之上恢复
+            统一调度的全局秩序而不收回执行权。
+            distributed：纯三层分布式协调调度（无顶层骨架）——
             C 全局负载协调器分配/再平衡 region（不执行 tick），
             A 多个自治调度器各管一部分 region 并交换负载，
             B 分布式任务队列动态领取；region 本地 phase 顺序、
@@ -51,8 +63,8 @@ public class DistributedSchedulingConfig implements IConfigModule {
             插件 API（Mili.scheduler()）两模式下不变。
             非法值按 unified 处理并在 stats 中暴露解析结果，
             避免拼写错误静默启用未验证路径。改后建议重启。""",
-            choices = {"distributed", "unified"})
-    public static String mode = "distributed";
+            choices = {"hybrid", "distributed", "unified"})
+    public static String mode = "hybrid";
 
     @ConfigInfo(name = "mailbox-capacity", comments = """
             每 region 跨 region 消息邮箱容量（有界队列）。
@@ -148,6 +160,40 @@ public class DistributedSchedulingConfig implements IConfigModule {
     public static int unboundClaimBudgetPerTick = 1;
 
 
+    // ---- 顶层骨架（§12，hybrid 模式）：全局帧 / 预算计划 / 一致性水位 ----
+
+    @ConfigInfo(name = "frame-max-skew-frames", comments = """
+            hybrid 顶层骨架一致性边界：跨 region 消息 commit
+            水位 = frontier（活跃 region 已完成帧最小值）+
+            此偏斜帧数。快 region 的跨区操作最多领先慢
+            region 此帧数落地（1 帧 = 50ms 名义周期）；
+            不是锁步屏障，region 之间不互相等待。默认 4。""",
+            range = {0, 200})
+    public static int frameMaxSkewFrames = 4;
+
+    @ConfigInfo(name = "frame-plan-interval-ms", comments = """
+            hybrid 顶层骨架全局预算计划重算间隔（毫秒）：
+            骨架按底层上报的负载/积压/背压重算 drain 规模、
+            无绑定领取预算与 LOW 准入，经下一帧许可下发。
+            tick 路径机会式触发，不阻塞 tick。默认 1000。""",
+            range = {100, 60000})
+    public static int framePlanIntervalMs = 1000;
+
+    @ConfigInfo(name = "frame-active-window-ms", comments = """
+            hybrid 顶层骨架 region 活跃窗口（毫秒）：超过
+            此窗口未上报的 region 不计入 frontier，避免
+            已卸载/停滞 region 拖住 commit 水位；计划本身
+            超过此窗口未重算时水位失效开放。默认 5000。""",
+            range = {500, 300000})
+    public static int frameActiveWindowMs = 5000;
+
+    @ConfigInfo(name = "commit-gate-force-age-epochs", comments = """
+            hybrid commit 门逃生阀：跨 region 消息在目标
+            邮箱等待超过此 epoch 数（目标 region tick 数）
+            仍被水位扣住时强制放行并计数，永不无限期扣留。
+            默认 20。""", range = {1, 100000})
+    public static int commitGateForceAgeEpochs = 20;
+
     // ---- 补充功能（§10）：过载保护 / 截止时间 / 健康熔断 / 转移协议 ----
 
     @ConfigInfo(name = "overload-protection-enabled", comments = """
@@ -215,7 +261,7 @@ public class DistributedSchedulingConfig implements IConfigModule {
     // 模式解析缓存：mode 字符串引用不变时不重复解析，
     // tick 热路径只付一次 volatile 读 + 引用比较。
     private static volatile String cachedModeRaw;
-    private static volatile Mode cachedMode = Mode.DISTRIBUTED;
+    private static volatile Mode cachedMode = Mode.HYBRID;
 
     /** 当前生效模式（非法值回退 UNIFIED，见字段注释）。 */
     public static Mode mode() {
@@ -235,6 +281,7 @@ public class DistributedSchedulingConfig implements IConfigModule {
             return Mode.UNIFIED;
         }
         return switch (raw.trim().toLowerCase(java.util.Locale.ROOT)) {
+            case "hybrid" -> Mode.HYBRID;
             case "distributed" -> Mode.DISTRIBUTED;
             case "unified" -> Mode.UNIFIED;
             default -> Mode.UNIFIED;
@@ -243,6 +290,35 @@ public class DistributedSchedulingConfig implements IConfigModule {
 
     public static boolean isDistributed() {
         return mode() == Mode.DISTRIBUTED;
+    }
+
+    public static boolean isHybrid() {
+        return mode() == Mode.HYBRID;
+    }
+
+    /**
+     * 是否使用分布式底层（三层 C/A/B + region 邮箱）：
+     * hybrid 与 distributed 都是，区别只在有无统一顶层
+     * 骨架。跨 region 投递路径据此分流。
+     */
+    public static boolean usesDistributedBottom() {
+        return mode() != Mode.UNIFIED;
+    }
+
+    public static long getFrameMaxSkewFrames() {
+        return Math.max(0, Math.min(frameMaxSkewFrames, 200));
+    }
+
+    public static long getFramePlanIntervalNanos() {
+        return Math.max(100, Math.min(framePlanIntervalMs, 60_000)) * 1_000_000L;
+    }
+
+    public static long getFrameActiveWindowNanos() {
+        return Math.max(500, Math.min(frameActiveWindowMs, 300_000)) * 1_000_000L;
+    }
+
+    public static int getCommitGateForceAgeEpochs() {
+        return Math.max(1, Math.min(commitGateForceAgeEpochs, 100_000));
     }
 
     public static int getMailboxCapacity() {

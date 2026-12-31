@@ -9,9 +9,13 @@
 > - **C. 分层调度**：上层负责全局负载协调，下层调度器
 >   独立执行局部任务。
 >
-> 状态：三层核心路径已落地并接进 region tick（默认启用，
-> `experiment.distributed_scheduling.mode` 可回退 `unified`）。
-> 未经 CI 编译与运行时验证，见 §9。
+> 状态：三层核心路径已落地并接进 region tick；同机 A/B
+> 证明分布式优于统一（50/100 bot：17.8/8.6 对 17.3/7.6
+> TPS，各单轮）后，统一调度顶层骨架 + 分布式底层
+> （hybrid，§12）已落地并设为默认
+> （`experiment.distributed_scheduling.mode`，可回退
+> `distributed` / `unified`）。hybrid 未经 CI 编译与
+> 运行时验证，见 §9/§12。
 
 ## 1. 旧统一调度长什么样（改造前）
 
@@ -265,7 +269,11 @@ TPS/MSPT 与计数。
 
 | 键 | 默认 | 说明 |
 |---|---|---|
-| `mode` | `distributed` | `distributed` / `unified`；非法值回退 unified。改后建议重启 |
+| `mode` | `hybrid` | `hybrid`（统一顶层骨架+分布式底层，§12）/ `distributed`（纯三层）/ `unified`（旧）；非法值回退 unified。改后建议重启 |
+| `frame-max-skew-frames` | 4 | §12 commit 水位偏斜帧数（1 帧=50ms） |
+| `frame-plan-interval-ms` | 1000 | §12 全局预算计划重算间隔 |
+| `frame-active-window-ms` | 5000 | §12 region 活跃窗口（frontier 输入） |
+| `commit-gate-force-age-epochs` | 20 | §12 commit 门逃生阀 epoch 数 |
 | `scheduler-count` | 0（自动） | A 层自治调度器数；0 = 核心数/2 钳制 2..8。改后建议重启 |
 | `task-queue-capacity` | 65536 | B 层共享任务池容量。改后建议重启 |
 | `rebalance-interval-ms` | 5000 | C 层再平衡间隔（tick 路径机会式触发） |
@@ -291,9 +299,12 @@ TPS/MSPT 与计数。
 | `transfer-protocol-enabled` | true | §10.4 跨 region 转移协议 |
 | `transfer-timeout-ms` | 5000 | 转移 accept/ack 超时窗口 |
 
-默认 distributed 的理由：本分支的目的就是以分布式协调
-替代统一调度，默认旧模式等于新代码不跑、问题不暴露；
-回退路径保留且一键可切（`mode = "unified"`），
+默认 hybrid 的理由：A/B 已证明分布式底层优于统一，
+顶层骨架是其上的既定下一步；默认旧模式等于新代码
+不跑、问题不暴露。兼容面：已有配置显式写了
+`mode = "distributed"/"unified"` 的不受默认变更影响；
+未写 mode 的升级到 hybrid。回退一键可切
+（`mode = "distributed"` 纯三层 / `"unified"` 旧路径），
 phase 本体不变使回退风险只限于协调层本身。
 
 运行中改 mode：下一 tick 起按新模式协调；已在邮箱/重试
@@ -494,3 +505,119 @@ sweepTimeouts 的 CHM 迭代器、ABQ.size() 锁。本轮全部
 预计小（协调自耗时本就 <0.3%），分布式是否优于统一
 调度需同机交错 A/B 复测判定，单轮数据受机器波动主导
 （统一调度自身 50 档在 13.5–16.8 TPS 间波动）。
+
+## 12. 统一调度顶层骨架 + 分布式底层（hybrid，默认）
+
+前提已满足：同机同 jar A/B（aa4329b3，50/100 bot）
+分布式 17.8/8.6 TPS 对统一 17.3/7.6，两档均高
+（各单轮，机器波动仍在；正式结论需交错多轮）。
+按既定路线实现：统一调度作顶层骨架，分布式三层
+作底层，上下层高度耦合、闭环交互。`mode = "hybrid"`
+为默认，`distributed`（纯三层）/`unified`（旧 DAG）
+保留可切，phase 本体、slice、lmili.json、插件 API
+三模式完全相同。
+
+```
+┌─ 顶层：统一调度骨架 UnifiedFrameSkeleton ────────────────┐
+│ 全局帧时钟（50ms/帧）· canonical phase 序                 │
+│ frontier/watermark 一致性边界 · 全局预算计划（周期重算）  │
+└──────────────▲──────────────────────────┬────────────────┘
+     上行上报   │ phase 推进/负载/积压/背压 │ 下行帧许可
+┌──────────────┴──────────────────────────▼────────────────┐
+│ 底层：分布式三层（C 全局负载协调 / A 自治调度器 /         │
+│ B 分布式任务队列 / region 单元邮箱两阶段）—— §3 不变     │
+└──────────────────────────────────────────────────────────┘
+```
+
+### 12.1 下行：帧许可 FramePermit
+
+每 region 每 tick，`RegionDirectory.executeHybridTick`
+向骨架 `beginFrame(regionId, 上报快照)` 领一帧许可：
+
+- **全局帧号**：逻辑时钟（50ms/帧，与 20 TPS 名义周期
+  对齐），跨 region 可比；region 不互相等待。
+- **canonical phase 序**：commit → chunk → entity →
+  block-entity，与旧统一 DAG 串行边同序；底层逐段
+  `reportPhase` 上报，骨架校验顺序（乱序计数不阻断）
+  并计量各 phase 耗时 EMA。
+- **本帧预算**：drain 上限（全局规模 × 积压加成 ×
+  过载收紧，与单元本地过载口径取 min 不叠乘）、
+  tick 后无绑定领取预算、LOW 任务准入。
+- **commit 水位**：见 §12.3。
+
+### 12.2 上行：负载上报与预算计划闭环
+
+tick 结束 `endFrame(许可, RegionReport)` 上报邮箱/
+重试/本地积压、过载、tick EMA、commit/背压累计
+（骨架做差分）。骨架按计划间隔（默认 1s，tick 路径
+机会式 CAS 单执行者，与 C 层再平衡同一纪律）重算
+`BudgetPlan`：frontier、watermark、drain 规模、
+无绑定预算、LOW 准入。全局过载比例 ≥50% 时 drain
+规模 50%、无绑定 0、LOW 不准入；≥25% 或窗口内有
+背压增量时规模 75%（背压时无绑定暂停）。新计划经
+下一帧许可下发 —— 底层上报决定上层预算，上层预算
+约束底层协调活，闭环。phase 本体永不受骨架节流。
+
+### 12.3 一致性边界：有界偏斜，不是锁步屏障
+
+- **frontier** = 活跃窗口（默认 5s）内上报过的 region
+  已完成帧的最小值；停滞/已卸载 region 自动排除，
+  不拖住全局。
+- **watermark** = frontier + `frame-max-skew-frames`
+  （默认 4 帧 ≈ 200ms）。跨 region 消息 prepare 时
+  打源帧戳（只打第一次，背压重试不重打），目标
+  commit 时要求源帧号 ≤ watermark：快 region 的
+  跨区操作最多领先慢 region 4 帧落地。队首被扣住
+  时整队暂停保 FIFO。
+- **逃生阀**：消息在目标邮箱等待超
+  `commit-gate-force-age-epochs`（默认 20 tick）强制
+  放行并计数；预算计划超活跃窗未重算时水位失效
+  开放。骨架停滞永不无限期扣留消息。
+- 未打戳消息（纯 distributed 模式产生）commit 门
+  直接放行，模式切换不对账出问题。
+
+与旧统一调度的关系：统一性恢复在「帧节奏、phase 序、
+全局预算、一致性边界」四处，执行权仍在分布式底层
+（region 自治、任务动态领取、负载再平衡），不回到
+中央 DAG 派发与共享 scheduler 转发。自定义 DAG 系统
+（`registerDagSystem`）在 hybrid 下与 distributed
+相同不被 phase 路径驱动（启动日志/stats 暴露模式）。
+
+### 12.4 配置与计数
+
+配置见 §6 表（`frame-*`、`commit-gate-force-age-epochs`）。
+计数进 /miperf：`frame_current/frontier/watermark/skew`、
+`frame_plan_generation/drain_scale_percent/unbound_budget/
+low_admitted/overloaded_ratio/active_regions/total_backlog`、
+`frame_issued/completed/phase_reports/phase_violations/
+stale_plan_permits/budget_adjustments/plans_computed`、
+`frame_phase_<phase>_ema_nanos`、
+`distributed_commit_gate_held/forced`。
+
+### 12.5 测试与风险
+
+单测：`UnifiedFrameSkeletonTest`（假时钟：许可预算、
+积压加成/过载收紧、phase 乱序计数、frontier 最小值、
+停滞排除、全局过载/背压反馈、计划过期失效开放、
+重算间隔门）、`HybridSchedulingTest`（hybrid tick
+phase 序与帧上报、commit 门扣住→水位推进放行、
+逃生阀、许可 drain 上限、LOW 准入收紧）、
+`DistributedSchedulingConfigTest`（hybrid 解析）。
+
+风险：
+
+- commit 门引入跨区操作延迟（有界：偏斜帧数与逃生阀
+  双上限）。压测中邮箱恒空，预计 TPS 影响可忽略；
+  真实跨区负载下需观察 `commit_gate_held/forced` 与
+  frontier skew，偏斜默认值可能要调。
+- 全局预算收紧与单元过载降级叠加方向一致但取 min，
+  不会叠乘过度收紧；积压加成上限 4 倍基准，单
+  region 协调活不挤占 phase。
+- 热路径新增：每 tick begin/endFrame 各一次 CHM 查找
+  + 快照构造，reportPhase 4 次校验/EMA。协调自耗时
+  本就 <0.3%，但需 spark 复测确认无回归；若有，
+  先砍 phase EMA 再砍快照字段。
+- frontier 由 tick 完成帧推进：某 region 长时间慢
+  tick（非停滞）会持续压低 watermark，跨区消息
+  批量等逃生阀。活跃窗只排除「不上报」，不排除
+  「报得慢」——这是有界偏斜的语义本身，计数可见。

@@ -73,6 +73,13 @@ public final class RegionMessage {
     private volatile long preparedTargetEpoch = -1L;
     /** 背压重试次数（发送方本地调度器维护）。 */
     private volatile int attempts;
+    /**
+     * hybrid 顶层骨架源帧号：prepare 路由时打戳（只打
+     * 一次，背压重试不重打——消息的帧归属是首次投递帧），
+     * 目标 commit 时与骨架水位比较（有界偏斜一致性）。
+     * -1 = 未打戳（纯 distributed 模式），commit 门放行。
+     */
+    private volatile long sourceFrame = -1L;
     private final long createdNanos = System.nanoTime();
 
     public RegionMessage(final long sourceRegionId, final long targetRegionId,
@@ -102,6 +109,18 @@ public final class RegionMessage {
 
     public long createdNanos() {
         return createdNanos;
+    }
+
+    /** hybrid 源帧号（-1 = 未打戳，commit 门放行）。 */
+    public long sourceFrame() {
+        return sourceFrame;
+    }
+
+    /** prepare 路由时打源帧戳（只打第一次，重试不重打）。 */
+    void stampSourceFrame(final long frame) {
+        if (sourceFrame < 0L) {
+            sourceFrame = frame;
+        }
     }
 
     /** 目标侧接受 prepare 时记录其当前 epoch（超龄判定基准）。 */

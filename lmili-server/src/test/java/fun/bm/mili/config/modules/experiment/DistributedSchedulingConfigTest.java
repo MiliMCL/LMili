@@ -9,6 +9,10 @@ class DistributedSchedulingConfigTest {
 
     @Test
     void parseMode() {
+        assertEquals(DistributedSchedulingConfig.Mode.HYBRID,
+                DistributedSchedulingConfig.parseMode("hybrid"));
+        assertEquals(DistributedSchedulingConfig.Mode.HYBRID,
+                DistributedSchedulingConfig.parseMode(" Hybrid "));
         assertEquals(DistributedSchedulingConfig.Mode.DISTRIBUTED,
                 DistributedSchedulingConfig.parseMode("distributed"));
         assertEquals(DistributedSchedulingConfig.Mode.DISTRIBUTED,

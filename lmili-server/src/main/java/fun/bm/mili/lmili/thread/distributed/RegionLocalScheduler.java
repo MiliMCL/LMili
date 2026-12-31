@@ -4,9 +4,9 @@ import com.mojang.logging.LogUtils;
 import org.jetbrains.annotations.NotNull;
 import org.slf4j.Logger;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayDeque;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.PriorityQueue;
@@ -121,8 +121,16 @@ public final class RegionLocalScheduler {
     private final ArrayDeque<RegionMessage> retryOutbox = new ArrayDeque<>();
     /** 本地优先级队列。synchronized(this.localQueue) 保护。 */
     private final PriorityQueue<LocalTask> localQueue = new PriorityQueue<>();
-    /** (source,seq) 去重集。synchronized(this.seen) 保护。 */
-    private final LinkedHashSet<Long> seen = new LinkedHashSet<>();
+    /**
+     * (source,seq) 去重集：幂等键 → 已接受信封（弱引用，
+     * 不延长 payload 生命周期）。synchronized(this.seen) 保护。
+     * 记录信封身份是为了区分「同一信封重复投递」（背压重试
+     * 竞态，信封已在邮箱中，只返回 DUPLICATE、绝不能改其
+     * 状态，否则 commit 的 CAS 失败、payload 永不执行）与
+     * 「不同信封同幂等键」（标记该副本 DUPLICATE 结清）。
+     */
+    private final LinkedHashMap<Long, WeakReference<RegionMessage>> seen =
+            new LinkedHashMap<>();
 
     // ---- 计数（LongAdder，stats 读取时 sum；静止态可对账）----
     private final LongAdder ticksExecuted = new LongAdder();
@@ -146,6 +154,9 @@ public final class RegionLocalScheduler {
     private final LongAdder lowDeferred = new LongAdder();
     private final LongAdder overloadUnboundSkipped = new LongAdder();
     private final LongAdder localDeadlineExpired = new LongAdder();
+    /** hybrid commit 门：被水位扣住的 tick 数 / 逃生阀强制放行数。 */
+    private final LongAdder commitGateHeld = new LongAdder();
+    private final LongAdder commitGateForced = new LongAdder();
 
     // ---- 过载保护策略（目录按配置注入，见文档 §10.1）----
     private volatile boolean overloadEnabled = true;
@@ -172,6 +183,27 @@ public final class RegionLocalScheduler {
             return drainBudgetPerTick;
         }
         return Math.max(16, drainBudgetPerTick * overloadDrainPercent / 100);
+    }
+
+    /**
+     * hybrid 帧许可下的 drain 预算：本地过载口径与顶层
+     * 骨架全局预算取 min（不叠乘——两层都在表达「协调
+     * 活让位于 phase」，叠乘会过度收紧）。许可为空
+     * （纯 distributed）时退化为本地口径。
+     */
+    int effectiveDrainBudget(final UnifiedFrameSkeleton.FramePermit permit) {
+        final int local = effectiveDrainBudget();
+        return permit == null ? local
+                : Math.max(1, Math.min(local, permit.drainBudget));
+    }
+
+    /** 上行报告（hybrid 骨架 begin/endFrame 用）。 */
+    public UnifiedFrameSkeleton.RegionReport coordinationSnapshot() {
+        return new UnifiedFrameSkeleton.RegionReport(
+                mailboxCount.get(), retrySize(), localCount,
+                isOverloaded(), tickEmaNanos,
+                committed.sum(), preparedBackpressure.sum(),
+                commitGateHeld.sum(), commitGateForced.sum());
     }
 
     /** 目录因本 region 过载暂停无绑定领取时记账。 */
@@ -285,24 +317,30 @@ public final class RegionLocalScheduler {
             return RegionMessage.PrepareResult.REJECTED;
         }
         final long dedupeKey = dedupeKey(message.sourceRegionId, message.seq);
+        // 去重判定 + 入队 + 登记在同一临界区内完成（mailbox.offer
+        // 非阻塞）：并发重复 prepare 不会双双入队。
         synchronized (seen) {
-            if (seen.contains(dedupeKey)) {
-                message.markDuplicate();
+            final WeakReference<RegionMessage> prior = seen.get(dedupeKey);
+            if (prior != null) {
+                if (prior.get() != message) {
+                    // 不同信封同幂等键：标记该副本结清。
+                    // 同一信封（已在邮箱等待 commit）绝不能改
+                    // 状态，否则 commit CAS 失败、payload 丢失。
+                    message.markDuplicate();
+                }
                 preparedDuplicates.increment();
                 return RegionMessage.PrepareResult.DUPLICATE;
             }
-        }
-        message.markPreparedAt(epoch);
-        if (!mailbox.offer(message)) {
-            // 背压：不登记去重 —— 重试时同一信封必须能再次 prepare。
-            preparedBackpressure.increment();
-            return RegionMessage.PrepareResult.BACKPRESSURE;
-        }
-        mailboxCount.incrementAndGet();
-        synchronized (seen) {
-            seen.add(dedupeKey);
+            message.markPreparedAt(epoch);
+            if (!mailbox.offer(message)) {
+                // 背压：不登记去重 —— 重试时同一信封必须能再次 prepare。
+                preparedBackpressure.increment();
+                return RegionMessage.PrepareResult.BACKPRESSURE;
+            }
+            mailboxCount.incrementAndGet();
+            seen.put(dedupeKey, new WeakReference<>(message));
             while (seen.size() > SEEN_CAPACITY) {
-                final var it = seen.iterator();
+                final var it = seen.keySet().iterator();
                 it.next();
                 it.remove();
             }
@@ -411,6 +449,21 @@ public final class RegionLocalScheduler {
                                   @NotNull final Runnable entityPhase,
                                   @NotNull final Runnable blockEntityPhase,
                                   @NotNull final RegionDirectory router) {
+        executeTickPhases(chunkPhase, entityPhase, blockEntityPhase, router, null);
+    }
+
+    /**
+     * hybrid 模式入口：同上，但在本帧许可（顶层骨架下发）
+     * 约束内推进——drain 预算取许可上限、邮箱 commit 过
+     * 水位门、LOW 准入听许可、phase 推进逐段上报骨架。
+     * phase 本体与顺序与纯 distributed 完全相同，许可
+     * 只管协调节奏。permit 为 null 时即纯 distributed。
+     */
+    public void executeTickPhases(@NotNull final Runnable chunkPhase,
+                                  @NotNull final Runnable entityPhase,
+                                  @NotNull final Runnable blockEntityPhase,
+                                  @NotNull final RegionDirectory router,
+                                  final UnifiedFrameSkeleton.FramePermit permit) {
         Objects.requireNonNull(chunkPhase, "chunkPhase");
         Objects.requireNonNull(entityPhase, "entityPhase");
         Objects.requireNonNull(blockEntityPhase, "blockEntityPhase");
@@ -423,28 +476,41 @@ public final class RegionLocalScheduler {
             overloadTicks.increment();
         }
         try {
+            if (permit != null) {
+                permit.reportPhase(UnifiedFrameSkeleton.Phase.COMMIT);
+            }
             if (leaseHeld) {
                 epoch++;
                 // 空快路径：邮箱/重试/本地/B 层全空时（压测常态，
                 // spark 实测协调自耗时仅 0.7s/316s，贵在每 tick
                 // 的锁与扫描）跳过全部 drain 调用，只跑 phase。
                 if (retryCount > 0) {
-                    retryOutbox(router);
+                    retryOutbox(router, permit);
                 }
                 if (mailboxCount.get() > 0) {
-                    commitMailbox();
+                    commitMailbox(permit);
                 }
-                drainLocalQueue();
+                drainLocalQueue(permit);
             } else {
                 // 同 region 并发 tick（不应发生）：不 drain 邮箱，
                 // 只跑 phase 本体，避免并发 commit；计数暴露。
+                // COMMIT phase 槽位仍上报（已消费），骨架序不乱。
                 leaseConflicts.increment();
                 LOGGER.warn("[DistributedScheduling] Lease conflict on region #{} "
                         + "(owner={}, current={}); mailbox drain skipped this tick",
                         regionId, leaseOwner.get(), current.getName());
             }
+            if (permit != null) {
+                permit.reportPhase(UnifiedFrameSkeleton.Phase.CHUNK);
+            }
             chunkPhase.run();
+            if (permit != null) {
+                permit.reportPhase(UnifiedFrameSkeleton.Phase.ENTITY);
+            }
             entityPhase.run();
+            if (permit != null) {
+                permit.reportPhase(UnifiedFrameSkeleton.Phase.BLOCK_ENTITY);
+            }
             blockEntityPhase.run();
             ticksExecuted.increment();
         } finally {
@@ -480,8 +546,9 @@ public final class RegionLocalScheduler {
     }
 
     /** 重投背压消息：每 tick 至多 drainBudget 条，仍背压则留队。 */
-    private void retryOutbox(final RegionDirectory router) {
-        int budget = effectiveDrainBudget();
+    private void retryOutbox(final RegionDirectory router,
+                             final UnifiedFrameSkeleton.FramePermit permit) {
+        int budget = effectiveDrainBudget(permit);
         while (budget-- > 0) {
             final RegionMessage message;
             synchronized (retryOutbox) {
@@ -520,12 +587,35 @@ public final class RegionLocalScheduler {
         }
     }
 
-    /** commit 邮箱：预算内 FIFO，超龄 abort，单条异常不阻断。 */
-    private void commitMailbox() {
-        int budget = effectiveDrainBudget();
+    /**
+     * commit 邮箱：预算内 FIFO，超龄 abort，单条异常不阻断。
+     * hybrid 许可下先过 commit 门：队首消息源帧号超过
+     * 骨架水位时整队暂停（保 FIFO，不跳队），等待超
+     * 逃生阀 epoch 数则强制放行 —— 有界偏斜一致性，
+     * 永不无限期扣留。
+     */
+    private void commitMailbox(final UnifiedFrameSkeleton.FramePermit permit) {
+        int budget = effectiveDrainBudget(permit);
         final long currentEpoch = epoch;
-        RegionMessage message;
-        while (budget-- > 0 && (message = mailbox.poll()) != null) {
+        while (budget > 0) {
+            final RegionMessage head = mailbox.peek();
+            if (head == null) {
+                return;
+            }
+            if (permit != null && !permit.commitAllowed(head.sourceFrame())) {
+                final long preparedAt = head.preparedTargetEpoch();
+                final long waited = preparedAt < 0 ? 0 : currentEpoch - preparedAt;
+                if (waited <= permit.commitGateForceAgeEpochs) {
+                    commitGateHeld.increment();
+                    return;
+                }
+                commitGateForced.increment();
+            }
+            final RegionMessage message = mailbox.poll();
+            if (message == null) {
+                return;
+            }
+            budget--;
             mailboxCount.decrementAndGet();
             final long preparedAt = message.preparedTargetEpoch();
             if (preparedAt >= 0 && currentEpoch - preparedAt > maxMessageAgeEpochs) {
@@ -549,22 +639,25 @@ public final class RegionLocalScheduler {
         }
     }
 
-    private void drainLocalQueue() {
+    private void drainLocalQueue(final UnifiedFrameSkeleton.FramePermit permit) {
         final DistributedTaskQueue queue = taskQueue;
         if (queue != null && !queue.isEmpty()) {
-            drainDistributedTasks(queue);
+            drainDistributedTasks(queue, permit);
         }
         if (localCount == 0) {
             return;
         }
-        int budget = effectiveDrainBudget();
+        // LOW 准入：本地过载或顶层骨架全局预算收紧时延期。
+        final boolean lowAdmitted = !isOverloaded()
+                && (permit == null || permit.lowTasksAdmitted);
+        int budget = effectiveDrainBudget(permit);
         while (budget-- > 0) {
             final LocalTask task;
             synchronized (localQueue) {
                 final LocalTask head = localQueue.peek();
-                if (head != null && isOverloaded()
+                if (head != null && !lowAdmitted
                         && head.priority() == LocalPriority.LOW) {
-                    // 过载降级：LOW 延期到负载回落，不丢弃。
+                    // LOW 延期到负载回落/骨架放行，不丢弃。
                     lowDeferred.increment();
                     return;
                 }
@@ -595,12 +688,15 @@ public final class RegionLocalScheduler {
      * 不符（region 已迁移）时以新 epoch 重入队，本 tick
      * 不执行 —— 所有权转移期间任务不丢、不重复执行。
      */
-    private void drainDistributedTasks(final DistributedTaskQueue queue) {
-        int budget = effectiveDrainBudget();
+    private void drainDistributedTasks(final DistributedTaskQueue queue,
+                                       final UnifiedFrameSkeleton.FramePermit permit) {
+        int budget = effectiveDrainBudget(permit);
+        final boolean lowAdmitted = !isOverloaded()
+                && (permit == null || permit.lowTasksAdmitted);
         while (budget-- > 0) {
-            final int maxRank = isOverloaded()
-                    ? DistributedTaskQueue.Priority.NORMAL.rank
-                    : DistributedTaskQueue.Priority.LOW.rank;
+            final int maxRank = lowAdmitted
+                    ? DistributedTaskQueue.Priority.LOW.rank
+                    : DistributedTaskQueue.Priority.NORMAL.rank;
             final DistributedTaskQueue.Claim claim = queue.claimNext(
                     Thread.currentThread().getName(), homeSchedulerId,
                     regionId, false, false, Integer.MAX_VALUE, maxRank);
@@ -696,6 +792,8 @@ public final class RegionLocalScheduler {
         stats.put("low_deferred", lowDeferred.sum());
         stats.put("overload_unbound_skipped", overloadUnboundSkipped.sum());
         stats.put("local_deadline_expired", localDeadlineExpired.sum());
+        stats.put("commit_gate_held", commitGateHeld.sum());
+        stats.put("commit_gate_forced", commitGateForced.sum());
         return stats;
     }
 }

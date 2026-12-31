@@ -41,6 +41,12 @@ public final class RegionDirectory {
     private final DistributedTaskQueue taskQueue;
     private final GlobalLoadCoordinator coordinator;
     private final CrossRegionTransfer transfers = new CrossRegionTransfer(this);
+    /**
+     * 统一调度顶层骨架（hybrid 模式上层，§12）：全局帧/
+     * phase 序/预算/一致性水位。纯 distributed 模式下
+     * 不发许可（仅帧打戳与统计），不参与 tick 路径。
+     */
+    private final UnifiedFrameSkeleton skeleton;
     /** 创建/销毁互斥（只护装配，不护 tick 热路径查找）。 */
     private final Object lifecycleLock = new Object();
 
@@ -60,11 +66,38 @@ public final class RegionDirectory {
                         DistributedSchedulingConfig.getDegradedRounds()));
     }
 
-    /** 显式装配（测试/诊断）：不读全局配置。 */
+    /** 显式装配（测试/诊断）：骨架参数取配置。 */
     public RegionDirectory(final int schedulerCount,
                            final int taskQueueCapacity,
                            final int stealMinDepth,
                            @NotNull final GlobalLoadCoordinator.Params params) {
+        this(schedulerCount, taskQueueCapacity, stealMinDepth, params,
+                new UnifiedFrameSkeleton.Params(
+                        50_000_000L,
+                        DistributedSchedulingConfig.getFrameMaxSkewFrames(),
+                        DistributedSchedulingConfig.getFramePlanIntervalNanos(),
+                        DistributedSchedulingConfig.getFrameActiveWindowNanos(),
+                        DistributedSchedulingConfig.getDrainBudgetPerTick(),
+                        DistributedSchedulingConfig.getUnboundClaimBudgetPerTick(),
+                        DistributedSchedulingConfig.getCommitGateForceAgeEpochs()));
+    }
+
+    /** 全显式装配（测试注入骨架参数/假时钟骨架时用）。 */
+    public RegionDirectory(final int schedulerCount,
+                           final int taskQueueCapacity,
+                           final int stealMinDepth,
+                           @NotNull final GlobalLoadCoordinator.Params params,
+                           @NotNull final UnifiedFrameSkeleton.Params skeletonParams) {
+        this(schedulerCount, taskQueueCapacity, stealMinDepth, params,
+                new UnifiedFrameSkeleton(skeletonParams));
+    }
+
+    /** 全显式装配（测试注入骨架实例）。 */
+    public RegionDirectory(final int schedulerCount,
+                           final int taskQueueCapacity,
+                           final int stealMinDepth,
+                           @NotNull final GlobalLoadCoordinator.Params params,
+                           @NotNull final UnifiedFrameSkeleton skeleton) {
         this.taskQueue = new DistributedTaskQueue(taskQueueCapacity);
         this.taskQueue.setDeadlinePolicy(
                 DistributedSchedulingConfig.deadlineSchedulingEnabled,
@@ -74,6 +107,12 @@ public final class RegionDirectory {
             autonomous.add(new AutonomousScheduler(i, taskQueue, stealMinDepth));
         }
         this.coordinator = new GlobalLoadCoordinator(autonomous, params);
+        this.skeleton = Objects.requireNonNull(skeleton, "skeleton");
+    }
+
+    /** 统一调度顶层骨架（hybrid 上层）。 */
+    public UnifiedFrameSkeleton skeleton() {
+        return skeleton;
     }
 
     /** C 层全局负载协调器。 */
@@ -141,7 +180,40 @@ public final class RegionDirectory {
      */
     public RegionMessage.PrepareResult routePrepare(@NotNull final RegionMessage message) {
         Objects.requireNonNull(message, "message");
+        // hybrid 一致性：打源帧戳（只打第一次），目标
+        // commit 时与骨架水位比较。纯 distributed 下
+        // 无许可、门不生效，打戳无害且便于模式切换对账。
+        message.stampSourceFrame(skeleton.currentFrame());
         return getOrCreate(message.targetRegionId).offerPrepare(message);
+    }
+
+    /**
+     * hybrid 模式 region tick 入口：顶层骨架发帧许可
+     * （帧号/phase 序/预算/水位）→ region 单元在许可
+     * 约束内自治推进（底层三层不变）→ 上报负载/积压/
+     * 背压给骨架（推进 frontier、重算下一周期预算）→
+     * 按许可预算领取无绑定任务 + C 层机会式再平衡。
+     * phase 本体抛异常时仍上报帧完成（frontier 不因
+     * 单 region 异常停滞），异常原样向上抛。
+     */
+    public void executeHybridTick(final long regionId,
+                                  @NotNull final Runnable chunkPhase,
+                                  @NotNull final Runnable entityPhase,
+                                  @NotNull final Runnable blockEntityPhase) {
+        final RegionLocalScheduler unit = getOrCreate(regionId);
+        final UnifiedFrameSkeleton.FramePermit permit =
+                skeleton.beginFrame(regionId, unit.coordinationSnapshot());
+        boolean completed = false;
+        try {
+            unit.executeTickPhases(chunkPhase, entityPhase,
+                    blockEntityPhase, this, permit);
+            completed = true;
+        } finally {
+            skeleton.endFrame(permit, unit.coordinationSnapshot());
+        }
+        if (completed) {
+            afterRegionTick(regionId, permit.unboundClaimBudget);
+        }
     }
 
     /**
@@ -150,13 +222,23 @@ public final class RegionDirectory {
      * 同时按预算领取无绑定任务（B 层动态领取，含窃取）。
      */
     public void afterRegionTick(final long regionId) {
+        afterRegionTick(regionId, -1);
+    }
+
+    /**
+     * 同上，hybrid 模式传入帧许可的无绑定领取预算
+     * （骨架全局预算下发）；负数 = 取配置基准。
+     */
+    public void afterRegionTick(final long regionId,
+                                final int unboundBudgetOverride) {
         coordinator.renewLease(regionId);
         if (DistributedSchedulingConfig.transferProtocolEnabled) {
             transfers.sweepTimeouts(regionId,
                     DistributedSchedulingConfig.getTransferTimeoutNanos());
         }
-        int budget = taskQueue.isEmpty()
-                ? 0 : DistributedSchedulingConfig.getUnboundClaimBudgetPerTick();
+        int budget = taskQueue.isEmpty() ? 0
+                : unboundBudgetOverride >= 0 ? unboundBudgetOverride
+                : DistributedSchedulingConfig.getUnboundClaimBudgetPerTick();
         final RegionLocalScheduler unit = budget > 0 ? schedulers.get(regionId) : null;
         if (budget > 0 && unit != null && unit.isOverloaded()) {
             // 过载降级：暂停无绑定领取，tick 预算留给 phase 本体。
@@ -205,6 +287,7 @@ public final class RegionDirectory {
         synchronized (lifecycleLock) {
             final RegionLocalScheduler scheduler = schedulers.remove(regionId);
             coordinator.unassignRegion(regionId);
+            skeleton.forgetRegion(regionId);
             if (scheduler != null) {
                 scheduler.close();
             }
@@ -223,6 +306,7 @@ public final class RegionDirectory {
                 coordinator.unassignRegion(regionId);
             }
             taskQueue.close();
+            skeleton.clear();
         }
     }
 
@@ -270,13 +354,20 @@ public final class RegionDirectory {
         stats.put("distributed_duplicates", duplicates);
         stats.put("distributed_lease_conflicts", leaseConflicts);
         long overloadTicks = 0, lowDeferred = 0;
+        long gateHeld = 0, gateForced = 0;
         for (final RegionLocalScheduler scheduler : schedulers.values()) {
             final Map<String, Object> s = scheduler.getStats();
             overloadTicks += ((Number) s.get("overload_ticks")).longValue();
             lowDeferred += ((Number) s.get("low_deferred")).longValue();
+            gateHeld += ((Number) s.get("commit_gate_held")).longValue();
+            gateForced += ((Number) s.get("commit_gate_forced")).longValue();
         }
         stats.put("distributed_overload_ticks", overloadTicks);
         stats.put("distributed_low_deferred", lowDeferred);
+        stats.put("distributed_commit_gate_held", gateHeld);
+        stats.put("distributed_commit_gate_forced", gateForced);
+        // hybrid 顶层骨架：帧/frontier/水位/预算计划/phase 计量
+        stats.putAll(skeleton.getStats());
         stats.putAll(transfers.getStats());
         return stats;
     }
