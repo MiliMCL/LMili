@@ -532,31 +532,36 @@ sweepTimeouts 的 CHM 迭代器、ABQ.size() 锁。本轮全部
 ### 12.1 下行：帧许可 FramePermit
 
 每 region 每 tick，`RegionDirectory.executeHybridTick`
-向骨架 `beginFrame(regionId, 上报快照)` 领一帧许可：
+向骨架 `beginFrame(regionId)` 领一帧许可（骨架用存的
+上一 tick 报告发许可，begin 不上递，见 §13）：
 
 - **全局帧号**：逻辑时钟（50ms/帧，与 20 TPS 名义周期
   对齐），跨 region 可比；region 不互相等待。
 - **canonical phase 序**：commit → chunk → entity →
   block-entity，与旧统一 DAG 串行边同序；底层逐段
-  `reportPhase` 上报，骨架校验顺序（乱序计数不阻断）
-  并计量各 phase 耗时 EMA。
-- **本帧预算**：drain 上限（全局规模 × 积压加成 ×
-  过载收紧，与单元本地过载口径取 min 不叠乘）、
-  tick 后无绑定领取预算、LOW 任务准入。
+  `reportPhase` 上报，骨架只校验顺序（乱序计数不
+  阻断，无 phase EMA 计量）。
+- **本帧最终预算与指令**：drain（全局规模、积压加成、
+  骨架判过载上限一次算完）、tick 后无绑定领取预算、
+  LOW 任务准入、过载判定、窃取许可/阈值、home
+  调度器降级状态。底层直接执行，不再本地复判。
 - **commit 水位**：见 §12.3。
 
 ### 12.2 上行：负载上报与预算计划闭环
 
-tick 结束 `endFrame(许可, RegionReport)` 上报邮箱/
-重试/本地积压、过载、tick EMA、commit/背压累计
-（骨架做差分）。骨架按计划间隔（默认 1s，tick 路径
-机会式 CAS 单执行者，与 C 层再平衡同一纪律）重算
-`BudgetPlan`：frontier、watermark、drain 规模、
-无绑定预算、LOW 准入。全局过载比例 ≥50% 时 drain
+每 tick 只在结束 `endFrame(许可, RegionReport)` 上递
+一次必要原始量：邮箱/重试/本地积压、tick EMA 原始值、
+背压累计（骨架做差分）、home 调度器 id。过载/降级/
+窃取/再平衡不在底层预判。骨架按计划间隔（默认 1s，
+tick 路径机会式 CAS 单执行者）重算 `BudgetPlan`：
+frontier、watermark、drain 规模、无绑定预算、LOW
+准入，以及按 home 分组的各调度器降级/窃取指令与
+再平衡源/目标（§13）。全局过载比例 ≥50% 时 drain
 规模 50%、无绑定 0、LOW 不准入；≥25% 或窗口内有
 背压增量时规模 75%（背压时无绑定暂停）。新计划经
-下一帧许可下发 —— 底层上报决定上层预算，上层预算
-约束底层协调活，闭环。phase 本体永不受骨架节流。
+下一帧许可下发、目录应用到组件 —— 底层上递原始量，
+上层统一决策并调整组件，闭环。phase 本体永不受
+骨架节流。
 
 ### 12.3 一致性边界：有界偏斜，不是锁步屏障
 
@@ -591,17 +596,22 @@ tick 结束 `endFrame(许可, RegionReport)` 上报邮箱/
 low_admitted/overloaded_ratio/active_regions/total_backlog`、
 `frame_issued/completed/phase_reports/phase_violations/
 stale_plan_permits/budget_adjustments/plans_computed`、
-`frame_phase_<phase>_ema_nanos`、
+`frame_degraded_schedulers/steal_allowed_schedulers/
+rebalance_source/rebalance_target`、
 `distributed_commit_gate_held/forced`。
+（`frame_phase_<phase>_ema_nanos` 已删：reportPhase
+热路径不再做 EMA CAS，只保留 reports/violations。）
 
 ### 12.5 测试与风险
 
-单测：`UnifiedFrameSkeletonTest`（假时钟：许可预算、
-积压加成/过载收紧、phase 乱序计数、frontier 最小值、
-停滞排除、全局过载/背压反馈、计划过期失效开放、
-重算间隔门）、`HybridSchedulingTest`（hybrid tick
-phase 序与帧上报、commit 门扣住→水位推进放行、
-逃生阀、许可 drain 上限、LOW 准入收紧）、
+单测：`UnifiedFrameSkeletonTest`（假时钟：许可最终
+预算、积压加成/骨架判过载、每 tick 一次上递语义、
+phase 乱序计数、frontier 最小值、停滞排除、全局
+过载/背压反馈、计划过期失效开放、重算间隔门、
+窃取/降级/再平衡指令）、`HybridSchedulingTest`
+（hybrid tick phase 序与帧上报、commit 门扣住→
+水位推进放行、逃生阀、许可 drain 上限、LOW 准入
+收紧、窃取指令领取、降级写回、migrateBest）、
 `DistributedSchedulingConfigTest`（hybrid 解析）。
 
 风险：
@@ -610,14 +620,124 @@ phase 序与帧上报、commit 门扣住→水位推进放行、
   双上限）。压测中邮箱恒空，预计 TPS 影响可忽略；
   真实跨区负载下需观察 `commit_gate_held/forced` 与
   frontier skew，偏斜默认值可能要调。
-- 全局预算收紧与单元过载降级叠加方向一致但取 min，
-  不会叠乘过度收紧；积压加成上限 4 倍基准，单
-  region 协调活不挤占 phase。
-- 热路径新增：每 tick begin/endFrame 各一次 CHM 查找
-  + 快照构造，reportPhase 4 次校验/EMA。协调自耗时
-  本就 <0.3%，但需 spark 复测确认无回归；若有，
-  先砍 phase EMA 再砍快照字段。
+- 全局预算收紧与过载上限在骨架内取 min 不叠乘，
+  不会过度收紧；积压加成上限 4 倍基准，单 region
+  协调活不挤占 phase。
+- 热路径：每 tick begin 一次 CHM 查找读上一报告、
+  end 上递一次快照，reportPhase 4 次本地序校验。
+  §13 已削减重复判定与快照（见该节），仍需 spark
+  复测确认无回归。
 - frontier 由 tick 完成帧推进：某 region 长时间慢
   tick（非停滞）会持续压低 watermark，跨区消息
   批量等逃生阀。活跃窗只排除「不上报」，不排除
   「报得慢」——这是有界偏斜的语义本身，计数可见。
+
+## 13. hybrid 分工强化：非必要上递统一，必要自治保留
+
+原则：**把非必要的判断上递统一，必要的分布式
+自调度再上递报告，由统一依照上递数据调整其他
+组件。** 此前 hybrid 是「骨架判一遍、底层再判
+一遍」：region 单元每 tick 本地判过载、drain 与
+骨架预算取 min、LOW 再判断；上行快照每 tick 构造
+两次（begin/end）且含多个 LongAdder 求和；
+`reportPhase` 每 tick 4 次 EMA CAS；A 层每次领取
+扫 peer view 判窃取；C 层周期 exchangeLoads 广播
+peer view + 健康判定与骨架计划两套周期机制并行；
+目录 tick 后再判过载暂停领取并调 C 层再平衡。
+本节重构后 hybrid 只有一个决策点，纯
+`distributed` 路径行为不变（本地/C 层判定原样）。
+
+### 13.1 分工表
+
+| 事项 | 上递统一（骨架决策） | 留自治（底层执行） |
+|---|---|---|
+| 帧节奏 / phase 序 | 全局帧号、canonical 序定义、序违规计数 | region 本地按序推进 phase 本体 |
+| 过载判定 | 按上递 tick EMA 原始值与 `tick-budget-ms` 判定 | 只上递 EMA 原始值，不预判 |
+| drain / LOW / unbound 预算 | 最终预算一次算完下发（全局规模、积压加成、过载上限） | 直接用许可预算 drain/领取，不取 min、不复判 |
+| 健康 / 降级 | 按 home 分组负载、迟滞判定（阈值/轮数同配置） | 目录写回 A 层标记；C 层分配避开降级者 |
+| 窃取许可 | 许可下发 `stealAllowed/stealMinDepth`（降级者不窃、对端降级阈值减半、无积压不对端开启） | A 层按指令领取；B 层领取纪律（自己有任务只窃 HIGH 等）不变 |
+| 再平衡 | 计划给出源（最忙）/目标（最闲）调度器 | C 层 `migrateBest` 选候选并迁移（冷却/租约/epoch 保护不变） |
+| commit 水位 | frontier/watermark、逃生阀参数 | 邮箱 FIFO commit、超龄 abort、两阶段协议 |
+| region 分配 / 租约 | —（只经降级标记影响分配） | C 层 leastLoaded 分配、租约续期/过期判定 |
+| 任务提交 / 领取执行 | —（只给预算与窃取指令） | B 层共享池、EDF、epoch 校验、背压拒绝 |
+| 邮箱 / 重试 / 去重 | —（只看积压与背压累计） | region 单元本地状态，迁移整体转移不丢 |
+| 转移协议 | — | 目标 accept → 源 release、超时清扫 |
+
+上递报告精简为必要原始量：邮箱/重试/本地积压、
+tick EMA 原始值、背压累计、home 调度器 id。去掉
+`overloaded/committed/gate` 等预判与不参与决策的
+字段（commit/gate 计数仍在单元本地 stats）。
+每 tick 只在 `endFrame` 上递一次；`beginFrame`
+用骨架存的上一报告发许可——许可反映上一 tick 的
+状态，首帧用空报告（基准预算、不窃取），home
+指令在首次上递后的下一帧生效。
+
+### 13.2 统一如何调整其他组件
+
+骨架计划（默认 1s，tick 路径机会式 CAS 单执行者）
+按 `homeSchedulerId` 分组上递数据算各调度器负载
+（tick EMA 和 + 邮箱/重试积压 ×1000 + 本地队列
+积压 ×10000，与纯 distributed 负载分同口径），
+产出 `SchedulerDirective`（降级、窃取许可/阈值）
+与再平衡源/目标。目录在 `endFrame` 触发计划重算
+时应用指令（同一计划代号只应用一次）：
+
+- **A 层**：降级状态写回 `AutonomousScheduler`
+  （计划未覆盖的调度器清掉陈旧标记），C 层
+  leastLoaded 分配据此避开降级者；窃取指令经帧
+  许可带给 tick 载体，`claimAndRunUnbound` 按指令
+  领取，不扫 peer。
+- **C 层**：再平衡指令经 `migrateBest(源, 目标)`
+  执行一个候选迁移，不做 exchangeLoads 广播、
+  不做健康判定。hybrid 不再调 `maybeRebalance()`，
+  也不再本地判过载暂停无绑定领取（许可预算已含）。
+- **region 单元**：许可的最终 drain/LOW/unbound
+  预算与过载判定直接生效；phase 本体永不受节流。
+
+阈值装配同源配置：`tick-budget-ms`、
+`overload-protection-enabled`、
+`overload-drain-percent`、`imbalance-threshold`、
+`degraded-threshold/rounds`、`steal-min-depth`、
+`health-check-enabled` 由目录注入骨架 `Params`，
+与纯 distributed 的本地/C 层判定用同一组数值，
+两条路径对「过载/降级/谁忙」的口径一致。
+
+### 13.3 热路径削减
+
+- 上行快照每 tick 2 次 → 1 次（只 endFrame）；
+  快照内 LongAdder 求和 4 个 → 1 个（只背压累计）。
+- region 单元每 tick 本地过载判定、drain 取 min、
+  LOW 二次判断全部去掉（许可最终值直用）。
+- `reportPhase` 去掉 EMA CAS 与时钟读，只留 permit
+  本地序校验 + 违规计数；stats 删除
+  `frame_phase_<phase>_ema_nanos`，保留
+  `frame_phase_reports/violations`，新增
+  `frame_degraded_schedulers/steal_allowed_schedulers/
+  rebalance_source/rebalance_target`。
+- A 层领取不再扫 `peerLoads/peers` 判窃取（指令
+  直达）；hybrid 不再周期 exchangeLoads 广播
+  peer view + 健康判定，与骨架计划只剩一套周期
+  机制；目录 tick 后不再判过载、不再调
+  `maybeRebalance()`。
+- 计划重算仍是周期冷路径：分组聚合只在重算时
+  遍历活跃 region 上递数据，不进每 tick 热路径。
+
+### 13.4 风险与边界
+
+- 许可基于上一 tick 报告：过载/积压/窃取指令有
+  一 tick 滞后（此前 begin 快照是当前值）。tick
+  EMA 本身是平滑量，滞后一帧对预算收紧的影响
+  可忽略；积压加成同理。
+- 窃取指令的积压是上递的协调积压代理量（含邮箱
+  积压，不只是 B 层无绑定深度）：许可只是「可窃」
+  开关，B 层领取纪律仍做最终把关，不会窃到
+  region 绑定任务。
+- 再平衡候选选择用 C 层当前 publishLoad 快照
+  做冷却/租约/迁后不更忙保护，与骨架分组负载
+  口径相同但采样时刻略有差异；保护不通过时本轮
+  不迁移，下一计划周期再判，不会强行迁移。
+- 降级轮数按计划重算轮次计（与纯 distributed
+  按负载交换轮次等价）；`recomputePlanNow` 诊断
+  调用同样计一轮。
+- 未编译/未压测验证前不下性能结论；需 CI 单测
+  与 spark 复测确认热路径削减无回归。

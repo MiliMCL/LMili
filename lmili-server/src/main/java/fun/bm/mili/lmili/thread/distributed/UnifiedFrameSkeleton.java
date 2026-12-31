@@ -2,6 +2,7 @@ package fun.bm.mili.lmili.thread.distributed;
 
 import org.jetbrains.annotations.NotNull;
 
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -9,7 +10,6 @@ import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicLongArray;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.LongSupplier;
 
@@ -27,16 +27,29 @@ import java.util.function.LongSupplier;
  *       {@link #beginFrame} 发放 {@link FramePermit}——
  *       全局帧号、canonical phase 序（commit → chunk →
  *       entity → block-entity，与旧统一 DAG 串行边同序）、
- *       本帧 drain 预算、无绑定领取预算、LOW 任务准入、
- *       跨 region 消息 commit 水位（watermark）。</li>
- *   <li><b>上行（底层 → 骨架）</b>：region 单元经
- *       {@link FramePermit#reportPhase} 上报 phase 推进，
- *       tick 结束 {@link #endFrame} 上报负载/积压/背压/
- *       过载（{@link RegionReport}）。骨架据此推进全局
- *       frontier（活跃 region 已完成帧的最小值）、重算
- *       下一周期全局预算计划（{@link BudgetPlan}），
- *       再经下一帧许可下发 —— 闭环反馈。</li>
+ *       本帧最终 drain/无绑定预算、LOW 任务准入、过载
+ *       判定、窃取许可与阈值、home 调度器降级状态、
+ *       跨 region 消息 commit 水位（watermark）。hybrid
+ *       下这些都是骨架的最终指令，底层不再本地复判。</li>
+ *   <li><b>上行（底层 → 骨架）</b>：region 单元只在
+ *       tick 结束 {@link #endFrame} 上递一次必要原始量
+ *       （{@link RegionReport}：邮箱/重试/本地积压、
+ *       tick EMA 原始值、背压累计、home 调度器 id）；
+ *       {@code beginFrame} 用骨架存的上一报告发许可，
+ *       不再每 tick 构造两次快照。骨架据此推进全局
+ *       frontier（活跃 region 已完成帧的最小值）、按
+ *       home 分组重算预算计划（{@link BudgetPlan}，含
+ *       各调度器降级/窃取指令与再平衡源/目标），再经
+ *       下一帧许可与目录应用下发 —— 闭环反馈。</li>
  * </ul>
+ *
+ * <p><b>分工（§13）</b>：非必要的判断上递统一——过载、
+ * drain/LOW/unbound 最终预算、健康/降级、窃取许可、
+ * 再平衡决策、commit 水位、帧节奏只在骨架判一次；
+ * 必要的分布式自调度保留自治——region 本地 phase 序与
+ * 邮箱两阶段、租约/epoch、B 层任务领取执行、C 层
+ * 分配与迁移执行。骨架只下指令，不执行 tick、不领取
+ * 任务、不直接迁移 region。</p>
  *
  * <p><b>一致性边界（有界偏斜，不是锁步屏障）</b>：帧号是
  * 全局逻辑时钟（默认 50ms/帧，与 20 TPS 名义周期对齐），
@@ -51,16 +64,21 @@ import java.util.function.LongSupplier;
  * 无限期扣住。</p>
  *
  * <p><b>全局预算</b>：计划周期（默认 1s）由 tick 路径
- * 机会式重算（CAS 单执行者，与 C 层再平衡同一纪律，
- * 不自建线程）。全局过载比例高时缩减协调类预算
- * （drain 规模、无绑定领取、LOW 准入），把 tick 预算
- * 留给 phase 本体；积压重的 region 在许可层获得
- * drain 加成。phase 本体永不受骨架节流 —— 骨架管
- * 协调节奏，不管模拟质量。</p>
+ * 机会式重算（CAS 单执行者，不自建线程）。全局过载
+ * 比例高时缩减协调类预算（drain 规模、无绑定领取、
+ * LOW 准入），把 tick 预算留给 phase 本体；积压重的
+ * region 在许可层获得 drain 加成；按 home 分组的
+ * 调度器负载决定降级迟滞、窃取指令与再平衡源/目标。
+ * phase 本体永不受骨架节流 —— 骨架管协调节奏，不管
+ * 模拟质量。hybrid 下 C 层不再周期 exchangeLoads
+ * 广播 peer view + 健康判定与骨架计划并行两套机制：
+ * 健康/再平衡只由骨架计划判，目录把指令写回 A 层
+ * 并经 C 层执行迁移。</p>
  *
- * <p>热路径成本：beginFrame/endFrame 各一次 CHM 查找 +
- * volatile 读计划快照；reportPhase 一次状态校验 +
- * EMA 更新。无全局锁、无等待、无线程创建。</p>
+ * <p>热路径成本：beginFrame 一次 CHM 查找 + volatile
+ * 读计划/上一报告；endFrame 一次上递；reportPhase 只
+ * 做 permit 本地序校验 + 违规计数（无 EMA CAS）。
+ * 无全局锁、无等待、无线程创建。</p>
  */
 public final class UnifiedFrameSkeleton {
 
@@ -76,7 +94,9 @@ public final class UnifiedFrameSkeleton {
     public static final List<Phase> PHASE_ORDER = List.of(Phase.values());
 
     /**
-     * 骨架参数。
+     * 骨架参数。hybrid 下骨架是唯一决策点，过载/降级/
+     * 窃取/再平衡阈值都在此（目录装配从配置取值，与
+     * 纯 distributed 的本地/C 层阈值同源）。
      *
      * @param framePeriodNanos   全局帧周期（默认 50ms）
      * @param maxSkewFrames      commit 水位允许领先 frontier 的帧数
@@ -86,6 +106,18 @@ public final class UnifiedFrameSkeleton {
      * @param baseUnboundBudget  每帧无绑定领取预算基准
      * @param commitGateForceAgeEpochs commit 门逃生阀：消息在目标
      *                           邮箱等待超此 epoch 数强制放行
+     * @param tickBudgetNanos    过载判定阈值：上递 tick EMA
+     *                           原始值超过此值即过载（骨架判，
+     *                           region 单元不再本地判）
+     * @param overloadEnabled    过载保护开关（关 = 永不过载）
+     * @param overloadDrainPercent 过载时 drain 最终预算上限
+     *                           占基准的百分比（下限 16）
+     * @param imbalanceThreshold 再平衡不均阈值（相对均值比例）
+     * @param degradedThreshold  降级触发阈值（负载分超均值比例，
+     *                           恢复阈值为其一半，迟滞）
+     * @param degradedRounds     降级所需连续超载计划轮数
+     * @param stealMinDepth      窃取阈值基准（对端降级时减半）
+     * @param healthCheckEnabled 健康/降级判定开关
      */
     public record Params(long framePeriodNanos,
                          long maxSkewFrames,
@@ -93,7 +125,15 @@ public final class UnifiedFrameSkeleton {
                          long activeWindowNanos,
                          int baseDrainBudget,
                          int baseUnboundBudget,
-                         int commitGateForceAgeEpochs) {
+                         int commitGateForceAgeEpochs,
+                         long tickBudgetNanos,
+                         boolean overloadEnabled,
+                         int overloadDrainPercent,
+                         double imbalanceThreshold,
+                         double degradedThreshold,
+                         int degradedRounds,
+                         int stealMinDepth,
+                         boolean healthCheckEnabled) {
         public Params {
             framePeriodNanos = Math.max(1_000_000L, framePeriodNanos);
             maxSkewFrames = Math.max(0L, maxSkewFrames);
@@ -102,6 +142,32 @@ public final class UnifiedFrameSkeleton {
             baseDrainBudget = Math.max(1, baseDrainBudget);
             baseUnboundBudget = Math.max(0, baseUnboundBudget);
             commitGateForceAgeEpochs = Math.max(1, commitGateForceAgeEpochs);
+            tickBudgetNanos = Math.max(1_000_000L, tickBudgetNanos);
+            overloadDrainPercent = Math.max(1, Math.min(overloadDrainPercent, 100));
+            imbalanceThreshold = Math.max(0.05, imbalanceThreshold);
+            degradedThreshold = Math.max(0.05, degradedThreshold);
+            degradedRounds = Math.max(1, degradedRounds);
+            stealMinDepth = Math.max(1, stealMinDepth);
+        }
+
+        /**
+         * 兼容旧构造：过载阈值 40ms、过载 drain 上限 50%
+         * （旧骨架减半口径；生产装配传配置的
+         * overload-drain-percent，与旧「本地 25% 与骨架
+         * 50% 取 min」的最终预算一致）、不均 25%、降级
+         * 50%/3 轮、窃取阈值 8、健康判定开。
+         */
+        public Params(final long framePeriodNanos,
+                      final long maxSkewFrames,
+                      final long planIntervalNanos,
+                      final long activeWindowNanos,
+                      final int baseDrainBudget,
+                      final int baseUnboundBudget,
+                      final int commitGateForceAgeEpochs) {
+            this(framePeriodNanos, maxSkewFrames, planIntervalNanos,
+                    activeWindowNanos, baseDrainBudget, baseUnboundBudget,
+                    commitGateForceAgeEpochs, 40_000_000L, true, 50,
+                    0.25, 0.5, 3, 8, true);
         }
 
         /** 生产默认值（50ms 帧、偏斜 4 帧、计划 1s、活跃窗 5s）。 */
@@ -113,32 +179,59 @@ public final class UnifiedFrameSkeleton {
     }
 
     /**
-     * 底层上行报告：region 单元在帧开始/结束时上报的
-     * 负载与积压快照（累计计数由骨架做差分）。
+     * 底层上行报告：只上递骨架决策必需的原始量，每 tick
+     * 只在 {@link #endFrame} 上递一次。过载/降级/窃取/
+     * 再平衡等判断不在此预判——tick EMA 只报原始值，
+     * 由骨架按 {@link Params#tickBudgetNanos} 判定；
+     * commit/gate 累计不参与决策，不再上递（仍在
+     * region 单元本地计数与 stats 中）。
+     *
+     * @param homeSchedulerId 归属自治调度器 id（骨架按此
+     *                        分组算各调度器负载；-1 = 未分配）
      */
     public record RegionReport(int mailboxSize,
                                int retrySize,
                                int localQueued,
-                               boolean overloaded,
                                long tickEmaNanos,
-                               long committedTotal,
                                long backpressureTotal,
-                               long gateHeldTotal,
-                               long gateForcedTotal) {
+                               int homeSchedulerId) {
         /** 协调积压总量（邮箱 + 重试 + 本地队列）。 */
         public int backlog() {
             return mailboxSize + retrySize + localQueued;
         }
 
         public static RegionReport empty() {
-            return new RegionReport(0, 0, 0, false, 0L, 0L, 0L, 0L, 0L);
+            return new RegionReport(0, 0, 0, 0L, 0L, -1);
         }
+    }
+
+    /**
+     * 单个自治调度器的下行指令（骨架计划按 home 分组
+     * 上递数据算出）：降级状态、窃取许可与有效阈值。
+     * 目录把 degraded 写回 A 层（供 C 层分配避开降级者），
+     * 许可把 steal 指令带给 tick 载体领取无绑定任务。
+     */
+    public record SchedulerDirective(int schedulerId,
+                                     boolean degraded,
+                                     boolean stealAllowed,
+                                     int stealMinDepth,
+                                     double loadScore,
+                                     int regionCount,
+                                     long totalTickEmaNanos,
+                                     long totalBacklog) {
     }
 
     /**
      * 全局预算计划：骨架按周期重算并原子发布，beginFrame
      * 只读快照。generation 单调递增，许可携带其计划代号
      * 以便对账「本帧预算出自哪一版计划」。
+     *
+     * @param schedulerDirectives 各调度器指令（按 home 分组
+     *                            上递数据算出；无上递的调度器
+     *                            不在表中，目录按未降级处理）
+     * @param rebalanceSourceSchedulerId 再平衡源（最忙）调度器
+     *                            id，-1 = 本轮不迁移
+     * @param rebalanceTargetSchedulerId 再平衡目标（最闲）调度器 id
      */
     public record BudgetPlan(long generation,
                              long computedNanos,
@@ -149,7 +242,31 @@ public final class UnifiedFrameSkeleton {
                              boolean lowAdmitted,
                              double overloadedRatio,
                              int activeRegions,
-                             long totalBacklog) {
+                             long totalBacklog,
+                             Map<Integer, SchedulerDirective> schedulerDirectives,
+                             int rebalanceSourceSchedulerId,
+                             int rebalanceTargetSchedulerId) {
+        public BudgetPlan {
+            schedulerDirectives = schedulerDirectives == null
+                    ? Map.of() : Map.copyOf(schedulerDirectives);
+        }
+
+        /** 兼容旧构造：无调度器指令、无再平衡指令。 */
+        public BudgetPlan(final long generation,
+                          final long computedNanos,
+                          final long frontierFrame,
+                          final long watermarkFrame,
+                          final int drainScalePercent,
+                          final int unboundBudget,
+                          final boolean lowAdmitted,
+                          final double overloadedRatio,
+                          final int activeRegions,
+                          final long totalBacklog) {
+            this(generation, computedNanos, frontierFrame, watermarkFrame,
+                    drainScalePercent, unboundBudget, lowAdmitted,
+                    overloadedRatio, activeRegions, totalBacklog,
+                    Map.of(), -1, -1);
+        }
     }
 
     /**
@@ -163,12 +280,20 @@ public final class UnifiedFrameSkeleton {
         public final long frameId;
         /** 本 region 的许可序号（单调，识别过期许可上报）。 */
         public final long permitSeq;
-        /** 本帧 drain 预算上限（邮箱/本地任务/重试共用口径）。 */
+        /** 本帧 drain 最终预算（骨架已含全局规模/积压加成/过载上限，底层直接用）。 */
         public final int drainBudget;
-        /** 本帧 tick 后无绑定任务领取预算。 */
+        /** 本帧 tick 后无绑定任务领取最终预算（过载/全局收紧已含）。 */
         public final int unboundClaimBudget;
-        /** 本帧是否准入 LOW 本地任务。 */
+        /** 本帧是否准入 LOW 本地任务（最终判定，底层不再本地复判）。 */
         public final boolean lowTasksAdmitted;
+        /** 本 region 是否过载（骨架按上一报告 tick EMA 判定）。 */
+        public final boolean overloaded;
+        /** 本帧是否允许窃取对端无绑定任务（骨架指令，底层不扫 peer）。 */
+        public final boolean stealAllowed;
+        /** 本帧有效窃取阈值（对端降级时骨架已减半）。 */
+        public final int stealMinDepth;
+        /** home 调度器是否降级（骨架健康判定）。 */
+        public final boolean schedulerDegraded;
         /** commit 水位：源帧号 ≤ 此值的跨 region 消息可 commit。 */
         public final long commitWatermarkFrame;
         /** commit 门逃生阀 epoch 数（见 Params）。 */
@@ -178,17 +303,19 @@ public final class UnifiedFrameSkeleton {
 
         private final UnifiedFrameSkeleton skeleton;
         private int nextPhaseOrdinal;
-        private long lastPhaseNanos;
 
         private FramePermit(final UnifiedFrameSkeleton skeleton,
                             final long regionId, final long frameId,
                             final long permitSeq, final int drainBudget,
                             final int unboundClaimBudget,
                             final boolean lowTasksAdmitted,
+                            final boolean overloaded,
+                            final boolean stealAllowed,
+                            final int stealMinDepth,
+                            final boolean schedulerDegraded,
                             final long commitWatermarkFrame,
                             final int commitGateForceAgeEpochs,
-                            final long planGeneration,
-                            final long issuedNanos) {
+                            final long planGeneration) {
             this.skeleton = skeleton;
             this.regionId = regionId;
             this.frameId = frameId;
@@ -196,18 +323,21 @@ public final class UnifiedFrameSkeleton {
             this.drainBudget = drainBudget;
             this.unboundClaimBudget = unboundClaimBudget;
             this.lowTasksAdmitted = lowTasksAdmitted;
+            this.overloaded = overloaded;
+            this.stealAllowed = stealAllowed;
+            this.stealMinDepth = stealMinDepth;
+            this.schedulerDegraded = schedulerDegraded;
             this.commitWatermarkFrame = commitWatermarkFrame;
             this.commitGateForceAgeEpochs = commitGateForceAgeEpochs;
             this.planGeneration = planGeneration;
-            this.lastPhaseNanos = issuedNanos;
         }
 
         /**
-         * 上报 phase 推进（底层 → 骨架）：骨架校验 canonical
-         * 序并计量 phase 耗时 EMA。乱序不阻断 tick（phase
-         * 本体已由底层决定执行），计数暴露并重同步游标 ——
-         * 骨架是秩序定义者与观测者，不做 tick 路径上的
-         * 阻塞裁决。
+         * 上报 phase 推进（底层 → 骨架）：只做 permit 本地
+         * canonical 序校验 + 违规计数（热路径无 EMA CAS、
+         * 无时钟读）。乱序不阻断 tick（phase 本体已由底层
+         * 决定执行），计数暴露并重同步游标 —— 骨架是秩序
+         * 定义者与观测者，不做 tick 路径上的阻塞裁决。
          */
         public void reportPhase(@NotNull final Phase phase) {
             skeleton.onPhaseReport(this, phase);
@@ -221,13 +351,21 @@ public final class UnifiedFrameSkeleton {
 
     /** 每 region 的骨架侧状态（只由该 region tick 线程写，计划重算线程读）。 */
     private static final class RegionState {
+        /** 上一 tick endFrame 上递的报告；beginFrame 据此发许可。 */
         volatile RegionReport lastReport = RegionReport.empty();
         volatile long lastCompletedFrame = -1L;
         volatile long lastReportNanos;
         volatile long permitSeq;
-        volatile long committedBaseline;
         volatile long backpressureBaseline;
         volatile boolean baselineInitialized;
+    }
+
+    /** 按 home 分组的上递聚合（计划重算时临时构造）。 */
+    private static final class SchedulerAggregate {
+        int regionCount;
+        long totalTickEmaNanos;
+        long totalBacklog;
+        double loadScore;
     }
 
     private final Params params;
@@ -247,10 +385,13 @@ public final class UnifiedFrameSkeleton {
     private final LongAdder stalePlanPermits = new LongAdder();
     private final LongAdder budgetAdjustments = new LongAdder();
     private final LongAdder plansComputed = new LongAdder();
-    private final AtomicLongArray phaseEmaNanos =
-            new AtomicLongArray(Phase.values().length);
     /** 窗口内背压增量（计划重算时消费并清零）。 */
     private final AtomicLong backpressureWindow = new AtomicLong();
+    /** 健康迟滞状态：连续超载计划轮数 / 当前降级（schedulerId → 状态）。 */
+    private final ConcurrentHashMap<Integer, Integer> overloadRounds =
+            new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Integer, Boolean> degradedSchedulers =
+            new ConcurrentHashMap<>();
 
     /** 生产装配：系统 nanoTime 时钟。 */
     public UnifiedFrameSkeleton(@NotNull final Params params) {
@@ -281,23 +422,34 @@ public final class UnifiedFrameSkeleton {
         return Math.max(0L, (nowNanos - startNanos) / params.framePeriodNanos());
     }
 
+    /** 过载判定（骨架唯一判定点）：上递 tick EMA 原始值超预算。 */
+    public boolean isOverloaded(@NotNull final RegionReport report) {
+        return params.overloadEnabled()
+                && report.tickEmaNanos() > params.tickBudgetNanos();
+    }
+
     /**
-     * 发放一帧许可（骨架 → 底层）。预算由当前计划 +
-     * 该 region 最新上报共同决定：全局规模先行，积压
-     * 加成、过载收紧随后；水位取计划值，计划过期
-     * （活跃窗内未重算）时失效开放到当前帧 + 偏斜，
-     * 不因骨架自身停滞扣住 commit。
+     * 发放一帧许可（骨架 → 底层）。只用骨架存的上一
+     * tick 报告（每 tick 只在 endFrame 上递一次，首帧
+     * 用空报告）：过载在此判定，drain/LOW/unbound 为
+     * 最终预算，窃取/降级指令取当前计划中 home 调度器
+     * 的指令（计划尚未覆盖该 home 时不窃取、未降级——
+     * 只领自己 home 的无绑定任务，下一计划周期即有
+     * 指令）。水位取计划值，计划过期（活跃窗内未重算）
+     * 时失效开放到当前帧 + 偏斜，不因骨架自身停滞
+     * 扣住 commit。
      */
-    public FramePermit beginFrame(final long regionId,
-                                  @NotNull final RegionReport report) {
-        Objects.requireNonNull(report, "report");
+    public FramePermit beginFrame(final long regionId) {
         final long now = nanoClock.getAsLong();
         final long frameId = frameAt(now);
-        final RegionState state = regions.computeIfAbsent(
-                regionId, id -> new RegionState());
-        state.lastReport = report;
-        state.lastReportNanos = now;
+        final RegionState state = regions.computeIfAbsent(regionId, id -> {
+            final RegionState created = new RegionState();
+            created.lastReportNanos = now;
+            return created;
+        });
+        final RegionReport report = state.lastReport;
         final BudgetPlan current = plan;
+        final boolean overloaded = isOverloaded(report);
 
         int drainBudget = params.baseDrainBudget()
                 * current.drainScalePercent() / 100;
@@ -307,10 +459,14 @@ public final class UnifiedFrameSkeleton {
             drainBudget = Math.min(params.baseDrainBudget() * 4,
                     drainBudget * 2);
         }
-        if (report.overloaded()) {
-            // 过载 region 协调预算减半（与单元自身过载
-            // drain 比例取 min，不叠乘，见 RegionLocalScheduler）。
-            drainBudget = Math.max(16, drainBudget / 2);
+        if (overloaded) {
+            // 过载最终上限：基准 × 过载保留比例（下限 16
+            // 防饿死），与全局规模/积压加成取 min 不叠乘。
+            // 生产比例取配置 overload-drain-percent，与旧
+            // 「本地比例与骨架减半取 min」最终预算一致。
+            final int overloadCap = Math.max(16,
+                    params.baseDrainBudget() * params.overloadDrainPercent() / 100);
+            drainBudget = Math.min(drainBudget, overloadCap);
         }
         drainBudget = Math.max(1, drainBudget);
         if (drainBudget != params.baseDrainBudget()) {
@@ -323,21 +479,32 @@ public final class UnifiedFrameSkeleton {
             stalePlanPermits.increment();
         }
 
-        final boolean lowAdmitted = current.lowAdmitted() && !report.overloaded();
-        final int unbound = report.overloaded() ? 0 : current.unboundBudget();
+        final SchedulerDirective directive =
+                current.schedulerDirectives().get(report.homeSchedulerId());
+        final boolean lowAdmitted = current.lowAdmitted() && !overloaded;
+        final int unbound = overloaded ? 0 : current.unboundBudget();
         framesIssued.increment();
         return new FramePermit(this, regionId, frameId,
                 ++state.permitSeq, drainBudget, unbound, lowAdmitted,
+                overloaded,
+                directive != null && directive.stealAllowed(),
+                directive != null ? directive.stealMinDepth()
+                        : params.stealMinDepth(),
+                directive != null && directive.degraded(),
                 watermark, params.commitGateForceAgeEpochs(),
-                current.generation(), now);
+                current.generation());
     }
 
     /**
-     * 帧完成上报（底层 → 骨架）：更新 frontier 输入与
-     * 背压差分，并机会式重算下一周期预算计划。
+     * 帧完成上递（底层 → 骨架，每 tick 唯一一次上递）：
+     * 更新 frontier 输入、背压差分与上一报告，并机会式
+     * 重算下一周期预算计划。
+     *
+     * @return 本次是否重算了计划（目录据此应用降级/
+     *         再平衡指令，见 RegionDirectory）
      */
-    public void endFrame(@NotNull final FramePermit permit,
-                         @NotNull final RegionReport report) {
+    public boolean endFrame(@NotNull final FramePermit permit,
+                            @NotNull final RegionReport report) {
         Objects.requireNonNull(permit, "permit");
         Objects.requireNonNull(report, "report");
         final long now = nanoClock.getAsLong();
@@ -349,7 +516,6 @@ public final class UnifiedFrameSkeleton {
             state.lastCompletedFrame = permit.frameId;
         }
         if (!state.baselineInitialized) {
-            state.committedBaseline = report.committedTotal();
             state.backpressureBaseline = report.backpressureTotal();
             state.baselineInitialized = true;
         } else {
@@ -358,36 +524,25 @@ public final class UnifiedFrameSkeleton {
             if (backpressureDelta > 0) {
                 backpressureWindow.addAndGet(backpressureDelta);
             }
-            state.committedBaseline = report.committedTotal();
             state.backpressureBaseline = report.backpressureTotal();
         }
         framesCompleted.increment();
-        maybeRecomputePlan(now);
+        return maybeRecomputePlan(now);
     }
 
     private void onPhaseReport(final FramePermit permit, final Phase phase) {
         phaseReports.increment();
-        final long now = nanoClock.getAsLong();
-        final long elapsed = now - permit.lastPhaseNanos;
-        permit.lastPhaseNanos = now;
         if (phase.ordinal() != permit.nextPhaseOrdinal) {
             phaseViolations.increment();
         }
         permit.nextPhaseOrdinal = phase.ordinal() + 1;
-        if (elapsed > 0) {
-            final int idx = phase.ordinal();
-            long ema = phaseEmaNanos.get(idx);
-            while (!phaseEmaNanos.compareAndSet(idx, ema,
-                    ema == 0 ? elapsed : ema + ((elapsed - ema) >> 3))) {
-                ema = phaseEmaNanos.get(idx);
-            }
-        }
     }
 
     /**
      * 机会式重算预算计划：间隔到且 CAS 抢到才算，
-     * 其余 tick 线程直接跳过（与 C 层 maybeRebalance
-     * 同一纪律，不阻塞 tick）。
+     * 其余 tick 线程直接跳过（不阻塞 tick）。hybrid 下
+     * 这是唯一的周期决策机制（不再与 C 层负载交换/
+     * 再平衡周期并行）。
      */
     public boolean maybeRecomputePlan(final long nowNanos) {
         if (nowNanos - plan.computedNanos() < params.planIntervalNanos()) {
@@ -417,6 +572,31 @@ public final class UnifiedFrameSkeleton {
         return plan;
     }
 
+    /**
+     * 重算计划：frontier/水位 + 全局预算 + 按 home 分组
+     * 的调度器指令。调度器负载分与纯 distributed 的
+     * LoadSnapshot 同口径（tick EMA 和 + 邮箱/重试积压
+     * ×1000 + 本地队列积压 ×10000），避免两条路径对
+     * 「谁忙」判断不一致。降级迟滞、窃取与再平衡规则
+     * 与纯 distributed 的 C/A 层本地判定等价，只是
+     * 决策点上递到骨架、输入换成上递报告：
+     * <ul>
+     *   <li>降级：负载分持续超均值 degradedThreshold
+     *       达 degradedRounds 轮 → 降级；回落到均值
+     *       (1+阈值/2) 内恢复；中间带保持原状态。</li>
+     *   <li>窃取：降级者不窃取；自己积压达到窃取阈值
+     *       不窃取；对端无积压（或未达有效阈值）不对端
+     *       开启；任一对端降级时有效阈值减半。积压是
+     *       上递的协调积压代理量，B 层领取纪律仍做
+     *       最终把关（自己有任务只窃 HIGH 等）。</li>
+     *   <li>再平衡：最忙超均值 (1+imbalance) 且与最闲
+     *       差超均值 imbalance 时源=最忙、目标=最闲；
+     *       最忙降级且最闲未降级时只要最忙更忙即迁
+     *       （降级排空，与 C 层 degradedDrain 等价）。
+     *       骨架只给源/目标，候选选择与迁移执行仍由
+     *       C 层做（冷却/租约/epoch 保护不变）。</li>
+     * </ul>
+     */
     private BudgetPlan computePlan(final long nowNanos) {
         final long currentFrame = frameAt(nowNanos);
         long frontier = currentFrame;
@@ -424,15 +604,28 @@ public final class UnifiedFrameSkeleton {
         int overloaded = 0;
         long totalBacklog = 0L;
         boolean anyCompleted = false;
+        final Map<Integer, SchedulerAggregate> byScheduler = new HashMap<>();
         for (final RegionState state : regions.values()) {
             if (nowNanos - state.lastReportNanos > params.activeWindowNanos()) {
                 continue; // 停滞/已卸载 region 不拖住 frontier
             }
             active++;
-            if (state.lastReport.overloaded()) {
+            final RegionReport report = state.lastReport;
+            if (isOverloaded(report)) {
                 overloaded++;
             }
-            totalBacklog += state.lastReport.backlog();
+            totalBacklog += report.backlog();
+            if (report.homeSchedulerId() >= 0) {
+                final SchedulerAggregate aggregate = byScheduler.computeIfAbsent(
+                        report.homeSchedulerId(), id -> new SchedulerAggregate());
+                aggregate.regionCount++;
+                aggregate.totalTickEmaNanos += report.tickEmaNanos();
+                aggregate.totalBacklog += report.backlog();
+                aggregate.loadScore += report.tickEmaNanos()
+                        + report.mailboxSize() * 1_000.0
+                        + report.retrySize() * 1_000.0
+                        + report.localQueued() * 10_000.0;
+            }
             if (state.lastCompletedFrame >= 0) {
                 frontier = anyCompleted
                         ? Math.min(frontier, state.lastCompletedFrame)
@@ -465,10 +658,113 @@ public final class UnifiedFrameSkeleton {
             unbound = params.baseUnboundBudget();
             lowAdmitted = true;
         }
+
+        // ---- 按 home 分组的调度器指令 ----
+        // 已无活跃上递的调度器清掉迟滞状态，避免陈旧
+        // 降级在 region 回归时误伤。
+        overloadRounds.keySet().retainAll(byScheduler.keySet());
+        degradedSchedulers.keySet().retainAll(byScheduler.keySet());
+        double totalScore = 0.0;
+        int busiestId = -1;
+        int idlestId = -1;
+        double busiestScore = -1.0;
+        double idlestScore = Double.MAX_VALUE;
+        for (final Map.Entry<Integer, SchedulerAggregate> entry
+                : byScheduler.entrySet()) {
+            final double score = entry.getValue().loadScore;
+            totalScore += score;
+            if (score > busiestScore) {
+                busiestScore = score;
+                busiestId = entry.getKey();
+            }
+            if (score < idlestScore) {
+                idlestScore = score;
+                idlestId = entry.getKey();
+            }
+        }
+        final double averageScore = byScheduler.isEmpty()
+                ? 0.0 : totalScore / byScheduler.size();
+
+        // 健康/降级判定（迟滞）：单调度器/零负载不判定，
+        // 健康开关关闭时一律未降级。
+        if (!params.healthCheckEnabled()) {
+            overloadRounds.clear();
+            degradedSchedulers.clear();
+        } else if (byScheduler.size() >= 2 && averageScore > 0) {
+            for (final Map.Entry<Integer, SchedulerAggregate> entry
+                    : byScheduler.entrySet()) {
+                final int schedulerId = entry.getKey();
+                final double score = entry.getValue().loadScore;
+                if (score > averageScore * (1.0 + params.degradedThreshold())) {
+                    final int rounds = overloadRounds.merge(
+                            schedulerId, 1, Integer::sum);
+                    if (rounds >= params.degradedRounds()) {
+                        degradedSchedulers.put(schedulerId, true);
+                    }
+                } else if (score <= averageScore
+                        * (1.0 + params.degradedThreshold() / 2.0)) {
+                    overloadRounds.remove(schedulerId);
+                    degradedSchedulers.remove(schedulerId);
+                }
+            }
+        }
+
+        final Map<Integer, SchedulerDirective> directives = new HashMap<>();
+        for (final Map.Entry<Integer, SchedulerAggregate> entry
+                : byScheduler.entrySet()) {
+            final int schedulerId = entry.getKey();
+            final SchedulerAggregate aggregate = entry.getValue();
+            final boolean degraded =
+                    degradedSchedulers.getOrDefault(schedulerId, false);
+            long peerBacklog = 0L;
+            boolean peerDegraded = false;
+            for (final Map.Entry<Integer, SchedulerAggregate> peer
+                    : byScheduler.entrySet()) {
+                if (peer.getKey() == schedulerId) {
+                    continue;
+                }
+                peerBacklog += peer.getValue().totalBacklog;
+                peerDegraded |= degradedSchedulers.getOrDefault(
+                        peer.getKey(), false);
+            }
+            final int effectiveStealMinDepth = peerDegraded
+                    ? Math.max(1, params.stealMinDepth() / 2)
+                    : params.stealMinDepth();
+            final boolean stealAllowed = !degraded
+                    && aggregate.totalBacklog < params.stealMinDepth()
+                    && peerBacklog >= effectiveStealMinDepth;
+            directives.put(schedulerId, new SchedulerDirective(
+                    schedulerId, degraded, stealAllowed,
+                    effectiveStealMinDepth, aggregate.loadScore,
+                    aggregate.regionCount, aggregate.totalTickEmaNanos,
+                    aggregate.totalBacklog));
+        }
+
+        // 再平衡指令：不均超阈值（或降级排空）时
+        // 源=最忙、目标=最闲，否则本轮不迁移。
+        int rebalanceSource = -1;
+        int rebalanceTarget = -1;
+        if (byScheduler.size() >= 2 && busiestId != idlestId
+                && averageScore > 0) {
+            final boolean degradedDrain =
+                    degradedSchedulers.getOrDefault(busiestId, false)
+                            && !degradedSchedulers.getOrDefault(idlestId, false)
+                            && busiestScore > idlestScore;
+            final boolean imbalanced =
+                    busiestScore > averageScore * (1.0 + params.imbalanceThreshold())
+                            && busiestScore - idlestScore
+                            > averageScore * params.imbalanceThreshold();
+            if (degradedDrain || imbalanced) {
+                rebalanceSource = busiestId;
+                rebalanceTarget = idlestId;
+            }
+        }
+
         return new BudgetPlan(planGeneration.incrementAndGet(), nowNanos,
                 frontier, frontier + params.maxSkewFrames(),
                 drainScale, unbound, lowAdmitted,
-                overloadedRatio, active, totalBacklog);
+                overloadedRatio, active, totalBacklog,
+                directives, rebalanceSource, rebalanceTarget);
     }
 
     /** region 销毁：摘除骨架侧状态，不再计入 frontier。 */
@@ -476,9 +772,11 @@ public final class UnifiedFrameSkeleton {
         regions.remove(regionId);
     }
 
-    /** 关停：清空全部 region 状态。 */
+    /** 关停：清空全部 region 状态与健康迟滞状态。 */
     public void clear() {
         regions.clear();
+        overloadRounds.clear();
+        degradedSchedulers.clear();
     }
 
     /** 当前预算计划快照。 */
@@ -509,10 +807,16 @@ public final class UnifiedFrameSkeleton {
         stats.put("frame_stale_plan_permits", stalePlanPermits.sum());
         stats.put("frame_budget_adjustments", budgetAdjustments.sum());
         stats.put("frame_plans_computed", plansComputed.sum());
-        for (final Phase phase : Phase.values()) {
-            stats.put("frame_phase_" + phase.name().toLowerCase(java.util.Locale.ROOT)
-                    + "_ema_nanos", phaseEmaNanos.get(phase.ordinal()));
-        }
+        // 调度器指令汇总（§13）：降级/可窃取调度器数与
+        // 本轮再平衡源/目标（-1 = 不迁移）。phase EMA
+        // 键已删：reportPhase 热路径不再做 EMA CAS，
+        // 只保留 frame_phase_reports/violations。
+        stats.put("frame_degraded_schedulers", current.schedulerDirectives()
+                .values().stream().filter(SchedulerDirective::degraded).count());
+        stats.put("frame_steal_allowed_schedulers", current.schedulerDirectives()
+                .values().stream().filter(SchedulerDirective::stealAllowed).count());
+        stats.put("frame_rebalance_source", current.rebalanceSourceSchedulerId());
+        stats.put("frame_rebalance_target", current.rebalanceTargetSchedulerId());
         return stats;
     }
 }

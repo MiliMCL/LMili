@@ -61,7 +61,11 @@ public final class AutonomousScheduler {
     private final LongAdder regionsGained = new LongAdder();
     private final LongAdder regionsLost = new LongAdder();
 
-    /** 健康熔断降级标记（C 层按负载交换判定，见 §10.3）。 */
+    /**
+     * 健康熔断降级标记：纯 distributed 由 C 层按负载
+     * 交换判定（§10.3）；hybrid 由顶层骨架按上递数据
+     * 判定、目录写回（§13），供 C 层分配避开降级者。
+     */
     private volatile boolean degraded;
 
     public boolean isDegraded() {
@@ -154,9 +158,10 @@ public final class AutonomousScheduler {
     }
 
     /**
-     * 窃取决策（本地决策，不问 C 层）：自己队列深度低于
-     * 窃取阈值、且某对端深度达到阈值时开启窃取。
-     * 无 peer view 时只按 B 层实时深度判断对端积压。
+     * 窃取决策（纯 distributed 本地决策，不问 C 层）：
+     * 自己队列深度低于窃取阈值、且某对端深度达到阈值
+     * 时开启窃取。hybrid 不走此路——窃取许可与阈值由
+     * 骨架按上递数据下发（§13），领取时不扫 peer。
      */
     public boolean shouldSteal() {
         if (taskQueue.isEmpty()) {
@@ -267,7 +272,7 @@ public final class AutonomousScheduler {
     }
 
     /**
-     * worker 领取并执行无绑定任务（预算内）。
+     * worker 领取并执行无绑定任务（预算内，纯 distributed）。
      * 窃取开关由 {@link #shouldSteal()} 本地决策；
      * 自己无任务时 B 层允许窃取对端（allowSteal=true 时）。
      *
@@ -278,13 +283,32 @@ public final class AutonomousScheduler {
         if (taskQueue.isEmpty()) {
             return 0; // 空池快路径：每 region 每 tick 调用
         }
-        final boolean steal = shouldSteal();
+        return claimAndRunUnbound(workerId, budget,
+                shouldSteal(), effectiveStealMinDepth());
+    }
+
+    /**
+     * worker 按骨架指令领取并执行无绑定任务（hybrid，§13）：
+     * 窃取许可与有效阈值由顶层骨架帧许可下发，此处不再
+     * 扫 peerLoads/peers 本地决策；B 层领取纪律（自己有
+     * 任务只窃对端 HIGH 等）不变。
+     *
+     * @return 实际执行条数
+     */
+    public int claimAndRunUnbound(@NotNull final String workerId,
+                                  final int budget,
+                                  final boolean stealAllowed,
+                                  final int stealMinDepth) {
+        Objects.requireNonNull(workerId, "workerId");
+        if (taskQueue.isEmpty()) {
+            return 0; // 空池快路径：每 region 每 tick 调用
+        }
         int executed = 0;
         int remaining = Math.max(0, budget);
         while (remaining-- > 0) {
             final DistributedTaskQueue.Claim claim = taskQueue.claimNext(
                     workerId, schedulerId, DistributedTaskQueue.UNBOUND_REGION,
-                    true, steal, effectiveStealMinDepth());
+                    true, stealAllowed, Math.max(1, stealMinDepth));
             if (claim == null) {
                 break;
             }

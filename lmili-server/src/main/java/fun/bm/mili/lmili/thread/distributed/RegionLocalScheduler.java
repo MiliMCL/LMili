@@ -172,7 +172,12 @@ public final class RegionLocalScheduler {
         this.overloadDrainPercent = Math.max(1, Math.min(drainPercent, 100));
     }
 
-    /** 过载判定：tick 耗时 EMA 超预算（EMA 为 0 = 尚无样本，不过载）。 */
+    /**
+     * 本地过载判定：tick 耗时 EMA 超预算（EMA 为 0 =
+     * 尚无样本，不过载）。纯 distributed 的决策点；
+     * hybrid 下决策上递骨架（§13），此处只供 stats 与
+     * 纯 distributed 路径，tick 热路径不再调用。
+     */
     public boolean isOverloaded() {
         return overloadEnabled && tickEmaNanos > tickBudgetNanos;
     }
@@ -186,24 +191,27 @@ public final class RegionLocalScheduler {
     }
 
     /**
-     * hybrid 帧许可下的 drain 预算：本地过载口径与顶层
-     * 骨架全局预算取 min（不叠乘——两层都在表达「协调
-     * 活让位于 phase」，叠乘会过度收紧）。许可为空
-     * （纯 distributed）时退化为本地口径。
+     * 本 tick drain 预算：hybrid 许可下直接用骨架下发的
+     * 最终预算（全局规模/积压加成/过载上限已由骨架
+     * 一次算完，§13），不再本地判过载取 min；许可为空
+     * （纯 distributed）时用本地过载口径，行为不变。
      */
     int effectiveDrainBudget(final UnifiedFrameSkeleton.FramePermit permit) {
-        final int local = effectiveDrainBudget();
-        return permit == null ? local
-                : Math.max(1, Math.min(local, permit.drainBudget));
+        return permit == null ? effectiveDrainBudget()
+                : Math.max(1, permit.drainBudget);
     }
 
-    /** 上行报告（hybrid 骨架 begin/endFrame 用）。 */
+    /**
+     * 上行报告（hybrid 骨架 endFrame 每 tick 上递一次）：
+     * 只报决策必需的原始量——积压、tick EMA 原始值、
+     * 背压累计、home 调度器 id。过载等判断由骨架做，
+     * 不在此预判；commit/gate 累计不参与决策，不上递。
+     */
     public UnifiedFrameSkeleton.RegionReport coordinationSnapshot() {
         return new UnifiedFrameSkeleton.RegionReport(
                 mailboxCount.get(), retrySize(), localCount,
-                isOverloaded(), tickEmaNanos,
-                committed.sum(), preparedBackpressure.sum(),
-                commitGateHeld.sum(), commitGateForced.sum());
+                tickEmaNanos, preparedBackpressure.sum(),
+                homeSchedulerId);
     }
 
     /** 目录因本 region 过载暂停无绑定领取时记账。 */
@@ -454,10 +462,11 @@ public final class RegionLocalScheduler {
 
     /**
      * hybrid 模式入口：同上，但在本帧许可（顶层骨架下发）
-     * 约束内推进——drain 预算取许可上限、邮箱 commit 过
-     * 水位门、LOW 准入听许可、phase 推进逐段上报骨架。
-     * phase 本体与顺序与纯 distributed 完全相同，许可
-     * 只管协调节奏。permit 为 null 时即纯 distributed。
+     * 约束内推进——drain/LOW 用许可的最终判定（不再本地
+     * 判过载，§13）、邮箱 commit 过水位门、phase 推进
+     * 逐段上报骨架。phase 本体与顺序与纯 distributed
+     * 完全相同，许可只管协调节奏。permit 为 null 时即
+     * 纯 distributed（本地过载判定原样保留）。
      */
     public void executeTickPhases(@NotNull final Runnable chunkPhase,
                                   @NotNull final Runnable entityPhase,
@@ -472,7 +481,9 @@ public final class RegionLocalScheduler {
         final Thread current = Thread.currentThread();
         final long tickStartNanos = System.nanoTime();
         final boolean leaseHeld = claimLease(current);
-        if (isOverloaded()) {
+        // 过载计数：hybrid 听骨架判定（permit），纯
+        // distributed 本地判定，行为不变。
+        if (permit != null ? permit.overloaded : isOverloaded()) {
             overloadTicks.increment();
         }
         try {
@@ -647,9 +658,10 @@ public final class RegionLocalScheduler {
         if (localCount == 0) {
             return;
         }
-        // LOW 准入：本地过载或顶层骨架全局预算收紧时延期。
-        final boolean lowAdmitted = !isOverloaded()
-                && (permit == null || permit.lowTasksAdmitted);
+        // LOW 准入：hybrid 听许可最终判定，纯 distributed
+        // 本地过载判定时延期（§13）。
+        final boolean lowAdmitted = permit != null
+                ? permit.lowTasksAdmitted : !isOverloaded();
         int budget = effectiveDrainBudget(permit);
         while (budget-- > 0) {
             final LocalTask task;
@@ -691,8 +703,8 @@ public final class RegionLocalScheduler {
     private void drainDistributedTasks(final DistributedTaskQueue queue,
                                        final UnifiedFrameSkeleton.FramePermit permit) {
         int budget = effectiveDrainBudget(permit);
-        final boolean lowAdmitted = !isOverloaded()
-                && (permit == null || permit.lowTasksAdmitted);
+        final boolean lowAdmitted = permit != null
+                ? permit.lowTasksAdmitted : !isOverloaded();
         while (budget-- > 0) {
             final int maxRank = lowAdmitted
                     ? DistributedTaskQueue.Priority.LOW.rank

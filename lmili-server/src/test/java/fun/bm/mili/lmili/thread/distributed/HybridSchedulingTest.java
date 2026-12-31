@@ -8,13 +8,16 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * hybrid 模式契约：统一顶层骨架发帧许可、分布式底层
- * 自治执行并上报；commit 水位门有界偏斜 + 逃生阀；
- * 许可 drain 预算上限与 LOW 准入真实生效；phase 本体
- * 顺序与纯 distributed 一致。
+ * 自治执行并每 tick 上递一次；commit 水位门有界偏斜
+ * + 逃生阀；许可最终 drain 预算与 LOW 准入真实生效；
+ * §13 分工指令（窃取许可领取、降级写回、再平衡迁移
+ * 执行）经目录应用到组件；phase 本体顺序与纯
+ * distributed 一致。
  */
 class HybridSchedulingTest {
 
@@ -144,11 +147,12 @@ class HybridSchedulingTest {
         AtomicLong clock = new AtomicLong(0);
         UnifiedFrameSkeleton skeleton = skeleton(clock, 4, 20);
         RegionDirectory dir = directory(skeleton);
-        // 全局过载计划：LOW 不准入
+        // 全局过载计划：只上递 tick EMA 原始量（50ms > 40ms
+        // 阈值），骨架判过载后 LOW 不准入
         UnifiedFrameSkeleton.RegionReport overloaded =
                 new UnifiedFrameSkeleton.RegionReport(
-                        0, 0, 0, true, 0L, 0L, 0L, 0L, 0L);
-        UnifiedFrameSkeleton.FramePermit p1 = skeleton.beginFrame(9, overloaded);
+                        0, 0, 0, 50 * MS, 0L, 0);
+        UnifiedFrameSkeleton.FramePermit p1 = skeleton.beginFrame(9);
         skeleton.endFrame(p1, overloaded);
         skeleton.recomputePlanNow();
         assertTrue(!skeleton.currentPlan().lowAdmitted());
@@ -161,5 +165,80 @@ class HybridSchedulingTest {
         assertEquals(0, lowRuns.get());
         // LOW 任务仍在 B 层队列延期（不丢弃），骨架放行后执行
         assertEquals(1, dir.getStats().get("task_queue_depth"));
+    }
+
+    @Test
+    void stealDirectiveFromSkeletonDrivesUnboundClaim() {
+        AtomicLong clock = new AtomicLong(0);
+        UnifiedFrameSkeleton skeleton = skeleton(clock, 4, 20);
+        RegionDirectory dir = directory(skeleton);
+        dir.getOrCreate(1); // home 调度器 0
+        dir.getOrCreate(2); // home 调度器 1
+        // 上递分组数据：home 0 无积压、home 1 积压 100，
+        // 骨架计划给 home 0 下窃取许可
+        UnifiedFrameSkeleton.FramePermit seed0 = skeleton.beginFrame(101);
+        skeleton.endFrame(seed0, new UnifiedFrameSkeleton.RegionReport(
+                0, 0, 0, 10 * MS, 0L, 0));
+        UnifiedFrameSkeleton.FramePermit seed1 = skeleton.beginFrame(102);
+        skeleton.endFrame(seed1, new UnifiedFrameSkeleton.RegionReport(
+                100, 0, 0, 10 * MS, 0L, 1));
+        skeleton.recomputePlanNow();
+        assertTrue(skeleton.currentPlan().schedulerDirectives()
+                .get(0).stealAllowed());
+
+        // region 1 先 tick 一帧上递 home，下一帧许可才带指令
+        dir.executeHybridTick(1, () -> { }, () -> { }, () -> { });
+        AtomicInteger runs = new AtomicInteger();
+        assertTrue(dir.autonomousSchedulers().get(1).submitUnboundTask(
+                DistributedTaskQueue.Priority.NORMAL, runs::incrementAndGet));
+        // 按骨架窃取指令领取对端无绑定任务（不扫 peer view）
+        dir.executeHybridTick(1, () -> { }, () -> { }, () -> { });
+        assertEquals(1, runs.get());
+        assertEquals(1L, dir.getStats().get("task_stolen"));
+    }
+
+    @Test
+    void planRecomputeAppliesDegradedWriteback() {
+        AtomicLong clock = new AtomicLong(0);
+        // 降级 1 轮即触发，便于验证目录应用指令
+        UnifiedFrameSkeleton skeleton = new UnifiedFrameSkeleton(
+                new UnifiedFrameSkeleton.Params(
+                        50 * MS, 4, 1_000 * MS, 5_000 * MS, 100, 2, 20,
+                        40 * MS, true, 50, 0.25, 0.5, 1, 8, true),
+                clock::get);
+        RegionDirectory dir = directory(skeleton);
+        // 上递分组数据：home 0 负载远超 home 1
+        UnifiedFrameSkeleton.FramePermit seed0 = skeleton.beginFrame(101);
+        skeleton.endFrame(seed0, new UnifiedFrameSkeleton.RegionReport(
+                0, 0, 0, 100 * MS, 0L, 0));
+        UnifiedFrameSkeleton.FramePermit seed1 = skeleton.beginFrame(102);
+        skeleton.endFrame(seed1, new UnifiedFrameSkeleton.RegionReport(
+                0, 0, 0, 10 * MS, 0L, 1));
+        assertFalse(dir.autonomousSchedulers().get(0).isDegraded());
+
+        // 超过计划间隔后 hybrid tick 的 endFrame 重算计划，
+        // 目录把降级状态写回自治调度器
+        clock.set(1_100 * MS);
+        dir.executeHybridTick(1, () -> { }, () -> { }, () -> { });
+        assertTrue(dir.autonomousSchedulers().get(0).isDegraded(),
+                "skeleton degraded directive written back to scheduler");
+        assertFalse(dir.autonomousSchedulers().get(1).isDegraded());
+    }
+
+    @Test
+    void migrateBestExecutesRebalanceDirectiveWithoutBroadcast() {
+        AtomicLong clock = new AtomicLong(0);
+        RegionDirectory dir = directory(skeleton(clock, 4, 20));
+        dir.getOrCreate(1); // 调度器 0
+        dir.getOrCreate(2); // 调度器 1
+        assertEquals(0, dir.autonomousSchedulerOf(1).schedulerId);
+        // 骨架指令源 0 → 目标 1：C 层只选候选并迁移，
+        // 不做 exchangeLoads 广播（peer view 仍为空）
+        assertTrue(dir.coordinator().migrateBest(0, 1, System.nanoTime()));
+        assertEquals(1, dir.autonomousSchedulerOf(1).schedulerId);
+        assertTrue(dir.autonomousSchedulers().get(0).peerLoads().isEmpty());
+        // 无效源/目标与同源目标不迁移
+        assertFalse(dir.coordinator().migrateBest(1, 1, System.nanoTime()));
+        assertFalse(dir.coordinator().migrateBest(9, 1, System.nanoTime()));
     }
 }

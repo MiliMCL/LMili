@@ -40,10 +40,13 @@ import java.util.concurrent.atomic.LongAdder;
  *       —— 世界状态安全优先于协调新鲜度。</li>
  * </ul>
  *
- * <p>触发方式：无自建线程。tick 路径机会式调用
- * {@link #maybeRebalance()}（间隔到且 CAS 抢到执行权
- * 的 tick 线程做一轮，其余跳过），或测试/诊断直接
- * 调用 {@link #rebalance(long)}。</p>
+ * <p>触发方式：无自建线程。纯 distributed 下 tick 路径
+ * 机会式调用 {@link #maybeRebalance()}（间隔到且 CAS
+ * 抢到执行权的 tick 线程做一轮，其余跳过），或测试/
+ * 诊断直接调用 {@link #rebalance(long)}。hybrid 下
+ * 健康/再平衡决策上递顶层骨架（§13），本类只保留
+ * 分配/租约与按指令迁移执行（{@link #migrateBest}），
+ * 不再周期广播 peer view 与骨架计划并行。</p>
  */
 public final class GlobalLoadCoordinator {
 
@@ -435,6 +438,34 @@ public final class GlobalLoadCoordinator {
             return regionId;
         }
         return null;
+    }
+
+    /**
+     * 按顶层骨架再平衡指令迁移一个 region（hybrid，§13）：
+     * 源/目标由骨架按上递数据判定，此处只执行——复用
+     * {@link #pickMigrationCandidate} 选候选（冷却/租约/
+     * 迁后不更忙的保护不变）与 {@link #migrate} 落地，
+     * 不做 exchangeLoads 广播、不做健康判定（hybrid 下
+     * 那两套周期机制已上递骨架计划）。候选负载用源/目标
+     * 当前 publishLoad 快照，与骨架分组负载同口径。
+     *
+     * @return true = 已迁移；false = 源/目标无效或无候选
+     */
+    public boolean migrateBest(final int sourceSchedulerId,
+                               final int targetSchedulerId,
+                               final long nowNanos) {
+        if (sourceSchedulerId == targetSchedulerId) {
+            return false;
+        }
+        final AutonomousScheduler source = scheduler(sourceSchedulerId);
+        final AutonomousScheduler target = scheduler(targetSchedulerId);
+        if (source == null || target == null) {
+            return false;
+        }
+        final Long candidate = pickMigrationCandidate(
+                source.publishLoad(), target.publishLoad(), nowNanos);
+        return candidate != null
+                && migrate(candidate, targetSchedulerId, nowNanos);
     }
 
     /**

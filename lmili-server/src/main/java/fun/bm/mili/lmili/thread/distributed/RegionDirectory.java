@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Region 目录 —— 三层分布式协调调度的装配与路由入口
@@ -47,6 +48,8 @@ public final class RegionDirectory {
      * 不发许可（仅帧打戳与统计），不参与 tick 路径。
      */
     private final UnifiedFrameSkeleton skeleton;
+    /** 已应用的骨架计划代号（防同一计划再平衡指令被多线程重复应用）。 */
+    private final AtomicLong lastAppliedPlanGeneration = new AtomicLong();
     /** 创建/销毁互斥（只护装配，不护 tick 热路径查找）。 */
     private final Object lifecycleLock = new Object();
 
@@ -79,7 +82,17 @@ public final class RegionDirectory {
                         DistributedSchedulingConfig.getFrameActiveWindowNanos(),
                         DistributedSchedulingConfig.getDrainBudgetPerTick(),
                         DistributedSchedulingConfig.getUnboundClaimBudgetPerTick(),
-                        DistributedSchedulingConfig.getCommitGateForceAgeEpochs()));
+                        DistributedSchedulingConfig.getCommitGateForceAgeEpochs(),
+                        // §13：过载/降级/窃取/再平衡阈值上递骨架，
+                        // 与纯 distributed 本地/C 层判定同源配置。
+                        DistributedSchedulingConfig.getTickBudgetNanos(),
+                        DistributedSchedulingConfig.overloadProtectionEnabled,
+                        DistributedSchedulingConfig.getOverloadDrainPercent(),
+                        DistributedSchedulingConfig.getImbalanceThreshold(),
+                        DistributedSchedulingConfig.getDegradedThreshold(),
+                        DistributedSchedulingConfig.getDegradedRounds(),
+                        DistributedSchedulingConfig.getStealMinDepth(),
+                        DistributedSchedulingConfig.healthCheckEnabled));
     }
 
     /** 全显式装配（测试注入骨架参数/假时钟骨架时用）。 */
@@ -188,13 +201,15 @@ public final class RegionDirectory {
     }
 
     /**
-     * hybrid 模式 region tick 入口：顶层骨架发帧许可
-     * （帧号/phase 序/预算/水位）→ region 单元在许可
-     * 约束内自治推进（底层三层不变）→ 上报负载/积压/
-     * 背压给骨架（推进 frontier、重算下一周期预算）→
-     * 按许可预算领取无绑定任务 + C 层机会式再平衡。
-     * phase 本体抛异常时仍上报帧完成（frontier 不因
-     * 单 region 异常停滞），异常原样向上抛。
+     * hybrid 模式 region tick 入口（§13 分工）：骨架用
+     * 上一报告发帧许可（帧号/phase 序/最终预算/窃取与
+     * 降级指令/水位，begin 不上递）→ region 单元在许可
+     * 约束内自治推进 → tick 结束上递一次必要原始量
+     * （推进 frontier、机会式重算计划）→ 按许可预算与
+     * 窃取指令领取无绑定任务 → 计划重算时应用骨架指令
+     * （降级写回 A 层、再平衡经 C 层执行）。phase 本体
+     * 抛异常时仍上递帧完成（frontier 不因单 region
+     * 异常停滞），异常原样向上抛。
      */
     public void executeHybridTick(final long regionId,
                                   @NotNull final Runnable chunkPhase,
@@ -202,42 +217,103 @@ public final class RegionDirectory {
                                   @NotNull final Runnable blockEntityPhase) {
         final RegionLocalScheduler unit = getOrCreate(regionId);
         final UnifiedFrameSkeleton.FramePermit permit =
-                skeleton.beginFrame(regionId, unit.coordinationSnapshot());
+                skeleton.beginFrame(regionId);
         boolean completed = false;
+        boolean planRecomputed = false;
         try {
             unit.executeTickPhases(chunkPhase, entityPhase,
                     blockEntityPhase, this, permit);
             completed = true;
         } finally {
-            skeleton.endFrame(permit, unit.coordinationSnapshot());
+            planRecomputed = skeleton.endFrame(
+                    permit, unit.coordinationSnapshot());
         }
         if (completed) {
-            afterRegionTick(regionId, permit.unboundClaimBudget);
+            afterHybridTick(regionId, permit, planRecomputed);
+        } else if (planRecomputed) {
+            applySkeletonDirectives();
         }
     }
 
     /**
-     * region tick 后记账：续分配租约，并机会式触发 C 层
-     * 再平衡（间隔到才做，tick 路径不阻塞）。tick 载体
-     * 同时按预算领取无绑定任务（B 层动态领取，含窃取）。
+     * hybrid tick 后记账：续租、转移清扫、按许可最终
+     * 预算与窃取指令领取无绑定任务（过载已含在许可
+     * 预算中，不再本地判过载暂停；窃取不扫 peer），
+     * 计划重算时应用骨架指令。不再调 C 层
+     * maybeRebalance——再平衡决策已上递骨架计划。
+     * 先领取后应用指令：许可指令对应 tick 时的 home，
+     * 再平衡迁移不应改变本帧领取归属。
      */
-    public void afterRegionTick(final long regionId) {
-        afterRegionTick(regionId, -1);
+    private void afterHybridTick(final long regionId,
+                                 @NotNull final UnifiedFrameSkeleton.FramePermit permit,
+                                 final boolean planRecomputed) {
+        coordinator.renewLease(regionId);
+        if (DistributedSchedulingConfig.transferProtocolEnabled) {
+            transfers.sweepTimeouts(regionId,
+                    DistributedSchedulingConfig.getTransferTimeoutNanos());
+        }
+        final int budget = taskQueue.isEmpty() ? 0 : permit.unboundClaimBudget;
+        if (budget > 0) {
+            final AutonomousScheduler home = autonomousSchedulerOf(regionId);
+            if (home != null) {
+                home.claimAndRunUnbound(Thread.currentThread().getName(),
+                        budget, permit.stealAllowed, permit.stealMinDepth);
+            }
+        }
+        if (planRecomputed) {
+            applySkeletonDirectives();
+        }
     }
 
     /**
-     * 同上，hybrid 模式传入帧许可的无绑定领取预算
-     * （骨架全局预算下发）；负数 = 取配置基准。
+     * 应用骨架计划指令到其他组件（统一依照上递数据
+     * 调整组件，§13）：降级状态写回各自治调度器（供
+     * C 层 leastLoaded 分配避开降级者；计划未覆盖的
+     * 调度器按未降级清掉陈旧标记），再平衡指令经
+     * C 层 migrateBest 执行一个候选（不做负载广播/
+     * 健康判定）。同一计划代号只应用一次，防多 tick
+     * 线程重复迁移；被更新计划取代的旧代号直接跳过。
      */
-    public void afterRegionTick(final long regionId,
-                                final int unboundBudgetOverride) {
+    private void applySkeletonDirectives() {
+        final UnifiedFrameSkeleton.BudgetPlan current = skeleton.currentPlan();
+        long applied = lastAppliedPlanGeneration.get();
+        while (current.generation() > applied) {
+            if (lastAppliedPlanGeneration.compareAndSet(
+                    applied, current.generation())) {
+                for (final AutonomousScheduler scheduler
+                        : coordinator.schedulers()) {
+                    final UnifiedFrameSkeleton.SchedulerDirective directive =
+                            current.schedulerDirectives().get(scheduler.schedulerId);
+                    scheduler.setDegraded(
+                            directive != null && directive.degraded());
+                }
+                if (current.rebalanceSourceSchedulerId() >= 0
+                        && current.rebalanceTargetSchedulerId() >= 0) {
+                    coordinator.migrateBest(
+                            current.rebalanceSourceSchedulerId(),
+                            current.rebalanceTargetSchedulerId(),
+                            System.nanoTime());
+                }
+                return;
+            }
+            applied = lastAppliedPlanGeneration.get();
+        }
+    }
+
+    /**
+     * 纯 distributed region tick 后记账（无许可，行为
+     * 不变）：续分配租约，并机会式触发 C 层再平衡
+     * （间隔到才做，tick 路径不阻塞）。tick 载体同时
+     * 按配置预算领取无绑定任务（B 层动态领取，含本地
+     * 窃取决策），本地过载时暂停领取。
+     */
+    public void afterRegionTick(final long regionId) {
         coordinator.renewLease(regionId);
         if (DistributedSchedulingConfig.transferProtocolEnabled) {
             transfers.sweepTimeouts(regionId,
                     DistributedSchedulingConfig.getTransferTimeoutNanos());
         }
         int budget = taskQueue.isEmpty() ? 0
-                : unboundBudgetOverride >= 0 ? unboundBudgetOverride
                 : DistributedSchedulingConfig.getUnboundClaimBudgetPerTick();
         final RegionLocalScheduler unit = budget > 0 ? schedulers.get(regionId) : null;
         if (budget > 0 && unit != null && unit.isOverloaded()) {
