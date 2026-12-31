@@ -619,6 +619,13 @@ public final class RegionTickDispatcher {
         // sizing decisions should use these rates, not spark self time.
         stats.put("spawn_memo", spawnMemoStats());
         // Mili end
+        // Mili start - incremental spawn state: collect reuse/strip/full,
+        // category-count incremental/calibration/drift, holder pass-through
+        // hit/fallback (SpawnIncrementalState). Drift is the calibration
+        // |incremental - full| sum; non-zero drift forces a full recount
+        // round and the full value wins (see NaturalSpawner.createState).
+        stats.put("spawn_incremental", SpawnIncrementalState.statsSnapshot());
+        // Mili end
         // Mili start - empty world stripper: 剥离决策/跳过计数（默认关闭时全为 0）
         stats.putAll(EmptyWorldStripper.getStats());
         // Mili end
