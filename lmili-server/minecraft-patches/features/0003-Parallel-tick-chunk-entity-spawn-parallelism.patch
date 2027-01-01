@@ -1456,7 +1456,7 @@ index b3b39f18..f65e6b5b 100644
          }
  
 diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
-index 656fab48..cf7308fa 100644
+index 656fab48..00000000 100644
 --- a/net/minecraft/server/level/ServerLevel.java
 +++ b/net/minecraft/server/level/ServerLevel.java
 @@ -146,7 +146,6 @@ import net.minecraft.world.level.entity.EntityTickList;
@@ -3176,7 +3176,7 @@ index 5b3808e6..f1ae6194 100644
  }
 +// Mili end
 diff --git a/net/minecraft/world/level/NaturalSpawner.java b/net/minecraft/world/level/NaturalSpawner.java
-index 94c1d9c2..c2ea0bea 100644
+index 94c1d9c2..00000000 100644
 --- a/net/minecraft/world/level/NaturalSpawner.java
 +++ b/net/minecraft/world/level/NaturalSpawner.java
 @@ -55,6 +55,1178 @@ import org.jspecify.annotations.Nullable;
@@ -5941,7 +5941,7 @@ index 9c1a6685..4d982fb5 100644
      private static class PointCharge {
          private final BlockPos pos;
 diff --git a/net/minecraft/world/level/biome/BiomeManager.java b/net/minecraft/world/level/biome/BiomeManager.java
-index ed0bb913..ba1658f3 100644
+index ed0bb913..00000000 100644
 --- a/net/minecraft/world/level/biome/BiomeManager.java
 +++ b/net/minecraft/world/level/biome/BiomeManager.java
 @@ -29,12 +29,833 @@ public class BiomeManager {
