@@ -139,4 +139,23 @@ class SpawnIncrementalStateTest {
             throw new AssertionError(failure.get());
         }
     }
+
+    @Test
+    void nextRandomTickSectionVisitsOnlyMaskedSections() {
+        final long mask = (1L << 0) | (1L << 3) | (1L << 23);
+        assertEquals(0, SpawnIncrementalState.nextRandomTickSection(mask, -1, 24));
+        assertEquals(3, SpawnIncrementalState.nextRandomTickSection(mask, 0, 24));
+        assertEquals(23, SpawnIncrementalState.nextRandomTickSection(mask, 3, 24));
+        assertEquals(-1, SpawnIncrementalState.nextRandomTickSection(mask, 23, 24));
+        assertEquals(-1, SpawnIncrementalState.nextRandomTickSection(0L, -1, 24));
+        // Bits at/above sectionsLen are never visited.
+        assertEquals(-1, SpawnIncrementalState.nextRandomTickSection(1L << 23, -1, 12));
+        // Sequential fallback mask visits every section.
+        assertEquals(0, SpawnIncrementalState.nextRandomTickSection(-1L, -1, 24));
+        assertEquals(23, SpawnIncrementalState.nextRandomTickSection(-1L, 22, 24));
+        assertEquals(-1, SpawnIncrementalState.nextRandomTickSection(-1L, 23, 24));
+        // Top bit does not overflow the shift.
+        assertEquals(63, SpawnIncrementalState.nextRandomTickSection(1L << 63, 62, 64));
+        assertEquals(-1, SpawnIncrementalState.nextRandomTickSection(1L << 63, 63, 64));
+    }
 }

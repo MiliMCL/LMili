@@ -184,6 +184,83 @@ public final class SpawnIncrementalState {
         return null;
     }
 
+    // ---- random-tick ticking-section index ----
+    // Per-worker direct-mapped mask cache: bit i set = section i
+    // of the chunk held random-ticking blocks at fill time.
+    // Validation is chunk identity + sections-array identity +
+    // age < RANDOM_TICK_MASK_TTL_TICKS. The caller re-reads each
+    // visited section's ticking count, so removals are exact; a
+    // block that starts random-ticking in a previously empty
+    // section joins the index at the next revalidation (at most
+    // TTL ticks later). Non-worker threads always miss and the
+    // caller computes the mask by scanning, as before.
+    // Mask -1 is the sequential fallback (column over 64
+    // sections, or every section ticking); Long.MIN_VALUE is
+    // the cache-miss sentinel and never a stored mask.
+    public static final long RANDOM_TICK_MASK_TTL_TICKS = 8L;
+
+    private static int randomTickSlot(final Object chunk) {
+        return System.identityHashCode(chunk) & 1023;
+    }
+
+    /** Cached mask for (chunk, sections) at tick, or Long.MIN_VALUE on miss. */
+    public static long cachedRandomTickMask(final Object chunk,
+                                            final Object sections,
+                                            final long tick) {
+        final var worker = worker();
+        if (worker == null) {
+            return Long.MIN_VALUE;
+        }
+        final int slot = randomTickSlot(chunk);
+        if (worker.randomTickChunks[slot] != chunk
+                || worker.randomTickSections[slot] != sections) {
+            return Long.MIN_VALUE;
+        }
+        final long age = tick - worker.randomTickMaskTicks[slot];
+        if (age < 0L || age >= RANDOM_TICK_MASK_TTL_TICKS) {
+            return Long.MIN_VALUE;
+        }
+        return worker.randomTickMasks[slot];
+    }
+
+    public static void storeRandomTickMask(final Object chunk,
+                                           final Object sections,
+                                           final long tick,
+                                           final long mask) {
+        final var worker = worker();
+        if (worker == null) {
+            return;
+        }
+        final int slot = randomTickSlot(chunk);
+        worker.randomTickChunks[slot] = chunk;
+        worker.randomTickSections[slot] = sections;
+        worker.randomTickMasks[slot] = mask;
+        worker.randomTickMaskTicks[slot] = tick;
+    }
+
+    /**
+     * Next section index to visit after {@code current} (-1 for
+     * the first), or -1 when done. Mask -1 visits every section
+     * sequentially; otherwise only set bits below sectionsLen.
+     */
+    public static int nextRandomTickSection(final long mask,
+                                            final int current,
+                                            final int sectionsLen) {
+        if (mask == -1L) {
+            final int next = current + 1;
+            return next < sectionsLen ? next : -1;
+        }
+        if (current >= 63) {
+            return -1;
+        }
+        final long remaining = mask & (~0L << (current + 1));
+        if (remaining == 0L) {
+            return -1;
+        }
+        final int next = Long.numberOfTrailingZeros(remaining);
+        return next < sectionsLen ? next : -1;
+    }
+
     // ---- collectSpawningChunks incremental state ----
     public static final class CollectState {
         public boolean valid;

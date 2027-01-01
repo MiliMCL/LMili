@@ -72,6 +72,16 @@ public class MiliTickThread extends TickThread {
     /** NaturalSpawner.SpawnChunkContext for the chunk being spawned. */
     @Nullable public Object spawnChunkContext;
 
+    // Mili perf: random-tick ticking-section index cache, worker
+    // confined direct-mapped table (see SpawnIncrementalState
+    // .cachedRandomTickMask). Chunk/sections identity + fill tick
+    // validate each slot; no synchronization, only this thread
+    // ever touches its own table.
+    public final Object[] randomTickChunks = new Object[1024];
+    public final Object[] randomTickSections = new Object[1024];
+    public final long[] randomTickMasks = new long[1024];
+    public final long[] randomTickMaskTicks = new long[1024];
+
     /**
      * RISK-01 修复：当前 worker 通过 ExecutionToken 真实持有的 regionId。
      *
