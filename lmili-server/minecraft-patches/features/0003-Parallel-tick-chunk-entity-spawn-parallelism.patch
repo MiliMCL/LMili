@@ -3179,82 +3179,13 @@ diff --git a/net/minecraft/world/level/NaturalSpawner.java b/net/minecraft/world
 index 94c1d9c2..00000000 100644
 --- a/net/minecraft/world/level/NaturalSpawner.java
 +++ b/net/minecraft/world/level/NaturalSpawner.java
-@@ -55,6 +55,1178 @@ import org.jspecify.annotations.Nullable;
+@@ -55,6 +55,1109 @@ import org.jspecify.annotations.Nullable;
  import org.slf4j.Logger;
  
  public final class NaturalSpawner {
 +    // Mili start - perf: parallel spawn checks queue entity additions back to
 +    // the tick thread (entity storage is not safe to mutate concurrently).
 +    public static final ThreadLocal<java.util.List<PendingSpawn>> PENDING_ADDS = new ThreadLocal<>();
-+
-+    // Mili perf: static identity cache for SpawnPlacements lookups.
-+    // SpawnPlacements.getPlacementType/isSpawnPositionOk run per
-+    // spawn attempt on every worker and each call probes its
-+    // HashMap (hash + bucket walk) for a registry fully populated
-+    // in <clinit> and never changed afterwards. Cache the resolved
-+    // placement/heightmap per EntityType here instead of patching
-+    // SpawnPlacements itself. Direct-mapped 512 slots keyed by
-+    // EntityType identity (validated with ==, so a collision is a
-+    // miss, never a wrong type's data); resolved[] distinguishes
-+    // "cached" from an empty slot. Plain arrays: concurrent fills
-+    // write the same values for the same type, and a torn key/value
-+    // pair fails the identity check and re-resolves through
-+    // SpawnPlacements. checkSpawnRules still calls SpawnPlacements
-+    // directly: its predicate lives in private Data and cannot be
-+    // cached from here, so its semantics are untouched.
-+    private static final int MILI_PLACEMENT_CACHE_SIZE = 512;
-+    private static final EntityType<?>[] MILI_PLACEMENT_CACHE_KEYS =
-+            new EntityType<?>[MILI_PLACEMENT_CACHE_SIZE];
-+    private static final net.minecraft.world.entity.SpawnPlacementType[] MILI_PLACEMENT_CACHE_VALUES =
-+            new net.minecraft.world.entity.SpawnPlacementType[MILI_PLACEMENT_CACHE_SIZE];
-+    private static final net.minecraft.world.level.levelgen.Heightmap.Types[] MILI_HEIGHTMAP_CACHE_VALUES =
-+            new net.minecraft.world.level.levelgen.Heightmap.Types[MILI_PLACEMENT_CACHE_SIZE];
-+    private static final boolean[] MILI_PLACEMENT_CACHE_RESOLVED =
-+            new boolean[MILI_PLACEMENT_CACHE_SIZE];
-+
-+    private static int mili$placementCacheSlot(final EntityType<?> type) {
-+        int hash = System.identityHashCode(type);
-+        hash ^= hash >>> 16;
-+        hash *= 0x9E3779B1;
-+        hash ^= hash >>> 13;
-+        return hash & (MILI_PLACEMENT_CACHE_SIZE - 1);
-+    }
-+
-+    private static int mili$resolvePlacement(final EntityType<?> type) {
-+        final int slot = mili$placementCacheSlot(type);
-+        if (MILI_PLACEMENT_CACHE_KEYS[slot] != type
-+                || !MILI_PLACEMENT_CACHE_RESOLVED[slot]) {
-+            MILI_PLACEMENT_CACHE_VALUES[slot] =
-+                    net.minecraft.world.entity.SpawnPlacements.getPlacementType(type);
-+            MILI_HEIGHTMAP_CACHE_VALUES[slot] =
-+                    net.minecraft.world.entity.SpawnPlacements.getHeightmapType(type);
-+            MILI_PLACEMENT_CACHE_RESOLVED[slot] = true;
-+            // Key published last: a reader that sees the key must
-+            // not pair it with a previous occupant's values (the
-+            // identity check would catch that anyway).
-+            MILI_PLACEMENT_CACHE_KEYS[slot] = type;
-+        }
-+        return slot;
-+    }
-+
-+    private static net.minecraft.world.entity.SpawnPlacementType mili$placementType(
-+            final EntityType<?> type) {
-+        return MILI_PLACEMENT_CACHE_VALUES[mili$resolvePlacement(type)];
-+    }
-+
-+    private static net.minecraft.world.level.levelgen.Heightmap.Types mili$heightmapType(
-+            final EntityType<?> type) {
-+        return type == null
-+                ? net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES
-+                : MILI_HEIGHTMAP_CACHE_VALUES[mili$resolvePlacement(type)];
-+    }
-+
-+    // Same semantics as SpawnPlacements.isSpawnPositionOk, minus
-+    // the per-attempt HashMap probe.
-+    private static boolean mili$isSpawnPositionOk(
-+            final EntityType<?> type, final ServerLevel level, final BlockPos pos) {
-+        return mili$placementType(type).isSpawnPositionOk(level, pos, type);
-+    }
 +
 +    /**
 +     * One natural spawn whose entity addition is deferred to the tick
@@ -4358,7 +4289,7 @@ index 94c1d9c2..00000000 100644
      private static final Logger LOGGER = LogUtils.getLogger();
      private static final int MIN_SPAWN_DISTANCE = 24;
      public static final int SPAWN_DISTANCE_CHUNK = 8;
-@@ -82,46 +1254,501 @@ public final class NaturalSpawner {
+@@ -82,46 +1185,501 @@ public final class NaturalSpawner {
      ) {
          // Paper end - Optional per player mob spawns
          Iterable<Entity> entities = level.getCurrentWorldData().getLoadedEntities(); // Folia - region threading
@@ -4890,7 +4821,7 @@ index 94c1d9c2..00000000 100644
      public static Biome getRoughBiome(final BlockPos pos, final ChunkAccess chunk) { // Mili - private -> public
          return chunk.getNoiseBiome(QuartPos.fromBlock(pos.getX()), QuartPos.fromBlock(pos.getY()), QuartPos.fromBlock(pos.getZ())).value();
      }
-@@ -161,7 +1788,7 @@ public final class NaturalSpawner {
+@@ -161,7 +1719,7 @@ public final class NaturalSpawner {
      ) {
          ProfilerFiller profiler = Profiler.get();
          profiler.push("spawner");
@@ -4899,7 +4830,7 @@ index 94c1d9c2..00000000 100644
          for (MobCategory mobCategory : spawningCategories) {
              // Paper start - Optional per player mob spawns
              final boolean canSpawn;
-@@ -191,13 +1818,56 @@ public final class NaturalSpawner {
+@@ -191,13 +1749,56 @@ public final class NaturalSpawner {
                  canSpawn = state.canSpawnForCategoryLocal(mobCategory, chunk.getPos());
              }
              if (canSpawn) {
@@ -4959,7 +4890,7 @@ index 94c1d9c2..00000000 100644
      }
  
      // Paper start - Add mobcaps commands
-@@ -317,6 +1987,7 @@ public final class NaturalSpawner {
+@@ -317,6 +1918,7 @@ public final class NaturalSpawner {
                                  && extraTest.test(currentSpawnData.type(), level, pos, chunk)) {
                                  Mob mob = getMobForSpawn(level, currentSpawnData.type());
                                  if (mob == null) {
@@ -4967,7 +4898,7 @@ index 94c1d9c2..00000000 100644
                                      return;
                                  }
  
-@@ -327,11 +1998,41 @@ public final class NaturalSpawner {
+@@ -327,11 +1929,41 @@ public final class NaturalSpawner {
                                      );
                                      // CraftBukkit start
                                      // SPIGOT-7045: Give ocelot babies back their special spawn reason. Note: This is the only modification required as ocelots count as monsters which means they only spawn during normal chunk ticking and do not spawn during chunk generation as starter mobs.
@@ -5011,7 +4942,7 @@ index 94c1d9c2..00000000 100644
 +                                        if (trackEntity != null && mili$pendingEntry == null) {
 +                                            // Pending path: merger tracks on tick thread.
                                              trackEntity.accept(mob);
-@@ -339,6 +2040,15 @@ public final class NaturalSpawner {
+@@ -339,6 +1971,15 @@ public final class NaturalSpawner {
                                          // Paper end - Optional per player mob spawns
                                      }
                                      // CraftBukkit end
@@ -5027,7 +4958,7 @@ index 94c1d9c2..00000000 100644
                                      if (clusterSize >= maxSpawns || clusterSize >= mob.getMaxSpawnClusterSize()) { // Paper - Optional per player mob spawns
                                          return;
                                      }
-@@ -346,6 +2056,10 @@ public final class NaturalSpawner {
+@@ -346,6 +1987,10 @@ public final class NaturalSpawner {
                                      if (mob.isMaxGroupSizeReached(groupSize)) {
                                          break;
                                      }
@@ -5038,7 +4969,7 @@ index 94c1d9c2..00000000 100644
                                  }
                              }
                          }
-@@ -391,6 +2105,11 @@ public final class NaturalSpawner {
+@@ -391,6 +2036,11 @@ public final class NaturalSpawner {
      ) {
          // Paper start - PreCreatureSpawnEvent
          EntityType<?> type = currentSpawnData.type();
@@ -5050,7 +4981,7 @@ index 94c1d9c2..00000000 100644
          // Lmili start - Do not fire pre creature spawn event unless some plugin is listening it
          if (com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent.getHandlerList().getRegisteredListeners().length != 0) {
              com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent event = new com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent(
-@@ -450,7 +2169,24 @@ public final class NaturalSpawner {
+@@ -450,7 +2100,24 @@ public final class NaturalSpawner {
      ) {
 +        // Mili perf: only the water-ambient tag check needs the biome
 +        // before the fortress/structure checks inside mili$mobsAt;
@@ -5077,13 +5008,13 @@ index 94c1d9c2..00000000 100644
 +            : mili$mobsAt(level, structureManager, generator, mobCategory, pos, biome).getRandom(random); // Mili perf: pass resolved biome, cached settings
      }
  
-@@ -464,4 +2200,4 @@ public final class NaturalSpawner {
+@@ -464,4 +2131,4 @@ public final class NaturalSpawner {
      ) {
 -        return mobsAt(level, structureManager, generator, mobCategory, pos).contains(spawnerData);
 +        return mili$mobsAt(level, structureManager, generator, mobCategory, pos, null).contains(spawnerData); // Mili perf: cached biome settings, structure/fortress still per-pos
      }
  
-@@ -470,6 +2206,6 @@ public final class NaturalSpawner {
+@@ -470,6 +2137,6 @@ public final class NaturalSpawner {
      ) {
 -        return isInNetherFortressBounds(pos, level, mobCategory, structureManager)
 -            ? NetherFortressStructure.FORTRESS_ENEMIES
@@ -5093,17 +5024,7 @@ index 94c1d9c2..00000000 100644
 +        return mili$mobsAt(level, structureManager, generator, mobCategory, pos, null);
      }
  
-@@ -478,8 +2214,8 @@ public final class NaturalSpawner {
-         return mobs.unwrap().stream().anyMatch(currentSpawnData -> {
-             if (currentSpawnData.type().getCategory() != category) {
-                 return false;
-             } else {
--                return SpawnPlacements.isSpawnPositionOk(currentSpawnData.type(), level, pos)
-+                return mili$isSpawnPositionOk(currentSpawnData.type(), level, pos) // Mili perf: cached placement type
-                     && SpawnPlacements.checkSpawnRules(currentSpawnData.type(), level, EntitySpawnReason.NATURAL, pos, level.random);
-             }
-         });
-@@ -606,96 +2342,534 @@ public final class NaturalSpawner {
+@@ -606,96 +2273,534 @@ public final class NaturalSpawner {
      @FunctionalInterface
      public interface AfterSpawnCallback {
          void run(final Mob mob, final ChunkAccess levelChunk);
