@@ -162,6 +162,20 @@ public final class ChunkTickDispatcher {
         /** running + queued 的原子镜像，pendingCount() O(1) 读它。 */
         private final AtomicInteger pending = new AtomicInteger();
         private volatile boolean shutdown;
+        /**
+         * Pump coalescing: at most one thread runs the dispatch
+         * loop; concurrent pump() callers (burst submissions /
+         * completions from many region threads) return at once
+         * and the active pumper rechecks queued/running after
+         * clearing the guard, so no wakeup is lost (see pump()).
+         * Each pool.execute signals a slice worker
+         * (pthread_cond_signal in spark); coalescing bounds
+         * dispatch signalling to the free-slot count per burst
+         * instead of one pump attempt per submitted/completed
+         * task.
+         */
+        private final java.util.concurrent.atomic.AtomicBoolean pumping =
+                new java.util.concurrent.atomic.AtomicBoolean();
 
         // ---- 低开销计数（LongAdder 分片累加，stats 读取时才 sum）----
         // 静止态恒等式：submissions = poolCompleted + inlineSettlements
@@ -412,6 +426,97 @@ public final class ChunkTickDispatcher {
             pump();
         }
 
+        /**
+         * Batch submission: enqueue every task under one bucket
+         * lock with one rotation offer and one pump, instead of
+         * lock + rotation + pump (and a worker signal attempt)
+         * per task. Fairness is unchanged: the region still
+         * gets one rotation entry and pump still dispatches one
+         * slice per rotation turn, at most maxRunning in flight.
+         *
+         * @return tasks the caller must run inline (pool shut
+         *         down before/while enqueueing and the node was
+         *         retracted unclaimed); empty on full acceptance.
+         *         Claimed tasks are never returned, so no task
+         *         runs twice.
+         */
+        java.util.List<Runnable> executeBatchForRegion(final long regionId,
+                @NotNull final java.util.List<Runnable> tasks,
+                final boolean helpable) {
+            if (tasks.isEmpty()) {
+                return java.util.List.of();
+            }
+            if (shutdown) {
+                rejectedSubmissions.add(tasks.size());
+                return tasks;
+            }
+            final java.util.List<Node> nodes =
+                    new java.util.ArrayList<>(tasks.size());
+            for (final Runnable task : tasks) {
+                nodes.add(new Node(task, helpable));
+            }
+            RegionQueue queue = null;
+            while (true) {
+                queue = queues.get(regionId);
+                if (queue == null) {
+                    final RegionQueue created = new RegionQueue();
+                    final RegionQueue previous = queues.putIfAbsent(regionId, created);
+                    if (previous == null) {
+                        queue = created;
+                        queuesCreated.increment();
+                    } else {
+                        queue = previous;
+                    }
+                }
+                synchronized (queue) {
+                    if (queue.retired) {
+                        queues.remove(regionId, queue);
+                        continue;
+                    }
+                    if (shutdown) {
+                        rejectedSubmissions.add(tasks.size());
+                        return tasks;
+                    }
+                    for (final Node node : nodes) {
+                        queue.tasks.addLast(node);
+                        incrementPending();
+                        incrementQueued();
+                    }
+                    submissions.add(tasks.size());
+                    queuedSubmissions.add(tasks.size());
+                    if (!queue.inRotation) {
+                        queue.inRotation = true;
+                        rotation.offer(regionId);
+                    }
+                }
+                break;
+            }
+            if (shutdown) {
+                // Shutdown race, same contract as enqueueAndPump:
+                // retract still-queued nodes for caller-inline
+                // settlement; claimed nodes settle on their path.
+                final java.util.List<Runnable> retracted =
+                        new java.util.ArrayList<>();
+                synchronized (queue) {
+                    for (final Node node : nodes) {
+                        if (queue.tasks.remove(node)) {
+                            retracted.add(node.task);
+                        }
+                    }
+                }
+                if (!retracted.isEmpty()) {
+                    queued.addAndGet(-retracted.size());
+                    pending.addAndGet(-retracted.size());
+                    submissions.add(-retracted.size());
+                    queuedSubmissions.add(-retracted.size());
+                    rejectedSubmissions.add(retracted.size());
+                }
+                return retracted;
+            }
+            pump();
+            return java.util.List.of();
+        }
+
         /** CAS 抢一个在飞槽位；满员直接返回 false 不自旋。 */
         private boolean tryClaimSlot() {
             while (true) {
@@ -434,6 +539,29 @@ public final class ChunkTickDispatcher {
          * （review2-8：任务可能反过来提交/等待本执行器）。
          */
         private void pump() {
+            // Coalesced entry (see pumping): one active dispatch
+            // loop serves every concurrent caller. Lost-wakeup
+            // proof: a caller that fails the CAS enqueued (or
+            // freed a slot) before its pump attempt, so the
+            // active pumper's post-clear recheck below observes
+            // queued > 0 with a free slot and loops; a caller
+            // arriving after the recheck wins the CAS itself.
+            while (true) {
+                if (!pumping.compareAndSet(false, true)) {
+                    return;
+                }
+                try {
+                    pumpLoop();
+                } finally {
+                    pumping.set(false);
+                }
+                if (queued.get() == 0 || running.get() >= maxRunning) {
+                    return;
+                }
+            }
+        }
+
+        private void pumpLoop() {
             while (true) {
                 if (!tryClaimSlot()) {
                     return;
@@ -740,6 +868,20 @@ public final class ChunkTickDispatcher {
     }
 
     /**
+     * Batch slice submission (helpable): one bucket lock, one
+     * rotation offer, one coalesced pump for the whole batch.
+     *
+     * @return tasks rejected/retracted by shutdown that the
+     *         caller must run inline; empty when all accepted.
+     */
+    public static java.util.List<Runnable> executeSliceBatchHelpable(
+            final long regionId,
+            @NotNull final java.util.List<Runnable> tasks) {
+        return ((FairSliceExecutor) SLICE_POOL)
+                .executeBatchForRegion(regionId, tasks, true);
+    }
+
+    /**
      * slice 队列在飞+排队数（控制器队列饱和判定输入）。
      * 在飞上限 = SLICE_WORKERS，超出部分即排队等待。
      * perf(lock-free): O(1) 原子读，不再持锁遍历全部 region 队列。
@@ -808,6 +950,16 @@ public final class ChunkTickDispatcher {
     public static void awaitWorkers(@NotNull final java.util.concurrent.CountDownLatch latch,
                                     @NotNull final String label,
                                     final long regionId) {
+        // Spin-then-park: the last worker is usually finishing
+        // within microseconds of the join (own slice + help-queue
+        // already drained); a short bounded spin avoids the
+        // park/unpark signal round-trip in that case. Bounded
+        // iterations only -- on a saturated quota a long spin
+        // would steal the worker's core, so this stays in the
+        // low tens of microseconds worst case.
+        for (int spin = 0; spin < 256 && latch.getCount() > 0L; spin++) {
+            Thread.onSpinWait();
+        }
         boolean interrupted = false;
         final long startNanos = System.nanoTime();
         long lastLogNanos = startNanos;
@@ -927,6 +1079,9 @@ public final class ChunkTickDispatcher {
          * worker 真正卡死属 watchdog 领域，提前放行换并发写损坏更糟。
          */
         void awaitSettled(final String label) {
+            for (int spin = 0; spin < 256 && settledLatch.getCount() > 0L; spin++) {
+                Thread.onSpinWait();
+            }
             boolean interrupted = false;
             final long startNanos = System.nanoTime();
             long lastLogNanos = startNanos;
@@ -1626,20 +1781,27 @@ public final class ChunkTickDispatcher {
             // 提交所有 slice 任务
             // Mili perf(tail): pull-range 分工替代固定分区。提交的
             // task 数/latch/fence/公平份额不变（仍 sliceCount 个），
-            // 但每个 executor 从共享 cursor 认领约 1/(4*sliceCount)
+            // 但每个 executor 从共享 cursor 认领约 1/(2*sliceCount)
             // 的 range 直到认领完：worker 在公平队列排队或被抢占时，
             // tick 线程与其余 worker 直接认领它原固定份额的 range，
             // join 尾巴由「一整个 slice」收敛到「一个 range」。
             // cursor 原子认领保证每 range 恰好一个执行者，覆盖与
             // 固定分区完全一致；共享同一 chunkArray，省掉每 slice
-            // copyOfRange。range 下限 8 chunk 防认领原子操作过密，
-            // 上限为名义 slice 尺寸（sliceCount=1 时退化为整段）。
+            // copyOfRange。range 粒度 2/slice（旧 4/slice）：认领
+            // 原子操作与 range 边界信号减半，join 尾巴仍由一个
+            // range 界定且 help-queued 可整段接管；range 下限 16
+            // chunk 防认领过密，上限为名义 slice 尺寸
+            // （sliceCount=1 时退化为整段）。
             final java.util.concurrent.atomic.AtomicInteger pullCursor =
                     new java.util.concurrent.atomic.AtomicInteger();
             final int pullRangeSize = Math.max(1, Math.min(actualSliceSize,
-                    Math.max(8, (total + sliceCount * 4 - 1) / (sliceCount * 4))));
+                    Math.max(16, (total + sliceCount * 2 - 1) / (sliceCount * 2))));
             RegionTickSlice firstSlice = null;
             int firstChunks = 0;
+            // Worker slices are collected and submitted as one
+            // batch after the loop (one bucket lock / rotation
+            // offer / coalesced pump; see executeSliceBatchHelpable).
+            final java.util.List<Runnable> batchTasks = new java.util.ArrayList<>();
             // Tick-thread pull quota (slice 0 only, adaptive
             // controller on): claim at most an equal executor
             // share of the ranges (aligned to a range boundary),
@@ -1743,17 +1905,22 @@ public final class ChunkTickDispatcher {
                         }
                     };
                     submitted[sliceIndex] = true;
-                    try {
-                        executeSliceHelpable(regionId, sliceTask);
-                    } catch (java.util.concurrent.RejectedExecutionException rejected) {
-                        // Mili fix(review-5): 提交被拒不得让 latch 永久等待；
-                        // 在 tick 线程内联执行该 slice（所有权本就在 tick 线程）。
-                        LOGGER.error("[RegionTickPool] Slice #{} submission rejected for region #{}; "
-                                + "running inline", sliceIndex, regionId, rejected);
-                        sliceTask.run();
-                    }
+                    batchTasks.add(sliceTask);
                 }
                 // Mili end
+            }
+
+            if (!batchTasks.isEmpty()) {
+                // Rejected/retracted tasks run inline on the tick
+                // thread (ownership is already here), same
+                // settlement as the old per-task rejected path:
+                // no latch/fence slot is left waiting.
+                for (final Runnable rejectedTask
+                        : executeSliceBatchHelpable(regionId, batchTasks)) {
+                    LOGGER.error("[RegionTickPool] Slice submission rejected for region #{}; "
+                            + "running inline", regionId);
+                    rejectedTask.run();
+                }
             }
 
             if (firstSlice != null) {
