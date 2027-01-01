@@ -6,10 +6,8 @@ import java.util.HashSet;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * {@link SpawnIncrementalState} 纯逻辑回归：edge-strip 集合差必须与
@@ -66,26 +64,41 @@ class SpawnIncrementalStateTest {
     }
 
     @Test
-    void holderPassThroughRequiresExactMatch() {
+    void holderPassThroughRequiresExactMatch() throws Exception {
         final Object level = new Object();
         final Object otherLevel = new Object();
         final Object chunk = new Object();
         final Object sections = new Object();
-        SpawnIncrementalState.clearHolderSlot();
+        // Holder lives in plain fields on the executing worker;
+        // a non-worker thread has no slot and always falls back.
+        SpawnIncrementalState.setHolder(level, 3, -2, chunk, sections);
         assertNull(SpawnIncrementalState.holderChunk(level, 3, -2));
-        SpawnIncrementalState.setHolder(level, 3, -2, chunk, sections, true);
-        assertSame(chunk, SpawnIncrementalState.holderChunk(level, 3, -2));
-        assertSame(sections, SpawnIncrementalState.holderSections(level, 3, -2));
-        assertTrue(SpawnIncrementalState.holderNearPlayer(level, 3, -2));
-        // Any mismatch falls back (null), never a wrong chunk.
-        assertNull(SpawnIncrementalState.holderChunk(otherLevel, 3, -2));
-        assertNull(SpawnIncrementalState.holderChunk(level, 4, -2));
-        assertNull(SpawnIncrementalState.holderChunk(level, 3, -1));
-        assertFalse(SpawnIncrementalState.holderNearPlayer(level, 4, -2));
-        // clearHolder only clears its own chunk.
-        SpawnIncrementalState.clearHolder(new Object());
-        assertSame(chunk, SpawnIncrementalState.holderChunk(level, 3, -2));
-        SpawnIncrementalState.clearHolder(chunk);
-        assertNull(SpawnIncrementalState.holderChunk(level, 3, -2));
+        final java.util.concurrent.atomic.AtomicReference<Throwable> failure =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        final Thread worker = new fun.bm.mili.lmili.thread.scheduler.MiliTickThread(() -> {
+            try {
+                SpawnIncrementalState.clearHolderSlot();
+                assertNull(SpawnIncrementalState.holderChunk(level, 3, -2));
+                SpawnIncrementalState.setHolder(level, 3, -2, chunk, sections);
+                assertSame(chunk, SpawnIncrementalState.holderChunk(level, 3, -2));
+                assertSame(sections, SpawnIncrementalState.holderSections(level, 3, -2));
+                // Any mismatch falls back (null), never a wrong chunk.
+                assertNull(SpawnIncrementalState.holderChunk(otherLevel, 3, -2));
+                assertNull(SpawnIncrementalState.holderChunk(level, 4, -2));
+                assertNull(SpawnIncrementalState.holderChunk(level, 3, -1));
+                // clearHolder only clears its own chunk.
+                SpawnIncrementalState.clearHolder(new Object());
+                assertSame(chunk, SpawnIncrementalState.holderChunk(level, 3, -2));
+                SpawnIncrementalState.clearHolder(chunk);
+                assertNull(SpawnIncrementalState.holderChunk(level, 3, -2));
+            } catch (final Throwable t) {
+                failure.set(t);
+            }
+        }, "SpawnIncrementalStateTest-worker");
+        worker.start();
+        worker.join();
+        if (failure.get() != null) {
+            throw new AssertionError(failure.get());
+        }
     }
 }

@@ -55,6 +55,23 @@ public class MiliTickThread extends TickThread {
     @Nullable
     public RegionizedWorldData currentTickingWorldRegionizedData;
 
+    // Mili perf: spawn holder/context pass-through as plain worker
+    // fields (was ThreadLocal). Only ever touched by this thread
+    // itself; consumers validate level+coordinates exactly and fall
+    // back to the original lookup on any mismatch. Non-worker
+    // threads simply have no slot and always take the fallback.
+    // Types are Object: the holder/context payloads live in
+    // minecraft-patch code (NaturalSpawner/BiomeManager) and in
+    // SpawnIncrementalState, neither of which this class should
+    // depend on.
+    @Nullable public Object spawnHolderLevel;
+    @Nullable public Object spawnHolderChunk;
+    @Nullable public Object spawnHolderSections;
+    public int spawnHolderChunkX;
+    public int spawnHolderChunkZ;
+    /** NaturalSpawner.SpawnChunkContext for the chunk being spawned. */
+    @Nullable public Object spawnChunkContext;
+
     /**
      * RISK-01 修复：当前 worker 通过 ExecutionToken 真实持有的 regionId。
      *

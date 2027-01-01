@@ -619,6 +619,14 @@ public final class RegionTickDispatcher {
         // sizing decisions should use these rates, not spark self time.
         stats.put("spawn_memo", spawnMemoStats());
         // Mili end
+        // Mili start - uniform-section biome cache hit/miss/evict
+        // (BiomeManager): hit = fresh entry (uniform or MIXED)
+        // served without touching the chunk, miss = fill attempted
+        // or unclassifiable, evict = fill overwrote another
+        // section/manager. Per-thread pending counts flushed every
+        // 1024 probes, so totals lag by <1024 probes per thread.
+        stats.put("uniform_section", uniformSectionStats());
+        // Mili end
         // Mili start - incremental spawn state: collect reuse/strip/full,
         // category-count incremental/calibration/drift, holder pass-through
         // hit/fallback (SpawnIncrementalState). Drift is the calibration
@@ -666,6 +674,19 @@ public final class RegionTickDispatcher {
         putMemoStats(snapshot, "corner", corner[0], corner[1]);
         putMemoStats(snapshot, "biome", memo[0], memo[1]);
         putMemoStats(snapshot, "mobs", memo[2], memo[3]);
+        return snapshot;
+    }
+
+    private static Map<String, Object> uniformSectionStats() {
+        final long[] uniform = BiomeManager.mili$uniformSectionStats();
+        final Map<String, Object> snapshot = new LinkedHashMap<>();
+        snapshot.put("hits", uniform[0]);
+        snapshot.put("misses", uniform[1]);
+        snapshot.put("evicts", uniform[2]);
+        final long probes = uniform[0] + uniform[1];
+        snapshot.put("hit_rate", probes == 0L ? "n/a"
+                : String.format(java.util.Locale.ROOT, "%.1f%%",
+                        100.0 * uniform[0] / probes));
         return snapshot;
     }
 

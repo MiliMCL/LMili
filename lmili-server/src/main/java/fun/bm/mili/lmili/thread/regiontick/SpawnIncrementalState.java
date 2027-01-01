@@ -19,8 +19,9 @@ import java.util.function.LongConsumer;
  * region's state is collectable; region merge/split creates new world
  * data, which simply starts invalid and recalibrates). All per-region
  * state is only touched by that region's tick thread (collectSpawningChunks
- * / createState entry), except the holder slot, which is thread-local.
- * No threads are created here.
+ * / createState entry); the holder slot is plain fields on the
+ * executing MiliTickThread worker (no ThreadLocal). No threads are
+ * created here.
  *
  * <p>Kill switch: {@code -Dlmili.spawn.incremental=false} disables both
  * incremental paths (collect reuse/strip and category-count diff); the
@@ -79,63 +80,52 @@ public final class SpawnIncrementalState {
         return stats;
     }
 
-    // ---- chunk holder pass-through (thread-local) ----
-    // The spawn/random/count stage that already holds a chunk publishes
-    // it here; downstream biome/count lookups for the same chunk reuse
-    // the reference instead of a hash-table probe. Validation is exact:
-    // level identity + chunk coordinates must match, and the caller
-    // revalidates chunk.getLevel()/getPos() before use. Any mismatch
-    // (chunk unloaded/replaced, other level, neighbour chunk) falls
-    // back to the original lookup. Sections are carried alongside so
+    // ---- chunk holder pass-through (worker plain fields) ----
+    // The spawn/count stage that already holds a chunk publishes it
+    // in the executing worker's plain fields; downstream biome/count
+    // lookups for the same chunk reuse the reference instead of a
+    // hash-table probe. Validation is exact: level identity + chunk
+    // coordinates must match, and the caller revalidates
+    // chunk.getLevel()/getPos() before use. Any mismatch (chunk
+    // unloaded/replaced, other level, neighbour chunk) falls back
+    // to the original lookup. Sections are carried alongside so
     // section consumers need not re-derive them from the chunk.
-    private static final class HolderSlot {
-        Object level;
-        int chunkX;
-        int chunkZ;
-        Object chunk;
-        Object sections;
-        // collectSpawningChunks proved this chunk near a player;
-        // carried with the chunk so the spawn stage need not re-ask.
-        boolean nearPlayer;
+    // Non-worker threads have no slot: setHolder is a no-op and
+    // lookups return null (exact fallback), never a wrong chunk.
+    private static fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker() {
+        return fun.bm.mili.lmili.thread.scheduler.MiliTickThread.currentOrNull();
     }
-
-    private static final ThreadLocal<HolderSlot> HOLDER = new ThreadLocal<>();
 
     public static void setHolder(final Object level, final int chunkX, final int chunkZ,
-                                 final Object chunk, final Object sections,
-                                 final boolean nearPlayer) {
-        HolderSlot slot = HOLDER.get();
-        if (slot == null) {
-            slot = new HolderSlot();
-            HOLDER.set(slot);
+                                 final Object chunk, final Object sections) {
+        final var worker = worker();
+        if (worker == null) {
+            return;
         }
-        slot.level = level;
-        slot.chunkX = chunkX;
-        slot.chunkZ = chunkZ;
-        slot.chunk = chunk;
-        slot.sections = sections;
-        slot.nearPlayer = nearPlayer;
+        worker.spawnHolderLevel = level;
+        worker.spawnHolderChunkX = chunkX;
+        worker.spawnHolderChunkZ = chunkZ;
+        worker.spawnHolderChunk = chunk;
+        worker.spawnHolderSections = sections;
     }
 
-    /** Unconditionally drop any passed-through holder on this thread. */
+    /** Unconditionally drop any passed-through holder on this worker. */
     public static void clearHolderSlot() {
-        final HolderSlot slot = HOLDER.get();
-        if (slot != null) {
-            slot.level = null;
-            slot.chunk = null;
-            slot.sections = null;
-            slot.nearPlayer = false;
+        final var worker = worker();
+        if (worker != null) {
+            worker.spawnHolderLevel = null;
+            worker.spawnHolderChunk = null;
+            worker.spawnHolderSections = null;
         }
     }
 
     /** Clear only if the slot still holds this exact chunk. */
     public static void clearHolder(final Object chunk) {
-        final HolderSlot slot = HOLDER.get();
-        if (slot != null && slot.chunk == chunk) {
-            slot.level = null;
-            slot.chunk = null;
-            slot.sections = null;
-            slot.nearPlayer = false;
+        final var worker = worker();
+        if (worker != null && worker.spawnHolderChunk == chunk) {
+            worker.spawnHolderLevel = null;
+            worker.spawnHolderChunk = null;
+            worker.spawnHolderSections = null;
         }
     }
 
@@ -146,13 +136,14 @@ public final class SpawnIncrementalState {
      * neither: no pass-through was offered).
      */
     public static Object holderChunk(final Object level, final int chunkX, final int chunkZ) {
-        final HolderSlot slot = HOLDER.get();
-        if (slot == null || slot.chunk == null) {
+        final var worker = worker();
+        if (worker == null || worker.spawnHolderChunk == null) {
             return null;
         }
-        if (slot.level == level && slot.chunkX == chunkX && slot.chunkZ == chunkZ) {
+        if (worker.spawnHolderLevel == level && worker.spawnHolderChunkX == chunkX
+                && worker.spawnHolderChunkZ == chunkZ) {
             HOLDER_HIT.increment();
-            return slot.chunk;
+            return worker.spawnHolderChunk;
         }
         HOLDER_FALLBACK.increment();
         return null;
@@ -160,19 +151,14 @@ public final class SpawnIncrementalState {
 
     /** Sections carried with the holder for the same exact match, else null. */
     public static Object holderSections(final Object level, final int chunkX, final int chunkZ) {
-        final HolderSlot slot = HOLDER.get();
-        if (slot != null && slot.chunk != null && slot.level == level
-                && slot.chunkX == chunkX && slot.chunkZ == chunkZ) {
-            return slot.sections;
+        final var worker = worker();
+        if (worker != null && worker.spawnHolderChunk != null
+                && worker.spawnHolderLevel == level
+                && worker.spawnHolderChunkX == chunkX
+                && worker.spawnHolderChunkZ == chunkZ) {
+            return worker.spawnHolderSections;
         }
         return null;
-    }
-
-    /** True when collect proved (level, chunkX, chunkZ) near a player. */
-    public static boolean holderNearPlayer(final Object level, final int chunkX, final int chunkZ) {
-        final HolderSlot slot = HOLDER.get();
-        return slot != null && slot.chunk != null && slot.nearPlayer
-                && slot.level == level && slot.chunkX == chunkX && slot.chunkZ == chunkZ;
     }
 
     // ---- collectSpawningChunks incremental state ----
