@@ -2852,6 +2852,7 @@ index 170dcda5..2d0ec08e 100644
          this.removeEventCause = null;
          this.pluginRemoved = false;
 diff --git a/net/minecraft/world/entity/SpawnPlacements.java b/net/minecraft/world/entity/SpawnPlacements.java
+index d8de6d9b..e583ca8c 100644
 --- a/net/minecraft/world/entity/SpawnPlacements.java
 +++ b/net/minecraft/world/entity/SpawnPlacements.java
 @@ -50,40 +50,95 @@ public class SpawnPlacements {
