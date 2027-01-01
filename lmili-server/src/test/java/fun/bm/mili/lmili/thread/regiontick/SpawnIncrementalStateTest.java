@@ -6,6 +6,8 @@ import java.util.HashSet;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 
@@ -61,6 +63,42 @@ class SpawnIncrementalStateTest {
             assertEquals(pos[0], SpawnIncrementalState.unpackChunkX(key));
             assertEquals(pos[1], SpawnIncrementalState.unpackChunkZ(key));
         }
+    }
+
+    @Test
+    void adjustChunkCountMaintainsAllAndMobSlots() {
+        final java.util.Map<Long, int[]> chunkCounts = new java.util.HashMap<>();
+        final long chunk = SpawnIncrementalState.packChunk(3, -2);
+        final int categories = 4;
+        // Two mobs and one non-mob of category 1, one mob of category 2.
+        assertTrue(SpawnIncrementalState.adjustChunkCount(
+                chunkCounts, chunk, 1, categories, true, 1));
+        assertTrue(SpawnIncrementalState.adjustChunkCount(
+                chunkCounts, chunk, 1, categories, true, 1));
+        assertTrue(SpawnIncrementalState.adjustChunkCount(
+                chunkCounts, chunk, 1, categories, false, 1));
+        assertTrue(SpawnIncrementalState.adjustChunkCount(
+                chunkCounts, chunk, 2, categories, true, 1));
+        final int[] counts = chunkCounts.get(chunk);
+        assertEquals(3, counts[1]);
+        assertEquals(2, counts[1 + categories]);
+        assertEquals(1, counts[2]);
+        assertEquals(1, counts[2 + categories]);
+        // Removing more than present fails and changes nothing.
+        assertFalse(SpawnIncrementalState.adjustChunkCount(
+                chunkCounts, chunk, 2, categories, true, -2));
+        assertEquals(1, chunkCounts.get(chunk)[2]);
+        assertFalse(SpawnIncrementalState.adjustChunkCount(
+                chunkCounts, SpawnIncrementalState.packChunk(9, 9),
+                0, categories, false, -1));
+        // Drain to zero: entry is removed.
+        assertTrue(SpawnIncrementalState.adjustChunkCount(
+                chunkCounts, chunk, 1, categories, true, -2));
+        assertTrue(SpawnIncrementalState.adjustChunkCount(
+                chunkCounts, chunk, 1, categories, false, -1));
+        assertTrue(SpawnIncrementalState.adjustChunkCount(
+                chunkCounts, chunk, 2, categories, true, -1));
+        assertTrue(chunkCounts.isEmpty());
     }
 
     @Test

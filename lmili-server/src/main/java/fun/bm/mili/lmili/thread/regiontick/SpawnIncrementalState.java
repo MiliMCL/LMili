@@ -2,6 +2,7 @@ package fun.bm.mili.lmili.thread.regiontick;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
@@ -24,8 +25,10 @@ import java.util.function.LongConsumer;
  * created here.
  *
  * <p>Kill switch: {@code -Dlmili.spawn.incremental=false} disables both
- * incremental paths (collect reuse/strip and category-count diff); the
- * holder pass-through stays, as it is exact-match validated.
+ * incremental paths (collect reuse/strip and the createState diff --
+ * category counts, spawn-potential charges, local-cap and per-player
+ * chunk counts); the holder pass-through stays, as it is exact-match
+ * validated.
  */
 public final class SpawnIncrementalState {
 
@@ -48,6 +51,9 @@ public final class SpawnIncrementalState {
     private static final LongAdder COUNT_CALIBRATION = new LongAdder();
     private static final LongAdder COUNT_DRIFT_TOTAL = new LongAdder();
     private static final LongAdder COUNT_DRIFT_EVENTS = new LongAdder();
+    private static final LongAdder COUNT_FALLBACKS = new LongAdder();
+    private static final LongAdder CHARGE_DRIFT_MILLI_TOTAL = new LongAdder();
+    private static final LongAdder CHARGE_DRIFT_EVENTS = new LongAdder();
     private static final LongAdder HOLDER_HIT = new LongAdder();
     private static final LongAdder HOLDER_FALLBACK = new LongAdder();
 
@@ -65,6 +71,20 @@ public final class SpawnIncrementalState {
         }
     }
 
+    /** Incremental diff failed its sanity check; full recount took over. */
+    public static void countFallback() {
+        COUNT_FALLBACKS.increment();
+    }
+
+    /** Record one calibration charge drift: |incremental - full| charge sum. */
+    public static void chargeDrift(final double drift) {
+        final long milli = Math.round(drift * 1000.0);
+        if (milli != 0L) {
+            CHARGE_DRIFT_MILLI_TOTAL.add(milli);
+            CHARGE_DRIFT_EVENTS.increment();
+        }
+    }
+
     public static Map<String, Object> statsSnapshot() {
         final Map<String, Object> stats = new LinkedHashMap<>();
         stats.put("enabled", enabled());
@@ -75,6 +95,9 @@ public final class SpawnIncrementalState {
         stats.put("count_calibrations", COUNT_CALIBRATION.sum());
         stats.put("count_drift_total", COUNT_DRIFT_TOTAL.sum());
         stats.put("count_drift_events", COUNT_DRIFT_EVENTS.sum());
+        stats.put("count_fallbacks", COUNT_FALLBACKS.sum());
+        stats.put("charge_drift_milli_total", CHARGE_DRIFT_MILLI_TOTAL.sum());
+        stats.put("charge_drift_events", CHARGE_DRIFT_EVENTS.sum());
         stats.put("holder_pass_hit", HOLDER_HIT.sum());
         stats.put("holder_pass_fallback", HOLDER_FALLBACK.sum());
         return stats;
@@ -225,14 +248,101 @@ public final class SpawnIncrementalState {
         return (int) (key >>> 32);
     }
 
-    // ---- createState category-count incremental state ----
+    // ---- createState incremental state ----
+    /**
+     * Per counted-entity record maintained by the createState diff:
+     * everything the full counting walk would recompute for this
+     * entity (category, chunk, position, spawn-potential charge and
+     * its immutable point-charge object, mob flag for the local
+     * cap), plus the generation stamp of the last diff that saw it.
+     * Plain fields, only touched by the owning region's tick thread
+     * under the CountState monitor.
+     */
+    public static final class EntityRecord {
+        public int category;
+        public long chunkKey;
+        public int x;
+        public int y;
+        public int z;
+        public double charge;
+        /** Immutable PotentialCalculator point charge, or null at charge 0. */
+        public Object pointCharge;
+        public boolean mob;
+        public int seenGeneration;
+    }
+
     public static final class CountState {
         public boolean valid;
         /** Category counts by MobCategory ordinal. */
         public int[] counts = new int[0];
         /** Counted entity identity -> category ordinal at last count. */
         public final IdentityHashMap<Object, Integer> counted = new IdentityHashMap<>();
+        /** Counted entity identity -> maintained record (see EntityRecord). */
+        public final IdentityHashMap<Object, EntityRecord> records =
+                new IdentityHashMap<>();
+        /**
+         * Chunk key (packChunk) -> per-category entity counts:
+         * {@code [category]} = all counted entities in the chunk
+         * (per-player mob counts), {@code [category + categoryCount]}
+         * = mob-only subset (local mob cap). Entries are removed
+         * when they reach all-zero.
+         */
+        public final Map<Long, int[]> chunkCounts = new HashMap<>();
+        /** MobCategory count the chunkCounts arrays are sized for. */
+        public int categoryCount;
+        /** Sum of maintained record charges (drift-checked at calibration). */
+        public double chargeSum;
+        /** Diff generation stamp; records not stamped are removals. */
+        public int generation;
+        /** Reusable buffer for bulk point-charge adoption. */
+        public Object[] chargeBuffer = new Object[256];
         public int callsSinceCalibration;
+    }
+
+    /**
+     * Adjust one chunk/category count by {@code delta} (all-counted
+     * slot, plus the mob-only slot when {@code mob}). Removes the
+     * chunk entry when it reaches all-zero. Returns false -- and
+     * leaves the map unchanged for this call -- if the adjustment
+     * would drive a count negative, which means the maintained
+     * state has drifted and the caller must fall back to a full
+     * recount.
+     */
+    public static boolean adjustChunkCount(final Map<Long, int[]> chunkCounts,
+                                           final long chunkKey,
+                                           final int category,
+                                           final int categoryCount,
+                                           final boolean mob,
+                                           final int delta) {
+        int[] counts = chunkCounts.get(chunkKey);
+        if (counts == null) {
+            if (delta < 0) {
+                return false;
+            }
+            counts = new int[categoryCount * 2];
+            chunkCounts.put(chunkKey, counts);
+        }
+        if (counts[category] + delta < 0
+                || (mob && counts[category + categoryCount] + delta < 0)) {
+            return false;
+        }
+        counts[category] += delta;
+        if (mob) {
+            counts[category + categoryCount] += delta;
+        }
+        if (delta < 0) {
+            boolean allZero = true;
+            for (final int count : counts) {
+                if (count != 0) {
+                    allZero = false;
+                    break;
+                }
+            }
+            if (allZero) {
+                chunkCounts.remove(chunkKey);
+            }
+        }
+        return true;
     }
 
     private static final Map<Object, CountState> COUNT_STATES =

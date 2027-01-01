@@ -674,6 +674,9 @@ public final class RegionTickDispatcher {
         putMemoStats(snapshot, "corner", corner[0], corner[1]);
         putMemoStats(snapshot, "biome", memo[0], memo[1]);
         putMemoStats(snapshot, "mobs", memo[2], memo[3]);
+        if (memo.length > 5) {
+            putMemoStats(snapshot, "attempt_stash", memo[4], memo[5]);
+        }
         return snapshot;
     }
 
