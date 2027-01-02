@@ -2071,9 +2071,15 @@ index 656fab48..00000000 100644
 -                final int index = simpleRandom.nextInt() & ((16 * 16 * 16) - 1);
 +                final int index = miliRandomCursor.nextIndex();
  
-@@ -1400,1 +1797,1 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1397,7 +1794,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+                     continue;
+                 }
+ 
 -                final int location = (int)tickList.getRaw(index) & 0xFFFF;
 +                final int location = mili$positions[mili$posStart + index]; // Mili perf: position snapshot
+                 final BlockState state = states.get(location);
+ 
+                 // do not use a mutable pos, as some random tick implementations store the input without calling immutable()!
 @@ -1411,19 +1808,26 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
                      }
                  }
