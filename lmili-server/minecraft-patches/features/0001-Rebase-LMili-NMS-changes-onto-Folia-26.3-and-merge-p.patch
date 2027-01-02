@@ -4904,26 +4904,7 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..00000000 100644
 +        // Gale end - VMP - skip entity move if movement is zero
          final Vec3 originalMovement = delta; // Paper - Expose pre-collision velocity
          // Paper start - detailed watchdog information
-@@ -1186,1 +1207,18 @@ public abstract class Entity
-+        // Mili start - skip tick thread check for virtual threads
-+        if (fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.getCurrent() == null) {
-         ca.spottedleaf.moonrise.common.util.TickThread.ensureTickThread("Cannot move an entity off-main");
-+        }
-+        // Mili end
-+        //Lmili start - Fix high position moving
-+        // Filter the threads as it may be called by the chunk system worker thread
-+        if (fun.bm.mili.config.modules.fixes.FoliaEntityMovingFixConfig.enabled && ca.spottedleaf.moonrise.common.util.TickThread.isTickThread()){
-+            var finalPosition = delta.add(this.position);
-+            // not NaN (Prevent incorrect checks under NaN minecarts)
-+            if (!Double.isNaN(finalPosition.x) && !Double.isNaN(finalPosition.y) && !Double.isNaN(finalPosition.z)) {
-+                // kill tick passively if it's moving out of region and we'll catch this exception
-+                if (!ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(this.level,finalPosition)) {
-+                    throw new fun.bm.mili.lmili.utils.EntityMoveOutOfRegionException(this, delta, moverType);
-+                }
-+            }
-+        }
-+        //Lmili end
-@@ -1309,8 +1347,18 @@ public abstract class Entity
+@@ -1309,8 +1330,18 @@ public abstract class Entity
                      }
                  }
  
@@ -4943,7 +4924,7 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..00000000 100644
                  profiler.pop();
              }
          }
-@@ -2471,8 +2519,8 @@ public abstract class Entity
+@@ -2471,8 +2502,8 @@ public abstract class Entity
      }
  
      public void push(final Entity entity) {
@@ -4953,7 +4934,7 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..00000000 100644
                  if (this.level.paperConfig().collisions.onlyPlayersCollide && !(entity instanceof ServerPlayer || this instanceof ServerPlayer)) return; // Paper - Collision option for requiring a player participant
                  // Paper start - Add EntityCollideWithEntity Event
                  if (io.papermc.paper.event.entity.EntityCollideWithEntityEvent.getHandlerList().getRegisteredListeners().length != 0 &&
-@@ -3693,6 +3741,7 @@ public abstract class Entity
+@@ -3693,6 +3724,7 @@ public abstract class Entity
          } else {
              if (this.portalProcess == null || !this.portalProcess.isSamePortal(portal)) {
                  this.portalProcess = new PortalProcessor(portal, pos.immutable());
@@ -4961,7 +4942,7 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..00000000 100644
              } else if (!this.portalProcess.isInsidePortalThisTick()) {
                  this.portalProcess.updateEntryPosition(pos.immutable());
                  this.portalProcess.setAsInsidePortalThisTick(true);
-@@ -4317,7 +4366,13 @@ public abstract class Entity
+@@ -4317,7 +4349,13 @@ public abstract class Entity
              }
          }
  
@@ -4975,7 +4956,7 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..00000000 100644
              java.util.ArrayDeque<EntityTreeNode> queue = new java.util.ArrayDeque<>();
              queue.add(this);
  
-@@ -4330,14 +4385,24 @@ public abstract class Entity
+@@ -4330,14 +4368,24 @@ public abstract class Entity
  
                  for (EntityTreeNode passenger : passengers) {
                      queue.add(passenger);
@@ -5001,7 +4982,7 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..00000000 100644
      }
  
      protected EntityTreeNode makePassengerTree() {
-@@ -4512,9 +4577,14 @@ public abstract class Entity
+@@ -4512,9 +4560,14 @@ public abstract class Entity
          if (pitch != null) {
              this.setXRot(pitch.floatValue());
          }
@@ -5016,7 +4997,7 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..00000000 100644
          this.snapTo(pos.x, pos.y, pos.z);
          this.setOldPosAndRot();
          this.resetStoredPositions();
-@@ -4561,6 +4631,7 @@ public abstract class Entity
+@@ -4561,6 +4614,7 @@ public abstract class Entity
          Entity copy = this.getType().create(destination, EntitySpawnReason.DIMENSION_TRAVEL);
          copy.restoreFrom(this);
          copy.transform(pos, yaw, pitch, velocity);
@@ -5024,7 +5005,7 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..00000000 100644
          // vanilla code used to call remove _after_ copying, and some stuff is required to be after copy - so add hook here
          // for example, clearing of inventory after switching dimensions
          this.postRemoveAfterChangingDimensions();
-@@ -4577,12 +4648,29 @@ public abstract class Entity
+@@ -4577,12 +4631,29 @@ public abstract class Entity
              teleportTarget.cause(), teleportFlags, teleportComplete
          );
      }
@@ -5055,7 +5036,7 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..00000000 100644
          if (!ServerLevel.isInSpawnableBounds(new BlockPos(ca.spottedleaf.moonrise.common.util.CoordinateUtils.getBlockX(pos), ca.spottedleaf.moonrise.common.util.CoordinateUtils.getBlockY(pos), ca.spottedleaf.moonrise.common.util.CoordinateUtils.getBlockZ(pos)))) {
              return false;
          }
-@@ -4613,6 +4701,31 @@ public abstract class Entity
+@@ -4613,6 +4684,31 @@ public abstract class Entity
          }
  
          // TODO any events that can modify go HERE
@@ -5087,7 +5068,7 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..00000000 100644
  
          // check for same region
          if (destination == this.level()
-@@ -4723,20 +4836,35 @@ public abstract class Entity
+@@ -4723,20 +4819,35 @@ public abstract class Entity
              case END: {
                  if (destination.getTypeKey() == net.minecraft.world.level.dimension.LevelStem.END) {
                      BlockPos targetPos = ServerLevel.END_SPAWN_POINT;
@@ -5127,7 +5108,7 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..00000000 100644
                                      TeleportTransition.PLAY_PORTAL_SOUND.then(TeleportTransition.PLACE_PORTAL_TICKET),
                                      org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.END_PORTAL,
                                      TeleportTransition.PassengerTeleportationMode.POSITION_RIDER
-@@ -4746,17 +4874,32 @@ public abstract class Entity
+@@ -4746,17 +4857,32 @@ public abstract class Entity
                      );
                  } else {
                      BlockPos spawnPos = destination.getRespawnData().pos();
@@ -5162,7 +5143,7 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..00000000 100644
                                      false, false,
                                      Relative.union(Relative.DELTA, Relative.ROTATION),
                                      TeleportTransition.PLAY_PORTAL_SOUND.then(TeleportTransition.PLACE_PORTAL_TICKET),
-@@ -4799,7 +4942,17 @@ public abstract class Entity
+@@ -4799,7 +4925,17 @@ public abstract class Entity
                  WorldBorder destinationBorder = destination.getWorldBorder();
                  double dimensionScale = net.minecraft.world.level.dimension.DimensionType.getTeleportationScale(origin.dimensionType(), destination.dimensionType());
                  BlockPos targetPos = destination.getWorldBorder().clampToBounds(this.getX() * dimensionScale, this.getY(), this.getZ() * dimensionScale);
@@ -5180,7 +5161,7 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..00000000 100644
                  ca.spottedleaf.concurrentutil.completable.CallbackCompletable<BlockUtil.FoundRectangle> portalFound
                      = new ca.spottedleaf.concurrentutil.completable.CallbackCompletable<>();
  
-@@ -4937,6 +5090,19 @@ public abstract class Entity
+@@ -4937,6 +5073,19 @@ public abstract class Entity
              || !this.canPortalAsync(destination, takePassengers)) {
              return false;
          }
@@ -5200,7 +5181,7 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..00000000 100644
  
          Vec3 initialPosition = this.position();
          ChunkPos initialPositionChunk = new ChunkPos(
-@@ -5001,9 +5167,20 @@ public abstract class Entity
+@@ -5001,9 +5150,20 @@ public abstract class Entity
                          info.postTeleportTransition().onTransition(teleported);
                      }
  
@@ -5222,7 +5203,7 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..00000000 100644
                  }
              );
          });
-@@ -5090,11 +5267,13 @@ public abstract class Entity
+@@ -5090,11 +5250,13 @@ public abstract class Entity
      // Folia end - fix passenger desync
  
      public @Nullable Entity teleport(TeleportTransition transition) { // Paper - remove param final
@@ -5239,7 +5220,7 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..00000000 100644
          // Paper start - Fix item duplication and teleport issues
          if ((!this.isAlive() || !this.valid) && (transition.newLevel() != this.level)) {
              LOGGER.warn("Illegal Entity Teleport {} to {}:{}", this, transition.newLevel(), transition.position(), new Throwable());
-@@ -5623,6 +5802,11 @@ public abstract class Entity
+@@ -5623,6 +5785,11 @@ public abstract class Entity
      }
  
      public final void setBoundingBox(final AABB bb) {
@@ -5251,7 +5232,7 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..00000000 100644
          // CraftBukkit start - block invalid bounding boxes
          double minX = bb.minX,
                  minY = bb.minY,
-@@ -6551,4 +6735,6 @@ public abstract class Entity
+@@ -6551,4 +6718,6 @@ public abstract class Entity
          return ((ServerLevel) this.level()).isPositionEntityTicking(this.blockPosition());
      }
      // Paper end
