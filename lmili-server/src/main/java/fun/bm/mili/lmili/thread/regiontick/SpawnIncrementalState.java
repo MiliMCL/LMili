@@ -282,6 +282,51 @@ public final class SpawnIncrementalState {
     }
 
     /**
+     * Cached ticking-block position snapshot for (chunk,
+     * sections) at tick, or null on miss. Flat int[] layout:
+     * [0] = section count, [1..n] = per-section start
+     * offsets, [n+1] = total positions, then packed
+     * locations grouped by section. Same validation/TTL as
+     * the section snapshot (chunk + sections identity, age
+     * &lt; 8); the returned array must not be mutated, a
+     * refill publishes a fresh array.
+     */
+    public static int[] cachedRandomTickPositions(final Object chunk,
+                                                  final Object sections,
+                                                  final long tick) {
+        final var worker = worker();
+        if (worker == null) {
+            return null;
+        }
+        final int slot = randomTickSlot(chunk);
+        if (worker.randomTickChunks[slot] != chunk
+                || worker.randomTickSections[slot] != sections) {
+            return null;
+        }
+        final long age = tick - worker.randomTickPositionTicks[slot];
+        if (age < 0L || age >= RANDOM_TICK_MASK_TTL_TICKS) {
+            return null;
+        }
+        final Object list = worker.randomTickPositionLists[slot];
+        return list instanceof int[] snapshot ? snapshot : null;
+    }
+
+    public static void storeRandomTickPositions(final Object chunk,
+                                                final Object sections,
+                                                final long tick,
+                                                final int[] snapshot) {
+        final var worker = worker();
+        if (worker == null || snapshot == null) {
+            return;
+        }
+        final int slot = randomTickSlot(chunk);
+        worker.randomTickChunks[slot] = chunk;
+        worker.randomTickSections[slot] = sections;
+        worker.randomTickPositionTicks[slot] = tick;
+        worker.randomTickPositionLists[slot] = snapshot;
+    }
+
+    /**
      * Next section index to visit after {@code current} (-1 for
      * the first), or -1 when done. Mask -1 visits every section
      * sequentially; otherwise only set bits below sectionsLen.

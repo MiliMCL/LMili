@@ -83,6 +83,9 @@ public class MiliTickThread extends TickThread {
     public final long[] randomTickMaskTicks = new long[1024];
     /** Per-chunk ticking-section snapshot lists (int[]), same slots/TTL as masks. */
     public final Object[] randomTickSectionLists = new Object[1024];
+    /** Per-chunk ticking-block position snapshots (int[]), same slots/TTL. */
+    public final Object[] randomTickPositionLists = new Object[1024];
+    public final long[] randomTickPositionTicks = new long[1024];
 
     /**
      * RISK-01 修复：当前 worker 通过 ExecutionToken 真实持有的 regionId。
