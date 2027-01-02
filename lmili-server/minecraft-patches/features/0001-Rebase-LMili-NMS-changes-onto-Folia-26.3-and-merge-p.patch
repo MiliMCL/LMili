@@ -4896,10 +4896,7 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..00000000 100644
  
      public void move(final MoverType moverType, Vec3 delta) {
          if (SharedConstants.IS_RUNNING_IN_IDE && !moverType.isServerAndClientSimulated() && !this.canSimulateMovement()) {
-@@ -1181,15 +1197,37 @@ public abstract class Entity
-             );
-         }
- 
+@@ -1184,12 +1200,34 @@ public abstract class Entity
 +        // Gale start - VMP - skip entity move if movement is zero
 +        if (!this.boundingBoxChanged && delta.equals(Vec3.ZERO)) {
 +            return;
