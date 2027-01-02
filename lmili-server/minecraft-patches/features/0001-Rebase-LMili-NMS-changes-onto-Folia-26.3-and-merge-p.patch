@@ -4896,7 +4896,7 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..00000000 100644
  
      public void move(final MoverType moverType, Vec3 delta) {
          if (SharedConstants.IS_RUNNING_IN_IDE && !moverType.isServerAndClientSimulated() && !this.canSimulateMovement()) {
-@@ -1181,6 +1197,15 @@ public abstract class Entity
+@@ -1181,15 +1197,37 @@ public abstract class Entity
              );
          }
  
@@ -4907,13 +4907,14 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..00000000 100644
 +        // Gale end - VMP - skip entity move if movement is zero
          final Vec3 originalMovement = delta; // Paper - Expose pre-collision velocity
          // Paper start - detailed watchdog information
--        ca.spottedleaf.moonrise.common.util.TickThread.ensureTickThread("Cannot move an entity off-main");
 +        // Mili start - skip tick thread check for virtual threads
 +        if (fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.getCurrent() == null) {
-+            ca.spottedleaf.moonrise.common.util.TickThread.ensureTickThread("Cannot move an entity off-main");
+         ca.spottedleaf.moonrise.common.util.TickThread.ensureTickThread("Cannot move an entity off-main");
 +        }
 +        // Mili end
-@@ -1190,6 +1215,19 @@ public abstract class Entity
+         if (SharedConstants.IS_RUNNING_IN_IDE) {
+             this.moveStartX = this.getX();
+             this.moveStartY = this.getY();
              this.moveStartZ = this.getZ();
              this.moveVector = delta;
          }

@@ -5622,7 +5622,8 @@ index 94c1d9c2..00000000 100644
 @@ -191,13 +2317,56 @@ public final class NaturalSpawner {
                  canSpawn = state.canSpawnForCategoryLocal(mobCategory, chunk.getPos());
              }
-             if (canSpawn && !state.mili$skipAttemptBudget(mobCategory, chunk.getPos(), level.getGameTime())) {
+-            if (canSpawn) {
++            if (canSpawn && !state.mili$skipAttemptBudget(mobCategory, chunk.getPos(), level.getGameTime())) {
 -                spawnCategoryForChunk(mobCategory, level, chunk, state::canSpawn, state::afterSpawn,
 +                // Mili start - fix: explicit predicate/callback (not method
 +                // refs) so reservation release on failed attempts and
