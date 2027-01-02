@@ -316,8 +316,15 @@ public final class ChunkTickDispatcher {
             @Override
             public void run() {
                 final var prevRegion = RegionDataThreadLocal.getCurrentRegion();
+                final var prevData = RegionDataThreadLocal.getCurrent();
                 if (this.region != null) {
+                    // Virtual workers are not TickThreads: install region
+                    // AND world data so moonrise isTickThreadFor /
+                    // ensureTickThread (via getCurrentRegion) and
+                    // getCurrentRegionizedWorldData both pass.
                     RegionDataThreadLocal.setCurrentRegion(this.region);
+                    RegionDataThreadLocal.setCurrent(
+                            this.region.regioniser.world.worldRegionData.get());
                 }
                 try {
                     task.run();
@@ -327,6 +334,7 @@ public final class ChunkTickDispatcher {
                     LOGGER.error("[RegionTickPool] Slice worker task failed", t);
                 } finally {
                     RegionDataThreadLocal.setCurrentRegion(prevRegion);
+                    RegionDataThreadLocal.setCurrent(prevData);
                     if (settled.compareAndSet(false, true)) {
                         pending.decrementAndGet();
                         poolCompleted.increment();

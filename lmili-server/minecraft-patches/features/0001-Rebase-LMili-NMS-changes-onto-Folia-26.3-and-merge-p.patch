@@ -763,7 +763,7 @@ index 5a72fa0d72bfdb927293abe921c57f6ae964a6ec..00000000 100644
  
      private static final Logger LOGGER = LogUtils.getLogger();
      private static final ThreadMXBean THREAD_MX_BEAN = ManagementFactory.getThreadMXBean();
-@@ -41,95 +32,58 @@ public final class TickRegionScheduler {
+@@ -41,95 +32,66 @@ public final class TickRegionScheduler {
      }
  
      public static final int TICK_RATE = 20;
@@ -886,10 +886,18 @@ index 5a72fa0d72bfdb927293abe921c57f6ae964a6ec..00000000 100644
 +            return;
 +        }
 +        // Mili end
++        // Mili start - virtual threads pass: install region in ThreadLocal, never throw
++        if (!(currThread instanceof TickThreadRunner)) {
++            fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.setCurrentRegion(region);
++            fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.setCurrent(
++                    region != null ? region.regioniser.world.worldRegionData.get() : null);
++            return;
++        }
++        // Mili end
          if (!(currThread instanceof TickThreadRunner tickThreadRunner)) {
              throw new IllegalStateException("Must be tick thread runner");
          }
-@@ -154,6 +108,12 @@ public final class TickRegionScheduler {
+@@ -154,6 +116,17 @@ public final class TickRegionScheduler {
  
      private static void setTickTask(final SchedulableTick task) {
          final Thread currThread = Thread.currentThread();
@@ -899,10 +907,15 @@ index 5a72fa0d72bfdb927293abe921c57f6ae964a6ec..00000000 100644
 +            return;
 +        }
 +        // Mili end
++        // Mili start - virtual threads pass: no tickTask, never throw
++        if (!(currThread instanceof TickThreadRunner)) {
++            return;
++        }
++        // Mili end
          if (!(currThread instanceof TickThreadRunner tickThreadRunner)) {
              throw new IllegalStateException("Must be tick thread runner");
          }
-@@ -172,10 +132,21 @@ public final class TickRegionScheduler {
+@@ -172,10 +145,21 @@ public final class TickRegionScheduler {
       */
      public static ThreadedRegionizer.ThreadedRegion<TickRegions.TickRegionData, TickRegions.TickRegionSectionData> getCurrentRegion() {
          final Thread currThread = Thread.currentThread();
@@ -927,7 +940,7 @@ index 5a72fa0d72bfdb927293abe921c57f6ae964a6ec..00000000 100644
      }
  
      /**
-@@ -185,10 +156,20 @@ public final class TickRegionScheduler {
+@@ -185,10 +169,20 @@ public final class TickRegionScheduler {
       */
      public static RegionizedWorldData getCurrentRegionizedWorldData() {
          final Thread currThread = Thread.currentThread();
@@ -951,7 +964,7 @@ index 5a72fa0d72bfdb927293abe921c57f6ae964a6ec..00000000 100644
      }
  
      /**
-@@ -220,7 +201,7 @@ public final class TickRegionScheduler {
+@@ -220,7 +214,7 @@ public final class TickRegionScheduler {
       */
      public void scheduleRegion(final RegionScheduleHandle region) {
          region.scheduler = this;
@@ -960,7 +973,7 @@ index 5a72fa0d72bfdb927293abe921c57f6ae964a6ec..00000000 100644
      }
  
      /**
-@@ -228,48 +209,33 @@ public final class TickRegionScheduler {
+@@ -228,48 +222,33 @@ public final class TickRegionScheduler {
       * execution, then it will be cancelled after.
       */
      public void descheduleRegion(final RegionScheduleHandle region) {
@@ -1017,7 +1030,7 @@ index 5a72fa0d72bfdb927293abe921c57f6ae964a6ec..00000000 100644
  
          final ChunkPos center = handle.region == null ? null : handle.region.region.getCenterChunk();
          final ServerLevel world = handle.region == null ? null : handle.region.world;
-@@ -317,6 +283,10 @@ public final class TickRegionScheduler {
+@@ -317,6 +296,10 @@ public final class TickRegionScheduler {
  
          private TickRegionScheduler scheduler;
  
@@ -1028,7 +1041,7 @@ index 5a72fa0d72bfdb927293abe921c57f6ae964a6ec..00000000 100644
          public RegionScheduleHandle(final TickRegions.TickRegionData region, final long firstStart) {
              this.currentTick = 0L;
              this.lastTickStart = TimeUtil.DEADLINE_NOT_SET;
-@@ -389,7 +359,7 @@ public final class TickRegionScheduler {
+@@ -389,7 +372,7 @@ public final class TickRegionScheduler {
                  this.currentTickingThread = Thread.currentThread();
              }
  
@@ -1037,7 +1050,7 @@ index 5a72fa0d72bfdb927293abe921c57f6ae964a6ec..00000000 100644
              WATCHDOG_THREAD.addTick(runningTick); // Folia - watchdog
              try {
                  this.runRegionTasks(() -> {
-@@ -400,7 +370,7 @@ public final class TickRegionScheduler {
+@@ -400,7 +383,7 @@ public final class TickRegionScheduler {
                  // don't release region for another tick
                  return false;
              } finally {
@@ -1046,7 +1059,7 @@ index 5a72fa0d72bfdb927293abe921c57f6ae964a6ec..00000000 100644
                  final long tickEnd = System.nanoTime();
                  final long cpuEnd = MEASURE_CPU_TIME ? THREAD_MX_BEAN.getCurrentThreadCpuTime() : 0L;
  
-@@ -474,7 +444,7 @@ public final class TickRegionScheduler {
+@@ -474,7 +457,7 @@ public final class TickRegionScheduler {
                  this.currentTickingThread = Thread.currentThread();
              }
  
@@ -1055,7 +1068,7 @@ index 5a72fa0d72bfdb927293abe921c57f6ae964a6ec..00000000 100644
              WATCHDOG_THREAD.addTick(runningTick); // Folia - region threading
              try {
                  // next start isn't updated until the end of this tick
-@@ -484,7 +454,7 @@ public final class TickRegionScheduler {
+@@ -484,7 +467,7 @@ public final class TickRegionScheduler {
                  // regionFailed will schedule a shutdown, so we should avoid letting this region tick further
                  return false;
              } finally {
@@ -4839,7 +4852,7 @@ index c5a212e73c2efeb1f440778cb3f1fa6ee8165e63..52f0b0ad01d852f5bd17202eeaccd9a5
 +    // KioCG end
  }
 diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity/Entity.java
-index aeebbdeb8530b572871eb211d06e262b0dc901e1..170dcda52a21f96ee6d8d9b4a4c3afc07913f8d1 100644
+index aeebbdeb8530b572871eb211d06e262b0dc901e1..00000000 100644
 --- a/net/minecraft/world/entity/Entity.java
 +++ b/net/minecraft/world/entity/Entity.java
 @@ -301,7 +301,7 @@ public abstract class Entity
@@ -4883,7 +4896,7 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..170dcda52a21f96ee6d8d9b4a4c3afc0
  
      public void move(final MoverType moverType, Vec3 delta) {
          if (SharedConstants.IS_RUNNING_IN_IDE && !moverType.isServerAndClientSimulated() && !this.canSimulateMovement()) {
-@@ -1181,6 +1197,11 @@ public abstract class Entity
+@@ -1181,6 +1197,15 @@ public abstract class Entity
              );
          }
  
@@ -4894,8 +4907,13 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..170dcda52a21f96ee6d8d9b4a4c3afc0
 +        // Gale end - VMP - skip entity move if movement is zero
          final Vec3 originalMovement = delta; // Paper - Expose pre-collision velocity
          // Paper start - detailed watchdog information
-         ca.spottedleaf.moonrise.common.util.TickThread.ensureTickThread("Cannot move an entity off-main");
-@@ -1190,6 +1211,19 @@ public abstract class Entity
+-         ca.spottedleaf.moonrise.common.util.TickThread.ensureTickThread("Cannot move an entity off-main");
++        // Mili start - skip tick thread check for virtual threads
++        if (fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.getCurrent() == null) {
++            ca.spottedleaf.moonrise.common.util.TickThread.ensureTickThread("Cannot move an entity off-main");
++        }
++        // Mili end
+@@ -1190,6 +1215,19 @@ public abstract class Entity
              this.moveStartZ = this.getZ();
              this.moveVector = delta;
          }
@@ -4915,7 +4933,7 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..170dcda52a21f96ee6d8d9b4a4c3afc0
          try {
          // Paper end - detailed watchdog information
          if (this.noPhysics) {
-@@ -1309,8 +1343,18 @@ public abstract class Entity
+@@ -1309,8 +1347,18 @@ public abstract class Entity
                      }
                  }
  
@@ -4935,7 +4953,7 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..170dcda52a21f96ee6d8d9b4a4c3afc0
                  profiler.pop();
              }
          }
-@@ -2471,8 +2515,8 @@ public abstract class Entity
+@@ -2471,8 +2519,8 @@ public abstract class Entity
      }
  
      public void push(final Entity entity) {
@@ -4945,7 +4963,7 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..170dcda52a21f96ee6d8d9b4a4c3afc0
                  if (this.level.paperConfig().collisions.onlyPlayersCollide && !(entity instanceof ServerPlayer || this instanceof ServerPlayer)) return; // Paper - Collision option for requiring a player participant
                  // Paper start - Add EntityCollideWithEntity Event
                  if (io.papermc.paper.event.entity.EntityCollideWithEntityEvent.getHandlerList().getRegisteredListeners().length != 0 &&
-@@ -3693,6 +3737,7 @@ public abstract class Entity
+@@ -3693,6 +3741,7 @@ public abstract class Entity
          } else {
              if (this.portalProcess == null || !this.portalProcess.isSamePortal(portal)) {
                  this.portalProcess = new PortalProcessor(portal, pos.immutable());
@@ -4953,7 +4971,7 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..170dcda52a21f96ee6d8d9b4a4c3afc0
              } else if (!this.portalProcess.isInsidePortalThisTick()) {
                  this.portalProcess.updateEntryPosition(pos.immutable());
                  this.portalProcess.setAsInsidePortalThisTick(true);
-@@ -4317,7 +4362,13 @@ public abstract class Entity
+@@ -4317,7 +4366,13 @@ public abstract class Entity
              }
          }
  
@@ -4967,7 +4985,7 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..170dcda52a21f96ee6d8d9b4a4c3afc0
              java.util.ArrayDeque<EntityTreeNode> queue = new java.util.ArrayDeque<>();
              queue.add(this);
  
-@@ -4330,14 +4381,24 @@ public abstract class Entity
+@@ -4330,14 +4385,24 @@ public abstract class Entity
  
                  for (EntityTreeNode passenger : passengers) {
                      queue.add(passenger);
@@ -4993,7 +5011,7 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..170dcda52a21f96ee6d8d9b4a4c3afc0
      }
  
      protected EntityTreeNode makePassengerTree() {
-@@ -4512,9 +4573,14 @@ public abstract class Entity
+@@ -4512,9 +4577,14 @@ public abstract class Entity
          if (pitch != null) {
              this.setXRot(pitch.floatValue());
          }
@@ -5008,7 +5026,7 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..170dcda52a21f96ee6d8d9b4a4c3afc0
          this.snapTo(pos.x, pos.y, pos.z);
          this.setOldPosAndRot();
          this.resetStoredPositions();
-@@ -4561,6 +4627,7 @@ public abstract class Entity
+@@ -4561,6 +4631,7 @@ public abstract class Entity
          Entity copy = this.getType().create(destination, EntitySpawnReason.DIMENSION_TRAVEL);
          copy.restoreFrom(this);
          copy.transform(pos, yaw, pitch, velocity);
@@ -5016,7 +5034,7 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..170dcda52a21f96ee6d8d9b4a4c3afc0
          // vanilla code used to call remove _after_ copying, and some stuff is required to be after copy - so add hook here
          // for example, clearing of inventory after switching dimensions
          this.postRemoveAfterChangingDimensions();
-@@ -4577,12 +4644,25 @@ public abstract class Entity
+@@ -4577,12 +4648,29 @@ public abstract class Entity
              teleportTarget.cause(), teleportFlags, teleportComplete
          );
      }
@@ -5027,7 +5045,12 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..170dcda52a21f96ee6d8d9b4a4c3afc0
      public final boolean teleportAsync(ServerLevel destination, Vec3 pos, Float yaw, Float pitch, Vec3 velocity,
                                         org.bukkit.event.player.PlayerTeleportEvent.TeleportCause cause, long teleportFlags,
                                         java.util.function.Consumer<Entity> teleportComplete) {
-         ca.spottedleaf.moonrise.common.util.TickThread.ensureTickThread(this, "Cannot teleport entity async");
+-         ca.spottedleaf.moonrise.common.util.TickThread.ensureTickThread(this, "Cannot teleport entity async");
++        // Mili start - skip tick thread check for virtual threads
++        if (fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.getCurrent() == null) {
++            ca.spottedleaf.moonrise.common.util.TickThread.ensureTickThread(this, "Cannot teleport entity async");
++        }
++        // Mili end
  
 +        // Lmili start - Prevent teleprotAsync calls in move events
 +        if (this.blockTeleportAsync && fun.bm.mili.config.modules.fixes.PreventIncorrectTeleportAsyncConfig.enabled) {
@@ -5042,7 +5065,7 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..170dcda52a21f96ee6d8d9b4a4c3afc0
          if (!ServerLevel.isInSpawnableBounds(new BlockPos(ca.spottedleaf.moonrise.common.util.CoordinateUtils.getBlockX(pos), ca.spottedleaf.moonrise.common.util.CoordinateUtils.getBlockY(pos), ca.spottedleaf.moonrise.common.util.CoordinateUtils.getBlockZ(pos)))) {
              return false;
          }
-@@ -4613,6 +4693,31 @@ public abstract class Entity
+@@ -4613,6 +4701,31 @@ public abstract class Entity
          }
  
          // TODO any events that can modify go HERE
@@ -5074,7 +5097,7 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..170dcda52a21f96ee6d8d9b4a4c3afc0
  
          // check for same region
          if (destination == this.level()
-@@ -4723,20 +4828,35 @@ public abstract class Entity
+@@ -4723,20 +4836,35 @@ public abstract class Entity
              case END: {
                  if (destination.getTypeKey() == net.minecraft.world.level.dimension.LevelStem.END) {
                      BlockPos targetPos = ServerLevel.END_SPAWN_POINT;
@@ -5114,7 +5137,7 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..170dcda52a21f96ee6d8d9b4a4c3afc0
                                      TeleportTransition.PLAY_PORTAL_SOUND.then(TeleportTransition.PLACE_PORTAL_TICKET),
                                      org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.END_PORTAL,
                                      TeleportTransition.PassengerTeleportationMode.POSITION_RIDER
-@@ -4746,17 +4866,32 @@ public abstract class Entity
+@@ -4746,17 +4874,32 @@ public abstract class Entity
                      );
                  } else {
                      BlockPos spawnPos = destination.getRespawnData().pos();
@@ -5149,7 +5172,7 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..170dcda52a21f96ee6d8d9b4a4c3afc0
                                      false, false,
                                      Relative.union(Relative.DELTA, Relative.ROTATION),
                                      TeleportTransition.PLAY_PORTAL_SOUND.then(TeleportTransition.PLACE_PORTAL_TICKET),
-@@ -4799,7 +4934,17 @@ public abstract class Entity
+@@ -4799,7 +4942,17 @@ public abstract class Entity
                  WorldBorder destinationBorder = destination.getWorldBorder();
                  double dimensionScale = net.minecraft.world.level.dimension.DimensionType.getTeleportationScale(origin.dimensionType(), destination.dimensionType());
                  BlockPos targetPos = destination.getWorldBorder().clampToBounds(this.getX() * dimensionScale, this.getY(), this.getZ() * dimensionScale);
@@ -5167,7 +5190,7 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..170dcda52a21f96ee6d8d9b4a4c3afc0
                  ca.spottedleaf.concurrentutil.completable.CallbackCompletable<BlockUtil.FoundRectangle> portalFound
                      = new ca.spottedleaf.concurrentutil.completable.CallbackCompletable<>();
  
-@@ -4937,6 +5082,19 @@ public abstract class Entity
+@@ -4937,6 +5090,19 @@ public abstract class Entity
              || !this.canPortalAsync(destination, takePassengers)) {
              return false;
          }
@@ -5187,7 +5210,7 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..170dcda52a21f96ee6d8d9b4a4c3afc0
  
          Vec3 initialPosition = this.position();
          ChunkPos initialPositionChunk = new ChunkPos(
-@@ -5001,9 +5159,20 @@ public abstract class Entity
+@@ -5001,9 +5167,20 @@ public abstract class Entity
                          info.postTeleportTransition().onTransition(teleported);
                      }
  
@@ -5209,7 +5232,7 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..170dcda52a21f96ee6d8d9b4a4c3afc0
                  }
              );
          });
-@@ -5090,11 +5259,13 @@ public abstract class Entity
+@@ -5090,11 +5267,13 @@ public abstract class Entity
      // Folia end - fix passenger desync
  
      public @Nullable Entity teleport(TeleportTransition transition) { // Paper - remove param final
@@ -5226,7 +5249,7 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..170dcda52a21f96ee6d8d9b4a4c3afc0
          // Paper start - Fix item duplication and teleport issues
          if ((!this.isAlive() || !this.valid) && (transition.newLevel() != this.level)) {
              LOGGER.warn("Illegal Entity Teleport {} to {}:{}", this, transition.newLevel(), transition.position(), new Throwable());
-@@ -5623,6 +5794,11 @@ public abstract class Entity
+@@ -5623,6 +5802,11 @@ public abstract class Entity
      }
  
      public final void setBoundingBox(final AABB bb) {
@@ -5238,7 +5261,7 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..170dcda52a21f96ee6d8d9b4a4c3afc0
          // CraftBukkit start - block invalid bounding boxes
          double minX = bb.minX,
                  minY = bb.minY,
-@@ -6551,4 +6727,6 @@ public abstract class Entity
+@@ -6551,4 +6735,6 @@ public abstract class Entity
          return ((ServerLevel) this.level()).isPositionEntityTicking(this.blockPosition());
      }
      // Paper end
