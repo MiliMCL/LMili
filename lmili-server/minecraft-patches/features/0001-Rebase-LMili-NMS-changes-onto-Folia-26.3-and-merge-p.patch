@@ -4896,7 +4896,7 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..00000000 100644
  
      public void move(final MoverType moverType, Vec3 delta) {
          if (SharedConstants.IS_RUNNING_IN_IDE && !moverType.isServerAndClientSimulated() && !this.canSimulateMovement()) {
-@@ -1184,12 +1200,34 @@ public abstract class Entity
+@@ -1184,2 +1200,7 @@ public abstract class Entity
 +        // Gale start - VMP - skip entity move if movement is zero
 +        if (!this.boundingBoxChanged && delta.equals(Vec3.ZERO)) {
 +            return;
@@ -4904,17 +4904,12 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..00000000 100644
 +        // Gale end - VMP - skip entity move if movement is zero
          final Vec3 originalMovement = delta; // Paper - Expose pre-collision velocity
          // Paper start - detailed watchdog information
+@@ -1186,1 +1207,18 @@ public abstract class Entity
 +        // Mili start - skip tick thread check for virtual threads
 +        if (fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.getCurrent() == null) {
          ca.spottedleaf.moonrise.common.util.TickThread.ensureTickThread("Cannot move an entity off-main");
 +        }
 +        // Mili end
-         if (SharedConstants.IS_RUNNING_IN_IDE) {
-             this.moveStartX = this.getX();
-             this.moveStartY = this.getY();
-             this.moveStartZ = this.getZ();
-             this.moveVector = delta;
-         }
 +        //Lmili start - Fix high position moving
 +        // Filter the threads as it may be called by the chunk system worker thread
 +        if (fun.bm.mili.config.modules.fixes.FoliaEntityMovingFixConfig.enabled && ca.spottedleaf.moonrise.common.util.TickThread.isTickThread()){
@@ -4928,9 +4923,6 @@ index aeebbdeb8530b572871eb211d06e262b0dc901e1..00000000 100644
 +            }
 +        }
 +        //Lmili end
-         try {
-         // Paper end - detailed watchdog information
-         if (this.noPhysics) {
 @@ -1309,8 +1347,18 @@ public abstract class Entity
                      }
                  }
