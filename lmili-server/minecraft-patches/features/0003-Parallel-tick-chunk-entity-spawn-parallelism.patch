@@ -1943,42 +1943,50 @@ index 656fab48..00000000 100644
 +                : fun.bm.mili.lmili.thread.regiontick.RandomTickIndexSource.cursor();
          final io.papermc.paper.threadedregions.util.SimpleThreadLocalRandomSource simpleRandom = this.simpleRandom; // Folia - region threading
          final boolean doubleTickFluids = !ca.spottedleaf.moonrise.common.PlatformHooks.get().configFixMC224294();
-@@ -1367,8 +1667,41 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1367,8 +1667,49 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
          // Mili end
  
-+        // Mili perf: ticking-section index instead of scanning
-+        // every section of the column each tick. A per-worker
-+        // direct-mapped mask cache (chunk identity + sections
-+        // identity, revalidated every 8 ticks) records which
-+        // sections hold random-ticking blocks; the loop below
-+        // visits only those. Removals are exact (the body
-+        // re-reads tickList.size() and skips empties); a block
-+        // that starts random-ticking in a previously empty
-+        // section joins the index at the next revalidation,
-+        // at most 8 ticks later. Columns over 64 sections use
-+        // the sequential fallback mask.
++        // Mili perf: per-chunk ticking-section snapshot instead
++        // of scanning every section of the column each tick.
++        // A per-worker direct-mapped cache (chunk identity +
++        // sections identity, revalidated every 8 ticks) holds
++        // the exact int[] of section indices that held
++        // random-ticking blocks at fill time; the loop below
++        // traverses that snapshot directly (no mask bit
++        // iteration, no per-section next-index call, columns
++        // over 64 sections included). Removals are exact (the
++        // body re-reads tickList.size() and skips empties); a
++        // block that starts random-ticking in a previously
++        // empty section joins the snapshot at the next
++        // revalidation, at most 8 ticks later. The snapshot
++        // array is never mutated after publication on the
++        // worker slot; a refill publishes a fresh array.
 +        final long mili$maskTick = this.getGameTime();
-+        long mili$sectionMask = fun.bm.mili.lmili.thread.regiontick
-+                .SpawnIncrementalState.cachedRandomTickMask(
++        int[] mili$sectionList = fun.bm.mili.lmili.thread.regiontick
++                .SpawnIncrementalState.cachedRandomTickSections(
 +                        chunk, sections, mili$maskTick);
-+        if (mili$sectionMask == Long.MIN_VALUE) {
-+            if (sections.length > 64) {
-+                mili$sectionMask = -1L;
-+            } else {
-+                mili$sectionMask = 0L;
-+                for (int mili$s = 0; mili$s < sections.length; mili$s++) {
-+                    if (((ca.spottedleaf.moonrise.patches.block_counting.BlockCountingChunkSection) sections[mili$s])
-+                            .moonrise$getTickingBlockList().size() > 0) {
-+                        mili$sectionMask |= 1L << mili$s;
-+                    }
++        if (mili$sectionList == null) {
++            int mili$tickingCount = 0;
++            for (int mili$s = 0; mili$s < sections.length; mili$s++) {
++                if (((ca.spottedleaf.moonrise.patches.block_counting.BlockCountingChunkSection) sections[mili$s])
++                        .moonrise$getTickingBlockList().size() > 0) {
++                    mili$tickingCount++;
++                }
++            }
++            mili$sectionList = new int[mili$tickingCount];
++            int mili$fill = 0;
++            for (int mili$s = 0; mili$s < sections.length; mili$s++) {
++                if (((ca.spottedleaf.moonrise.patches.block_counting.BlockCountingChunkSection) sections[mili$s])
++                        .moonrise$getTickingBlockList().size() > 0) {
++                    mili$sectionList[mili$fill++] = mili$s;
 +                }
 +            }
 +            fun.bm.mili.lmili.thread.regiontick.SpawnIncrementalState
-+                    .storeRandomTickMask(chunk, sections, mili$maskTick,
-+                            mili$sectionMask);
++                    .storeRandomTickSections(chunk, sections, mili$maskTick,
++                            mili$sectionList);
 +        }
 -        for (int sectionIndex = 0, sectionsLen = sections.length; sectionIndex < sectionsLen; sectionIndex++) {
-+        for (int sectionIndex = fun.bm.mili.lmili.thread.regiontick.SpawnIncrementalState.nextRandomTickSection(mili$sectionMask, -1, sections.length); sectionIndex >= 0; sectionIndex = fun.bm.mili.lmili.thread.regiontick.SpawnIncrementalState.nextRandomTickSection(mili$sectionMask, sectionIndex, sections.length)) { // Mili perf: ticking-section index
++        for (int mili$li = 0, sectionIndex; mili$li < mili$sectionList.length && (sectionIndex = mili$sectionList[mili$li]) >= 0; mili$li++) { // Mili perf: ticking-section snapshot
 -            // Mili start - check time budget before each section
 -            if (tickSpeed > 0 && (System.nanoTime() - chunkStartNanos) >= CHUNK_RANDOM_TICK_BUDGET_NANOS) {
 +            // Mili start - perf: budget check every 16 sections (per-section nanoTime
@@ -1988,7 +1996,7 @@ index 656fab48..00000000 100644
                  break;
              }
              // Mili end
-@@ -1385,10 +1718,34 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1385,10 +1726,34 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
 +            // Mili perf: tickList.size() hoisted out of the attempt
 +            // loop (ShortList.size ~5s self in spark 2026-12-30,
 +            // db2872ff, plus call overhead in optimiseRandomTick's
@@ -2031,7 +2039,7 @@ index 656fab48..00000000 100644
 +                    miliTickListDirty = true;
 +                }
  
-@@ -1411,19 +1768,26 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1411,19 +1776,26 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
                      }
                  }
              }
@@ -2064,7 +2072,7 @@ index 656fab48..00000000 100644
          final io.papermc.paper.threadedregions.util.SimpleThreadLocalRandomSource simpleRandom = this.simpleRandom; // Paper - optimise random ticking // Folia - region threading
          ChunkPos chunkPos = chunk.getPos();
          int minX = chunkPos.getMinBlockX();
-@@ -1441,7 +1805,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1441,7 +1813,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
  
          profiler.popPush("tickBlocks");
          if (tickSpeed > 0) {
@@ -2073,7 +2081,7 @@ index 656fab48..00000000 100644
          }
  
          profiler.pop();
-@@ -2140,6 +2504,15 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -2140,6 +2512,15 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
      }
  
      private void addPlayer(final ServerPlayer player) {
@@ -2089,7 +2097,7 @@ index 656fab48..00000000 100644
          Entity existing = this.getEntity(player.getUUID());
          if (existing != null) {
              LOGGER.warn("Force-added player with duplicate UUID {}", player.getUUID());
-@@ -2152,6 +2525,153 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -2152,6 +2533,153 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
  
      // CraftBukkit start
      private boolean addEntity(final Entity entity, final org.bukkit.event.entity.CreatureSpawnEvent.@Nullable SpawnReason spawnReason) {
@@ -2243,7 +2251,7 @@ index 656fab48..00000000 100644
          org.spigotmc.AsyncCatcher.catchOp("entity add"); // Spigot
          entity.generation = false; // Paper - Don't fire sync event during generation; Reset flag if it was added during a ServerLevel generation process
          // Paper start - extra debug info
-@@ -2192,6 +2712,18 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -2192,6 +2720,18 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
          if (entity.getSelfAndPassengers().map(Entity::getUUID).anyMatch(this.moonrise$getEntityLookup()::hasEntity)) { // Paper - rewrite chunk system
              return false;
          }
@@ -2262,7 +2270,7 @@ index 656fab48..00000000 100644
  
          this.addFreshEntityWithPassengers(entity, reason); // CraftBukkit
          return true;
-@@ -3007,7 +3539,34 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -3007,7 +3547,34 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
  
      @Override
      public @Nullable Entity getEntity(final int id) {
@@ -3337,7 +3345,7 @@ diff --git a/net/minecraft/world/level/NaturalSpawner.java b/net/minecraft/world
 index 94c1d9c2..00000000 100644
 --- a/net/minecraft/world/level/NaturalSpawner.java
 +++ b/net/minecraft/world/level/NaturalSpawner.java
-@@ -55,6 +55,1298 @@ import org.jspecify.annotations.Nullable;
+@@ -55,6 +55,1397 @@ import org.jspecify.annotations.Nullable;
  import org.slf4j.Logger;
  
  public final class NaturalSpawner {
@@ -3592,6 +3600,35 @@ index 94c1d9c2..00000000 100644
 +    // the nether-fortress list are position-dependent and are checked
 +    // per position in mili$mobsAt before the cache is consulted --
 +    // they never enter it.
++    // Mili perf: MobCategory.values() clones the array on every
++    // call; the category set is fixed at class-init, so share one
++    // precomputed array for every spawn-chain loop/length read
++    // (never mutated by consumers).
++    private static final MobCategory[] MILI$CATEGORIES = MobCategory.values();
++
++    // Mili perf: allocation-free structure-override probe.
++    // Fields are set immediately before the synchronous
++    // fillStartsForStructure call and read right after; the
++    // consumer never calls back into mili$mobsAt, so reuse on
++    // the owning thread's cache cannot interleave.
++    private static final class StructureOverrideCheck implements
++            java.util.function.Consumer<net.minecraft.world.level.levelgen.structure.StructureStart> {
++        StructureManager structureManager;
++        BlockPos pos;
++        boolean piece;
++        boolean found;
++
++        @Override
++        public void accept(
++                final net.minecraft.world.level.levelgen.structure.StructureStart start) {
++            if (!this.found && (this.piece
++                    ? this.structureManager.structureHasPieceAt(this.pos, start)
++                    : start.getBoundingBox().isInside(this.pos))) {
++                this.found = true;
++            }
++        }
++    }
++
 +    private static final class SpawnSettingsCache {
 +        private static final int SIZE = 128;
 +        private final Object[] envSystems = new Object[SIZE];
@@ -3599,7 +3636,7 @@ index 94c1d9c2..00000000 100644
 +        private final Holder<Biome>[] biomes = new Holder[SIZE];
 +        private final long[] ticks = new long[SIZE];
 +        private final MobSpawnSettings[] settings = new MobSpawnSettings[SIZE];
-+        // Per-slot WeightedList[MobCategory.values().length], lazily filled.
++        // Per-slot WeightedList[MILI$CATEGORIES.length], lazily filled.
 +        private final Object[] lists = new Object[SIZE];
 +        // MobSpawnCost memo keyed by (settings identity, type identity);
 +        // costPresent distinguishes "cached null" from an empty slot.
@@ -3828,6 +3865,24 @@ index 94c1d9c2..00000000 100644
 +                new MobSpawnSettings.SpawnerData[64];
 +        private final net.minecraft.world.entity.SpawnPlacementType[] placementTypes =
 +                new net.minecraft.world.entity.SpawnPlacementType[64];
++        // Last placement-prefilter verdict on this thread, keyed
++        // by (level, spawnerData identity, packed pos, tick): a
++        // repeat probe for the same attempt (cluster retry /
++        // canSpawn re-entry) reuses it instead of re-reading
++        // blocks. Same-tick only, so block changes between ticks
++        // are never masked; packedPos Long.MIN_VALUE (unpacked
++        // range) is never stored.
++        private Object placementResultLevel;
++        private MobSpawnSettings.SpawnerData placementResultData;
++        private long placementResultPos = Long.MIN_VALUE;
++        private long placementResultTick;
++        private boolean placementResultOk;
++        // Reusable structure-override consumer (see mili$mobsAt):
++        // fillStartsForStructure is synchronous on this thread,
++        // so one checker instance per cache replaces the
++        // per-entry boolean[] + capturing lambda allocation.
++        private final StructureOverrideCheck structureCheck =
++                new StructureOverrideCheck();
 +        // Stash hit/miss pending counts, flushed with the memo
 +        // stats (see mili$memoStats).
 +        long attemptStashHits;
@@ -4388,17 +4443,15 @@ index 94c1d9c2..00000000 100644
 +            if (override == null) {
 +                continue;
 +            }
-+            final boolean[] inOverrideBox = {false};
-+            final java.util.function.Predicate<net.minecraft.world.level.levelgen.structure.StructureStart> check =
-+                    override.boundingBox() == net.minecraft.world.level.levelgen.structure.StructureSpawnOverride.BoundingBoxType.PIECE
-+                            ? start -> structureManager.structureHasPieceAt(pos, start)
-+                            : start -> start.getBoundingBox().isInside(pos);
-+            structureManager.fillStartsForStructure(entry.getKey(), entry.getValue(), start -> {
-+                if (!inOverrideBox[0] && check.test(start)) {
-+                    inOverrideBox[0] = true;
-+                }
-+            });
-+            if (inOverrideBox[0]) {
++            final StructureOverrideCheck check = cache.structureCheck;
++            check.structureManager = structureManager;
++            check.pos = pos;
++            check.piece = override.boundingBox()
++                    == net.minecraft.world.level.levelgen.structure.StructureSpawnOverride.BoundingBoxType.PIECE;
++            check.found = false;
++            structureManager.fillStartsForStructure(entry.getKey(),
++                    entry.getValue(), check);
++            if (check.found) {
 +                mili$stashAttempt(cache, level, generator, structureManager,
 +                        memoPos, mobCategory, tick, knownBiome, null,
 +                        override.spawns(), attemptChain);
@@ -4444,7 +4497,7 @@ index 94c1d9c2..00000000 100644
 +            if (lists == null) {
 +                @SuppressWarnings("unchecked")
 +                final WeightedList<MobSpawnSettings.SpawnerData>[] created =
-+                        new WeightedList[MobCategory.values().length];
++                        new WeightedList[MILI$CATEGORIES.length];
 +                lists = created;
 +                cache.lists[slot] = created;
 +            }
@@ -4522,8 +4575,56 @@ index 94c1d9c2..00000000 100644
 +            final MobSpawnSettings.SpawnerData spawnerData,
 +            final BlockPos pos) {
 +        final SpawnSettingsCache cache = mili$spawnSettingsCache();
-+        if (!mili$placementType(cache, spawnerData)
-+                .isSpawnPositionOk(level, pos, spawnerData.type())) {
++        // Placement verdict carried on the chunk context (and
++        // mirrored in the thread cache for context-less
++        // re-entry): the same attempt probing again at the
++        // exact position/tick reuses the prefilter result
++        // instead of re-reading blocks. Validation is exact
++        // (level + spawnerData identity + packed pos + tick);
++        // any mismatch recomputes. Note the upstream caller
++        // still runs its own isSpawnPositionOk after a true
++        // return -- that call site has no patch context in
++        // this stack, so the saving here is on repeat probes
++        // within the attempt chain, not the caller's check.
++        final long placementPos = mili$packMemoPos(pos);
++        final long placementTick = level.getGameTime();
++        final SpawnChunkContext placementContext = mili$spawnChunkContext();
++        Boolean placementOk = null;
++        if (placementPos != Long.MIN_VALUE) {
++            if (placementContext != null
++                    && placementContext.level == level
++                    && placementContext.placementData == spawnerData
++                    && placementContext.placementPos == placementPos
++                    && placementContext.placementTick == placementTick) {
++                placementOk = placementContext.placementOk;
++            } else if (cache.placementResultLevel == level
++                    && cache.placementResultData == spawnerData
++                    && cache.placementResultPos == placementPos
++                    && cache.placementResultTick == placementTick) {
++                placementOk = cache.placementResultOk;
++            }
++        }
++        if (placementOk == null) {
++            placementOk = mili$placementType(cache, spawnerData)
++                    .isSpawnPositionOk(level, pos, spawnerData.type());
++            if (placementPos != Long.MIN_VALUE) {
++                cache.placementResultLevel = level;
++                cache.placementResultData = spawnerData;
++                cache.placementResultPos = placementPos;
++                cache.placementResultTick = placementTick;
++                cache.placementResultOk = placementOk;
++                if (placementContext != null
++                        && placementContext.level == level
++                        && placementContext.chunkPos.x() == (pos.getX() >> 4)
++                        && placementContext.chunkPos.z() == (pos.getZ() >> 4)) {
++                    placementContext.placementData = spawnerData;
++                    placementContext.placementPos = placementPos;
++                    placementContext.placementTick = placementTick;
++                    placementContext.placementOk = placementOk;
++                }
++            }
++        }
++        if (!placementOk) {
 +            return false;
 +        }
 +        if (cache.attemptList != null
@@ -4579,6 +4680,12 @@ index 94c1d9c2..00000000 100644
 +        Holder<Biome> listBiome;
 +        WeightedList<MobSpawnSettings.SpawnerData> mobsList;
 +        MobSpawnSettings mobsSettings;
++        // Last placement-prefilter verdict for this chunk
++        // (see mili$canSpawnMobAt); exact pos/tick validated.
++        MobSpawnSettings.SpawnerData placementData;
++        long placementPos = Long.MIN_VALUE;
++        long placementTick;
++        boolean placementOk;
 +
 +        SpawnChunkContext(final ServerLevel level, final ChunkPos chunkPos,
 +                final MobCategory category, final int spawnLimit,
@@ -4636,7 +4743,7 @@ index 94c1d9c2..00000000 100644
      private static final Logger LOGGER = LogUtils.getLogger();
      private static final int MIN_SPAWN_DISTANCE = 24;
      public static final int SPAWN_DISTANCE_CHUNK = 8;
-@@ -82,46 +1374,719 @@ public final class NaturalSpawner {
+@@ -82,46 +1473,719 @@ public final class NaturalSpawner {
      ) {
          // Paper end - Optional per player mob spawns
          Iterable<Entity> entities = level.getCurrentWorldData().getLoadedEntities(); // Folia - region threading
@@ -4711,14 +4818,14 @@ index 94c1d9c2..00000000 100644
 +            synchronized (mili$countState) {
 +                if (mili$countState.valid
 +                        && mili$countState.callsSinceCalibration < fun.bm.mili.lmili.thread.regiontick.SpawnIncrementalState.CALIBRATION_INTERVAL
-+                        && mili$countState.counts.length == MobCategory.values().length
-+                        && mili$countState.categoryCount == MobCategory.values().length) {
++                        && mili$countState.counts.length == MILI$CATEGORIES.length
++                        && mili$countState.categoryCount == MILI$CATEGORIES.length) {
 +                    mili$incrementalOk = mili$diffCountState(mili$countState,
 +                            level, entities, chunkGetter);
 +                    if (mili$incrementalOk) {
 +                        mili$countState.callsSinceCalibration++;
 +                        mili$incrementalCounts = new Object2IntOpenHashMap<>();
-+                        for (final MobCategory mili$cat : MobCategory.values()) {
++                        for (final MobCategory mili$cat : MILI$CATEGORIES) {
 +                            final int mili$n = mili$countState.counts[mili$cat.ordinal()];
 +                            if (mili$n > 0) {
 +                                mili$incrementalCounts.put(mili$cat, mili$n);
@@ -4761,7 +4868,7 @@ index 94c1d9c2..00000000 100644
 +                mili$potential.mili$adoptCharges(
 +                        mili$countState.chargeBuffer, mili$chargeCount);
 +                if (localMobCapCalculator != null || countMobs) {
-+                    final int mili$catLen = MobCategory.values().length;
++                    final int mili$catLen = MILI$CATEGORIES.length;
 +                    final var mili$chunkMap = level.getChunkSource().chunkMap;
 +                    for (final var mili$entry : mili$countState.chunkCounts.entrySet()) {
 +                        final long mili$chunkKey = mili$entry.getKey();
@@ -5153,7 +5260,7 @@ index 94c1d9c2..00000000 100644
 +            final fun.bm.mili.lmili.thread.regiontick.SpawnIncrementalState.CountState state,
 +            final ServerLevel level, final Iterable<Entity> entities,
 +            final NaturalSpawner.ChunkGetter chunkGetter) {
-+        final int catLen = MobCategory.values().length;
++        final int catLen = MILI$CATEGORIES.length;
 +        if (state.generation == Integer.MAX_VALUE) {
 +            return false;
 +        }
@@ -5317,12 +5424,12 @@ index 94c1d9c2..00000000 100644
 +            return incrementalCounts;
 +        }
 +        synchronized (state) {
-+            final int catLen = MobCategory.values().length;
++            final int catLen = MILI$CATEGORIES.length;
 +            final boolean hadIncremental = calibrate && state.valid
 +                    && state.counts.length == catLen;
 +            if (hadIncremental) {
 +                long drift = 0L;
-+                for (final MobCategory category : MobCategory.values()) {
++                for (final MobCategory category : MILI$CATEGORIES) {
 +                    drift += Math.abs(state.counts[category.ordinal()]
 +                            - fullCounts.getInt(category));
 +                }
@@ -5331,7 +5438,7 @@ index 94c1d9c2..00000000 100644
 +            final double previousChargeSum = state.chargeSum;
 +            fun.bm.mili.lmili.thread.regiontick.SpawnIncrementalState.countCalibration();
 +            state.counts = new int[catLen];
-+            for (final MobCategory category : MobCategory.values()) {
++            for (final MobCategory category : MILI$CATEGORIES) {
 +                state.counts[category.ordinal()] = fullCounts.getInt(category);
 +            }
 +            state.counted.clear();
@@ -5386,7 +5493,7 @@ index 94c1d9c2..00000000 100644
      public static Biome getRoughBiome(final BlockPos pos, final ChunkAccess chunk) { // Mili - private -> public
          return chunk.getNoiseBiome(QuartPos.fromBlock(pos.getX()), QuartPos.fromBlock(pos.getY()), QuartPos.fromBlock(pos.getZ())).value();
      }
-@@ -161,7 +2126,7 @@ public final class NaturalSpawner {
+@@ -161,7 +2225,7 @@ public final class NaturalSpawner {
      ) {
          ProfilerFiller profiler = Profiler.get();
          profiler.push("spawner");
@@ -5395,7 +5502,7 @@ index 94c1d9c2..00000000 100644
          for (MobCategory mobCategory : spawningCategories) {
              // Paper start - Optional per player mob spawns
              final boolean canSpawn;
-@@ -191,13 +2156,56 @@ public final class NaturalSpawner {
+@@ -191,13 +2255,56 @@ public final class NaturalSpawner {
                  canSpawn = state.canSpawnForCategoryLocal(mobCategory, chunk.getPos());
              }
              if (canSpawn) {
@@ -5455,7 +5562,7 @@ index 94c1d9c2..00000000 100644
      }
  
      // Paper start - Add mobcaps commands
-@@ -317,6 +2325,7 @@ public final class NaturalSpawner {
+@@ -317,6 +2424,7 @@ public final class NaturalSpawner {
                                  && extraTest.test(currentSpawnData.type(), level, pos, chunk)) {
                                  Mob mob = getMobForSpawn(level, currentSpawnData.type());
                                  if (mob == null) {
@@ -5463,7 +5570,7 @@ index 94c1d9c2..00000000 100644
                                      return;
                                  }
  
-@@ -327,11 +2336,41 @@ public final class NaturalSpawner {
+@@ -327,11 +2435,41 @@ public final class NaturalSpawner {
                                      );
                                      // CraftBukkit start
                                      // SPIGOT-7045: Give ocelot babies back their special spawn reason. Note: This is the only modification required as ocelots count as monsters which means they only spawn during normal chunk ticking and do not spawn during chunk generation as starter mobs.
@@ -5507,7 +5614,7 @@ index 94c1d9c2..00000000 100644
 +                                        if (trackEntity != null && mili$pendingEntry == null) {
 +                                            // Pending path: merger tracks on tick thread.
                                              trackEntity.accept(mob);
-@@ -339,6 +2378,15 @@ public final class NaturalSpawner {
+@@ -339,6 +2477,15 @@ public final class NaturalSpawner {
                                          // Paper end - Optional per player mob spawns
                                      }
                                      // CraftBukkit end
@@ -5523,7 +5630,7 @@ index 94c1d9c2..00000000 100644
                                      if (clusterSize >= maxSpawns || clusterSize >= mob.getMaxSpawnClusterSize()) { // Paper - Optional per player mob spawns
                                          return;
                                      }
-@@ -346,6 +2394,10 @@ public final class NaturalSpawner {
+@@ -346,6 +2493,10 @@ public final class NaturalSpawner {
                                      if (mob.isMaxGroupSizeReached(groupSize)) {
                                          break;
                                      }
@@ -5534,7 +5641,7 @@ index 94c1d9c2..00000000 100644
                                  }
                              }
                          }
-@@ -391,6 +2443,11 @@ public final class NaturalSpawner {
+@@ -391,6 +2542,11 @@ public final class NaturalSpawner {
      ) {
          // Paper start - PreCreatureSpawnEvent
          EntityType<?> type = currentSpawnData.type();
@@ -5546,7 +5653,7 @@ index 94c1d9c2..00000000 100644
          // Lmili start - Do not fire pre creature spawn event unless some plugin is listening it
          if (com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent.getHandlerList().getRegisteredListeners().length != 0) {
              com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent event = new com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent(
-@@ -450,7 +2507,24 @@ public final class NaturalSpawner {
+@@ -450,7 +2606,24 @@ public final class NaturalSpawner {
      ) {
 +        // Mili perf: only the water-ambient tag check needs the biome
 +        // before the fortress/structure checks inside mili$mobsAt;
@@ -5573,13 +5680,13 @@ index 94c1d9c2..00000000 100644
 +            : mili$mobsAt(level, structureManager, generator, mobCategory, pos, biome, true).getRandom(random); // Mili perf: pass resolved biome, cached settings
      }
  
-@@ -464,4 +2538,4 @@ public final class NaturalSpawner {
+@@ -464,4 +2637,4 @@ public final class NaturalSpawner {
      ) {
 -        return mobsAt(level, structureManager, generator, mobCategory, pos).contains(spawnerData);
 +        return mili$canSpawnMobAt(level, structureManager, generator, mobCategory, spawnerData, pos); // Mili perf: attempt context direct, fallback re-resolves
      }
  
-@@ -470,6 +2544,6 @@ public final class NaturalSpawner {
+@@ -470,6 +2643,6 @@ public final class NaturalSpawner {
      ) {
 -        return isInNetherFortressBounds(pos, level, mobCategory, structureManager)
 -            ? NetherFortressStructure.FORTRESS_ENEMIES
@@ -5589,7 +5696,7 @@ index 94c1d9c2..00000000 100644
 +        return mili$mobsAt(level, structureManager, generator, mobCategory, pos, null, false);
      }
  
-@@ -606,96 +2680,534 @@ public final class NaturalSpawner {
+@@ -606,96 +2779,534 @@ public final class NaturalSpawner {
      @FunctionalInterface
      public interface AfterSpawnCallback {
          void run(final Mob mob, final ChunkAccess levelChunk);
@@ -5670,12 +5777,12 @@ index 94c1d9c2..00000000 100644
 +        // once-per-tick global/local gates.
 +        private static final class SharedCounts {
 +            private final java.util.concurrent.atomic.AtomicIntegerArray counts =
-+                    new java.util.concurrent.atomic.AtomicIntegerArray(MobCategory.values().length);
++                    new java.util.concurrent.atomic.AtomicIntegerArray(MILI$CATEGORIES.length);
 +            // Per-category global cap; -1 = no limit recorded (category not
 +            // passed through the global filter, e.g. per-player mob spawns
 +            // or debug spawn paths): reservations then only count.
 +            private final java.util.concurrent.atomic.AtomicIntegerArray limits =
-+                    new java.util.concurrent.atomic.AtomicIntegerArray(MobCategory.values().length);
++                    new java.util.concurrent.atomic.AtomicIntegerArray(MILI$CATEGORIES.length);
 +            // Set when the parallel spawn phase is dispatched; until then
 +            // reservations are not enforced (serial = vanilla semantics).
 +            private volatile boolean reservationEnforced;
@@ -6126,7 +6233,7 @@ index 94c1d9c2..00000000 100644
 +            // Snapshot of the shared atomic counts (categories at zero are
 +            // omitted, matching the old map's contents).
 +            final Object2IntOpenHashMap<MobCategory> snapshot = new Object2IntOpenHashMap<>();
-+            for (MobCategory category : MobCategory.values()) {
++            for (MobCategory category : MILI$CATEGORIES) {
 +                final int count = this.sharedCounts.get(category);
 +                if (count != 0) {
 +                    snapshot.put(category, count);
@@ -6465,7 +6572,7 @@ diff --git a/net/minecraft/world/level/biome/BiomeManager.java b/net/minecraft/w
 index ed0bb913..00000000 100644
 --- a/net/minecraft/world/level/biome/BiomeManager.java
 +++ b/net/minecraft/world/level/biome/BiomeManager.java
-@@ -29,12 +29,1120 @@ public class BiomeManager {
+@@ -29,12 +29,1122 @@ public class BiomeManager {
          return new BiomeManager(biomeSource, this.biomeZoomSeed);
      }
  
@@ -7341,14 +7448,16 @@ index ed0bb913..00000000 100644
 +            return this.mili$cacheUniformSection(cache, base,
 +                    sectionKey, null, true);
 +        }
-+        net.minecraft.world.level.chunk.LevelChunkSection section = null;
-+        final Object mili$heldSections = fun.bm.mili.lmili.thread.regiontick.SpawnIncrementalState.holderSections(serverLevel, chunkX, chunkZ);
-+        if (mili$heldSections instanceof net.minecraft.world.level.chunk.LevelChunkSection[] heldSections
-+                && sectionIndex < heldSections.length) {
-+            section = heldSections[sectionIndex];
-+        } else {
-+            section = chunk.getSection(sectionIndex);
-+        }
++        // Sections come from the same chunk object the holder
++        // pass-through (or the fallback lookup) just resolved:
++        // one holder probe serves chunk + section, instead of
++        // a second holderSections validation per fill.
++        final net.minecraft.world.level.chunk.LevelChunkSection[] mili$sections =
++                chunk.getSections();
++        final net.minecraft.world.level.chunk.LevelChunkSection section =
++                mili$sections != null && sectionIndex < mili$sections.length
++                        ? mili$sections[sectionIndex]
++                        : chunk.getSection(sectionIndex);
 +        if (section == null) {
 +            return this.mili$cacheUniformSection(cache, base,
 +                    sectionKey, null, true);
@@ -7587,7 +7696,7 @@ index ed0bb913..00000000 100644
          int xMinus2 = blockX - 2;
          int yMinus2 = blockY - 2;
          int zMinus2 = blockZ - 2;
-@@ -85,6 +1193,8 @@ public class BiomeManager {
+@@ -85,6 +1195,8 @@ public class BiomeManager {
 -        return this.noiseBiomeSource.getNoiseBiome(
 -            (smallestX & 4) == 0 ? x : x + 1,
 -            (smallestX & 2) == 0 ? y : y + 1,

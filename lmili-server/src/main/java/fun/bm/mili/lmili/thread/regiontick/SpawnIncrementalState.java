@@ -239,6 +239,49 @@ public final class SpawnIncrementalState {
     }
 
     /**
+     * Cached ticking-section snapshot for (chunk, sections) at
+     * tick, or null on miss. The returned array is the worker
+     * slot's published snapshot: callers must not mutate it; a
+     * refill publishes a fresh array, so a traversal in flight
+     * keeps its own consistent list. Same validation/TTL as
+     * the mask cache (chunk + sections identity, age < 8).
+     */
+    public static int[] cachedRandomTickSections(final Object chunk,
+                                                 final Object sections,
+                                                 final long tick) {
+        final var worker = worker();
+        if (worker == null) {
+            return null;
+        }
+        final int slot = randomTickSlot(chunk);
+        if (worker.randomTickChunks[slot] != chunk
+                || worker.randomTickSections[slot] != sections) {
+            return null;
+        }
+        final long age = tick - worker.randomTickMaskTicks[slot];
+        if (age < 0L || age >= RANDOM_TICK_MASK_TTL_TICKS) {
+            return null;
+        }
+        final Object list = worker.randomTickSectionLists[slot];
+        return list instanceof int[] snapshot ? snapshot : null;
+    }
+
+    public static void storeRandomTickSections(final Object chunk,
+                                               final Object sections,
+                                               final long tick,
+                                               final int[] snapshot) {
+        final var worker = worker();
+        if (worker == null || snapshot == null) {
+            return;
+        }
+        final int slot = randomTickSlot(chunk);
+        worker.randomTickChunks[slot] = chunk;
+        worker.randomTickSections[slot] = sections;
+        worker.randomTickMaskTicks[slot] = tick;
+        worker.randomTickSectionLists[slot] = snapshot;
+    }
+
+    /**
      * Next section index to visit after {@code current} (-1 for
      * the first), or -1 when done. Mask -1 visits every section
      * sequentially; otherwise only set bits below sectionsLen.
