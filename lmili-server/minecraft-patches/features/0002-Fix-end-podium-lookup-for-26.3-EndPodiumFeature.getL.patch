@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xucy10 <xucy0609@gmail.com>
+Date: Sat, 19 Dec 2026 13:03:33 +0800
+Subject: [PATCH] Fix end-podium lookup for 26.3: EndPodiumFeature.getLocation
+ was removed upstream
+
+
+diff --git a/net/minecraft/world/level/dimension/end/EnderDragonFight.java b/net/minecraft/world/level/dimension/end/EnderDragonFight.java
+index 45bbb372184f78741cd7c0305b3507bea9599926..25cc213f2b32a291515e0a8e62cdfc8761001ade 100644
+--- a/net/minecraft/world/level/dimension/end/EnderDragonFight.java
++++ b/net/minecraft/world/level/dimension/end/EnderDragonFight.java
+@@ -360,15 +360,15 @@ public class EnderDragonFight extends SavedData {
+                 if (cachePortalOriginIteratorY != -1) {
+                     i = cachePortalOriginIteratorY;
+                 } else {
+-                    i = this.level.getHeightmapPos(Heightmap.Types.MOTION_BLOCKING, EndPodiumFeature.getLocation(BlockPos.ZERO)).getY();
++                    i = this.level.getHeightmapPos(Heightmap.Types.MOTION_BLOCKING, getPodiumLocation(BlockPos.ZERO)).getY();
+                 }
+                 boolean notFirstSearch = false;
+                 for (j = i; j >= 0; --j) {
+                     BlockPattern.BlockPatternMatch result2 = null;
+                     if (notFirstSearch) {
+-                        result2 = org.leavesmc.leaves.util.BlockPatternHelper.partialSearchAround(this.exitPortalPattern, this.level, new BlockPos(EndPodiumFeature.getLocation(BlockPos.ZERO).getY(), j, EndPodiumFeature.getLocation(BlockPos.ZERO).getZ()));
++                        result2 = org.leavesmc.leaves.util.BlockPatternHelper.partialSearchAround(this.exitPortalPattern, this.level, new BlockPos(getPodiumLocation(BlockPos.ZERO).getY(), j, getPodiumLocation(BlockPos.ZERO).getZ()));
+                     } else {
+-                        result2 = this.exitPortalPattern.find(this.level, new BlockPos(EndPodiumFeature.getLocation(BlockPos.ZERO).getX(), j, EndPodiumFeature.getLocation(BlockPos.ZERO).getZ()));
++                        result2 = this.exitPortalPattern.find(this.level, new BlockPos(getPodiumLocation(BlockPos.ZERO).getX(), j, getPodiumLocation(BlockPos.ZERO).getZ()));
+                     }
+                     if (result2 != null) {
+                         if (this.exitPortalLocation == null) {

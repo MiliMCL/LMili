@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "lmili-nexus",
+  "version": "26.2-R0.1",
+  "name": "LMili Nexus Client",
+  "description": "Client companion for the LMili Nexus server module (custom payload channel lmili:nexus, protocol v2).",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "fun.bm.mili.nexus.client.NexusClientMod"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.20.0",
+    "fabric-api": "*",
+    "java": ">=25",
+    "minecraft": "~26.2-"
+  }
+}

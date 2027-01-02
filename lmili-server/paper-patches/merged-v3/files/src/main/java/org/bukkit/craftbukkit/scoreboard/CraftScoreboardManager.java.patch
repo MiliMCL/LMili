@@ -1,0 +1,66 @@
+--- a/src/main/java/org/bukkit/craftbukkit/scoreboard/CraftScoreboardManager.java
++++ b/src/main/java/org/bukkit/craftbukkit/scoreboard/CraftScoreboardManager.java
+@@ -38,14 +_,18 @@
+ 
+     @Override
+     public CraftScoreboard getNewScoreboard() {
+-        if (true) throw new UnsupportedOperationException(); // Folia - not supported yet
+-        org.spigotmc.AsyncCatcher.catchOp("scoreboard creation"); // Spigot
+-        CraftScoreboard scoreboard = new CraftScoreboard(new ServerScoreboard(this.server));
+-        if (io.papermc.paper.configuration.GlobalConfiguration.get().scoreboards.trackPluginScoreboards) {
+-            scoreboard.registeredGlobally = true;
+-            this.scoreboards.add(scoreboard);
+-        }
+-        return scoreboard;
++        // Mili start - fix: Folia 在此处无条件抛出 UnsupportedOperationException（"not supported yet"）。
++        // 新记分板注册到全局集合，改由 GlobalStateCompat 在全局 tick 线程串行执行。
++        return fun.bm.mili.lmili.utils.GlobalStateCompat.sync(() -> {
++            org.spigotmc.AsyncCatcher.catchOp("scoreboard creation"); // Spigot
++            CraftScoreboard scoreboard = new CraftScoreboard(new ServerScoreboard(this.server));
++            if (io.papermc.paper.configuration.GlobalConfiguration.get().scoreboards.trackPluginScoreboards) {
++                scoreboard.registeredGlobally = true;
++                this.scoreboards.add(scoreboard);
++            }
++            return scoreboard;
++        });
++        // Mili end
+     }
+ 
+     public void registerScoreboardForVanilla(CraftScoreboard scoreboard) {
+@@ -59,7 +_,35 @@
+     }
+ 
+     public void setPlayerBoard(CraftPlayer player, CraftScoreboard scoreboard) {
+-        if (true) throw new UnsupportedOperationException(); // Folia - not supported yet
++        // Mili start - fix: Folia 无条件禁用此 API。它修改玩家私有字段并向其连接发包，
++        // 必须运行在玩家属主 region 线程；这里借 EntityScheduler 提交并有界等待，保持同步语义。
++        final java.util.concurrent.CompletableFuture<Void> result = new java.util.concurrent.CompletableFuture<>();
++        final boolean scheduled = player.taskScheduler.schedule(
++            (final net.minecraft.world.entity.Entity nms) -> {
++                try {
++                    this.setPlayerBoardInternal(player, scoreboard);
++                    result.complete(null);
++                } catch (final Throwable t) {
++                    result.completeExceptionally(t);
++                }
++            },
++            (final net.minecraft.world.entity.Entity retired) -> result.complete(null),
++            1L
++        );
++        if (!scheduled) {
++            return;
++        }
++        try {
++            result.get(fun.bm.mili.lmili.utils.GlobalStateCompat.timeoutMillis(), java.util.concurrent.TimeUnit.MILLISECONDS);
++        } catch (final InterruptedException e) {
++            Thread.currentThread().interrupt();
++        } catch (final Exception ignored) {
++            // 有界等待失败：操作仍会在属主线程生效/已失效，与 TeleportCompat 的降级约定一致
++        }
++        // Mili end
++    }
++
++    private void setPlayerBoardInternal(final CraftPlayer player, final CraftScoreboard scoreboard) {
+         net.minecraft.world.scores.Scoreboard oldBoard = this.getPlayerBoard(player).getHandle();
+         net.minecraft.world.scores.Scoreboard newBoard = scoreboard.getHandle();
+         if (oldBoard == newBoard) {

@@ -1,0 +1,23 @@
+--- a/src/main/java/org/bukkit/craftbukkit/CraftWorld.java
++++ b/src/main/java/org/bukkit/craftbukkit/CraftWorld.java
+@@ -237,7 +_,19 @@
+ 
+     @Override
+     public int getTickableTileEntityCount() {
+-        throw new UnsupportedOperationException(); // Folia - region threading - TODO fix this?
++        // Mili start - fix: Folia 因区域模型无法直接统计「可 tick 方块实体」而禁用该方法。
++        // 采用与同类方法 getTileEntityCount 相同的口径,只统计可见 holder 的 ticking chunk:
++        // 非 ticking chunk 的方块实体本就不参与 tick,因此该结果即「可 tick」集合。
++        int size = 0;
++        for (ChunkHolder playerchunk : ca.spottedleaf.moonrise.common.PlatformHooks.get().getVisibleChunkHolders(this.world)) {
++            net.minecraft.world.level.chunk.LevelChunk chunk = playerchunk.getTickingChunk();
++            if (chunk == null) {
++                continue;
++            }
++            size += chunk.blockEntities.size();
++        }
++        return size;
++        // Mili end
+     }
+ 
+     @Override

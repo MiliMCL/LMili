@@ -1,0 +1,44 @@
+++++ REJECTED HUNK: 5
+@@ -122,31 +112,25 @@
+             srcDir(generatedDir)
+             srcDir(file("../paper-api/src/main/java"))
+             srcDir(file("../folia-api/src/main/java"))
+-            srcDir(file("../lmili-api/src/main/java"))
+-            srcDir(file("src/main/java"))
+         }
+         resources {
+             srcDir(file("../paper-api/src/main/resources"))
+             srcDir(file("../folia-api/src/main/resources"))
+-            srcDir(file("../lmili-api/src/main/resources"))
+-            srcDir(file("src/main/resources"))
+         }
+     }
+     test {
+         java {
+             srcDir(file("../paper-api/src/test/java"))
+             srcDir(file("../folia-api/src/test/java"))
+-            srcDir(file("../lmili-api/src/test/java"))
+         }
+         resources {
+             srcDir(file("../paper-api/src/test/resources"))
+             srcDir(file("../folia-api/src/test/resources"))
+-            srcDir(file("../lmili-api/src/test/resources"))
+         }
+     }
+ }
+ 
+-val outgoingVariants = arrayOf("runtimeElements", "apiElements", "sourcesElements", "javadocElements")
++val outgoingVariants = arrayOf("runtimeElements", "apiElements", "sourcesElements")
+ val mainCapability = "${project.group}:${project.name}:${project.version}"
+ configurations {
+     val outgoing = outgoingVariants.map { named(it) }
+++++ END HUNK
+
+++++ REJECTED HUNK: 12
+@@ -295,4 +327,4 @@
+     compilerArgs.add("-Xlint:-removal")
+     compilerArgs.add("-Xlint:-dep-ann")
+ }
+-// LMili end
++// LMili end
+++++ END HUNK

@@ -1,0 +1,16 @@
+--- a/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java
++++ b/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java
+@@ -1341,11 +_,8 @@
+ 
+     @Override
+     protected boolean teleport0(Location location, org.bukkit.event.player.PlayerTeleportEvent.TeleportCause cause, io.papermc.paper.entity.TeleportFlag... flags) {
+-        // Folia start - region threading
+-        if (true) {
+-            throw new UnsupportedOperationException("Must use teleportAsync while in region threading");
+-        }
+-        // Folia end - region threading
++        // Mili start - fix: 移除 Folia 的无条件禁用，交由 CraftEntity#teleport0 ->
++        // TeleportCompat 处理（属地内联 / 跨线程走 teleportAsync + 有界等待）
+         if (this.getHandle().connection == null) {
+             return false;
+         }

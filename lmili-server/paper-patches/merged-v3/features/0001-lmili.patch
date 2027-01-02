@@ -1,0 +1,18 @@
+From: xucy10 <xucy0609@gmail.com>
+Date: Mon, 1 Dec 2026 00:00:00 +0800
+Subject: [PATCH] lmili: enable explosion ray cache by default
+
+diff --git a/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java b/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+--- a/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
++++ b/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+@@ -415,7 +415,9 @@ public class WorldConfiguration extends ConfigurationPart {
+     public class Environment extends ConfigurationPart {
+         public boolean disableThunder = false;
+         public boolean disableIceAndSnow = false;
+-        public boolean optimizeExplosions = false;
++        // LMili start - 默认启用爆炸射线缓存，减少密集爆炸时的重复射线计算。
++        public boolean optimizeExplosions = true;
++        // LMili end
+         public boolean disableExplosionKnockback = false;
+         public boolean generateFlatBedrock = false;
+         @Comment("Fixes MC-119599. Vanilla places snow on a chunk while generating that chunk's features, so tree parts that neighbouring chunks generate into it afterwards are left without snow, causing snowless patches of leaves with straight edges at chunk borders. Vanilla also only places snow on the top block of each column, so lower leaf layers and the ground under leaves never get snow. When enabled, snow is placed again as neighbouring chunks generate their features, including on lower leaf layers and the ground under leaves. This changes world generation and only affects newly generated chunks.")

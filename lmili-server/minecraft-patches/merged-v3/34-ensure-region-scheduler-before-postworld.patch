@@ -1,0 +1,19 @@
+diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/MinecraftServer.java
+--- a/net/minecraft/server/MinecraftServer.java
++++ b/net/minecraft/server/MinecraftServer.java
+@@ -711,3 +711,8 @@
+         }
+         // Paper end - Configurable player collision; Handle collideRule team for player collision toggle
++        // Lmili start - region threading: bring the unified scheduler / public scheduler API up
++        // BEFORE POSTWORLD plugins are enabled, so plugin onEnable tasks go straight to the
++        // scheduler instead of being deferred onto the not-yet-running global tick queue.
++        io.papermc.paper.threadedregions.RegionizedServer.getInstance().init(); // Lmili - scheduler ready before POSTWORLD plugins
++        // Lmili end - region threading
+         this.server.enablePlugins(org.bukkit.plugin.PluginLoadOrder.POSTWORLD);
+@@ -1391,4 +1391,5 @@
+             // Folia start - region threading
+             if (true) {
+-                io.papermc.paper.threadedregions.RegionizedServer.getInstance().init(); // Folia - region threading - only after loading worlds
++                // Lmili - RegionizedServer#init() is invoked earlier in initPostWorld(), right before
++                // POSTWORLD plugins are enabled; do not repeat it here (double scheduling would throw).
+                 final long actualDoneTimeMs = System.currentTimeMillis() - org.bukkit.craftbukkit.Main.BOOT_TIME.toEpochMilli(); // Paper - Improve startup message

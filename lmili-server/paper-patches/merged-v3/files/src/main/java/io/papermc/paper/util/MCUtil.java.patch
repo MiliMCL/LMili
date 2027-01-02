@@ -1,0 +1,94 @@
+--- a/src/main/java/io/papermc/paper/util/MCUtil.java
++++ b/src/main/java/io/papermc/paper/util/MCUtil.java
+@@ -9,6 +_,7 @@
+ import io.papermc.paper.math.FinePosition;
+ import io.papermc.paper.math.Position;
+ import io.papermc.paper.registry.data.client.ClientTextureAsset;
++import io.papermc.paper.threadedregions.RegionizedServer;
+ import java.io.ByteArrayInputStream;
+ import java.io.ByteArrayOutputStream;
+ import java.io.IOException;
+@@ -16,7 +_,6 @@
+ import java.util.Collections;
+ import java.util.List;
+ import java.util.concurrent.CompletableFuture;
+-import java.util.concurrent.ExecutionException;
+ import java.util.concurrent.ExecutorService;
+ import java.util.concurrent.Executors;
+ import java.util.function.BiConsumer;
+@@ -58,7 +_,6 @@
+ import org.bukkit.craftbukkit.inventory.CraftItemStack;
+ import org.bukkit.craftbukkit.util.CraftLocation;
+ import org.bukkit.craftbukkit.util.CraftMagicNumbers;
+-import org.bukkit.craftbukkit.util.Waitable;
+ import org.jspecify.annotations.Nullable;
+ 
+ public final class MCUtil {
+@@ -125,15 +_,19 @@
+      * Ensures the target code is running on the main thread.
+      */
+     public static void ensureMain(String reason, Runnable run) {
+-        if (!isMainThread()) {
+-            if (true) throw new UnsupportedOperationException(); // Folia - region threading
+-            if (reason != null) {
+-                MinecraftServer.LOGGER.warn("Asynchronous " + reason + "!", new IllegalStateException());
+-            }
+-            MinecraftServer.getServer().processQueue.add(run);
++        if (isMainThread()) {
++            run.run();
+             return;
+         }
+-        run.run();
++        // Mili start - fix: Folia 在此处无条件抛出 UnsupportedOperationException，导致所有
++        // 调用 MCUtil.ensureMain 的 Paper API（插件可用）直接崩溃。LMili 无单一主线程，
++        // 等价语义为「提交到全局 tick 队列」；保持原非阻塞语义（Runnable 版不等待执行结果），
++        // 与 Supplier 版（有界等待返回值）形成配套。
++        if (reason != null) {
++            MinecraftServer.LOGGER.warn("Asynchronous " + reason + "!", new IllegalStateException());
++        }
++        RegionizedServer.getInstance().addTask(run);
++        // Mili end
+     }
+ 
+     public static <T> T ensureMain(Supplier<T> run) {
+@@ -144,25 +_,23 @@
+      * Ensures the target code is running on the main thread.
+      */
+     public static <T> T ensureMain(String reason, Supplier<T> run) {
+-        if (!isMainThread()) {
+-            if (reason != null) {
+-                MinecraftServer.LOGGER.warn("Asynchronous " + reason + "! Blocking thread until it returns ", new IllegalStateException());
+-            }
+-            Waitable<T> wait = new Waitable<>() {
+-                @Override
+-                protected T evaluate() {
+-                    return run.get();
+-                }
+-            };
+-            MinecraftServer.getServer().processQueue.add(wait);
+-            try {
+-                return wait.get();
+-            } catch (InterruptedException | ExecutionException e) {
+-                MinecraftServer.LOGGER.warn("Encountered exception", e);
+-            }
++        if (isMainThread()) {
++            return run.get();
++        }
++        // Mili start - fix: 原版经 processQueue + Waitable#get() 无限阻塞，在 Folia 上
++        // 既无主线程队列、也可能因关服/队列停滞而永久挂起调用线程。改为 LMili 自有
++        // 全局 tick 队列（GlobalStateCompat）+ 有界等待；超时抛 IllegalStateException
++        // （由下方 catch 记录并降级为 null），绝不静默挂死。
++        if (reason != null) {
++            MinecraftServer.LOGGER.warn("Asynchronous " + reason + "! Blocking thread until it returns ", new IllegalStateException());
++        }
++        try {
++            return fun.bm.mili.lmili.utils.GlobalStateCompat.sync(run::get);
++        } catch (RuntimeException e) {
++            MinecraftServer.LOGGER.warn("Encountered exception", e);
+             return null;
+         }
+-        return run.get();
++        // Mili end
+     }
+ 
+     public static double distance(double x1, double y1, double z1, double x2, double y2, double z2) {
