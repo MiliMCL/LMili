@@ -1580,7 +1580,7 @@ public final class ChunkTickDispatcher {
 
         long startNanos = System.nanoTime();
         // region 内 chunk 并行恒开，无模式开关；modeLabel 只区分执行后端。
-        final String modeLabel = poolManager.isVirtualThreadMode() ? "virtual" : "platform";
+        final String modeLabel = poolManager.isHybridMode() ? "hybrid" : "platform";
         boolean tickTimedOut = false;
         // Mili start - fix: 零完成降级 —— 连续多轮零完成的 region 不再走并行切片，
         // 改为单 slice 串行，立即减少对全局 carrier 队列的压力。

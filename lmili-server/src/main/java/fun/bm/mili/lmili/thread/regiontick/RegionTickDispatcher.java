@@ -131,8 +131,8 @@ public final class RegionTickDispatcher {
         // P1-1：把 per-region 清理统一收口到 RegionLifecycleManager（§6）
         registerLifecycleHooks();
 
-        LOGGER.info("[RegionTickPool] Dispatcher initialized (virtualThreads={}, workers={}, schedulingMode={})",
-                useVirtualThreads, useVirtualThreads ? "unlimited" : workerCount,
+        LOGGER.info("[RegionTickPool] Dispatcher initialized (hybrid=true, tickWorkers={} platform, virtualOffload={}, schedulingMode={})",
+                workerCount, useVirtualThreads,
                 DistributedSchedulingConfig.mode().name().toLowerCase(java.util.Locale.ROOT));
     }
 
@@ -573,8 +573,9 @@ public final class RegionTickDispatcher {
         stats.putAll(diagnostics.getStats());
         stats.putAll(entityDispatcher.getStats());
         stats.put("active_regions", this.activeContexts.size());
-        stats.put("worker_count", poolManager.isVirtualThreadMode() ? "unlimited (virtual)" : poolManager.getWorkerCount());
-        stats.put("use_virtual_threads", poolManager.isVirtualThreadMode());
+        stats.put("worker_count", poolManager.getWorkerCount() + " platform (hybrid)");
+        stats.put("use_virtual_threads", poolManager.isHybridMode());
+        stats.put("hybrid_threads", true);
         stats.put("dag_systems", dagExecutor.getSystemCount());
         stats.put("dag_phase_systems", dagExecutor.getPhaseSystemCount());
         // Mili start - fix: DAG 编译失败此前只进日志，指标不可见；暴露计数与最近原因。

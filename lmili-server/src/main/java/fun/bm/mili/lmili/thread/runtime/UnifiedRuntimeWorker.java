@@ -67,7 +67,10 @@ public final class UnifiedRuntimeWorker implements Runnable {
     }
 
     public void start() {
-        Thread thread = Thread.ofVirtual().name("MiliRuntime-Worker-" + workerId).unstarted(this);
+        // Hybrid: slice execution is CPU-bound tick work; platform
+        // MiliTickThread, not virtual (carrier pinning / locality).
+        Thread thread = new fun.bm.mili.lmili.thread.scheduler.MiliTickThread(
+                this, "MiliRuntime-Worker-" + workerId);
         this.workerThread = thread;
         thread.start();
     }

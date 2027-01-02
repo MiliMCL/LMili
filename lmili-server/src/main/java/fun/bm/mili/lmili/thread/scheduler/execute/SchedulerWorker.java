@@ -61,7 +61,10 @@ public final class SchedulerWorker implements Runnable {
     }
 
     public void start() {
-        Thread thread = Thread.ofVirtual().name("MiliScheduler-Worker-" + workerId).unstarted(this);
+        // Hybrid: scheduler workers run tick mainline tasks and park
+        // in loops; platform MiliTickThread (ownership fields live
+        // here), virtual threads only for blocking isolation.
+        Thread thread = new MiliTickThread(this, "MiliScheduler-Worker-" + workerId);
         this.workerThread = thread;
         thread.start();
     }

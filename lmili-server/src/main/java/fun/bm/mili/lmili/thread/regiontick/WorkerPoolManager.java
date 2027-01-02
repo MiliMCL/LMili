@@ -9,81 +9,80 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Worker Pool 生命周期管理 —— 管理 virtual/platform 线程池。
+ * Hybrid worker pools: platform threads run the tick mainline,
+ * virtual threads run blocking / IO / waiting work.
  *
- * <p>支持两种 worker 模式：
- * <ul>
- *   <li><b>Virtual Thread 模式</b>（推荐，JDK 24+）：使用虚拟线程作为 worker，
- *       适合高并发场景，不受 OS 线程数限制。</li>
- *   <li><b>Platform Thread 模式</b>：传统固定大小线程池，适合保守部署或兼容性需求。</li>
- * </ul>
+ * <p>Virtual threads everywhere collapsed 50-bot TPS to ~10.1
+ * (63b9f8ed): CPU-bound tick work on per-task virtual threads
+ * oversubscribes the carrier pool, barrier waits pin carriers,
+ * and cache locality is lost. The fix is a crossing, not an
+ * either/or: tick execution stays on a fixed platform
+ * MiliTickThread pool sized to the machine, while work that
+ * blocks (IO, plugin async, delayed, isolation waits) goes to
+ * a virtual-thread-per-task pool where blocking is cheap.</p>
  */
 public final class WorkerPoolManager {
 
     private static final Logger LOGGER = LogUtils.getLogger();
 
+    /** Tick mainline: fixed platform pool. */
     private final ExecutorService workerPool;
-    private final boolean useVirtualThreads;
+    /** Blocking / IO / waiting offload: virtual per task. */
+    private final ExecutorService blockingPool;
+    private final boolean virtualOffload;
     private final RegionTickWorker[] workers;
+    private final int workerCount;
 
     public WorkerPoolManager(int workerCount, boolean useVirtualThreads) {
-        // Mili perf: virtual threads everywhere (user directive);
-        // the platform branch is retained only as dead fallback.
-        this.useVirtualThreads = true;
-
-        if (this.useVirtualThreads) {
-            this.workers = null;
-            this.workerPool = Executors.newThreadPerTaskExecutor(
-                    MiliThreadFactory.virtual("RegionTickPool-Virtual-"));
-            LOGGER.info("[RegionTickPool] Worker pool: virtual thread per task");
-        } else {
-            this.workers = new RegionTickWorker[workerCount];
-            for (int i = 0; i < workerCount; i++) {
-                this.workers[i] = new RegionTickWorker("RegionTickPool-Worker-" + i);
-            }
-            this.workerPool = Executors.newFixedThreadPool(workerCount,
-                    MiliThreadFactory.platform("RegionTickPool-Worker-"));
-            LOGGER.info("[RegionTickPool] Worker pool: {} platform threads", workerCount);
-
-            for (RegionTickWorker worker : this.workers) {
-                this.workerPool.submit(worker);
-            }
+        this.workerCount = Math.max(1, workerCount);
+        // useVirtualThreads now means "virtual offload enabled"
+        // (hybrid), never "tick on virtual threads".
+        this.virtualOffload = useVirtualThreads;
+        this.workers = new RegionTickWorker[this.workerCount];
+        for (int i = 0; i < this.workerCount; i++) {
+            this.workers[i] = new RegionTickWorker("RegionTickPool-Worker-" + i);
         }
+        this.workerPool = Executors.newFixedThreadPool(this.workerCount,
+                MiliThreadFactory.platform("RegionTickPool-Worker-"));
+        for (RegionTickWorker worker : this.workers) {
+            this.workerPool.submit(worker);
+        }
+        this.blockingPool = virtualOffload
+                ? Executors.newThreadPerTaskExecutor(
+                        MiliThreadFactory.virtual("RegionTickPool-Blocking-"))
+                : this.workerPool;
+        LOGGER.info("[RegionTickPool] Hybrid pools: {} platform tick workers + virtual blocking offload={}",
+                this.workerCount, virtualOffload);
     }
 
-    /**
-     * 获取执行器服务。
-     */
+    /** Tick mainline executor (platform threads). */
     public ExecutorService getExecutor() {
         return workerPool;
     }
 
-    /**
-     * 是否为 virtual thread 模式。
-     */
-    public boolean isVirtualThreadMode() {
-        return useVirtualThreads;
+    /** Blocking / IO / waiting executor (virtual threads). */
+    public ExecutorService getBlockingExecutor() {
+        return blockingPool;
     }
 
-    /**
-     * 获取 platform worker 数组（仅 platform 模式）。
-     */
+    /** Tick never runs on virtual threads in hybrid mode. */
+    public boolean isVirtualThreadMode() {
+        return false;
+    }
+
+    public boolean isHybridMode() {
+        return virtualOffload;
+    }
+
     public RegionTickWorker[] getWorkers() {
         return workers;
     }
 
-    /**
-     * 获取 worker 数量。
-     */
     public int getWorkerCount() {
-        return useVirtualThreads ? -1 : (workers != null ? workers.length : 0);
+        return workerCount;
     }
 
-    /**
-     * 关闭线程池。
-     */
     public void shutdown() {
-        // 修复：添加空值检查，避免 NPE
         if (workers != null) {
             for (RegionTickWorker worker : workers) {
                 if (worker != null) {
@@ -91,17 +90,22 @@ public final class WorkerPoolManager {
                 }
             }
         }
-        // 修复：添加空值检查
-        if (workerPool != null) {
-            workerPool.shutdown();
-            try {
-                if (!workerPool.awaitTermination(5, TimeUnit.SECONDS)) {
-                    workerPool.shutdownNow();
-                }
-            } catch (InterruptedException e) {
-                workerPool.shutdownNow();
-                Thread.currentThread().interrupt();
+        shutdownPool(workerPool);
+        if (blockingPool != workerPool) {
+            shutdownPool(blockingPool);
+        }
+    }
+
+    private static void shutdownPool(ExecutorService pool) {
+        if (pool == null) return;
+        pool.shutdown();
+        try {
+            if (!pool.awaitTermination(5, TimeUnit.SECONDS)) {
+                pool.shutdownNow();
             }
+        } catch (InterruptedException e) {
+            pool.shutdownNow();
+            Thread.currentThread().interrupt();
         }
     }
 }
