@@ -581,11 +581,8 @@ public final class MiliSchedulerImpl implements MiliScheduler {
 
         synchronized (this) {
             if (delayedScheduler.get() == null) {
-                ScheduledExecutorService newScheduler = Executors.newScheduledThreadPool(1, r -> {
-                    Thread t = new Thread(r, config.poolName + "-DelayedScheduler");
-                    t.setDaemon(true);
-                    return t;
-                });
+                ScheduledExecutorService newScheduler = Executors.newScheduledThreadPool(1,
+                        Thread.ofVirtual().name(config.poolName + "-DelayedScheduler").factory());
                 delayedScheduler.set(newScheduler);
             }
             return delayedScheduler.get();

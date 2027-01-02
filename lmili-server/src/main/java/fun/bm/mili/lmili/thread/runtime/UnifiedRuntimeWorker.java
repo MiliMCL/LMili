@@ -67,8 +67,7 @@ public final class UnifiedRuntimeWorker implements Runnable {
     }
 
     public void start() {
-        Thread thread = new Thread(this, "MiliRuntime-Worker-" + workerId);
-        thread.setDaemon(true);
+        Thread thread = Thread.ofVirtual().name("MiliRuntime-Worker-" + workerId).unstarted(this);
         this.workerThread = thread;
         thread.start();
     }

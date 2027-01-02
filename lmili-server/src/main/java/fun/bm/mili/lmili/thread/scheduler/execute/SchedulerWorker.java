@@ -61,8 +61,7 @@ public final class SchedulerWorker implements Runnable {
     }
 
     public void start() {
-        Thread thread = new Thread(this, "MiliScheduler-Worker-" + workerId);
-        thread.setDaemon(true);
+        Thread thread = Thread.ofVirtual().name("MiliScheduler-Worker-" + workerId).unstarted(this);
         this.workerThread = thread;
         thread.start();
     }

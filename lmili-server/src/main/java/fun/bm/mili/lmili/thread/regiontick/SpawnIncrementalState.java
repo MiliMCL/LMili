@@ -103,83 +103,85 @@ public final class SpawnIncrementalState {
         return stats;
     }
 
-    // ---- chunk holder pass-through (worker plain fields) ----
-    // The spawn/count stage that already holds a chunk publishes it
-    // in the executing worker's plain fields; downstream biome/count
-    // lookups for the same chunk reuse the reference instead of a
-    // hash-table probe. Validation is exact: level identity + chunk
-    // coordinates must match, and the caller revalidates
-    // chunk.getLevel()/getPos() before use. Any mismatch (chunk
-    // unloaded/replaced, other level, neighbour chunk) falls back
-    // to the original lookup. Sections are carried alongside so
-    // section consumers need not re-derive them from the chunk.
-    // Non-worker threads have no slot: setHolder is a no-op and
-    // lookups return null (exact fallback), never a wrong chunk.
-    private static fun.bm.mili.lmili.thread.scheduler.MiliTickThread worker() {
-        return fun.bm.mili.lmili.thread.scheduler.MiliTickThread.currentOrNull();
+    // ---- chunk holder pass-through (shared striped table) ----
+    // Virtual-thread slice workers are per-task, so the old
+    // per-worker plain fields would lose the pass-through between
+    // tasks. The slot now lives in a shared direct-mapped table
+    // keyed by (level identity, chunkX, chunkZ); validation is
+    // exact (level identity + coordinates, caller revalidates
+    // chunk.getLevel()/getPos()), races only cause a fallback to
+    // the original lookup, never a wrong chunk. Publication order:
+    // chunk/sections written before level/coords are re-checked by
+    // readers via the volatile level field write last.
+    private static final int HOLDER_SLOTS = 8192;
+    private static final Object[] HOLDER_LEVELS = new Object[HOLDER_SLOTS];
+    private static final Object[] HOLDER_CHUNKS = new Object[HOLDER_SLOTS];
+    private static final Object[] HOLDER_SECTIONS = new Object[HOLDER_SLOTS];
+    private static final int[] HOLDER_X = new int[HOLDER_SLOTS];
+    private static final int[] HOLDER_Z = new int[HOLDER_SLOTS];
+    private static final java.util.concurrent.atomic.AtomicReferenceArray<Object> HOLDER_PUBLISH =
+            new java.util.concurrent.atomic.AtomicReferenceArray<>(HOLDER_SLOTS);
+
+    private static int holderSlot(final Object level, final int chunkX, final int chunkZ) {
+        int hash = System.identityHashCode(level);
+        hash = hash * 31 + chunkX;
+        hash = hash * 31 + chunkZ;
+        hash ^= hash >>> 16;
+        return hash & (HOLDER_SLOTS - 1);
     }
 
     public static void setHolder(final Object level, final int chunkX, final int chunkZ,
                                  final Object chunk, final Object sections) {
-        final var worker = worker();
-        if (worker == null) {
+        if (level == null || chunk == null) {
             return;
         }
-        worker.spawnHolderLevel = level;
-        worker.spawnHolderChunkX = chunkX;
-        worker.spawnHolderChunkZ = chunkZ;
-        worker.spawnHolderChunk = chunk;
-        worker.spawnHolderSections = sections;
+        final int slot = holderSlot(level, chunkX, chunkZ);
+        HOLDER_X[slot] = chunkX;
+        HOLDER_Z[slot] = chunkZ;
+        HOLDER_LEVELS[slot] = level;
+        HOLDER_SECTIONS[slot] = sections;
+        HOLDER_CHUNKS[slot] = chunk;
+        HOLDER_PUBLISH.set(slot, chunk);
     }
 
-    /** Unconditionally drop any passed-through holder on this worker. */
+    /** Unconditionally drop this thread's pass-through (shared table: no-op). */
     public static void clearHolderSlot() {
-        final var worker = worker();
-        if (worker != null) {
-            worker.spawnHolderLevel = null;
-            worker.spawnHolderChunk = null;
-            worker.spawnHolderSections = null;
-        }
+        // Shared exact-validated table: stale entries simply miss on
+        // identity/coordinate mismatch; nothing to clear per thread.
     }
 
-    /** Clear only if the slot still holds this exact chunk. */
+    /** Shared exact-validated table: clearing is a no-op. */
     public static void clearHolder(final Object chunk) {
-        final var worker = worker();
-        if (worker != null && worker.spawnHolderChunk == chunk) {
-            worker.spawnHolderLevel = null;
-            worker.spawnHolderChunk = null;
-            worker.spawnHolderSections = null;
-        }
     }
 
-    /**
-     * Passed-through chunk for (level, chunkX, chunkZ), or null to fall
-     * back to the original lookup. Counts a hit only on exact match; a
-     * populated-but-mismatched slot counts a fallback (empty slot is
-     * neither: no pass-through was offered).
-     */
     public static Object holderChunk(final Object level, final int chunkX, final int chunkZ) {
-        final var worker = worker();
-        if (worker == null || worker.spawnHolderChunk == null) {
+        if (level == null) {
             return null;
         }
-        if (worker.spawnHolderLevel == level && worker.spawnHolderChunkX == chunkX
-                && worker.spawnHolderChunkZ == chunkZ) {
+        final int slot = holderSlot(level, chunkX, chunkZ);
+        final Object chunk = HOLDER_PUBLISH.get(slot);
+        if (chunk == null) {
+            return null;
+        }
+        if (HOLDER_LEVELS[slot] == level && HOLDER_X[slot] == chunkX
+                && HOLDER_Z[slot] == chunkZ && HOLDER_CHUNKS[slot] == chunk) {
             HOLDER_HIT.increment();
-            return worker.spawnHolderChunk;
+            return chunk;
         }
         HOLDER_FALLBACK.increment();
         return null;
     }
 
-    /** Sections carried with the holder for the same exact match, else null. */
     public static Object holderSections(final Object level, final int chunkX, final int chunkZ) {
-        final var worker = worker();
-        if (worker != null && worker.spawnHolderChunk != null
-                && worker.spawnHolderLevel == level
-                && worker.spawnHolderChunkX == chunkX
-                && worker.spawnHolderChunkZ == chunkZ) {
-            return worker.spawnHolderSections;
+        if (level == null) {
+            return null;
+        }
+        final int slot = holderSlot(level, chunkX, chunkZ);
+        final Object chunk = HOLDER_PUBLISH.get(slot);
+        if (chunk != null && HOLDER_LEVELS[slot] == level
+                && HOLDER_X[slot] == chunkX && HOLDER_Z[slot] == chunkZ
+                && HOLDER_CHUNKS[slot] == chunk) {
+            return HOLDER_SECTIONS[slot];
         }
         return null;
     }
@@ -197,45 +199,57 @@ public final class SpawnIncrementalState {
     // Mask -1 is the sequential fallback (column over 64
     // sections, or every section ticking); Long.MIN_VALUE is
     // the cache-miss sentinel and never a stored mask.
-    public static final long RANDOM_TICK_MASK_TTL_TICKS = 8L;
+    public static final long RANDOM_TICK_MASK_TTL_TICKS = 32L;
+
+    // Shared striped tables (virtual workers are per-task; the old
+    // per-worker tables would rebuild every snapshot every tick).
+    // Identity validation makes races benign: a torn read misses
+    // and the caller rescans. 16384 slots cover the 100-region
+    // working set (~44k chunks visited every other tick under the
+    // random-tick rotation) with bounded collision eviction.
+    private static final int RANDOM_TICK_SLOTS = 16384;
+    private static final Object[] RT_CHUNKS = new Object[RANDOM_TICK_SLOTS];
+    private static final Object[] RT_SECTIONS = new Object[RANDOM_TICK_SLOTS];
+    private static final long[] RT_MASKS = new long[RANDOM_TICK_SLOTS];
+    private static final long[] RT_MASK_TICKS = new long[RANDOM_TICK_SLOTS];
+    private static final Object[] RT_SECTION_LISTS = new Object[RANDOM_TICK_SLOTS];
+    private static final Object[] RT_POSITION_LISTS = new Object[RANDOM_TICK_SLOTS];
+    private static final long[] RT_POSITION_TICKS = new long[RANDOM_TICK_SLOTS];
+    private static final java.util.concurrent.atomic.AtomicReferenceArray<Object> RT_PUBLISH =
+            new java.util.concurrent.atomic.AtomicReferenceArray<>(RANDOM_TICK_SLOTS);
 
     private static int randomTickSlot(final Object chunk) {
-        return System.identityHashCode(chunk) & 1023;
+        int hash = System.identityHashCode(chunk);
+        hash ^= hash >>> 16;
+        return hash & (RANDOM_TICK_SLOTS - 1);
     }
 
     /** Cached mask for (chunk, sections) at tick, or Long.MIN_VALUE on miss. */
     public static long cachedRandomTickMask(final Object chunk,
                                             final Object sections,
                                             final long tick) {
-        final var worker = worker();
-        if (worker == null) {
-            return Long.MIN_VALUE;
-        }
         final int slot = randomTickSlot(chunk);
-        if (worker.randomTickChunks[slot] != chunk
-                || worker.randomTickSections[slot] != sections) {
+        if (RT_PUBLISH.get(slot) != chunk
+                || RT_SECTIONS[slot] != sections) {
             return Long.MIN_VALUE;
         }
-        final long age = tick - worker.randomTickMaskTicks[slot];
+        final long age = tick - RT_MASK_TICKS[slot];
         if (age < 0L || age >= RANDOM_TICK_MASK_TTL_TICKS) {
             return Long.MIN_VALUE;
         }
-        return worker.randomTickMasks[slot];
+        return RT_MASKS[slot];
     }
 
     public static void storeRandomTickMask(final Object chunk,
                                            final Object sections,
                                            final long tick,
                                            final long mask) {
-        final var worker = worker();
-        if (worker == null) {
-            return;
-        }
         final int slot = randomTickSlot(chunk);
-        worker.randomTickChunks[slot] = chunk;
-        worker.randomTickSections[slot] = sections;
-        worker.randomTickMasks[slot] = mask;
-        worker.randomTickMaskTicks[slot] = tick;
+        RT_SECTIONS[slot] = sections;
+        RT_MASKS[slot] = mask;
+        RT_MASK_TICKS[slot] = tick;
+        RT_CHUNKS[slot] = chunk;
+        RT_PUBLISH.set(slot, chunk);
     }
 
     /**
@@ -249,20 +263,16 @@ public final class SpawnIncrementalState {
     public static int[] cachedRandomTickSections(final Object chunk,
                                                  final Object sections,
                                                  final long tick) {
-        final var worker = worker();
-        if (worker == null) {
-            return null;
-        }
         final int slot = randomTickSlot(chunk);
-        if (worker.randomTickChunks[slot] != chunk
-                || worker.randomTickSections[slot] != sections) {
+        if (RT_PUBLISH.get(slot) != chunk
+                || RT_SECTIONS[slot] != sections) {
             return null;
         }
-        final long age = tick - worker.randomTickMaskTicks[slot];
+        final long age = tick - RT_MASK_TICKS[slot];
         if (age < 0L || age >= RANDOM_TICK_MASK_TTL_TICKS) {
             return null;
         }
-        final Object list = worker.randomTickSectionLists[slot];
+        final Object list = RT_SECTION_LISTS[slot];
         return list instanceof int[] snapshot ? snapshot : null;
     }
 
@@ -270,15 +280,15 @@ public final class SpawnIncrementalState {
                                                final Object sections,
                                                final long tick,
                                                final int[] snapshot) {
-        final var worker = worker();
-        if (worker == null || snapshot == null) {
+        if (snapshot == null) {
             return;
         }
         final int slot = randomTickSlot(chunk);
-        worker.randomTickChunks[slot] = chunk;
-        worker.randomTickSections[slot] = sections;
-        worker.randomTickMaskTicks[slot] = tick;
-        worker.randomTickSectionLists[slot] = snapshot;
+        RT_SECTIONS[slot] = sections;
+        RT_MASK_TICKS[slot] = tick;
+        RT_SECTION_LISTS[slot] = snapshot;
+        RT_CHUNKS[slot] = chunk;
+        RT_PUBLISH.set(slot, chunk);
     }
 
     /**
@@ -294,20 +304,16 @@ public final class SpawnIncrementalState {
     public static int[] cachedRandomTickPositions(final Object chunk,
                                                   final Object sections,
                                                   final long tick) {
-        final var worker = worker();
-        if (worker == null) {
-            return null;
-        }
         final int slot = randomTickSlot(chunk);
-        if (worker.randomTickChunks[slot] != chunk
-                || worker.randomTickSections[slot] != sections) {
+        if (RT_PUBLISH.get(slot) != chunk
+                || RT_SECTIONS[slot] != sections) {
             return null;
         }
-        final long age = tick - worker.randomTickPositionTicks[slot];
+        final long age = tick - RT_POSITION_TICKS[slot];
         if (age < 0L || age >= RANDOM_TICK_MASK_TTL_TICKS) {
             return null;
         }
-        final Object list = worker.randomTickPositionLists[slot];
+        final Object list = RT_POSITION_LISTS[slot];
         return list instanceof int[] snapshot ? snapshot : null;
     }
 
@@ -315,15 +321,15 @@ public final class SpawnIncrementalState {
                                                 final Object sections,
                                                 final long tick,
                                                 final int[] snapshot) {
-        final var worker = worker();
-        if (worker == null || snapshot == null) {
+        if (snapshot == null) {
             return;
         }
         final int slot = randomTickSlot(chunk);
-        worker.randomTickChunks[slot] = chunk;
-        worker.randomTickSections[slot] = sections;
-        worker.randomTickPositionTicks[slot] = tick;
-        worker.randomTickPositionLists[slot] = snapshot;
+        RT_SECTIONS[slot] = sections;
+        RT_POSITION_TICKS[slot] = tick;
+        RT_POSITION_LISTS[slot] = snapshot;
+        RT_CHUNKS[slot] = chunk;
+        RT_PUBLISH.set(slot, chunk);
     }
 
     /**

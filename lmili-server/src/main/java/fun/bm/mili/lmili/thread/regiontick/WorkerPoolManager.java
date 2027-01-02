@@ -27,9 +27,11 @@ public final class WorkerPoolManager {
     private final RegionTickWorker[] workers;
 
     public WorkerPoolManager(int workerCount, boolean useVirtualThreads) {
-        this.useVirtualThreads = useVirtualThreads;
+        // Mili perf: virtual threads everywhere (user directive);
+        // the platform branch is retained only as dead fallback.
+        this.useVirtualThreads = true;
 
-        if (useVirtualThreads) {
+        if (this.useVirtualThreads) {
             this.workers = null;
             this.workerPool = Executors.newThreadPerTaskExecutor(
                     MiliThreadFactory.virtual("RegionTickPool-Virtual-"));

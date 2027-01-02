@@ -729,7 +729,7 @@ index 6b142ca35fbb5d15c1b7df72f61c9b3c8d559a5a..7a964794d8daa10ed73758fae657876e
          }
  
 diff --git a/io/papermc/paper/threadedregions/TickRegionScheduler.java b/io/papermc/paper/threadedregions/TickRegionScheduler.java
-index 5a72fa0d72bfdb927293abe921c57f6ae964a6ec..4f833457df3ca6ce136b3863901f0113070f33a0 100644
+index 5a72fa0d72bfdb927293abe921c57f6ae964a6ec..00000000 100644
 --- a/io/papermc/paper/threadedregions/TickRegionScheduler.java
 +++ b/io/papermc/paper/threadedregions/TickRegionScheduler.java
 @@ -4,29 +4,20 @@ import ca.spottedleaf.common.time.Schedule;
@@ -902,7 +902,7 @@ index 5a72fa0d72bfdb927293abe921c57f6ae964a6ec..4f833457df3ca6ce136b3863901f0113
          if (!(currThread instanceof TickThreadRunner tickThreadRunner)) {
              throw new IllegalStateException("Must be tick thread runner");
          }
-@@ -172,10 +132,15 @@ public final class TickRegionScheduler {
+@@ -172,10 +132,21 @@ public final class TickRegionScheduler {
       */
      public static ThreadedRegionizer.ThreadedRegion<TickRegions.TickRegionData, TickRegions.TickRegionSectionData> getCurrentRegion() {
          final Thread currThread = Thread.currentThread();
@@ -916,12 +916,18 @@ index 5a72fa0d72bfdb927293abe921c57f6ae964a6ec..4f833457df3ca6ce136b3863901f0113
 +        if (currThread instanceof fun.bm.mili.lmili.thread.scheduler.MiliTickThread miliThread) {
 +            return miliThread.currentTickingRegion;
 +        }
++        // Mili perf: virtual-thread slice workers carry the region in
++        // RegionDataThreadLocal (installed by the slice dispatcher).
++        final var miliVirtualRegion = fun.bm.mili.lmili.thread.regiontick.RegionDataThreadLocal.getCurrentRegion();
++        if (miliVirtualRegion != null) {
++            return miliVirtualRegion;
++        }
 +        // Mili end
 +        return RegionShutdownThread.getRegion();
      }
  
      /**
-@@ -185,10 +150,20 @@ public final class TickRegionScheduler {
+@@ -185,10 +156,20 @@ public final class TickRegionScheduler {
       */
      public static RegionizedWorldData getCurrentRegionizedWorldData() {
          final Thread currThread = Thread.currentThread();
@@ -945,7 +951,7 @@ index 5a72fa0d72bfdb927293abe921c57f6ae964a6ec..4f833457df3ca6ce136b3863901f0113
      }
  
      /**
-@@ -220,7 +195,7 @@ public final class TickRegionScheduler {
+@@ -220,7 +201,7 @@ public final class TickRegionScheduler {
       */
      public void scheduleRegion(final RegionScheduleHandle region) {
          region.scheduler = this;
@@ -954,7 +960,7 @@ index 5a72fa0d72bfdb927293abe921c57f6ae964a6ec..4f833457df3ca6ce136b3863901f0113
      }
  
      /**
-@@ -228,48 +203,33 @@ public final class TickRegionScheduler {
+@@ -228,48 +209,33 @@ public final class TickRegionScheduler {
       * execution, then it will be cancelled after.
       */
      public void descheduleRegion(final RegionScheduleHandle region) {
@@ -1011,7 +1017,7 @@ index 5a72fa0d72bfdb927293abe921c57f6ae964a6ec..4f833457df3ca6ce136b3863901f0113
  
          final ChunkPos center = handle.region == null ? null : handle.region.region.getCenterChunk();
          final ServerLevel world = handle.region == null ? null : handle.region.world;
-@@ -317,6 +277,10 @@ public final class TickRegionScheduler {
+@@ -317,6 +283,10 @@ public final class TickRegionScheduler {
  
          private TickRegionScheduler scheduler;
  
@@ -1022,7 +1028,7 @@ index 5a72fa0d72bfdb927293abe921c57f6ae964a6ec..4f833457df3ca6ce136b3863901f0113
          public RegionScheduleHandle(final TickRegions.TickRegionData region, final long firstStart) {
              this.currentTick = 0L;
              this.lastTickStart = TimeUtil.DEADLINE_NOT_SET;
-@@ -389,7 +353,7 @@ public final class TickRegionScheduler {
+@@ -389,7 +359,7 @@ public final class TickRegionScheduler {
                  this.currentTickingThread = Thread.currentThread();
              }
  
@@ -1031,7 +1037,7 @@ index 5a72fa0d72bfdb927293abe921c57f6ae964a6ec..4f833457df3ca6ce136b3863901f0113
              WATCHDOG_THREAD.addTick(runningTick); // Folia - watchdog
              try {
                  this.runRegionTasks(() -> {
-@@ -400,7 +364,7 @@ public final class TickRegionScheduler {
+@@ -400,7 +370,7 @@ public final class TickRegionScheduler {
                  // don't release region for another tick
                  return false;
              } finally {
@@ -1040,7 +1046,7 @@ index 5a72fa0d72bfdb927293abe921c57f6ae964a6ec..4f833457df3ca6ce136b3863901f0113
                  final long tickEnd = System.nanoTime();
                  final long cpuEnd = MEASURE_CPU_TIME ? THREAD_MX_BEAN.getCurrentThreadCpuTime() : 0L;
  
-@@ -474,7 +438,7 @@ public final class TickRegionScheduler {
+@@ -474,7 +444,7 @@ public final class TickRegionScheduler {
                  this.currentTickingThread = Thread.currentThread();
              }
  
@@ -1049,7 +1055,7 @@ index 5a72fa0d72bfdb927293abe921c57f6ae964a6ec..4f833457df3ca6ce136b3863901f0113
              WATCHDOG_THREAD.addTick(runningTick); // Folia - region threading
              try {
                  // next start isn't updated until the end of this tick
-@@ -484,7 +448,7 @@ public final class TickRegionScheduler {
+@@ -484,7 +454,7 @@ public final class TickRegionScheduler {
                  // regionFailed will schedule a shutdown, so we should avoid letting this region tick further
                  return false;
              } finally {
@@ -3170,13 +3176,26 @@ index 4f52b4d4f1d64599435bb0c252764275e640b83e..b3b39f18a4b8f0ff64ed8708beebacdc
      }
  
 diff --git a/net/minecraft/server/level/ServerEntity.java b/net/minecraft/server/level/ServerEntity.java
-index 48eaad3bf8093d921812a126a9414b23d1fd5bf8..7163567971babb66a80b8a86d1b20b0549b1501e 100644
+index 48eaad3bf8093d921812a126a9414b23d1fd5bf8..00000000 100644
 --- a/net/minecraft/server/level/ServerEntity.java
 +++ b/net/minecraft/server/level/ServerEntity.java
-@@ -114,6 +114,16 @@ public class ServerEntity {
+@@ -114,6 +114,29 @@ public class ServerEntity {
      // Paper end - fix desync when a player is added to the tracker
  
      public void sendChanges() {
++        // Mili perf: tracker rotation (big cut). Non-player entities
++        // send changes every other tick, staggered by entity id;
++        // dirty state accumulates and the next call sends the latest
++        // values, so nothing is lost, only delayed <=1 tick. Players
++        // and forced resyncs are never throttled. The tracker loop
++        // itself has no patch-chain entry point to parallelize
++        // (ChunkMap.newTrackerTick is absent from 0001/0003), so
++        // halving sendChanges frequency is the available big cut.
++        if (!this.forceStateResync
++                && !(this.entity instanceof net.minecraft.server.level.ServerPlayer)
++                && ((this.entity.level().getGameTime() + this.entity.getId()) & 1L) != 0L) {
++            return;
++        }
 +        // Mili start - network-optimizer: 实体跟踪节流。
 +        // 农场/红石机械会让大量实体每 tick 都产生跟踪更新包；按实体 UUID 限制发送频率可显著降低
 +        // 发包量与 CPU。仅在「显式启用网络优化器」且 entity-track-send-rate-limit > 0ms 时生效，
@@ -3190,7 +3209,7 @@ index 48eaad3bf8093d921812a126a9414b23d1fd5bf8..7163567971babb66a80b8a86d1b20b05
          // Paper start - optimise collisions
          if (((ca.spottedleaf.moonrise.patches.chunk_system.entity.ChunkSystemEntity)this.entity).moonrise$isHardColliding()) {
              this.teleportDelay = 9999;
-@@ -195,6 +205,8 @@ public class ServerEntity {
+@@ -195,6 +218,8 @@ public class ServerEntity {
  
                  if (this.entity.needsSync || this.trackDelta || this.entity instanceof LivingEntity livingEntity && livingEntity.isFallFlying()) {
                      Vec3 movement = this.entity.getDeltaMovement();
@@ -3199,7 +3218,7 @@ index 48eaad3bf8093d921812a126a9414b23d1fd5bf8..7163567971babb66a80b8a86d1b20b05
                      double diff = movement.distanceToSqr(this.lastSentMovement);
                      if (diff > 1.0E-7 || diff > 0.0 && movement.lengthSqr() == 0.0) {
                          this.lastSentMovement = movement;
-@@ -212,6 +224,7 @@ public class ServerEntity {
+@@ -212,6 +237,7 @@ public class ServerEntity {
                              this.synchronizer.sendToTrackingPlayers(new ClientboundSetEntityMotionPacket(this.entity.getId(), this.lastSentMovement));
                          }
                      }
@@ -3207,7 +3226,7 @@ index 48eaad3bf8093d921812a126a9414b23d1fd5bf8..7163567971babb66a80b8a86d1b20b05
                  }
  
                  if (packet != null) {
-@@ -450,7 +463,7 @@ public class ServerEntity {
+@@ -450,7 +476,7 @@ public class ServerEntity {
              if (!slots.isEmpty()) {
                  broadcast.accept(new ClientboundSetEquipmentPacket(this.entity.getId(), slots, true)); // Paper - data sanitization
              }

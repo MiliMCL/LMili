@@ -44,17 +44,9 @@ public final class BlockingTaskIsolation {
     private final AtomicInteger totalBlockingTasks = new AtomicInteger(0);
 
     public BlockingTaskIsolation() {
-        this.blockingExecutor = Executors.newCachedThreadPool(new ThreadFactory() {
-            private final AtomicInteger threadNumber = new AtomicInteger(1);
-
-            @Override
-            public Thread newThread(Runnable r) {
-                Thread t = new Thread(r, "MiliBlocking-" + threadNumber.getAndIncrement());
-                t.setDaemon(true);
-                t.setPriority(Thread.NORM_PRIORITY);
-                return t;
-            }
-        });
+        // Mili perf: blocking work belongs on virtual threads.
+        this.blockingExecutor = Executors.newThreadPerTaskExecutor(
+                Thread.ofVirtual().name("MiliBlocking-", 0L).factory());
         LOGGER.info("[BlockingTaskIsolation] Initialized with dedicated thread pool");
     }
 

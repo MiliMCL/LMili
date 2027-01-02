@@ -61,18 +61,38 @@ public final class ChunkTickDispatcher {
     // 轮转保证（在飞总数 <= SLICE_WORKERS）；该配置仅约束旧 platform
     // worker 分配路径，语义见 RegionTickPoolConfig 注释。
     public static final int SLICE_WORKERS = RegionTickPoolConfig.getWorkerCount();
+    // Mili perf: virtual threads everywhere (user directive). Slice
+    // tasks run on virtual threads; the FairSliceExecutor in-flight
+    // cap is raised well past the old platform worker count so many
+    // regions' slices are resident at once and blocking waits
+    // (locks, latches, chunk loads) unmount instead of pinning a
+    // scarce platform worker. Carrier parallelism still bounds CPU.
+    // Region context for virtual workers is installed by PooledTask
+    // via RegionDataThreadLocal (see TickRegionScheduler fallback);
+    // per-worker caches moved to shared striped tables in
+    // SpawnIncrementalState so cross-tick reuse survives per-task
+    // threads. Kill switch: -Dlmili.slice.virtual=false restores the
+    // platform MiliTickThread pool.
+    public static final boolean SLICE_VIRTUAL =
+            !"false".equalsIgnoreCase(System.getProperty("lmili.slice.virtual", "true"));
+    /** Effective slice parallelism: virtual mode cuts far finer. */
+    public static final int SLICE_PARALLELISM =
+            SLICE_VIRTUAL ? Math.max(16, SLICE_WORKERS * 8) : SLICE_WORKERS;
     public static final java.util.concurrent.ExecutorService SLICE_POOL =
             new FairSliceExecutor(
-                    java.util.concurrent.Executors.newFixedThreadPool(SLICE_WORKERS, new java.util.concurrent.ThreadFactory() {
-                        private final java.util.concurrent.atomic.AtomicInteger seq =
-                                new java.util.concurrent.atomic.AtomicInteger();
-                        @Override
-                        public Thread newThread(@NotNull final Runnable r) {
-                            return new fun.bm.mili.lmili.thread.scheduler.MiliTickThread(
-                                    r, "MiliSliceWorker-" + seq.getAndIncrement());
-                        }
-                    }),
-                    SLICE_WORKERS);
+                    SLICE_VIRTUAL
+                            ? java.util.concurrent.Executors.newThreadPerTaskExecutor(
+                                    Thread.ofVirtual().name("MiliSliceVirtual-", 0L).factory())
+                            : java.util.concurrent.Executors.newFixedThreadPool(SLICE_WORKERS, new java.util.concurrent.ThreadFactory() {
+                                private final java.util.concurrent.atomic.AtomicInteger seq =
+                                        new java.util.concurrent.atomic.AtomicInteger();
+                                @Override
+                                public Thread newThread(@NotNull final Runnable r) {
+                                    return new fun.bm.mili.lmili.thread.scheduler.MiliTickThread(
+                                            r, "MiliSliceWorker-" + seq.getAndIncrement());
+                                }
+                            }),
+                    SLICE_VIRTUAL ? Math.max(64, SLICE_WORKERS * 32) : SLICE_WORKERS);
 
     /**
      * Mili start - fix(review-6): SLICE_POOL 多 region 公平性。
@@ -230,10 +250,18 @@ public final class ChunkTickDispatcher {
              * install their own region context on slice workers.
              */
             final boolean helpable;
+            /** Region captured on the submitting thread (virtual workers). */
+            final io.papermc.paper.threadedregions.ThreadedRegionizer.ThreadedRegion<
+                    io.papermc.paper.threadedregions.TickRegions.TickRegionData,
+                    io.papermc.paper.threadedregions.TickRegions.TickRegionSectionData> region;
 
-            Node(final Runnable task, final boolean helpable) {
+            Node(final Runnable task, final boolean helpable,
+                    final io.papermc.paper.threadedregions.ThreadedRegionizer.ThreadedRegion<
+                            io.papermc.paper.threadedregions.TickRegions.TickRegionData,
+                            io.papermc.paper.threadedregions.TickRegions.TickRegionSectionData> region) {
                 this.task = task;
                 this.helpable = helpable;
+                this.region = region;
             }
         }
 
@@ -256,17 +284,41 @@ public final class ChunkTickDispatcher {
          * 排队 wrapper 时由 settleFromShutdownNow 补结算，避免 pending
          * 与 running 在关停后永久虚高。
          */
+        private io.papermc.paper.threadedregions.ThreadedRegionizer.ThreadedRegion<
+                io.papermc.paper.threadedregions.TickRegions.TickRegionData,
+                io.papermc.paper.threadedregions.TickRegions.TickRegionSectionData>
+                captureRegion(final long regionId) {
+            try {
+                final var region = io.papermc.paper.threadedregions.TickRegionScheduler
+                        .getCurrentRegion();
+                return region != null && region.id == regionId ? region : null;
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+
         private final class PooledTask implements Runnable {
             private final Runnable task;
+            private final io.papermc.paper.threadedregions.ThreadedRegionizer.ThreadedRegion<
+                    io.papermc.paper.threadedregions.TickRegions.TickRegionData,
+                    io.papermc.paper.threadedregions.TickRegions.TickRegionSectionData> region;
             private final java.util.concurrent.atomic.AtomicBoolean settled =
                     new java.util.concurrent.atomic.AtomicBoolean();
 
-            PooledTask(final Runnable task) {
+            PooledTask(final Runnable task,
+                    final io.papermc.paper.threadedregions.ThreadedRegionizer.ThreadedRegion<
+                            io.papermc.paper.threadedregions.TickRegions.TickRegionData,
+                            io.papermc.paper.threadedregions.TickRegions.TickRegionSectionData> region) {
                 this.task = task;
+                this.region = region;
             }
 
             @Override
             public void run() {
+                final var prevRegion = RegionDataThreadLocal.getCurrentRegion();
+                if (this.region != null) {
+                    RegionDataThreadLocal.setCurrentRegion(this.region);
+                }
                 try {
                     task.run();
                 } catch (Throwable t) {
@@ -274,6 +326,7 @@ public final class ChunkTickDispatcher {
                     // FutureTask 自行捕获异常，这里只兜裸 Runnable。
                     LOGGER.error("[RegionTickPool] Slice worker task failed", t);
                 } finally {
+                    RegionDataThreadLocal.setCurrentRegion(prevRegion);
                     if (settled.compareAndSet(false, true)) {
                         pending.decrementAndGet();
                         poolCompleted.increment();
@@ -334,7 +387,7 @@ public final class ChunkTickDispatcher {
                     incrementPending();
                     submissions.increment();
                     try {
-                        pool.execute(new PooledTask(task));
+                        pool.execute(new PooledTask(task, captureRegion(regionId)));
                         directDispatches.increment();
                         return;
                     } catch (java.util.concurrent.RejectedExecutionException rejected) {
@@ -362,7 +415,7 @@ public final class ChunkTickDispatcher {
 
         private void enqueueAndPump(final long regionId, @NotNull final Runnable task,
                                     final boolean helpable) {
-            final Node node = new Node(task, helpable);
+            final Node node = new Node(task, helpable, captureRegion(regionId));
             RegionQueue queue = null;
             while (true) {
                 queue = queues.get(regionId);
@@ -453,7 +506,7 @@ public final class ChunkTickDispatcher {
             final java.util.List<Node> nodes =
                     new java.util.ArrayList<>(tasks.size());
             for (final Runnable task : tasks) {
-                nodes.add(new Node(task, helpable));
+                nodes.add(new Node(task, helpable, captureRegion(regionId)));
             }
             RegionQueue queue = null;
             while (true) {
@@ -606,7 +659,7 @@ public final class ChunkTickDispatcher {
                 }
                 rotationDispatches.increment();
                 try {
-                    pool.execute(new PooledTask(node.task));
+                    pool.execute(new PooledTask(node.task, node.region));
                 } catch (java.util.concurrent.RejectedExecutionException rejected) {
                     // 拒绝时内联执行，避免调用方 latch 永久等待
                     // （review-5）；认领点已结算计数，执行在锁外
@@ -1708,7 +1761,7 @@ public final class ChunkTickDispatcher {
         // submission overhead.
         int actualSliceSize = Math.max(1, Math.min(sliceSize, dynamicSliceSize));
         actualSliceSize = Math.max(actualSliceSize,
-                (total + SLICE_WORKERS * 4 - 1) / (SLICE_WORKERS * 4));
+                (total + SLICE_PARALLELISM * 4 - 1) / (SLICE_PARALLELISM * 4));
         int sliceCount = Math.max(1, (total + actualSliceSize - 1) / actualSliceSize);
         // Mili end
 

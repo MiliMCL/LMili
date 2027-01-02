@@ -262,9 +262,7 @@ public final class TaskIsolationManager {
             if (tickThreads) {
                 return new MiliTickThread(body, name);
             }
-            final Thread t = new Thread(body, name);
-            t.setDaemon(true);
-            return t;
+            return Thread.ofVirtual().name(name).unstarted(body);
         } catch (Throwable t) {
             LOGGER.error("[TaskIsolation] Failed to create isolation thread for region #{}", regionId, t);
             return null;

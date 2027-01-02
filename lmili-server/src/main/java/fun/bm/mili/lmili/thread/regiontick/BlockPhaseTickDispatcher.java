@@ -517,7 +517,7 @@ public final class BlockPhaseTickDispatcher {
                                      final String label,
                                      final Consumer<I> action) {
         final int workers = participants(total, cells.size(),
-                minPerParticipant, ChunkTickDispatcher.SLICE_WORKERS);
+                minPerParticipant, ChunkTickDispatcher.SLICE_PARALLELISM);
         LAST_PARTICIPANTS.set(workers);
         final int cellCount = cells.size();
         final int[] cellSizes = new int[cellCount];

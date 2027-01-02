@@ -1,6 +1,8 @@
 package fun.bm.mili.lmili.thread.regiontick;
 
 import io.papermc.paper.threadedregions.RegionizedWorldData;
+import io.papermc.paper.threadedregions.ThreadedRegionizer;
+import io.papermc.paper.threadedregions.TickRegions;
 import org.jetbrains.annotations.Nullable;
 
 /**
@@ -27,6 +29,14 @@ public final class RegionDataThreadLocal {
     // 当 RegionizedWorldData 不再被其他地方持有时，允许 GC 回收
     private static final ThreadLocal<RegionizedWorldData> CURRENT = new ThreadLocal<>();
 
+    // Mili perf: virtual-thread slice workers are not TickThreads, so
+    // TickRegionScheduler.getCurrentRegion() cannot read the region
+    // off the thread. The slice dispatcher installs it here instead
+    // (captured on the submitting tick thread, restored after run).
+    private static final ThreadLocal<ThreadedRegionizer.ThreadedRegion<
+            TickRegions.TickRegionData, TickRegions.TickRegionSectionData>> CURRENT_REGION =
+            new ThreadLocal<>();
+
     private RegionDataThreadLocal() {}
 
     /**
@@ -52,6 +62,21 @@ public final class RegionDataThreadLocal {
      */
     public static void clear() {
         CURRENT.remove();
+        CURRENT_REGION.remove();
+    }
+
+    public static void setCurrentRegion(@Nullable final ThreadedRegionizer.ThreadedRegion<
+            TickRegions.TickRegionData, TickRegions.TickRegionSectionData> region) {
+        if (region == null) {
+            CURRENT_REGION.remove();
+        } else {
+            CURRENT_REGION.set(region);
+        }
+    }
+
+    public static @Nullable ThreadedRegionizer.ThreadedRegion<
+            TickRegions.TickRegionData, TickRegions.TickRegionSectionData> getCurrentRegion() {
+        return CURRENT_REGION.get();
     }
 
     /**

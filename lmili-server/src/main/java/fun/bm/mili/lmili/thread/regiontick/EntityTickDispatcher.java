@@ -274,14 +274,14 @@ public final class EntityTickDispatcher {
                 ? AdaptiveSliceParallelism.entityCandidateThreshold(
                         entityActiveRegions,
                         RegionTickPoolConfig.tickThreadCount(),
-                        ChunkTickDispatcher.SLICE_WORKERS,
+                        ChunkTickDispatcher.SLICE_PARALLELISM,
                         entityQueueDepth)
                 : AdaptiveSliceParallelism.LEGACY_ENTITY_CANDIDATE_THRESHOLD;
         final int entityParallelFloor = adaptiveThreshold
                 ? AdaptiveSliceParallelism.entityParallelFloor(
                         entityActiveRegions,
                         RegionTickPoolConfig.tickThreadCount(),
-                        ChunkTickDispatcher.SLICE_WORKERS,
+                        ChunkTickDispatcher.SLICE_PARALLELISM,
                         entityQueueDepth)
                 : AdaptiveSliceParallelism.LEGACY_ENTITY_PARALLEL_FLOOR;
         ENTITY_DISPATCHES.increment();
@@ -1260,7 +1260,7 @@ public final class EntityTickDispatcher {
         final int workers = adaptiveParticipants(parallelCount, parallelCells.size(),
                 activeRegions,
                 RegionTickPoolConfig.tickThreadCount(),
-                ChunkTickDispatcher.SLICE_WORKERS,
+                ChunkTickDispatcher.SLICE_PARALLELISM,
                 queueDepth,
                 quotaEnabled);
         // 收紧后可并行部分太少则整体回退串行 rollout（预算语义不变）。

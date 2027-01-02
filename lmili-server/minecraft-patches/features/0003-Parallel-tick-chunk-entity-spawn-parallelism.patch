@@ -1116,7 +1116,7 @@ index b3b39f18..f65e6b5b 100644
 +                    && NaturalSpawner.isParallelSpawnEnabled()
 +                    && fun.bm.mili.lmili.thread.regiontick.RegionTickDispatcher.getInstance() != null) {
 +                final var mili$region = io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegion();
-+                final int mili$workers = fun.bm.mili.lmili.thread.regiontick.AdaptiveSliceParallelism.spawnSliceTasks(fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher.SLICE_WORKERS); // LMili - 提交份额 ceil(W/并发region)，不再每 region 提交满池
++                final int mili$workers = fun.bm.mili.lmili.thread.regiontick.AdaptiveSliceParallelism.spawnSliceTasks(fun.bm.mili.lmili.thread.regiontick.ChunkTickDispatcher.SLICE_PARALLELISM); // LMili - 提交份额 ceil(W/并发region)，不再每 region 提交满池
 +                // Finer ranges than executors: the pull granularity that
 +                // bounds tail imbalance to one range's work.
 +                final int mili$ranges = mili$workers * 8;
@@ -1888,7 +1888,7 @@ index 656fab48..00000000 100644
                  }
              }
          }
-@@ -1346,15 +1608,53 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1346,15 +1608,67 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
      // Mili end
  
      private void optimiseRandomTick(final LevelChunk chunk, final int tickSpeed) {
@@ -1928,6 +1928,20 @@ index 656fab48..00000000 100644
          // Mili end
 +        // Mili end
  
++        // Mili perf: random-tick chunk rotation (big cut). Traversal
++        // (snapshot probe + section loop) is paid per chunk per tick
++        // while real random ticks are a small fraction. Visit half
++        // the chunks each tick with double attempts: expected
++        // per-block random-tick rate is unchanged, traversal cost
++        // halves. Rotation by chunk parity + tick, so every chunk
++        // is visited every other tick. tickSpeed < 2 keeps vanilla
++        // cadence.
++        if (tickSpeed >= 2) {
++            if (((cpos.x() + cpos.z() + this.getGameTime()) & 1L) != 0L) {
++                return;
++            }
++            tickSpeed *= 2;
++        }
          final LevelChunkSection[] sections = chunk.getSections();
 +        // Mili perf: no holder publish here. Random tick runs per
 +        // ticking chunk (22k+/tick) and its callees almost never
@@ -1943,7 +1957,7 @@ index 656fab48..00000000 100644
 +                : fun.bm.mili.lmili.thread.regiontick.RandomTickIndexSource.cursor();
          final io.papermc.paper.threadedregions.util.SimpleThreadLocalRandomSource simpleRandom = this.simpleRandom; // Folia - region threading
          final boolean doubleTickFluids = !ca.spottedleaf.moonrise.common.PlatformHooks.get().configFixMC224294();
-@@ -1367,8 +1667,93 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1367,8 +1681,93 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
          // Mili end
  
 +        // Mili perf: per-chunk ticking-block position snapshot
@@ -2040,7 +2054,7 @@ index 656fab48..00000000 100644
                  break;
              }
              // Mili end
-@@ -1385,10 +1770,22 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1385,10 +1784,22 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
 +            // Mili perf: ticking count + locations from the
 +            // position snapshot (see above): no tickList.size()
 +            // hoist/re-read, no getRaw per attempt. A section
@@ -2071,7 +2085,7 @@ index 656fab48..00000000 100644
 -                final int index = simpleRandom.nextInt() & ((16 * 16 * 16) - 1);
 +                final int index = miliRandomCursor.nextIndex();
  
-@@ -1397,7 +1794,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1397,7 +1808,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
                      continue;
                  }
  
@@ -2080,7 +2094,7 @@ index 656fab48..00000000 100644
                  final BlockState state = states.get(location);
  
                  // do not use a mutable pos, as some random tick implementations store the input without calling immutable()!
-@@ -1411,19 +1808,26 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1411,19 +1822,26 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
                      }
                  }
              }
@@ -2113,7 +2127,7 @@ index 656fab48..00000000 100644
          final io.papermc.paper.threadedregions.util.SimpleThreadLocalRandomSource simpleRandom = this.simpleRandom; // Paper - optimise random ticking // Folia - region threading
          ChunkPos chunkPos = chunk.getPos();
          int minX = chunkPos.getMinBlockX();
-@@ -1441,7 +1845,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1441,7 +1859,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
  
          profiler.popPush("tickBlocks");
          if (tickSpeed > 0) {
@@ -2122,7 +2136,7 @@ index 656fab48..00000000 100644
          }
  
          profiler.pop();
-@@ -2140,6 +2544,15 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -2140,6 +2558,15 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
      }
  
      private void addPlayer(final ServerPlayer player) {
@@ -2138,7 +2152,7 @@ index 656fab48..00000000 100644
          Entity existing = this.getEntity(player.getUUID());
          if (existing != null) {
              LOGGER.warn("Force-added player with duplicate UUID {}", player.getUUID());
-@@ -2152,6 +2565,153 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -2152,6 +2579,153 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
  
      // CraftBukkit start
      private boolean addEntity(final Entity entity, final org.bukkit.event.entity.CreatureSpawnEvent.@Nullable SpawnReason spawnReason) {
@@ -2292,7 +2306,7 @@ index 656fab48..00000000 100644
          org.spigotmc.AsyncCatcher.catchOp("entity add"); // Spigot
          entity.generation = false; // Paper - Don't fire sync event during generation; Reset flag if it was added during a ServerLevel generation process
          // Paper start - extra debug info
-@@ -2192,6 +2752,18 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -2192,6 +2766,18 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
          if (entity.getSelfAndPassengers().map(Entity::getUUID).anyMatch(this.moonrise$getEntityLookup()::hasEntity)) { // Paper - rewrite chunk system
              return false;
          }
@@ -2311,7 +2325,7 @@ index 656fab48..00000000 100644
  
          this.addFreshEntityWithPassengers(entity, reason); // CraftBukkit
          return true;
-@@ -3007,7 +3579,34 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -3007,7 +3593,34 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
  
      @Override
      public @Nullable Entity getEntity(final int id) {
@@ -5608,7 +5622,7 @@ index 94c1d9c2..00000000 100644
 @@ -191,13 +2317,56 @@ public final class NaturalSpawner {
                  canSpawn = state.canSpawnForCategoryLocal(mobCategory, chunk.getPos());
              }
-             if (canSpawn) {
+             if (canSpawn && !state.mili$skipAttemptBudget(mobCategory, chunk.getPos(), level.getGameTime())) {
 -                spawnCategoryForChunk(mobCategory, level, chunk, state::canSpawn, state::afterSpawn,
 +                // Mili start - fix: explicit predicate/callback (not method
 +                // refs) so reservation release on failed attempts and
@@ -5799,7 +5813,7 @@ index 94c1d9c2..00000000 100644
 +        return mili$mobsAt(level, structureManager, generator, mobCategory, pos, null, false);
      }
  
-@@ -606,96 +2841,534 @@ public final class NaturalSpawner {
+@@ -606,96 +2841,577 @@ public final class NaturalSpawner {
      @FunctionalInterface
      public interface AfterSpawnCallback {
          void run(final Mob mob, final ChunkAccess levelChunk);
@@ -6345,6 +6359,49 @@ index 94c1d9c2..00000000 100644
 +            return Object2IntMaps.unmodifiable(snapshot);
          }
  
++        // Mili perf: spawn attempt soft budget (big cut). Near the
++        // mob cap almost every attempt fails after paying the full
++        // biome/settings/placement chain, and that chain is ~43% of
++        // busy. As the category fills, only a rotating fraction of
++        // chunks attempts each tick: >=95% full 1/16, >=85% 1/8,
++        // >=70% 1/4, >=50% 1/2. Rotation is a splitmix hash of
++        // chunk+category+tick, so every chunk still attempts
++        // regularly and refill continues, just slower near cap.
++        // Cap accounting itself is untouched; skipped chunks make
++        // no reservation and consume no RNG.
++        private boolean mili$skipAttemptBudget(final MobCategory category,
++                final ChunkPos chunkPos, final long tick) {
++            int limit = this.sharedCounts.limits.get(category.ordinal());
++            if (limit < 0) {
++                limit = category.getMaxInstancesPerChunk()
++                        * this.spawnableChunkCount / NaturalSpawner.MAGIC_NUMBER;
++            }
++            if (limit <= 0) {
++                return false;
++            }
++            final int count = this.sharedCounts.get(category);
++            final int mask;
++            if (count * 20 >= limit * 19) {
++                mask = 15;
++            } else if (count * 20 >= limit * 17) {
++                mask = 7;
++            } else if (count * 10 >= limit * 7) {
++                mask = 3;
++            } else if (count * 2 >= limit) {
++                mask = 1;
++            } else {
++                return false;
++            }
++            long hash = (long) chunkPos.x() * 0x9E3779B97F4A7C15L
++                    ^ (long) chunkPos.z() * 0xC2B2AE3D27D4EB4FL
++                    ^ (long) category.ordinal() * 0x165667B19E3779F9L
++                    ^ tick * 0x27D4EB2F165667C5L;
++            hash ^= hash >>> 30;
++            hash *= 0xBF58476D1CE4E5B9L;
++            hash ^= hash >>> 27;
++            return (hash & mask) != 0L;
++        }
++
          // CraftBukkit start
          private boolean canSpawnForCategoryGlobal(final MobCategory mobCategory, final int limit) {
              int maxMobCount = limit * this.spawnableChunkCount / NaturalSpawner.MAGIC_NUMBER;

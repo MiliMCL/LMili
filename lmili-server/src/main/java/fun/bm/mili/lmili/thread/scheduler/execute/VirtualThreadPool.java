@@ -74,11 +74,8 @@ public final class VirtualThreadPool {
     public VirtualThreadPool(String name) {
         this.name = name;
 
-        this.scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
-            Thread t = new Thread(r, name + "-Delayed");
-            t.setDaemon(true);
-            return t;
-        });
+        this.scheduler = Executors.newSingleThreadScheduledExecutor(
+                Thread.ofVirtual().name(name + "-Delayed").factory());
 
         // R2-09 修复：使用真正的 Java Virtual Thread（Java 21+）
         this.virtualExecutor = Executors.newVirtualThreadPerTaskExecutor();
