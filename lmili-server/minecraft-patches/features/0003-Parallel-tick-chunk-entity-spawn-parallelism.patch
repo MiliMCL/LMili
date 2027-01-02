@@ -1911,7 +1911,7 @@ index 656fab48..00000000 100644
 +    // per-chunk fetch for serial/other callers. The cursor is
 +    // thread-confined state, and the slice executor only ever
 +    // passes its own executing thread's cursor.
-+    public void optimiseRandomTick(final LevelChunk chunk, final int tickSpeed,
++    public void optimiseRandomTick(final LevelChunk chunk, int tickSpeed,
 +                                   final boolean ownershipVerified,
 +                                   final fun.bm.mili.lmili.thread.regiontick.RandomTickIndexSource.@Nullable State miliCursor) {
          // Mili start - 非拥有者线程（如虚拟线程）跳过 randomTick，避免线程所有权检查异常
