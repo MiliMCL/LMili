@@ -61,20 +61,18 @@ public final class ChunkTickDispatcher {
     // 轮转保证（在飞总数 <= SLICE_WORKERS）；该配置仅约束旧 platform
     // worker 分配路径，语义见 RegionTickPoolConfig 注释。
     public static final int SLICE_WORKERS = RegionTickPoolConfig.getWorkerCount();
-    // Mili perf: virtual threads everywhere (user directive). Slice
-    // tasks run on virtual threads; the FairSliceExecutor in-flight
-    // cap is raised well past the old platform worker count so many
-    // regions' slices are resident at once and blocking waits
-    // (locks, latches, chunk loads) unmount instead of pinning a
-    // scarce platform worker. Carrier parallelism still bounds CPU.
-    // Region context for virtual workers is installed by PooledTask
-    // via RegionDataThreadLocal (see TickRegionScheduler fallback);
-    // per-worker caches moved to shared striped tables in
-    // SpawnIncrementalState so cross-tick reuse survives per-task
-    // threads. Kill switch: -Dlmili.slice.virtual=false restores the
-    // platform MiliTickThread pool.
+    // Mili perf: slice virtual threads are OFF by default. Benchmark
+    // 2027-01-03 (63b9f8ed, 50 bots): virtual slice pool collapsed
+    // median TPS to ~10.1 (entities 3,504) vs ~17.4 on the platform
+    // pool — per-task virtual threads + far finer slicing
+    // (SLICE_PARALLELISM workers*8, in-flight workers*32) oversubscribed
+    // the 4-core quota and destroyed cache locality. Default is the
+    // platform MiliTickThread pool (SLICE_PARALLELISM = in-flight cap
+    // = SLICE_WORKERS). Opt in with -Dlmili.slice.virtual=true; region
+    // context for virtual workers is installed by PooledTask via
+    // RegionDataThreadLocal (see TickRegionScheduler fallback).
     public static final boolean SLICE_VIRTUAL =
-            !"false".equalsIgnoreCase(System.getProperty("lmili.slice.virtual", "true"));
+            "true".equalsIgnoreCase(System.getProperty("lmili.slice.virtual", "false"));
     /** Effective slice parallelism: virtual mode cuts far finer. */
     public static final int SLICE_PARALLELISM =
             SLICE_VIRTUAL ? Math.max(16, SLICE_WORKERS * 8) : SLICE_WORKERS;
